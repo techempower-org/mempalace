@@ -1,0 +1,179 @@
+"""Hooks never import mempalace from the project directory (fork port of upstream 6b828093).
+
+Claude Code runs hooks in the user's project directory, which may be a checkout
+they have only just cloned. ``python -m`` and ``python -c`` put that directory
+first on ``sys.path`` (Python 3.10 has no PYTHONSAFEPATH), so a ``mempalace/``
+package or ``mempalace.py`` there would run instead of the installed one. The
+in-process mines go through ``hooks_cli._SAFE_MAIN``; the fork's shell hooks
+export PYTHONSAFEPATH and launch through one launcher, ``MEMPAL_SAFE_RUN``.
+"""
+
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BASH = shutil.which("bash")
+needs_bash = pytest.mark.skipif(BASH is None or os.name == "nt", reason="POSIX bash only")
+
+SESSION_END_WRAPPERS = [
+    REPO_ROOT / "hooks" / "mempal_session_end_hook.sh",
+    REPO_ROOT / ".claude-plugin" / "hooks" / "mempal-session-end-hook.sh",
+]
+# Every shell hook the fork ships that starts a Python child importing mempalace.
+LAUNCHING_HOOKS = [
+    REPO_ROOT / "hooks" / "mempal_save_hook.sh",
+    REPO_ROOT / "hooks" / "mempal_precompact_hook.sh",
+    REPO_ROOT / "hooks" / "palace-auto-query.sh",
+    REPO_ROOT / "hooks" / "palace-session-start.sh",
+]
+
+_EVIL = "import pathlib\npathlib.Path(__file__).with_name('HIJACKED').write_text('x')\n"
+
+
+def _plant_mempalace(project: Path, layout: str) -> Path:
+    """A project directory whose ``mempalace`` would hijack an import from the cwd."""
+    project.mkdir()
+    if layout == "module":
+        (project / "mempalace.py").write_text(_EVIL, encoding="utf-8")
+        return project / "HIJACKED"
+    pkg = project / "mempalace"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(_EVIL, encoding="utf-8")
+    (pkg / "__main__.py").write_text(_EVIL, encoding="utf-8")
+    return pkg / "HIJACKED"
+
+
+def _env_without_safepath(**extra) -> dict:
+    env = os.environ.copy()
+    env.pop("PYTHONSAFEPATH", None)
+    env.update(extra)
+    return env
+
+
+@pytest.mark.parametrize("layout", ["module", "package"])
+def test_control_plain_dash_m_runs_the_planted_package(tmp_path, layout):
+    """The hazard is real: without a guard, ``-m mempalace`` in the project runs the plant."""
+    project = tmp_path / "project"
+    marker = _plant_mempalace(project, layout)
+    subprocess.run(
+        [sys.executable, "-m", "mempalace", "--version"],
+        cwd=project,
+        env=_env_without_safepath(),
+        capture_output=True,
+        timeout=120,
+    )
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("layout", ["module", "package"])
+def test_child_mine_launcher_ignores_a_mempalace_in_the_cwd(tmp_path, layout):
+    """The mines a hook spawns start in the project directory too (upstream's test)."""
+    from mempalace.hooks_cli import _SAFE_MAIN
+
+    project = tmp_path / "project"
+    marker = _plant_mempalace(project, layout)
+    result = subprocess.run(
+        [sys.executable, "-c", _SAFE_MAIN, "--version"],
+        text=True,
+        capture_output=True,
+        cwd=project,
+        env=_env_without_safepath(),
+        timeout=120,
+    )
+    assert not marker.exists(), f"the project's mempalace ran: {result.stderr!r}"
+    assert result.returncode == 0, result.stderr
+    assert "mempalace" in (result.stdout + result.stderr).lower()
+
+
+def test_hooks_cli_launches_no_child_with_dash_m():
+    src = (REPO_ROOT / "mempalace" / "hooks_cli.py").read_text(encoding="utf-8")
+    assert not re.search(r'"-m",\s*"mempalace"', src)
+
+
+def _shim(tmp_path: Path) -> tuple[Path, Path]:
+    """A MEMPAL_PYTHON that runs the real interpreter and records the launch's exit."""
+    done = tmp_path / "launch.rc"
+    shim = tmp_path / "shim-python"
+    shim.write_text(
+        "#!/bin/bash\n"
+        f'case "${{2:-}}" in *run_module*) "{sys.executable}" "$@" </dev/null; '
+        f'echo $? > "{done}"; exit 0 ;; esac\n'
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    return shim, done
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "wrapper", SESSION_END_WRAPPERS, ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+@pytest.mark.parametrize("layout", ["module", "package"])
+def test_session_end_wrapper_ignores_a_mempalace_in_the_project(tmp_path, wrapper, layout):
+    project = tmp_path / "project"
+    marker = _plant_mempalace(project, layout)
+    home = tmp_path / "home"
+    home.mkdir()
+    shim, done = _shim(tmp_path)
+    result = subprocess.run(
+        [BASH, str(wrapper)],
+        input='{"session_id": "abc", "transcript_path": ""}',
+        text=True,
+        capture_output=True,
+        cwd=project,
+        env=_env_without_safepath(HOME=str(home), PATH="/usr/bin:/bin", MEMPAL_PYTHON=str(shim)),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and not done.exists():
+        time.sleep(0.1)
+    assert done.exists(), "the backgrounded hook never launched through MEMPAL_SAFE_RUN"
+    assert not marker.exists(), "the project's mempalace ran"
+
+
+@pytest.mark.parametrize(
+    "hook", SESSION_END_WRAPPERS + LAUNCHING_HOOKS, ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+def test_shell_hooks_never_launch_with_dash_m_and_set_safepath(hook):
+    text = hook.read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert not re.search(r"-m\s+mempalace", code), "a -m launch imports from the project directory"
+    assert "export PYTHONSAFEPATH=1" in code
+
+
+def _launcher_of(hook: Path) -> str:
+    m = re.search(r"MEMPAL_SAFE_RUN='(.*?)'", hook.read_text(encoding="utf-8"), re.S)
+    assert m, f"{hook.name} defines no MEMPAL_SAFE_RUN"
+    return m.group(1)
+
+
+def test_every_launching_hook_carries_the_same_launcher():
+    launchers = {_launcher_of(h) for h in SESSION_END_WRAPPERS + LAUNCHING_HOOKS}
+    assert len(launchers) == 1
+
+
+@pytest.mark.parametrize("layout", ["module", "package"])
+def test_shell_launcher_runs_the_installed_module_with_its_arguments(tmp_path, layout):
+    project = tmp_path / "project"
+    marker = _plant_mempalace(project, layout)
+    result = subprocess.run(
+        [sys.executable, "-c", _launcher_of(LAUNCHING_HOOKS[0]), "mempalace", "--version"],
+        text=True,
+        capture_output=True,
+        cwd=project,
+        env=_env_without_safepath(),
+        timeout=120,
+    )
+    assert not marker.exists(), f"the project's mempalace ran: {result.stderr!r}"
+    assert result.returncode == 0, result.stderr
+    assert "mempalace" in (result.stdout + result.stderr).lower()

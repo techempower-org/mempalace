@@ -16,6 +16,19 @@ set -euo pipefail
 
 MEMPALACE_DIR="${MEMPALACE_DIR:-/home/jp/Projects/memorypalace}"
 MEMPALACE_PYTHON="${MEMPALACE_PYTHON:-${MEMPALACE_DIR}/.venv/bin/python3}"
+
+# Hooks run in the user's project directory, which may be an untrusted checkout.
+# `python -m` and `python -c` put that directory first on sys.path, so a
+# mempalace/ or mempalace.py there would run instead of the installed package
+# (upstream 6b828093). PYTHONSAFEPATH stops that on Python 3.11+ for this hook
+# and every child; the launcher also drops the empty entry `-c` adds, which
+# covers 3.10. It runs the module named by its first argument, with the rest
+# as that module's argv. The working directory itself stays put.
+export PYTHONSAFEPATH=1
+MEMPAL_SAFE_RUN='import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import runpy
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
 LOG="${PALACE_AUTO_QUERY_LOG:-/tmp/palace-auto-query.log}"
 
 INPUT=$(cat)
@@ -76,7 +89,7 @@ fi
 # Run the classifier — stdout is the injection, stderr carries the receipt.
 ERRFILE=$(mktemp "${TMPDIR:-/tmp}/palace-aq-err.XXXXXX")
 trap 'rm -f "$ERRFILE"' EXIT
-INJECTION=$(PYTHONPATH="$MEMPALACE_DIR" "$MEMPALACE_PYTHON" -m mempalace.auto_query \
+INJECTION=$(PYTHONPATH="$MEMPALACE_DIR" "$MEMPALACE_PYTHON" -c "$MEMPAL_SAFE_RUN" mempalace.auto_query \
   --prompt "$PROMPT" \
   --wing "$PROJECT_WING" \
   --session-id "$SESSION_ID" \

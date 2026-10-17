@@ -8,6 +8,19 @@
 # /status/fast route; falls back to the auto-query wing cache when the host is
 # asleep. Never blocks the session.
 set -u
+
+# Hooks run in the user's project directory, which may be an untrusted checkout.
+# `python -m` and `python -c` put that directory first on sys.path, so a
+# mempalace/ or mempalace.py there would run instead of the installed package
+# (upstream 6b828093). PYTHONSAFEPATH stops that on Python 3.11+ for this hook
+# and every child; the launcher also drops the empty entry `-c` adds, which
+# covers 3.10. It runs the module named by its first argument, with the rest
+# as that module's argv. The working directory itself stays put.
+export PYTHONSAFEPATH=1
+MEMPAL_SAFE_RUN='import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import runpy
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
 INPUT=$(cat 2>/dev/null || true)
 CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null); [ -n "$CWD" ] || CWD=$PWD
 WING=$(basename "$CWD" | tr 'A-Z-' 'a-z_')
@@ -23,7 +36,7 @@ case "$WING" in jp|home) WING=jp;; esac
 if [ "$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)" = "compact" ]; then
   MP_DIR="${MEMPALACE_DIR:-/home/jp/Projects/memorypalace}"
   RECOVERY=$(printf '%s' "$INPUT" | PYTHONPATH="$MP_DIR" \
-    "${MEMPALACE_PYTHON:-$MP_DIR/.venv/bin/python3}" -m mempalace.compact_recovery 2>/dev/null \
+    "${MEMPALACE_PYTHON:-$MP_DIR/.venv/bin/python3}" -c "$MEMPAL_SAFE_RUN" mempalace.compact_recovery 2>/dev/null \
     || true)
   if [ -n "$RECOVERY" ]; then printf '%s\n' "$RECOVERY"; exit 0; fi
 fi

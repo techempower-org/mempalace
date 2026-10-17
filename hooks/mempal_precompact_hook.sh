@@ -71,6 +71,19 @@ if [ -z "$MEMPAL_PYTHON_BIN" ] || [ ! -x "$MEMPAL_PYTHON_BIN" ]; then
     MEMPAL_PYTHON_BIN="$(command -v python3 2>/dev/null || echo python3)"
 fi
 
+# Hooks run in the user's project directory, which may be an untrusted checkout.
+# `python -m` and `python -c` put that directory first on sys.path, so a
+# mempalace/ or mempalace.py there would run instead of the installed package
+# (upstream 6b828093). PYTHONSAFEPATH stops that on Python 3.11+ for this hook
+# and every child; the launcher also drops the empty entry `-c` adds, which
+# covers 3.10. It runs the module named by its first argument, with the rest
+# as that module's argv. The working directory itself stays put.
+export PYTHONSAFEPATH=1
+MEMPAL_SAFE_RUN='import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import runpy
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
+
 # ── Silent mode / opt-out ──────────────────────────────────────────────
 # Set MEMPALACE_HOOKS_AUTO_SAVE=false to disable auto-save blocking entirely.
 if [ -n "$MEMPALACE_HOOKS_AUTO_SAVE" ]; then
@@ -119,7 +132,7 @@ INPUT=$(cat)
 # backslashes are not mangled by echo flag parsing.
 _mempal_parsed=$(
     umask 077
-    printf '%s' "$INPUT" | "$MEMPAL_PYTHON_BIN" -m mempalace.hook_shell parse-precompact \
+    printf '%s' "$INPUT" | "$MEMPAL_PYTHON_BIN" -c "$MEMPAL_SAFE_RUN" mempalace.hook_shell parse-precompact \
         2>"$STATE_DIR/last_python_err.log"
 )
 # Drop the empty file on success; chmod 600 on failure to mirror
@@ -182,14 +195,14 @@ echo "[$(date '+%H:%M:%S')] PRE-COMPACT triggered for session $SESSION_ID" >> "$
 #   1. TRANSCRIPT_PATH (from Claude Code) → parent dir, --mode convos
 #   2. MEMPAL_DIR → --mode projects
 if is_valid_transcript_path "$TRANSCRIPT_PATH" && [ -f "$TRANSCRIPT_PATH" ]; then
-    "$MEMPAL_PYTHON_BIN" -m mempalace mine "$(dirname "$TRANSCRIPT_PATH")" --mode convos \
+    "$MEMPAL_PYTHON_BIN" -c "$MEMPAL_SAFE_RUN" mempalace mine "$(dirname "$TRANSCRIPT_PATH")" --mode convos \
         >> "$STATE_DIR/hook.log" 2>&1
 elif [ -n "$TRANSCRIPT_PATH" ]; then
     echo "[$(date '+%H:%M:%S')] Skipping missing or invalid transcript path after normalization: $TRANSCRIPT_PATH" \
         >> "$STATE_DIR/hook.log"
 fi
 if [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ]; then
-    "$MEMPAL_PYTHON_BIN" -m mempalace mine "$MEMPAL_DIR" --mode projects \
+    "$MEMPAL_PYTHON_BIN" -c "$MEMPAL_SAFE_RUN" mempalace mine "$MEMPAL_DIR" --mode projects \
         >> "$STATE_DIR/hook.log" 2>&1
 fi
 

@@ -7,6 +7,22 @@
 # `mempalace` start alone can exceed 1.5s, so we background the hook and return
 # immediately; the detached child finishes the save after the session has
 # exited. All logic lives in mempalace.hooks_cli for cross-harness extensibility.
+# Hooks run in the user's project directory, which may be an untrusted checkout.
+# `python -m` and `python -c` put that directory first on sys.path, so a
+# mempalace/ or mempalace.py there would run instead of the installed package
+# (upstream 6b828093). PYTHONSAFEPATH stops that on Python 3.11+ for this hook
+# and every child; the launcher also drops the empty entry `-c` adds, which
+# covers 3.10. It runs the module named by its first argument, with the rest
+# as that module's argv. The working directory itself stays put.
+export PYTHONSAFEPATH=1
+MEMPAL_SAFE_RUN='import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import runpy
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
+MEMPAL_SAFE_PROBE='import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import mempalace'
+
 run_mempalace_hook() {
   if command -v mempalace >/dev/null 2>&1; then
     exec mempalace hook run "$@"
@@ -16,12 +32,12 @@ run_mempalace_hook() {
   if [ -z "$MEMPAL_PYTHON_BIN" ] || [ ! -x "$MEMPAL_PYTHON_BIN" ]; then
     MEMPAL_PYTHON_BIN="$(command -v python3 2>/dev/null || echo python3)"
   fi
-  if "$MEMPAL_PYTHON_BIN" -c "import mempalace" >/dev/null 2>&1; then
-    exec "$MEMPAL_PYTHON_BIN" -m mempalace hook run "$@"
+  if "$MEMPAL_PYTHON_BIN" -c "$MEMPAL_SAFE_PROBE" >/dev/null 2>&1; then
+    exec "$MEMPAL_PYTHON_BIN" -c "$MEMPAL_SAFE_RUN" mempalace hook run "$@"
   fi
 
-  if command -v python >/dev/null 2>&1 && python -c "import mempalace" >/dev/null 2>&1; then
-    exec python -m mempalace hook run "$@"
+  if command -v python >/dev/null 2>&1 && python -c "$MEMPAL_SAFE_PROBE" >/dev/null 2>&1; then
+    exec python -c "$MEMPAL_SAFE_RUN" mempalace hook run "$@"
   fi
 
   echo "MemPalace hook error: could not find a runnable mempalace command or module" >&2

@@ -237,9 +237,9 @@ class TestSessionEndWrapper:
         shim = tmp_path / "python3"
         shim.write_text(
             f"""#!/bin/bash
-if [ "$1" = "-c" ]; then exit 0; fi
-if [ "$1" = "-m" ] && [ "$2" = "mempalace" ]; then
-  shift 2
+case "$1:${{2:-}}" in -c:*run_module*) ;; -c:*) exit 0 ;; esac
+if [ "$1" = "-c" ]; then
+  shift 3  # -c, the launcher, the module name (the fork launcher takes it as argv)
   cat >/dev/null
   printf '%s' "$*" > "{args_file}"
   printf '{{}}'
