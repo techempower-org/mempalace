@@ -1268,6 +1268,36 @@ class TestIncrementalReMine:
 
         assert col.upserted_docs == [], "NUL-stripped storage must not force a re-embed"
 
+    def test_redacted_stored_document_counts_as_unchanged_on_a_grown_file(self):
+        # Every backend write redacts secrets (#596), so a chunk that carried one is stored redacted and never
+        # byte-matches the raw chunk again. Without this, each re-mine of a growing transcript re-embedded and
+        # rewrote every such chunk: a full non-HOT row write through all 13 drawer indexes, measured on the
+        # palace host 2026-11-29 as 99% of the drawers rewritten in a pass (2.3% of the untouched ones).
+        import random
+        import string
+
+        from mempalace.redact import redact
+
+        key = "AKIA" + "".join(
+            random.Random(7).choice(string.ascii_uppercase + string.digits) for _ in range(16)
+        )
+        assert redact(key) != key, "precondition: the aws shape takes it"
+        col = _IncrementalFakeCol()
+        chunks = _chunks(3)
+        chunks[1]["content"] = f"the deploy used {key} for the bucket " * 3
+        self._mine(col, chunks)
+        for r in col.records.values():  # the backend's write-boundary redaction
+            r["document"] = redact(r["document"])
+        col.upserted_docs.clear()
+
+        grown = chunks + [{"content": "chunk 3 " * 20, "chunk_index": 3}]
+        drawers, _rooms, _skipped = self._mine(col, grown)
+
+        assert [d.split()[1] for d in col.upserted_docs] == ["3"], (
+            "only the appended chunk is written"
+        )
+        assert drawers == 1
+
     def test_prefetch_failure_aborts_the_file_and_deletes_nothing(self):
         # 2026-11-17: the old fallback here purged every drawer and rebuilt; when the rebuild then failed, whole
         # transcripts were left empty. A failed prefetch is now a per-file error the next mine retries.
@@ -1451,6 +1481,21 @@ class TestChunkMatchesStored:
         assert not _chunk_matches_stored("abc", "abd")
         assert not _chunk_matches_stored("abc", None)
         assert not _chunk_matches_stored("abc", "a\x00bc")
+
+    def test_redacted_match(self):
+        from mempalace.convo_miner import _chunk_matches_stored
+        from mempalace.redact import redact
+
+        key = "AKIA" + "Q7Z3" * 4
+        raw = f"creds {key} here"
+        assert redact(raw) != raw, "precondition: the aws shape takes it"
+        assert _chunk_matches_stored(raw, redact(raw)), "stored redacted = unchanged"
+        assert _chunk_matches_stored(raw + "\x00", redact(raw)), (
+            "redacted and NUL-stripped = unchanged"
+        )
+        assert not _chunk_matches_stored(raw, redact("creds changed here")), (
+            "a real change still re-files"
+        )
 
 
 class TestSourceDirectoryIdentity:
