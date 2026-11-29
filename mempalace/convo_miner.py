@@ -390,13 +390,23 @@ def _chunk_matches_stored(content: str, stored: Optional[str]) -> bool:
     cannot hold NUL; chroma: FTS5 corruption guard), so a chunk that carried
     NUL in captured tool output is stored without it. Compare the stripped
     form too, otherwise those chunks would re-embed on every pass forever.
+    Every backend write also redacts secrets (#596), so a chunk that carried one
+    is stored redacted: compare the redacted form as well, or each such chunk is
+    re-embedded and rewritten through every drawer index on every re-mine of a
+    growing transcript. ``redact`` runs only when the plain compare fails.
     Any other difference means the chunk genuinely changed and is re-filed.
     """
     if not isinstance(stored, str):
         return False
     if stored == content:
         return True
-    return "\x00" in content and stored == content.replace("\x00", "")
+    if "\x00" in content:
+        content = content.replace("\x00", "")
+        if stored == content:
+            return True
+    from .redact import redact
+
+    return stored == redact(content)
 
 
 # =============================================================================
