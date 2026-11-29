@@ -1293,7 +1293,9 @@ class TestIncrementalReMine:
         grown = chunks + [{"content": "chunk 3 " * 20, "chunk_index": 3}]
         drawers, _rooms, _skipped = self._mine(col, grown)
 
-        assert [d.split()[1] for d in col.upserted_docs] == ["3"], "only the appended chunk is written"
+        assert [d.split()[1] for d in col.upserted_docs] == ["3"], (
+            "only the appended chunk is written"
+        )
         assert drawers == 1
 
     def test_prefetch_failure_aborts_the_file_and_deletes_nothing(self):
@@ -1488,8 +1490,12 @@ class TestChunkMatchesStored:
         raw = f"creds {key} here"
         assert redact(raw) != raw, "precondition: the aws shape takes it"
         assert _chunk_matches_stored(raw, redact(raw)), "stored redacted = unchanged"
-        assert _chunk_matches_stored(raw + "\x00", redact(raw)), "redacted and NUL-stripped = unchanged"
-        assert not _chunk_matches_stored(raw, redact("creds changed here")), "a real change still re-files"
+        assert _chunk_matches_stored(raw + "\x00", redact(raw)), (
+            "redacted and NUL-stripped = unchanged"
+        )
+        assert not _chunk_matches_stored(raw, redact("creds changed here")), (
+            "a real change still re-files"
+        )
 
 
 class TestSourceDirectoryIdentity:
