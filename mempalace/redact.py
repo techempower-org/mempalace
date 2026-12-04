@@ -983,12 +983,38 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         clean = again
     else:
         clean = _redact_assignments(clean, wide=True)
+    clean = _redact_bare_key_values(clean)
     if not skip_shapes:
         clean = _redact_shapes(clean, skip_hex)
     return text if clean == text else clean
 
 
 _ASSIGNMENT_PASSES = 8
+
+# A bare ``key`` or ``access`` name is too common to be a secret name (``sort(key=…)``, ``key: value``
+# in prose), so _SECRET_NAME leaves it; but a long random-looking value right after one is a
+# credential: ``spire key=<word-slug-and-digits>``, a share link's ``?access=<uuid>`` (W9, 2026-12-03:
+# three such values in a live transcript were redacted by PATCH and re-filed by the next mine). Only
+# a whole run of 28-40 from [A-Za-z0-9-] holding a letter AND a digit, with 8+ distinct characters,
+# and not a 40-hex git sha, is taken; the name must stand alone (not "monkey", "api.key", "my-key").
+_BARE_KEY_VALUE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?i:key|access)(?:\\?[\"'])?[ \t]*[=:][ \t]*(?:\\?[\"'])?"
+    r"(?P<v>(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"
+    r"(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*[0-9])[A-Za-z0-9-]{28,40})(?![A-Za-z0-9_\-])"
+)
+
+
+def _redact_bare_key_values(text: str) -> str:
+    if "=" not in text and ":" not in text:
+        return text
+
+    def replace(m: re.Match) -> str:
+        v = m.group("v")
+        if len(set(v)) < _SHAPE_MIN_DISTINCT:
+            return m.group(0)
+        return m.group(0)[: m.start("v") - m.start()] + ASSIGNMENT_PLACEHOLDER
+
+    return _BARE_KEY_VALUE.sub(replace, text)
 
 
 # A one-time code beside the words that say what it is, either way round: "G-482913 is your Google

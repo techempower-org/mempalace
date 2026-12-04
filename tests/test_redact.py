@@ -2193,3 +2193,41 @@ def test_a_named_assignment_in_an_identity_field_is_still_redacted():
 def test_the_identity_list_is_explicit_not_a_suffix_rule():
     out = redact_metadatas({"credential_id": SHAPE_TOKEN, "session_ids": SHAPE_TOKEN})
     assert SHAPE_TOKEN not in str(out)
+
+
+# W9 (2026-12-03): bare "key" / "access" names with a long random-looking value. Values are built by
+# concatenation so no line of this file reads as a credential to a secret scanner.
+_SLUG = "bright" + "-otter-river" + "-a1234" + "5678901"
+_UUID = "4f2a9c1e" + "-7b3d-4e8f" + "-9a1b-2c3d4e5f6a7b"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "realm.watch spire  key=" + _SLUG + "\n",
+        "https://share.example.invalid/view?access=" + _UUID + "\nThat link",
+        '{"key": "' + _SLUG + '"}',
+        '{\\"key\\":\\"' + _SLUG + '\\"}',
+        "ACCESS: " + _UUID,
+    ],
+)
+def test_a_long_value_after_a_bare_key_or_access_is_redacted(text):
+    out = redact(text)
+    assert _SLUG not in out and _UUID not in out
+    assert "[redacted assignment]" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "rows.sort(key=lambda r: r.created_at_timestamp_value_long)",
+        "key=" + "a" * 4 + "-" + "b" * 30,  # too few distinct characters
+        "monkey=" + _SLUG,  # the name must stand alone
+        "api.key: see the docs for the full description here",
+        "key=" + "deadbeef" * 5,  # a 40-hex git sha
+        "access=granted-for-the-whole-team-until-friday",  # no digit
+    ],
+)
+def test_ordinary_key_and_access_text_is_left(text):
+    assert redact(text) == text
