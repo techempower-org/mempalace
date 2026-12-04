@@ -25,7 +25,9 @@ from . import inventory
 
 KEY = "_no_mechanism_verdicts"
 HIDING = ("not-a-rule", "has-mechanism")
-VERDICTS = frozenset({"not-a-rule", "has-mechanism", "needs-mechanism", "none-yet", "obsolete", "refused"})
+VERDICTS = frozenset(
+    {"not-a-rule", "has-mechanism", "needs-mechanism", "none-yet", "obsolete", "refused"}
+)
 REFUSED_NOTE = "judge locally or by a person: a cloud model refused this block, so it is never sent to one again"
 
 
@@ -57,7 +59,13 @@ def apply(proposals: List[dict], ledger: Optional[dict]) -> Tuple[List[dict], di
     """(the proposals to publish, the step's report). Hides answered flags, marks refused ones, attaches other
     verdicts, and prunes (in place) every entry whose block no longer appears tonight (condition 1)."""
     known = entries(ledger)
-    report: dict = {"hidden": 0, "not_a_rule": {}, "has_mechanism": [], "cloud_refused": 0, "pruned": 0}
+    report: dict = {
+        "hidden": 0,
+        "not_a_rule": {},
+        "has_mechanism": [],
+        "cloud_refused": 0,
+        "pruned": 0,
+    }
     seen, out = set(), []
     for p in proposals:
         k = (p.get("detail") or {}).get("block_key") if p.get("kind") == "no-mechanism" else None
@@ -74,7 +82,9 @@ def apply(proposals: List[dict], ledger: Optional[dict]) -> Tuple[List[dict], di
             if e["verdict"] == "not-a-rule":
                 report["not_a_rule"].setdefault(repo, []).append(lead)
             else:
-                report["has_mechanism"].append({"repo": repo, "lead": lead, "mechanism": e["mechanism"]})
+                report["has_mechanism"].append(
+                    {"repo": repo, "lead": lead, "mechanism": e["mechanism"]}
+                )
             continue
         p = dict(p, detail=dict(p.get("detail") or {}))
         if e["verdict"] == "refused":
@@ -91,7 +101,9 @@ def apply(proposals: List[dict], ledger: Optional[dict]) -> Tuple[List[dict], di
     return out, report
 
 
-def import_review(verdicts_path: Path, results_path: Path, day_file: Path, ledger: dict, by: str) -> dict:
+def import_review(
+    verdicts_path: Path, results_path: Path, day_file: Path, ledger: dict, by: str
+) -> dict:
     """Load an offline review into the ledger: ``verdicts_path`` maps proposal id to its merged verdict (with
     ``source`` "path:line" and, for has-mechanism, ``mechanism_found``); ``results_path`` is the review's call log,
     read only for refusals. The block key is computed from the file as it is NOW, so a block edited since the
@@ -115,7 +127,10 @@ def import_review(verdicts_path: Path, results_path: Path, day_file: Path, ledge
             text = Path(path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
-        return next((inventory.block_key(b) for n, _lead, b in inventory.rule_blocks(text) if str(n) == ln), None)
+        return next(
+            (inventory.block_key(b) for n, _lead, b in inventory.rule_blocks(text) if str(n) == ln),
+            None,
+        )
 
     for pid in sorted(set(review) | refused):
         p = props.get(pid)
@@ -151,9 +166,18 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m mempalace.dream.rules")
     ap.add_argument("--verdicts", type=Path, required=True)
     ap.add_argument("--results", type=Path, required=True)
-    ap.add_argument("--day-file", type=Path, required=True, help="the night's published proposals (YYYY-MM-DD.json)")
-    ap.add_argument("--out", type=Path, required=True, help="the dream publish dir holding judged.json")
-    ap.add_argument("--by", required=True, help="who gave the verdicts, e.g. 'claude-opus review 2026-12-04'")
+    ap.add_argument(
+        "--day-file",
+        type=Path,
+        required=True,
+        help="the night's published proposals (YYYY-MM-DD.json)",
+    )
+    ap.add_argument(
+        "--out", type=Path, required=True, help="the dream publish dir holding judged.json"
+    )
+    ap.add_argument(
+        "--by", required=True, help="who gave the verdicts, e.g. 'claude-opus review 2026-12-04'"
+    )
     a = ap.parse_args(argv)
     lock = nightly.single_writer(a.out)
     if lock is None:
