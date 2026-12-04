@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
-from . import contradictions, inventory, route
+from . import contradictions, inventory, route, rules
 
 SCHEMA = "dreams/v1"
 MIN_AVAILABLE_MB = 6144
@@ -45,7 +45,7 @@ APPLIED = "applied.json"
 # The judge's verdicts by pair_key: kept so a night with the judge off still has them.
 JUDGED = "judged.json"
 # Keys in judged.json that are records kept beside the verdicts, never pruned as pairs.
-RESERVED = frozenset({route.KEY})
+RESERVED = frozenset({route.KEY, rules.KEY})
 _DAY_FILE = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _LINE = re.compile(r":\d+$")
@@ -224,6 +224,7 @@ def run(
     checkpoint: Optional[Callable[[], None]] = None,
     route_roots: Sequence[Path] = (),
     lanes: Optional[Dict[str, str]] = None,
+    collapsed_clones: Sequence[str] = (),
 ):
     """(the night's document, the updated first-seen ledger). ``judge`` None skips the model
     pass (recorded in ``run``). ``seen`` maps each id to the night it first appeared.
@@ -266,6 +267,10 @@ def run(
             continue
         seen.setdefault(pid, day)
         out.append(fit({"id": pid, **p.as_dict(), "first_seen": seen[pid]}))
+    # Recorded verdicts on no-mechanism flags (see .rules): answered ones are hidden, refused ones marked.
+    out, steps["rule_verdicts"] = rules.apply(out, verdicts)
+    if collapsed_clones:
+        steps["inventory"]["collapsed_clones"] = list(collapsed_clones)
     out.sort(key=lambda d: KIND_PRIORITY.index(d["kind"]) if d["kind"] in KIND_PRIORITY else 99)
     if route_roots:
         # Every proposal, before the page's size cut, so a cut one is not counted as acted; and

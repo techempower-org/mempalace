@@ -35,10 +35,10 @@ def _inputs(p) -> None:
     )
 
 
-def _claude_md(args):
+def _claude_md(args, collapsed=None):
     paths = list(args.claude_md)
     for root in args.projects_root:
-        paths += inventory.discover_claude_md(root)
+        paths += inventory.discover_claude_md(root, collapsed)
     return paths
 
 
@@ -114,9 +114,10 @@ def main(argv=None) -> int:
             verdicts = {}
         if not isinstance(verdicts, dict):
             verdicts = {}
+        collapsed: list = []
         doc, seen = nightly.run(
             args.memory_root,
-            _claude_md(args),
+            _claude_md(args, collapsed),
             inventory.daemon_embedder(),
             None if args.no_model else contradictions.local_judge(),
             nightly.load_decisions(
@@ -132,6 +133,7 @@ def main(argv=None) -> int:
             checkpoint=lambda: nightly.save_verdicts(args.out, verdicts),
             route_roots=args.projects_root if args.route else (),
             lanes=lanes,
+            collapsed_clones=collapsed,
         )
         # Deferred AGE delete-through (#558): remove the queued Drawer vertices in
         # batches, at the night's quiet hour. Skips or reports; never fails the night.
