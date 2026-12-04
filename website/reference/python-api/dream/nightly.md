@@ -79,7 +79,7 @@ Every other accepted id waits, with its reason, for a lane; a rejected id needs 
 ### `run`
 
 ```python
-def run(memory_root: Path, claude_md: Sequence[Path], embed: inventory.Embedder, judge: Optional[contradictions.Judge], decisions: Dict[str, dict], guard: Optional[Callable[[], Optional[str]]] = None, day: Optional[str] = None, seen: Optional[Dict[str, str]] = None, applied: Optional[List[dict]] = None, global_dirs: Sequence[Path] = (), known: Optional[Dict[str, dict]] = None, verdicts: Optional[Dict[str, dict]] = None, checkpoint: Optional[Callable[[], None]] = None, route_roots: Sequence[Path] = (), lanes: Optional[Dict[str, str]] = None)
+def run(memory_root: Path, claude_md: Sequence[Path], embed: inventory.Embedder, judge: Optional[contradictions.Judge], decisions: Dict[str, dict], guard: Optional[Callable[[], Optional[str]]] = None, day: Optional[str] = None, seen: Optional[Dict[str, str]] = None, applied: Optional[List[dict]] = None, global_dirs: Sequence[Path] = (), known: Optional[Dict[str, dict]] = None, verdicts: Optional[Dict[str, dict]] = None, checkpoint: Optional[Callable[[], None]] = None, route_roots: Sequence[Path] = (), lanes: Optional[Dict[str, str]] = None, collapsed_clones: Sequence[str] = ())
 ```
 
 (the night's document, the updated first-seen ledger). ``judge`` None skips the model

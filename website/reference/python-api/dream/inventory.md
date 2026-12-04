@@ -74,14 +74,35 @@ def oversized_indexes(root: Path, max_lines: int = INDEX_MAX_LINES, max_bytes: i
 def is_rule(block: str) -> bool
 ```
 
+### `origin_url`
+
+```python
+def origin_url(repo: Path) -> Optional[str]
+```
+
+The repo's origin remote as host/owner/name (scheme, user, ``.git`` and case of the host dropped), read
+from ``.git/config`` without running git; None when there is none.
+
 ### `discover_claude_md`
 
 ```python
-def discover_claude_md(projects_root: Path) -> List[Path]
+def discover_claude_md(projects_root: Path, collapsed: Optional[List[str]] = None) -> List[Path]
 ```
 
 ``&lt;projects_root>/*/CLAUDE.md``, one level down, skipping git worktrees (their ``.git`` is
 a file): a worktree's CLAUDE.md is a copy of its repo's, and would repeat every proposal.
+Full clones of one repo (one origin remote) are read once too (2026-12-04: two emberburrito
+clones tripled its flags): the clone whose folder is named after the repo is kept, else the
+first by name; the dropped folders are appended to ``collapsed`` for the night's report.
+
+### `block_key`
+
+```python
+def block_key(block: str) -> str
+```
+
+The digest a verdict on this block is kept under (:mod:`.rules`): its own text, trailing spaces
+ignored, so any edit to the words makes a new key and retires the old verdict.
 
 ### `rule_blocks`
 

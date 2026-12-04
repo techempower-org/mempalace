@@ -174,6 +174,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.dream.keys`](./dream/keys) — Keys for a dream run, read quietly from env files instead of systemd ``EnvironmentFile=``.
 - [`mempalace.dream.nightly`](./dream/nightly) — The nightly dream: inventory and contradictions in one run, published for review.
 - [`mempalace.dream.route`](./dream/route) — Route each dream proposal that names a project to that project's inbox, one line each.
+- [`mempalace.dream.rules`](./dream/rules) — Verdicts on "no-mechanism" proposals, kept beside the judge's ledger (``judged.json``) under :data:`KEY`.
 
 ### integrations
 
