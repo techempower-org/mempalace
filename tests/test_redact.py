@@ -2197,7 +2197,6 @@ def test_the_identity_list_is_explicit_not_a_suffix_rule():
     assert SHAPE_TOKEN not in str(out)
 
 
-
 # W9 (2026-12-03): a bare "key" / "access" name with a long random-looking value. Three such values in a
 # live transcript were redacted from their drawers by PATCH and re-filed by the next incremental mine;
 # the rule exists so the write path takes them. Values are built by concatenation so no line of this file
@@ -2322,7 +2321,9 @@ def test_mining_an_unscrubbed_source_stores_the_marker_never_the_value(tmp_path)
 def test_re_mining_a_grown_unscrubbed_source_still_stores_no_value(tmp_path):
     # The W9 regression: an incremental mine re-filed drawers whose value a PATCH had removed.
     _mine_and_read(tmp_path, _w9_chat(_SLUG))
-    grown = _w9_chat(_SLUG) + "> One more?\nThe spire key=" + _SLUG + " came up again in the recap.\n\n"
+    grown = (
+        _w9_chat(_SLUG) + "> One more?\nThe spire key=" + _SLUG + " came up again in the recap.\n\n"
+    )
     os.utime(tmp_path / "convos", None)
     docs = _mine_and_read(tmp_path, grown)
     joined = "\n".join(docs)
@@ -2331,7 +2332,9 @@ def test_re_mining_a_grown_unscrubbed_source_still_stores_no_value(tmp_path):
 
 
 def test_mining_a_scrubbed_source_stays_clean(tmp_path):
-    scrubbed = "REDACTED-" + "x" * (len(_SLUG) - 9)  # same-length filler, as the in-place scrub writes
+    scrubbed = "REDACTED-" + "x" * (
+        len(_SLUG) - 9
+    )  # same-length filler, as the in-place scrub writes
     docs = _mine_and_read(tmp_path, _w9_chat(scrubbed).replace(_UUID, "REDACTED-ACCESS"))
     joined = "\n".join(docs)
     assert docs
