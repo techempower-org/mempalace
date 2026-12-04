@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import random as _random
 import string as _string
 
@@ -2193,3 +2195,149 @@ def test_a_named_assignment_in_an_identity_field_is_still_redacted():
 def test_the_identity_list_is_explicit_not_a_suffix_rule():
     out = redact_metadatas({"credential_id": SHAPE_TOKEN, "session_ids": SHAPE_TOKEN})
     assert SHAPE_TOKEN not in str(out)
+
+
+# W9 (2026-12-03): a bare "key" / "access" name with a long random-looking value. Three such values in a
+# live transcript were redacted from their drawers by PATCH and re-filed by the next incremental mine;
+# the rule exists so the write path takes them. Values are built by concatenation so no line of this file
+# reads as a credential to a secret scanner.
+_SLUG = "bright" + "-otter-river" + "-a1234" + "5678901"
+_UUID = "4f2a9c1e" + "-7b3d-4e8f" + "-9a1b-2c3d4e5f6a7b"
+_ASSIGN = "[redacted assignment]"
+
+
+def _bare_key_cases():
+    for name in ("key", "KEY", "api_key", "access_token", "access"):
+        for sep in ("=", ": "):
+            for quote in ("", '"'):
+                for value in (_SLUG, _UUID):
+                    yield f"before {name}{sep}{quote}{value}{quote} after"
+
+
+@pytest.mark.parametrize("text", list(_bare_key_cases()))
+def test_a_long_value_after_a_key_or_access_name_is_redacted_quoted_or_not(text):
+    out = redact(text)
+    assert _SLUG not in out and _UUID not in out
+    assert _ASSIGN in out
+    assert out.startswith("before ") and out.endswith(" after")
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "realm.watch spire  key=" + _SLUG + "\n→ e",
+        "https://share.example.invalid/view?access=" + _UUID + "\nThat link",
+    ],
+)
+def test_the_two_w9_shapes_are_redacted(text):
+    out = redact(text)
+    assert _SLUG not in out and _UUID not in out and _ASSIGN in out
+
+
+def test_redacted_json_still_parses():
+    out = redact(json.dumps({"key": _SLUG, "access": _UUID, "n": 1}))
+    assert json.loads(out) == {"key": _ASSIGN, "access": _ASSIGN, "n": 1}
+
+
+def test_redacted_escaped_json_inside_a_jsonl_line_still_parses():
+    line = json.dumps({"type": "tool_result", "text": json.dumps({"key": _SLUG, "note": "ok"})})
+    assert '\\"key\\"' in line, "precondition: the inner object is escaped"
+    out = redact(line)
+    assert json.loads(json.loads(out)["text"]) == {"key": _ASSIGN, "note": "ok"}
+
+
+_HEX40_DISTINCT = "0123456789abcdef" + "fedcba9876543210" + "a1b2c3d4"  # 40 hex, 16 distinct
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[raven 01M8W023GE7Q9H7X54E7779C2S] Sen 10:2x: hold the commit",  # a raven ULID after its label
+        "session " + _UUID + " ended at 23:15",  # a uuid outside an access context
+        "id=" + _UUID,
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ",  # base64 image data
+        "key=" + _HEX40_DISTINCT,  # a git sha with 8+ distinct characters
+        "rows.sort(key=lambda r: r.created_at_timestamp_value_long)",
+        "key=" + "a" * 4 + "-" + "b" * 30,  # fewer than 8 distinct characters
+        "monkey=" + _SLUG,  # the name must stand alone
+        "api.key: see the docs for the full description here",
+        "access=granted-for-the-whole-team-until-friday",  # no digit
+        "key=" + _SLUG[:27],  # 27: shorter than the rule
+        "key=" + _SLUG + "x1y2z3w4v5",  # 41: longer than the rule
+    ],
+)
+def test_text_the_bare_key_rule_must_leave(text):
+    from mempalace.redact import _redact_bare_key_values
+
+    assert _redact_bare_key_values(text) == text
+    assert _ASSIGN not in redact(text)
+
+
+def test_the_length_bounds_are_28_and_40():
+    assert len(_SLUG) == 31 and len(_SLUG + "x1y2z3w4v5") == 41 and len(_SLUG[:27]) == 27
+
+
+def test_the_sha_exclusion_is_what_keeps_a_distinct_40_hex():
+    assert len(set(_HEX40_DISTINCT)) >= 8 and len(_HEX40_DISTINCT) == 40
+    assert redact("key=" + _HEX40_DISTINCT) == "key=" + _HEX40_DISTINCT
+    # one hex digit fewer and the same run is a 39-char value the rule takes
+    assert _ASSIGN in redact("key=" + _HEX40_DISTINCT[:39])
+
+
+def _mine_and_read(tmp_path, body: str) -> list:
+    from mempalace.convo_miner import mine_convos
+    from mempalace.palace import get_collection
+
+    src = tmp_path / "convos"
+    src.mkdir(exist_ok=True)
+    (src / "chat.txt").write_text(body)
+    palace_path = str(tmp_path / "palace")
+    mine_convos(str(src), palace_path, wing="w9")
+    col = get_collection(palace_path, create=False)
+    return col.get(include=["documents"])["documents"]
+
+
+def _w9_chat(value_text: str) -> str:
+    turns = [
+        "> Which key does the spire use for the realm.watch handoff?\n"
+        f"The spire was started with this line: realm.watch spire  key={value_text}\nThen it answered.\n\n",
+        "> And the shared link?\n"
+        f"The link was https://share.example.invalid/view?access={value_text if len(value_text) == 36 else _UUID}\n"
+        "and it opened the board for the whole lane.\n\n",
+        "> Anything else to record?\nOnly that the handoff landed at 16:02 and the gate stayed green.\n\n",
+    ]
+    return "".join(turns)
+
+
+def test_mining_an_unscrubbed_source_stores_the_marker_never_the_value(tmp_path):
+    docs = _mine_and_read(tmp_path, _w9_chat(_SLUG))
+    joined = "\n".join(docs)
+    assert docs, "precondition: the mine filed drawers"
+    assert _SLUG not in joined and _UUID not in joined
+    assert _ASSIGN in joined
+
+
+def test_re_mining_a_grown_unscrubbed_source_still_stores_no_value(tmp_path):
+    # The W9 regression: an incremental mine re-filed drawers whose value a PATCH had removed.
+    _mine_and_read(tmp_path, _w9_chat(_SLUG))
+    grown = (
+        _w9_chat(_SLUG) + "> One more?\nThe spire key=" + _SLUG + " came up again in the recap.\n\n"
+    )
+    os.utime(tmp_path / "convos", None)
+    docs = _mine_and_read(tmp_path, grown)
+    joined = "\n".join(docs)
+    assert _SLUG not in joined and _UUID not in joined
+    assert _ASSIGN in joined
+
+
+def test_mining_a_scrubbed_source_stays_clean(tmp_path):
+    scrubbed = "REDACTED-" + "x" * (
+        len(_SLUG) - 9
+    )  # same-length filler, as the in-place scrub writes
+    docs = _mine_and_read(tmp_path, _w9_chat(scrubbed).replace(_UUID, "REDACTED-ACCESS"))
+    joined = "\n".join(docs)
+    assert docs
+    assert _SLUG not in joined and _UUID not in joined
+    assert _ASSIGN not in joined
+    assert "REDACTED-" in joined
