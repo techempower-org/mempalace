@@ -21,6 +21,7 @@ somewhere private too.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -204,17 +205,61 @@ def is_rule(block: str) -> bool:
     return _NORMATIVE.search(text) is not None
 
 
-def discover_claude_md(projects_root: Path) -> List[Path]:
+_ORIGIN = re.compile(r'^\[remote "origin"\]\s*$(?P<body>(?:\n(?!\[).*)*)', re.M)
+_URL = re.compile(r"^\s*url\s*=\s*(\S+)\s*$", re.M)
+
+
+def origin_url(repo: Path) -> Optional[str]:
+    """The repo's origin remote as host/owner/name (scheme, user, ``.git`` and case of the host dropped), read
+    from ``.git/config`` without running git; None when there is none."""
+    try:
+        cfg = (repo / ".git" / "config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    sec = _ORIGIN.search(cfg)
+    url = _URL.search(sec.group("body")) if sec else None
+    if not url:
+        return None
+    u = url.group(1).strip()
+    m = re.match(r"^(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?/?$", u)
+    return f"{m.group(1).lower()}/{m.group(2)}" if m else u
+
+
+def discover_claude_md(projects_root: Path, collapsed: Optional[List[str]] = None) -> List[Path]:
     """``<projects_root>/*/CLAUDE.md``, one level down, skipping git worktrees (their ``.git`` is
-    a file): a worktree's CLAUDE.md is a copy of its repo's, and would repeat every proposal."""
+    a file): a worktree's CLAUDE.md is a copy of its repo's, and would repeat every proposal.
+    Full clones of one repo (one origin remote) are read once too (2026-12-04: two emberburrito
+    clones tripled its flags): the clone whose folder is named after the repo is kept, else the
+    first by name; the dropped folders are appended to ``collapsed`` for the night's report."""
     if not projects_root.is_dir():
         return []
-    out = []
+    found = []
     for d in sorted(projects_root.iterdir()):
         md = d / "CLAUDE.md"
         if md.is_file() and not (d / ".git").is_file():
-            out.append(md)
-    return out
+            found.append(d)
+    groups: Dict[str, List[Path]] = {}
+    for d in found:
+        url = origin_url(d)
+        if url:
+            groups.setdefault(url, []).append(d)
+    drop = set()
+    for url, dirs in groups.items():
+        if len(dirs) < 2:
+            continue
+        name = url.rsplit("/", 1)[-1].lower()
+        keep = next((d for d in dirs if d.name.lower() == name), dirs[0])
+        drop.update(d for d in dirs if d != keep)
+    if collapsed is not None:
+        collapsed.extend(str(d) for d in sorted(drop))
+    return [d / "CLAUDE.md" for d in found if d not in drop]
+
+
+def block_key(block: str) -> str:
+    """The digest a verdict on this block is kept under (:mod:`.rules`): its own text, trailing spaces
+    ignored, so any edit to the words makes a new key and retires the old verdict."""
+    norm = "\n".join(line.rstrip() for line in block.strip().splitlines())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
 
 
 def rule_blocks(text: str) -> Iterable[tuple]:
@@ -257,7 +302,7 @@ def unmechanised_rules(paths: Sequence[Path]) -> List[Proposal]:
                         "gate, test or page that enforces it, or a dated none-yet line."
                     ),
                     sources=[f"{path}:{line_no}"],
-                    detail={"lead": lead},
+                    detail={"lead": lead, "block_key": block_key(block)},
                 )
             )
     return out

@@ -638,6 +638,10 @@
       {
         "text": "mempalace.dream.route",
         "link": "/reference/python-api/dream/route"
+      },
+      {
+        "text": "mempalace.dream.rules",
+        "link": "/reference/python-api/dream/rules"
       }
     ]
   },
