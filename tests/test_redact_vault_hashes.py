@@ -529,9 +529,21 @@ def test_a_hidden_field_labelled_as_a_network_is_context_only(_config, monkeypat
 
 
 @pytest.mark.parametrize(
-    "label", ["account_password", "WIFI_PSK", "user token", "email pin", "host_api_key"]
+    "label",
+    [
+        "account_password",
+        "WIFI_PSK",
+        "user token",
+        "email pin",
+        "host_api_key",
+        "account 2fa",
+        "user MFA",
+        "account recovery",
+        "network_backup_codes",
+        "",
+    ],
 )
-def test_a_label_that_names_a_secret_stays_strong(_config, monkeypatch, label):
+def test_a_label_off_the_allowlist_stays_strong(_config, monkeypatch, label):
     val = "Harbor" + "Net" + "5G7"
     items = [{"name": "n", "fields": [{"name": label, "type": 1, "value": val}]}]
     _build_with(_config, monkeypatch, items, words=frozenset())
@@ -564,6 +576,7 @@ def test_a_label_that_names_a_secret_stays_strong(_config, monkeypatch, label):
         "accessToken: {w}",
         "dbPassword={w}",
         "wifiPskValue = {w}",
+        "key: {w}",  # a bare key assignment cues, even in music YAML: the value is already a vault value
     ],
 )
 def test_a_context_only_value_goes_after_a_credential_cue(_config, monkeypatch, text):
@@ -625,6 +638,25 @@ def test_a_hash_listed_both_ways_loads_as_strong(_config):
 def test_many_cue_tier_words_scan_in_linear_time(_config, monkeypatch):
     _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
     text = f"x_y.z-pass_word_a {WORDY} " * 20_000
+    assert _untraced(lambda: R.redact(text)) < 2.0
+
+
+@pytest.mark.parametrize("label", ["SSID", "Wi-Fi network", "wifi_name", "User Name", "host.name"])
+def test_allowlisted_labels_are_context_only(_config, monkeypatch, label):
+    val = "Harbor" + "Net" + "5G7"
+    _build_with(
+        _config,
+        monkeypatch,
+        [{"name": "n", "fields": [{"name": label, "type": 1, "value": val}]}],
+        words=frozenset(),
+    )
+    assert len(_cue_lines(_config)) == 1
+
+
+def test_camel_case_near_misses_scan_in_linear_time(_config, monkeypatch):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    near = "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJkLmNoPqRsTx"  # 47 chars of capitals, no cue word, no "="
+    text = f"{near} {WORDY} " * 10_000
     assert _untraced(lambda: R.redact(text)) < 2.0
 
 

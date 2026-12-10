@@ -57,22 +57,24 @@ def secret_values(items: Iterable[Any]) -> List[str]:
     return [v for v, _kind in secret_fields(items)]
 
 
-# A hidden field whose label names something that is not a secret (a network name, a user name, a host): its value
-# is listed context-only whatever its shape (2026-12-10: the heaviest non-dictionary hitter was a network name).
-_NON_SECRET_LABEL = re.compile(
-    r"(?i)ssid|wi-?fi|wlan|network|user(?:name)?|e-?mail|account|host|domain|region|url"
-)
-# A label that also names a secret ("account_password", "wifi_psk", "user token") stays FREE: the value is a secret.
-_SECRET_LABEL = re.compile(r"(?i)pass|pwd|psk|secret|token|key|pin|cred|auth|otp|seed|cvv|code")
+# A hidden field whose label is exactly one of these (case, spaces, "_", "-" and "." ignored) names something that
+# is not a secret (a network name, a user name, a host): its value is listed context-only whatever its shape
+# (2026-12-10: the heaviest non-dictionary hitter was a network name). An allowlist, not a pattern: any other label,
+# such as "account 2fa" or "user recovery", stays FREE (xreview 2026-12-10).
+_NON_SECRET_LABELS = frozenset(
+    {
+        "ssid", "wifi", "wifiname", "wifissid", "wifinetwork", "wlan", "wlanname", "wlanssid",
+        "network", "networkname", "networkssid",
+        "user", "username", "userid", "login", "loginname", "account", "accountname", "accountid",
+        "email", "emailaddress", "mail",
+        "host", "hostname", "server", "domain", "region", "url", "website",
+    }
+)  # fmt: skip
 FREE, LABEL, FIXED = "free", "label", "fixed"
 
 
 def _field_kind(label: Any) -> str:
-    if (
-        isinstance(label, str)
-        and _NON_SECRET_LABEL.search(label)
-        and not _SECRET_LABEL.search(label)
-    ):
+    if isinstance(label, str) and re.sub(r"[\s_.-]+", "", label).lower() in _NON_SECRET_LABELS:
         return LABEL
     return FREE
 
