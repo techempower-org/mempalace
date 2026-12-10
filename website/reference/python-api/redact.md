@@ -87,6 +87,15 @@ def vault_hash(key: bytes, value: str) -> str
 
 The list's entry for ``value``: HMAC-SHA256 under ``key``, first 16 bytes as 32 hex.
 
+### `posix_private_files`
+
+```python
+def posix_private_files() -> bool
+```
+
+Whether this platform has what the private-file checks need (no-follow open, a uid). Without it the
+hash list is refused, never read with a weaker check.
+
 ### `private_dir_problem`
 
 ```python

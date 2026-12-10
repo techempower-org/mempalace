@@ -14,11 +14,13 @@ The config dir must be a directory only this user can write. The key, 32 random 
 ``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
 one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
-No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
 list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
 or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.&lt;pid>``
-(0600, hashes only) beside the list; the next build removes such leftovers. Any failure prints one fixed line to
-stderr, leaves the old list in place and exits 4.
+(0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,
+permissions, a malformed answer) prints one line to stderr naming at most the error's type, leaves the old list
+in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere it refuses.
 
 ## Classes
 

@@ -10,11 +10,13 @@ The config dir must be a directory only this user can write. The key, 32 random 
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
 one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
-No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
 list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
 or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.<pid>``
-(0600, hashes only) beside the list; the next build removes such leftovers. Any failure prints one fixed line to
-stderr, leaves the old list in place and exits 4.
+(0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,
+permissions, a malformed answer) prints one line to stderr naming at most the error's type, leaves the old list
+in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere it refuses.
 """
 
 from __future__ import annotations
@@ -65,7 +67,8 @@ def secret_values(items: Iterable[Any]) -> List[str]:
         if isinstance(login, dict):
             add(login.get("password"))
             add(login.get("totp"))
-        for f in it.get("fields") or []:
+        fields = it.get("fields")
+        for f in fields if isinstance(fields, list) else []:
             if isinstance(f, dict) and f.get("type") in _SECRET_FIELD_TYPES:
                 add(f.get("value"))
         card = it.get("card") or {}
@@ -95,8 +98,7 @@ def _key(path: str) -> bytes:
         except FileExistsError:
             pass
     finally:
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
+        _unlink_quiet(tmp)
     try:
         text = read_private(path).strip()
     except (OSError, ValueError):
@@ -132,6 +134,14 @@ def _vault_items() -> List[Any]:
     return items
 
 
+def _unlink_quiet(p: str) -> None:
+    """Remove ``p``; already gone (another sweeper, a finished builder) is the same outcome."""
+    try:
+        os.unlink(p)
+    except FileNotFoundError:
+        pass
+
+
 def _remove_leftovers(list_path: str, key_path: str) -> None:
     """Temp files a killed build left (``<file>.tmp.<pid>``) whose pid no longer runs."""
     for p in glob.glob(glob.escape(list_path) + ".tmp.*") + glob.glob(
@@ -147,8 +157,9 @@ def _remove_leftovers(list_path: str, key_path: str) -> None:
             pass
         except PermissionError:
             continue
-        if os.path.lexists(p):
-            os.unlink(p)
+        # A reused pid keeps a stale file (removed by a later build); a file named for a dead pid is no live
+        # builder's, since each builder names its files after its own pid.
+        _unlink_quiet(p)
 
 
 def build() -> int:
@@ -158,9 +169,14 @@ def build() -> int:
     problem = private_dir_problem(d)
     if problem:
         raise BuildFailed(f"the config dir {problem}; nothing written")
+    if os.path.lexists(list_path) and not os.path.lexists(key_path):
+        # A new key would sit beside a list hashed under the lost one: it would load, and match nothing.
+        raise BuildFailed(
+            "a list exists without its key; remove the list to start over; nothing written"
+        )
     _remove_leftovers(list_path, key_path)
+    items = _vault_items()  # before any key is made: a failed fetch leaves the directory as it was
     key = _key(key_path)
-    items = _vault_items()
     hashes = sorted({vault_hash(key, v) for v in secret_values(items)})
     if not hashes:
         raise BuildFailed("no secret field found; old list kept")
@@ -173,8 +189,7 @@ def build() -> int:
             os.fsync(f.fileno())
         os.replace(tmp, list_path)
     finally:
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
+        _unlink_quiet(tmp)
     print(f"vault_hashes: {len(hashes)} hashes from {len(items)} items written (0600)")
     return 0
 
@@ -200,6 +215,12 @@ def main(argv: List[str]) -> int:
             return build()
         except BuildFailed as exc:
             print(f"vault_hashes: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # A disk, permission or input failure: its type only, never its text (it may hold a path or a value).
+            print(
+                f"vault_hashes: build failed ({type(exc).__name__}); old list kept", file=sys.stderr
+            )
             return EXIT_FAILED
     if argv == ["status"]:
         return status()

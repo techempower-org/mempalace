@@ -330,8 +330,14 @@ def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]], Tuple[Any, ...]
 
     path = os.path.join(str(_default_config_dir()), "config.json")
     # The vault hash list and its key sit beside the config (VAULT_HASHES_FILE): a rebuild or a chmod of
-    # either reloads the patterns like a config change does.
-    return path, _stat_sig(path), tuple(_stat_sig(p) for p in _hash_files())
+    # either, or a chmod/chown of their directory, reloads the patterns like a config change does. The
+    # directory's mode and owner only: its ctime moves on every entry added or removed there.
+    try:
+        dst = os.lstat(os.path.dirname(path))
+        dir_sig: Tuple[int, ...] = (dst.st_mode, dst.st_uid)
+    except OSError:
+        dir_sig = (-1,)
+    return path, _stat_sig(path), tuple(_stat_sig(p) for p in _hash_files()) + (dir_sig,)
 
 
 def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
@@ -401,11 +407,19 @@ def vault_hash(key: bytes, value: str) -> str:
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:_HASH_HEX]
 
 
+def posix_private_files() -> bool:
+    """Whether this platform has what the private-file checks need (no-follow open, a uid). Without it the
+    hash list is refused, never read with a weaker check."""
+    return hasattr(os, "O_NOFOLLOW") and hasattr(os, "getuid")
+
+
 def private_dir_problem(path: str) -> Optional[str]:
     """Why ``path`` is not a directory only this user can change (None when it is): a real directory, owned by
     this uid, no group or other write bit. Otherwise another user could swap the files in it."""
     import stat
 
+    if not posix_private_files():
+        return "cannot be checked on this platform (no O_NOFOLLOW or uid)"
     try:
         st = os.lstat(path)
     except OSError as exc:
@@ -425,6 +439,8 @@ def read_private(path: str) -> str:
     Raises OSError or ValueError otherwise."""
     import stat
 
+    if not posix_private_files():
+        raise OSError("no O_NOFOLLOW or uid on this platform")
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:

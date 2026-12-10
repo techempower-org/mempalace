@@ -356,3 +356,120 @@ def test_a_killed_builds_leftover_is_removed(_config, monkeypatch):
 
 def test_the_list_holds_128_bit_entries(_config):
     assert len(R.vault_hash(KEY, PLAIN)) == 32 and R.VAULT_HASHES_HEADER.endswith("hmac-sha256-128")
+
+
+# ---- xreview r2 (2026-12-10) ----
+
+
+def test_a_chmod_of_the_directory_is_seen_with_a_warm_cache(_config):
+    _write(_config)
+    assert PLAIN not in R.redact(PLAIN)  # patterns loaded and cached
+    os.chmod(_config, 0o770)
+    try:
+        with pytest.raises(R.SecretPatternsUnavailable):
+            R.redact("anything")  # no cache reset: the signature must move
+    finally:
+        os.chmod(_config, 0o700)
+
+
+def test_a_list_whose_key_is_gone_is_never_paired_with_a_new_key(_config, monkeypatch, capsys):
+    _write(_config)
+    kp = _config / R.VAULT_HASH_KEY_FILE
+    kp.unlink()
+
+    def locked():
+        raise VH.BuildFailed("vault answered rc 1; old list kept")
+
+    monkeypatch.setattr(VH, "_vault_items", locked)
+    assert VH.main(["build"]) == 4
+    assert not kp.exists()
+    monkeypatch.setattr(VH, "_vault_items", _items)  # even a vault that answers
+    assert VH.main(["build"]) == 4
+    assert not kp.exists()
+    R._cache["key"] = None
+    with pytest.raises(R.SecretPatternsUnavailable):
+        R.redact("anything")
+
+
+def test_a_failed_fetch_on_a_fresh_directory_makes_no_key(_config, monkeypatch):
+    def locked():
+        raise VH.BuildFailed("vault answered rc 1; old list kept")
+
+    monkeypatch.setattr(VH, "_vault_items", locked)
+    assert VH.main(["build"]) == 4
+    assert not (_config / R.VAULT_HASH_KEY_FILE).exists()
+
+
+@pytest.mark.parametrize("where", ["temp-create", "fsync", "replace"])
+def test_a_disk_failure_exits_4_with_one_line_and_keeps_the_old_list(
+    _config, monkeypatch, capsys, where
+):
+    _write(_config)
+    lp = _config / R.VAULT_HASHES_FILE
+    before = lp.read_text()
+    monkeypatch.setattr(VH, "_vault_items", _items)
+    secret_path = str(_config)
+    if where == "temp-create":
+        real_open = os.open
+
+        def no_space(path, flags, *a, **k):
+            if str(path).startswith(str(lp) + ".tmp."):
+                raise OSError(28, "No space left on device", str(path))
+            return real_open(path, flags, *a, **k)
+
+        monkeypatch.setattr(VH.os, "open", no_space)
+    elif where == "fsync":
+
+        def bad_fsync(fd):
+            raise OSError(5, "Input/output error")
+
+        monkeypatch.setattr(VH.os, "fsync", bad_fsync)
+    else:
+
+        def ro_replace(src, dst):
+            raise OSError(30, "Read-only file system", str(dst))
+
+        monkeypatch.setattr(VH.os, "replace", ro_replace)
+    assert VH.main(["build"]) == 4
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "OSError" in err and secret_path not in err
+    assert lp.read_text() == before
+    assert not list(_config.glob("*.tmp.*"))
+
+
+def test_malformed_item_structures_are_skipped_not_fatal():
+    items = [
+        {"name": "a", "fields": 5, "login": "x", "card": ["y"], "identity": 7},
+        {"name": "b", "fields": [None, 3, {"type": 1, "value": 9}], "login": {"password": PLAIN}},
+        "not-an-item",
+    ]
+    assert VH.secret_values(items) == [PLAIN]
+
+
+def test_the_sweep_tolerates_a_file_that_vanishes_and_keeps_a_live_builders(_config, monkeypatch):
+    lp, kp = (str(_config / n) for n in (R.VAULT_HASHES_FILE, R.VAULT_HASH_KEY_FILE))
+    live = _config / (
+        R.VAULT_HASHES_FILE + f".tmp.{os.getppid()}"
+    )  # the test runner's parent: alive
+    live.write_text("in progress\n")
+    gone = lp + ".tmp.999999999"  # listed by glob, removed by someone else before the unlink
+    real_glob = VH.glob.glob
+    monkeypatch.setattr(
+        VH.glob, "glob", lambda pat: real_glob(pat) + ([gone] if pat.startswith(lp) else [])
+    )
+    VH._remove_leftovers(lp, kp)
+    assert live.exists()
+
+
+def test_a_platform_without_no_follow_refuses_instead_of_reading_weakly(_config, monkeypatch):
+    _write(_config)
+    monkeypatch.setattr(R, "posix_private_files", lambda: False)
+    R._cache["key"] = None
+    with pytest.raises(R.SecretPatternsUnavailable):
+        R.redact("anything")
+    # each guard on its own: the reader, and the directory check
+    with pytest.raises(OSError):
+        R.read_private(str(_config / R.VAULT_HASH_KEY_FILE))
+    assert R.private_dir_problem(str(_config)) is not None
+    monkeypatch.setattr(VH, "_vault_items", _items)
+    assert VH.main(["build"]) == 4
