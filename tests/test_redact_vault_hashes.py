@@ -1,0 +1,225 @@
+"""Every vault secret is checked by keyed hash on every write (Flow 462f3772, Sen 2026-12-10).
+
+The shapes miss a short or plain password printed alone (75e825a1: 47 live vault values were found verbatim in
+session transcripts). With ``secret_vault_hashes`` on, a token whose HMAC is in the vault hash list becomes
+``[redacted vault listed]``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from mempalace import redact as R
+from mempalace import vault_hashes as VH
+
+# Built at run time so the file holds no credential-shaped literal: a plain lower-case password no shape takes.
+PLAIN = "maple" + "harbor" + "seven"
+SHORT = "qz" + "7k" + "p2"  # 6 characters, the shortest the list holds
+KEY = bytes(range(32))
+GONE = "[redacted vault listed]"
+
+
+@pytest.fixture(autouse=True)
+def _config(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(cfg))
+    R._cache["key"] = None
+    yield cfg
+    R._cache["key"] = None
+
+
+def _write(
+    cfg, values=(PLAIN, SHORT), enabled=True, key=KEY, mode=0o600, header=R.VAULT_HASHES_HEADER
+):
+    (cfg / "config.json").write_text(json.dumps({"secret_vault_hashes": enabled}))
+    kp, lp = cfg / R.VAULT_HASH_KEY_FILE, cfg / R.VAULT_HASHES_FILE
+    kp.write_text(key.hex() + "\n")
+    lp.write_text(header + "\n" + "".join(R.vault_hash(key, v) + "\n" for v in values))
+    os.chmod(kp, mode)
+    os.chmod(lp, mode)
+    R._cache["key"] = None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the password is {v} for now",  # bare, in prose: no shape takes it
+        "password: {v}",
+        "login with {v}.",
+        '{{"text": "env:\\n{v}\\n"}}',  # a raw JSONL line: escapes glue no letter onto it
+        "postgres://user:{v}@db/x",
+        "--pass={v} --next",
+        '"{v}"',
+        "`{v}`",
+    ],
+)
+def test_a_listed_value_is_redacted_wherever_it_stands(_config, text):
+    _write(_config)
+    out = R.redact(text.format(v=PLAIN))
+    assert PLAIN not in out
+    assert GONE in out
+
+
+def test_today_a_plain_password_passes_without_the_list(_config):
+    # The gap the order names: no rule takes a bare lower-case password.
+    (_config / "config.json").write_text("{}")
+    assert PLAIN in R.redact(f"the password is {PLAIN}")
+
+
+def test_the_shortest_listed_value_is_taken(_config):
+    _write(_config)
+    assert SHORT not in R.redact(f"pin {SHORT} here")
+
+
+def test_a_longer_word_holding_the_value_is_left(_config):
+    _write(_config)
+    for t in (f"x{PLAIN}", f"{PLAIN}9", f"{PLAIN}_suffix"):
+        assert R.redact(f"see {t} now") == f"see {t} now"
+
+
+def test_text_without_a_listed_value_is_unchanged_and_redaction_is_idempotent(_config):
+    _write(_config)
+    clean = "a plain sentence with harbor and maple in it"
+    assert R.redact(clean) == clean
+    once = R.redact(f"a {PLAIN} b {PLAIN}")
+    assert once == f"a {GONE} b {GONE}"
+    assert R.redact(once) == once
+
+
+def test_off_or_absent_means_no_list_pass(_config):
+    _write(_config, enabled=False)
+    assert PLAIN in R.redact(PLAIN)
+    (_config / "config.json").write_text("{}")
+    R._cache["key"] = None
+    assert PLAIN in R.redact(PLAIN)
+
+
+def test_a_rebuilt_list_is_picked_up_without_a_config_change(_config):
+    _write(_config, values=(SHORT,))
+    assert PLAIN in R.redact(PLAIN)
+    lp = _config / R.VAULT_HASHES_FILE
+    lp.write_text(R.VAULT_HASHES_HEADER + "\n" + R.vault_hash(KEY, PLAIN) + "\n")
+    os.chmod(lp, 0o600)
+    assert PLAIN not in R.redact(PLAIN)
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [
+        "no-list",
+        "no-key",
+        "wide-list",
+        "wide-key",
+        "empty",
+        "header",
+        "bad-key",
+        "bad-entry",
+        "flag",
+        "link",
+    ],
+)
+def test_the_list_fails_closed(_config, breakage):
+    _write(_config)
+    kp, lp = _config / R.VAULT_HASH_KEY_FILE, _config / R.VAULT_HASHES_FILE
+    if breakage == "no-list":
+        lp.unlink()
+    elif breakage == "no-key":
+        kp.unlink()
+    elif breakage == "wide-list":
+        os.chmod(lp, 0o644)
+    elif breakage == "wide-key":
+        os.chmod(kp, 0o640)
+    elif breakage == "empty":
+        lp.write_text(R.VAULT_HASHES_HEADER + "\n")
+    elif breakage == "header":
+        lp.write_text("v0\n" + R.vault_hash(KEY, PLAIN) + "\n")
+    elif breakage == "bad-key":
+        kp.write_text("zz" * 32 + "\n")
+    elif breakage == "bad-entry":
+        lp.write_text(R.VAULT_HASHES_HEADER + "\nnot-a-hash\n")
+    elif breakage == "flag":
+        (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": "yes"}))
+    elif breakage == "link":
+        real = _config / "real-list"
+        lp.rename(real)
+        lp.symlink_to(real)
+    R._cache["key"] = None
+    with pytest.raises(R.SecretPatternsUnavailable):
+        R.redact("anything")
+
+
+def test_the_pass_serves_the_strong_loop_of_the_palace_secrets_check(_config):
+    # palace-daemon scripts/checks/palace_secrets.py strong_redact: m.group("_mprkeep"), m.group(f"_mpr{i}").
+    _write(_config)
+    out = f"x {PLAIN} y"
+    kinds_hit = []
+    for combined, kinds in R.patterns():
+
+        def sub(m, kinds=kinds):
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            kinds_hit.append(kind)
+            return R._placeholder(kind, m.group(0))
+
+        out = combined.sub(sub, out)
+    assert out == f"x {GONE} y" and kinds_hit == [R.HASH_KIND]
+
+
+# ---- the builder ----
+
+
+def _items():
+    return [
+        {"name": "a", "login": {"username": "u", "password": PLAIN, "totp": None}},
+        {
+            "name": "b",
+            "fields": [
+                {"name": "pin", "type": 1, "value": " " + SHORT + " "},
+                {"name": "note", "type": 0, "value": "public-text"},
+            ],
+        },
+        {"name": "c", "card": {"number": "4111" * 4, "code": "123"}},
+        {"name": "d", "login": {"password": "abc"}},  # too short to match safely: left out
+    ]
+
+
+def test_secret_values_takes_secret_fields_only():
+    vals = VH.secret_values(_items())
+    assert PLAIN in vals and SHORT in vals and "4111" * 4 in vals
+    assert "public-text" not in vals and "abc" not in vals and "123" not in vals
+
+
+def test_build_writes_private_files_reuses_its_key_and_prints_no_hash(_config, monkeypatch, capsys):
+    (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    monkeypatch.setattr(VH, "_vault_items", _items)
+    assert VH.build() == 0
+    kp, lp = _config / R.VAULT_HASH_KEY_FILE, _config / R.VAULT_HASHES_FILE
+    assert kp.stat().st_mode & 0o777 == 0o600 and lp.stat().st_mode & 0o777 == 0o600
+    key1 = kp.read_text()
+    assert VH.build() == 0
+    assert kp.read_text() == key1  # the key is made once
+    printed = capsys.readouterr().out
+    key = bytes.fromhex(key1.strip())
+    for v in VH.secret_values(_items()):
+        assert v not in printed and R.vault_hash(key, v) not in printed
+    R._cache["key"] = None
+    assert PLAIN not in R.redact(f"pw {PLAIN}") and SHORT not in R.redact(f"pin {SHORT}")
+
+
+def test_a_vault_that_cannot_answer_keeps_the_old_list(_config, monkeypatch):
+    _write(_config)
+    lp = _config / R.VAULT_HASHES_FILE
+    before = lp.read_text()
+
+    def locked():
+        raise SystemExit("vault_hashes: vault answered rc 1; old list kept (exit 4)")
+
+    monkeypatch.setattr(VH, "_vault_items", locked)
+    with pytest.raises(SystemExit):
+        VH.build()
+    assert lp.read_text() == before
