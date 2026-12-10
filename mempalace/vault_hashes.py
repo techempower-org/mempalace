@@ -6,8 +6,8 @@
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
 number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
-word-shaped login password or hidden field (``word_shaped``) is written ``c <hex>``, matched only after a
-credential cue.
+login password or hidden field that is an ordinary word, or a hidden field labelled as a network, user or host
+(``context_only``), is written ``c <hex>``, matched only after a credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -54,20 +54,28 @@ class BuildFailed(Exception):
 
 def secret_values(items: Iterable[Any]) -> List[str]:
     """Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimmed, 6..512 characters."""
-    return [v for v, _free in secret_fields(items)]
+    return [v for v, _kind in secret_fields(items)]
 
 
-def secret_fields(items: Iterable[Any]) -> List[Tuple[str, bool]]:
-    """(value, free-text) for every secret string: free-text is True for a login password or a hidden field
-    (a person chose it, so it can be an ordinary word), False for a TOTP seed, a card or an identity number
-    (never demoted to context-only)."""
-    out: List[Tuple[str, bool]] = []
+# A hidden field whose label names something that is not a secret (a network name, a user name, a host): its value
+# is listed context-only whatever its shape (2026-12-10: the heaviest non-dictionary hitter was a network name).
+_NON_SECRET_LABEL = re.compile(
+    r"(?i)ssid|wi-?fi|wlan|network|user(?:name)?|e-?mail|account|host|domain|region|url"
+)
+FREE, LABEL, FIXED = "free", "label", "fixed"
 
-    def add(v: Any, free: bool = True) -> None:
+
+def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
+    """(value, kind) for every secret string. FREE: a login password or a hidden field (a person chose it, so it
+    can be an ordinary word); LABEL: a hidden field labelled as a network, user, host and the like; FIXED: a TOTP
+    seed, a card or an identity number (never demoted to context-only)."""
+    out: List[Tuple[str, str]] = []
+
+    def add(v: Any, kind: str = FREE) -> None:
         if isinstance(v, str):
             for s in {v, v.strip()}:
                 if _HASH_MIN <= len(s) <= _HASH_MAX:
-                    out.append((s, free))
+                    out.append((s, kind))
 
     for it in items:
         if not isinstance(it, dict):
@@ -75,7 +83,7 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, bool]]:
         login = it.get("login") or {}
         if isinstance(login, dict):
             add(login.get("password"))
-            add(login.get("totp"), free=False)
+            add(login.get("totp"), FIXED)
         fields = it.get("fields")
         for f in fields if isinstance(fields, list) else []:
             if (
@@ -83,26 +91,29 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, bool]]:
                 and type(f.get("type")) is int
                 and f["type"] in _SECRET_FIELD_TYPES
             ):
-                add(f.get("value"))
+                label = f.get("name")
+                add(
+                    f.get("value"),
+                    LABEL if isinstance(label, str) and _NON_SECRET_LABEL.search(label) else FREE,
+                )
         card = it.get("card") or {}
         if isinstance(card, dict):
-            add(card.get("number"), free=False)
-            add(card.get("code"), free=False)
+            add(card.get("number"), FIXED)
+            add(card.get("code"), FIXED)
         ident = it.get("identity") or {}
         if isinstance(ident, dict):
             for k in ("ssn", "passportNumber", "licenseNumber"):
-                add(ident.get(k), free=False)
+                add(ident.get(k), FIXED)
     return out
 
 
-# Word-shaped values are listed context-only (2026-12-10 palace measurement, before the flag went on): a vault
-# value that is an ordinary word (a weak password, a hidden field such as a network name) matched 1-2% of all
-# drawers across up to 50 wings, mostly in prose, so listed plainly it would be redacted everywhere. A login
-# password or hidden field that is letters of one case up to 12 long, or a word in the system English
-# dictionaries (case-insensitive), is written "c <hex>": redact matches it only right after a credential cue
-# ("password=", "token: ", "://user:"). TOTP seeds, card and identity numbers are never demoted. Such values are
-# weak credentials; the remedy is rotating them, and build() reports how many there are.
-_WORD_SHAPED = re.compile(r"[a-z]{1,12}|[A-Z]{1,12}")
+# Context-only entries (2026-12-10 palace measurement on a 2% drawer sample, before the flag went on): every heavy
+# hitter was a login password that is a dictionary word (up to 1.5% of all drawers, 50 wings, mostly prose), or a
+# hidden field holding a network name; random-looking values hit 1-5 drawers each, in password context. So a login
+# password or hidden field that is a word of the system English dictionaries, and any hidden field labelled as a
+# network, user, host and the like, is written "c <hex>": redact matches it only right after a credential cue
+# ("password=", "--token ", "ssid: ", "://user:"). TOTP seeds, card and identity numbers are never demoted. A
+# dictionary-word password is a weak credential; the remedy is rotating it, and build() reports how many there are.
 _DICTIONARIES = (
     "/usr/share/dict/american-english",
     "/usr/share/dict/british-english",
@@ -121,9 +132,15 @@ def dictionary_words(paths: Iterable[str] = _DICTIONARIES) -> frozenset:
     return frozenset(words)
 
 
-def word_shaped(value: str, words: frozenset) -> bool:
-    """A value listed context-only (when free-text): one-case letters up to 12 long, or a dictionary word."""
-    return bool(_WORD_SHAPED.fullmatch(value)) or value.lower() in words
+def ordinary_word(value: str, words: frozenset) -> bool:
+    """A word of the system English dictionaries (case-insensitive). No shape rule: a random one-case string is a
+    real secret (a random 12-letter one holds ~56 bits) and stays matched everywhere."""
+    return value.lower() in words
+
+
+def context_only(value: str, kind: str, words: frozenset) -> bool:
+    """Listed "c <hex>": a non-secret-label hidden field, or a free-text value that is an ordinary word."""
+    return kind == LABEL or (kind == FREE and ordinary_word(value, words))
 
 
 def _key(path: str) -> bytes:
@@ -223,8 +240,8 @@ def build() -> int:
     key = _key(key_path)
     words = dictionary_words()
     fields = secret_fields(items)
-    always = {v for v, free in fields if not (free and word_shaped(v, words))}
-    cue = {v for v, free in fields if free and word_shaped(v, words)} - always
+    always = {v for v, kind in fields if not context_only(v, kind, words)}
+    cue = {v for v, kind in fields if context_only(v, kind, words)} - always
     hashes = sorted({vault_hash(key, v) for v in always})
     cue_hashes = sorted({vault_hash(key, v) for v in cue} - set(hashes))
     if not hashes and not cue_hashes:
@@ -242,7 +259,7 @@ def build() -> int:
         _unlink_quiet(tmp)
     print(
         f"vault_hashes: {len(hashes) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
-        f"{len(cue_hashes)} word-shaped, matched only after a credential cue (weak: rotate those items)"
+        f"{len(cue_hashes)} context-only (ordinary words or non-secret labels; rotate weak passwords)"
     )
     return 0
 

@@ -374,9 +374,9 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # whitespace, a quote, a comma, a backslash or a bracket (never one token; the five ``secret_vault_items`` needles
 # match those); a value glued to other text or punctuation the cuts above do not separate; a value inside an
 # existing placeholder; a value spelled another way (URL-encoded, base64); a rotated value until the list is rebuilt;
-# a word-shaped login password or hidden field (``mempalace.vault_hashes.word_shaped``) anywhere but right after a
-# credential cue (_HASH_CRED_CUE): such entries are listed "c <hex>", because an ordinary word listed as a secret
-# would be redacted in every drawer and every write.
+# a context-only entry ("c <hex>": a dictionary-word login password or hidden field, or a hidden field whose label
+# says it is no secret, see ``mempalace.vault_hashes``) anywhere but right after a credential cue (_HASH_CRED_CUE),
+# because an ordinary word listed as a secret would be redacted in every drawer and every write.
 VAULT_HASHES_FILE = "vault-hashes"
 VAULT_HASH_KEY_FILE = "vault-hash.key"
 VAULT_HASHES_HEADER = "mempalace-vault-hashes v2 hmac-sha256-128"
@@ -393,13 +393,26 @@ _HASH_TOKENS = (
     re.compile(r"[A-Za-z0-9_-]+"),
 )
 _HASH_TRAIL = ".!?:"
-# A context-only entry ("c <hex>": a word-shaped login password or hidden field, see vault_hashes.word_shaped)
+# A context-only entry ("c <hex>", see vault_hashes.context_only)
 # is redacted only right after a credential cue, so "password=sunshine" goes and "sunshine" in prose stays:
 # a key-ish name then = or :, a password word then a space (and "is"/"was"), or URL userinfo ("scheme://user:").
+# A cue word is a whole segment of a name (segments split by _ . -), so "db_pass=" and "api-token:" cue but
+# "monkey:", "keyboard =" and "compass:" do not.
+_CUE_ASSIGN = (
+    r"pass(?:word|wd|phrase)?|pwd|pw|psk|secret|token|api[_-]?key|apikey|private[_-]?key|key|pin|creds?"
+    r"|credentials?|auth|ssid|wifi|wlan|network"
+)
+_CUE_SPACE = r"pass(?:word|wd|phrase)?|pwd|pw|psk|pin|secret|token|api[_-]?key|apikey|ssid"
 _HASH_CRED_CUE = re.compile(
     r"(?i)(?:"
-    r"[\w.-]*(?:pass|pwd|secret|token|key|pin|cred|auth)[\w.-]*[\"'`]?\s*[=:]\s*[\"'`]?"
-    r"|\b(?:pass(?:word|wd|phrase)?|pwd|pin|secret)\s+(?:(?:is|was)\s+)?[\"'`]?"
+    # name = value / name: value / "name": "value" / export NAME=value
+    r"(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*(?:" + _CUE_ASSIGN + r")(?:[_.-][A-Za-z0-9]+)*"
+    r"[\"'`]?\s*[=:]\s*[\"'`]?"
+    # password value / the password is value / --token value / --api-key value
+    r"|(?:^|[^A-Za-z0-9-])-{0,2}(?:"
+    + _CUE_SPACE
+    + r")(?:[_.-][A-Za-z0-9]+)*\s+(?:(?:is|was)\s+)?[\"'`]?"
+    # URL userinfo: scheme://user:value@
     r"|://[^/\s@:]+:"
     r")$"
 )
@@ -495,7 +508,9 @@ def _load_hashes() -> Tuple[bytes, frozenset, frozenset]:
         raise SecretPatternsUnavailable("vault hash key must be 64 lower-case hex")
     lines = _read_private(list_path, "vault hash list").splitlines()
     if not lines or lines[0].strip() != VAULT_HASHES_HEADER:
-        raise SecretPatternsUnavailable("vault hash list has no v1 header")
+        raise SecretPatternsUnavailable(
+            "vault hash list has no v2 header (rebuild it: python -m mempalace.vault_hashes build)"
+        )
     entries = [ln.strip() for ln in lines[1:] if ln.strip()]
     if not entries or not all(re.fullmatch(r"(?:c )?[0-9a-f]{%d}" % _HASH_HEX, e) for e in entries):
         # an empty list is a failed build, not a vault with no secrets
@@ -534,6 +549,14 @@ class _HashPass:
             return "cue"
         return None
 
+    @staticmethod
+    def _cued(raw: str, start: int, cache: Dict[int, bool]) -> bool:
+        if start not in cache:
+            cache[start] = (
+                _HASH_CRED_CUE.search(raw, max(0, start - _HASH_CUE_WINDOW), start) is not None
+            )
+        return cache[start]
+
     def spans(self, text: str) -> List[Tuple[int, int]]:
         # Two views of the text, each the same length as it, so every span maps straight back; existing
         # placeholders are blanked in both and never looked into. The first also blanks JSON escapes, so a
@@ -544,6 +567,9 @@ class _HashPass:
         raw = _PLACEHOLDER_RX.sub(lambda m: " " * len(m.group(0)), text)
         blank = _HASH_ESCAPE.sub(lambda m: " " * len(m.group(0)), raw)
         seen: Dict[str, Optional[str]] = {}
+        cued: Dict[
+            int, bool
+        ] = {}  # a cue depends only on where the token starts: one search per start, not per view
         hits = []
         for view, rx in [(v, r) for v in (blank, raw) for r in _HASH_TOKENS]:
             for m in rx.finditer(view):
@@ -558,13 +584,7 @@ class _HashPass:
                     if cand not in seen:
                         seen[cand] = self._tier(cand)
                     tier = seen[cand]
-                    hit = tier == "always" or (
-                        tier == "cue"
-                        and _HASH_CRED_CUE.search(
-                            raw, max(0, m.start() - _HASH_CUE_WINDOW), m.start()
-                        )
-                        is not None
-                    )
+                    hit = tier == "always" or (tier == "cue" and self._cued(raw, m.start(), cued))
                     if hit:
                         hits.append((m.start(), end - k))
                         break

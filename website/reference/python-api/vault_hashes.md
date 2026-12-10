@@ -10,8 +10,8 @@ Build the vault hash list that ``mempalace.redact`` checks every write against (
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
 number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
-word-shaped login password or hidden field (``word_shaped``) is written ``c &lt;hex>``, matched only after a
-credential cue.
+login password or hidden field that is an ordinary word, or a hidden field labelled as a network, user or host
+(``context_only``), is written ``c &lt;hex>``, matched only after a credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -43,12 +43,12 @@ Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimm
 ### `secret_fields`
 
 ```python
-def secret_fields(items: Iterable[Any]) -> List[Tuple[str, bool]]
+def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]
 ```
 
-(value, free-text) for every secret string: free-text is True for a login password or a hidden field
-(a person chose it, so it can be an ordinary word), False for a TOTP seed, a card or an identity number
-(never demoted to context-only).
+(value, kind) for every secret string. FREE: a login password or a hidden field (a person chose it, so it
+can be an ordinary word); LABEL: a hidden field labelled as a network, user, host and the like; FIXED: a TOTP
+seed, a card or an identity number (never demoted to context-only).
 
 ### `dictionary_words`
 
@@ -58,13 +58,22 @@ def dictionary_words(paths: Iterable[str] = _DICTIONARIES) -> frozenset
 
 Lower-cased words of every dictionary file present (none present: an empty set).
 
-### `word_shaped`
+### `ordinary_word`
 
 ```python
-def word_shaped(value: str, words: frozenset) -> bool
+def ordinary_word(value: str, words: frozenset) -> bool
 ```
 
-A value listed context-only (when free-text): one-case letters up to 12 long, or a dictionary word.
+A word of the system English dictionaries (case-insensitive). No shape rule: a random one-case string is a
+real secret (a random 12-letter one holds ~56 bits) and stays matched everywhere.
+
+### `context_only`
+
+```python
+def context_only(value: str, kind: str, words: frozenset) -> bool
+```
+
+Listed "c &lt;hex>": a non-secret-label hidden field, or a free-text value that is an ordinary word.
 
 ### `build`
 
