@@ -473,3 +473,216 @@ def test_a_platform_without_no_follow_refuses_instead_of_reading_weakly(_config,
     assert R.private_dir_problem(str(_config)) is not None
     monkeypatch.setattr(VH, "_vault_items", _items)
     assert VH.main(["build"]) == 4
+
+
+# ---- context-only entries: dictionary-word passwords, non-secret-label hidden fields (2026-12-10) ----
+
+WORDY = "harbors"  # an ordinary word as a password
+RANDOM_ONE_CASE = "qwhzkvbnmpta"  # 12 random lower-case letters: a real secret, never demoted
+
+
+def test_ordinary_word_is_dictionary_only():
+    words = frozenset({"harbors", "internationalization"})
+    assert VH.ordinary_word("harbors", words) and VH.ordinary_word("Internationalization", words)
+    assert not VH.ordinary_word(RANDOM_ONE_CASE, words)  # no shape rule
+    assert not VH.ordinary_word("harbors7", words)
+
+
+def _build_with(_config, monkeypatch, items, words=frozenset({WORDY})):
+    (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    monkeypatch.setattr(VH, "_vault_items", lambda: items)
+    monkeypatch.setattr(VH, "dictionary_words", lambda: words)
+    assert VH.build() == 0
+    R._cache["key"] = None
+
+
+def _cue_lines(_config):
+    return [
+        ln for ln in (_config / R.VAULT_HASHES_FILE).read_text().splitlines() if ln.startswith("c ")
+    ]
+
+
+def test_a_dictionary_word_password_is_listed_context_only_and_counted(
+    _config, monkeypatch, capsys
+):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    out = capsys.readouterr().out
+    assert "1 context-only" in out and WORDY not in out
+    assert len(_cue_lines(_config)) == 1
+    assert R.redact(f"the {WORDY} were calm") == f"the {WORDY} were calm"  # prose: kept
+    assert PLAIN not in R.redact(f"pw {PLAIN}")  # a strong entry still goes everywhere
+
+
+def test_a_random_one_case_password_stays_strong(_config, monkeypatch):
+    _build_with(_config, monkeypatch, [{"name": "r", "login": {"password": RANDOM_ONE_CASE}}])
+    assert _cue_lines(_config) == []
+    assert RANDOM_ONE_CASE not in R.redact(f"it was {RANDOM_ONE_CASE} in prose")
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "account_password",
+        "WIFI_PSK",
+        "user token",
+        "email pin",
+        "host_api_key",
+        "account 2fa",
+        "user MFA",
+        "account recovery",
+        "network_backup_codes",
+        "server",
+        "url",
+        "login",
+        "account",
+        "wifi",
+        "WLAN",
+        "network",
+        "",
+        "SSID",
+        "wifi_name",
+        "Network Name",
+        "User Name",
+        "user",
+        "email",
+        "host.name",
+        "domain",
+    ],
+)
+@pytest.mark.parametrize(
+    "val",
+    [
+        "harbor" + "net5",  # name-like
+        "3f9a" + "c2e17b0d4a6f" + "9e8c5b2a1d7f0e3c",  # 32 hex: two classes, 128 bits
+        "qwhzkvbn" + "mptaxrel",  # random lower-case letters
+        "QwHzKvBn" + "MpTaXrEl",  # random mixed-case letters
+    ],
+)
+def test_no_label_demotes_a_non_word_value(_config, monkeypatch, label, val):
+    # xreview 2026-12-10: a field's label cannot show that its value is public, nor can its character classes.
+    items = [{"name": "n", "fields": [{"name": label, "type": 1, "value": val}]}]
+    _build_with(_config, monkeypatch, items, words=frozenset())
+    assert _cue_lines(_config) == []
+    assert val not in R.redact(f"joined {val} today")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password={w}",
+        "PASSWORD: '{w}'",
+        'db_pass = "{w}"',
+        "api_token:{w}",
+        "export DB_PASSWORD={w}",
+        '{{"password" : "{w}"}}',
+        "password: {w}",  # YAML
+        "the password is {w}",
+        "pin {w}",
+        "pw={w}",
+        "psk={w}",
+        "--password {w}",
+        "--token {w}",
+        "--api-key {w}",
+        "ssid: {w}",
+        "network_name={w}",
+        "postgres://admin:{w}@db/x",
+        '{{"clientSecret": "{w}"}}',
+        "apiKey={w}",
+        "accessToken: {w}",
+        "dbPassword={w}",
+        "wifiPskValue = {w}",
+        "key: {w}",  # a bare key assignment cues, even in music YAML: the value is already a vault value
+    ],
+)
+def test_a_context_only_value_goes_after_a_credential_cue(_config, monkeypatch, text):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    out = R.redact(text.format(w=WORDY))
+    assert WORDY not in out and GONE in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the {w} were calm",
+        "Note: {w} ahead",
+        "see {w}.",
+        "user={w}",
+        "keyboard layout for {w}",
+        "monkey: {w}",
+        "keyboard = {w}",
+        "compass: {w}",
+        "the key {w} idea",
+        "monkeyBusiness: {w}",
+        "isPinned: {w}",
+        "keystone: {w}",
+    ],
+)
+def test_a_context_only_value_stays_in_prose_and_lookalike_names(_config, monkeypatch, text):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    t = text.format(w=WORDY)
+    assert R.redact(t) == t
+
+
+def test_totp_card_and_identity_values_are_never_context_only(_config, monkeypatch):
+    items = [
+        {"name": "t", "login": {"totp": WORDY}},  # a dictionary word, but a seed field
+        {"name": "i", "identity": {"licenseNumber": "QWERTYUI"}},
+    ]
+    _build_with(_config, monkeypatch, items)
+    assert _cue_lines(_config) == []
+    assert WORDY not in R.redact(f"seed {WORDY} in prose")
+
+
+def test_a_value_both_free_and_fixed_stays_strong(_config, monkeypatch):
+    items = [{"name": "a", "login": {"password": WORDY}}, {"name": "b", "login": {"totp": WORDY}}]
+    _build_with(_config, monkeypatch, items)
+    assert _cue_lines(_config) == []
+    assert WORDY not in R.redact(f"the {WORDY} were calm")
+
+
+def test_a_hash_listed_both_ways_loads_as_strong(_config):
+    _write(_config)
+    lp = _config / R.VAULT_HASHES_FILE
+    h = R.vault_hash(KEY, PLAIN)
+    lp.write_text(lp.read_text() + "c " + h + "\n")
+    os.chmod(lp, 0o600)
+    R._cache["key"] = None
+    assert PLAIN not in R.redact(f"the {PLAIN} in prose")
+
+
+def test_many_cue_tier_words_scan_in_linear_time(_config, monkeypatch):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    text = f"x_y.z-pass_word_a {WORDY} " * 20_000
+    assert _untraced(lambda: R.redact(text)) < 2.0
+
+
+def test_camel_case_near_misses_scan_in_linear_time(_config, monkeypatch):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    near = "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJkLmNoPqRsTx"  # 47 chars of capitals, no cue word, no "="
+    text = f"{near} {WORDY} " * 10_000
+    assert _untraced(lambda: R.redact(text)) < 2.0
+
+
+def test_a_v1_list_is_refused(_config):
+    _write(_config, header="mempalace-vault-hashes v1 hmac-sha256-128")
+    with pytest.raises(R.SecretPatternsUnavailable, match="v2"):
+        R.redact("anything")
+
+
+def test_dictionary_words_reads_what_is_present(tmp_path):
+    d = tmp_path / "words"
+    d.write_text("Harbor\nmaple\n\n")
+    assert VH.dictionary_words([str(d), str(tmp_path / "missing")]) == frozenset(
+        {"harbor", "maple"}
+    )
+
+
+def test_an_unhashable_field_type_is_skipped_not_fatal():
+    # #674: {"type": []} raised TypeError in the set membership test.
+    items = [
+        {
+            "name": "x",
+            "fields": [{"type": [], "value": "abcdef1"}, {"type": True, "value": "abcdef2"}],
+        }
+    ]
+    assert VH.secret_values(items) == []
