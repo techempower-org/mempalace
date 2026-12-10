@@ -27,7 +27,7 @@ GONE = "[redacted vault listed]"
 @pytest.fixture(autouse=True)
 def _config(tmp_path, monkeypatch):
     cfg = tmp_path / "config"
-    cfg.mkdir()
+    cfg.mkdir(mode=0o700)
     monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(cfg))
     R._cache["key"] = None
     yield cfg
@@ -227,11 +227,13 @@ def test_a_vault_that_cannot_answer_keeps_the_old_list(_config, monkeypatch):
     before = lp.read_text()
 
     def locked():
-        raise SystemExit("vault_hashes: vault answered rc 1; old list kept (exit 4)")
+        raise VH.BuildFailed("vault answered rc 1; old list kept")
 
     monkeypatch.setattr(VH, "_vault_items", locked)
-    with pytest.raises(SystemExit):
+    with pytest.raises(VH.BuildFailed):
         VH.build()
+    assert lp.read_text() == before
+    assert VH.main(["build"]) == 4  # a numeric 4, not SystemExit("...")'s 1 (xreview r1)
     assert lp.read_text() == before
 
 
@@ -241,3 +243,116 @@ def test_a_value_starting_with_an_escape_letter_after_backslashes_is_redacted(_c
     _write(_config)
     out = R.redact('{"p": "' + lead + N_PLAIN + '"}')
     assert N_PLAIN not in out and GONE in out
+
+
+# ---- xreview r1 (2026-12-10) ----
+
+
+def _untraced(fn):
+    """Wall time of fn() with any line tracer (coverage on 3.10) suspended: the bound is for the algorithm."""
+    import sys
+    import time
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        start = time.perf_counter()
+        fn()
+        return time.perf_counter() - start
+    finally:
+        sys.settrace(tracer)
+
+
+@pytest.mark.parametrize("tail", ["x", "", "u12", "\\u12"])
+def test_a_long_backslash_run_scans_in_linear_time(_config, tail):
+    # A required escape suffix made the escape search retry at every backslash: quadratic in the run.
+    _write(_config)
+    text = "\\" * 200_000 + tail
+    assert _untraced(lambda: R.redact(text)) < 2.0
+
+
+@pytest.mark.parametrize("esc", ["\\b", "\\f", "\\\\\\b", "\\u0041"])
+def test_every_json_escape_before_a_value_is_seen_through(_config, esc):
+    _write(_config)
+    out = R.redact('{"p": "' + esc + PLAIN + '"}')
+    assert PLAIN not in out and GONE in out
+
+
+def test_a_value_ending_a_sentence_with_its_own_punctuation_is_redacted(_config):
+    punct = "maple" + ".harbor!"  # a listed value holding "." and ending "!"
+    _write(_config, values=(punct,))
+    for text in (f"it was {punct}.", f"it was {punct}", f"was {punct}?!", f"({punct}.)"):
+        out = R.redact(text)
+        assert punct not in out and GONE in out, text
+    assert R.redact(f"it was {punct}x.") == f"it was {punct}x."  # glued to a letter: not the value
+
+
+def test_a_directory_others_can_write_fails_closed(_config):
+    _write(_config)
+    os.chmod(_config, 0o770)
+    try:
+        R._cache["key"] = None
+        with pytest.raises(R.SecretPatternsUnavailable):
+            R.redact("anything")
+    finally:
+        os.chmod(_config, 0o700)
+
+
+def test_the_reader_checks_the_file_it_opened(_config, monkeypatch):
+    # lstat-then-open could validate one file and read another; the reader opens no-follow and fstat()s.
+    _write(_config)
+    calls = []
+    real_open = os.open
+
+    def spy(path, flags, *a, **k):
+        calls.append(flags)
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(os, "open", spy)
+    R._cache["key"] = None
+    R.redact("anything")
+    assert calls and all(f & os.O_NOFOLLOW for f in calls)
+
+
+@pytest.mark.parametrize("bad", ["link", "wide", "short", "upper"])
+def test_the_builder_refuses_a_key_it_cannot_trust(_config, monkeypatch, bad):
+    (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    kp = _config / R.VAULT_HASH_KEY_FILE
+    if bad == "link":
+        real = _config / "elsewhere"
+        real.write_text(KEY.hex() + "\n")
+        os.chmod(real, 0o600)
+        kp.symlink_to(real)
+    else:
+        text = {"wide": KEY.hex(), "short": KEY.hex()[:62], "upper": KEY.hex().upper()}[bad]
+        kp.write_text(text + "\n")
+        os.chmod(kp, 0o644 if bad == "wide" else 0o600)
+    monkeypatch.setattr(VH, "_vault_items", _items)
+    with pytest.raises(VH.BuildFailed):
+        VH.build()
+    assert not (_config / R.VAULT_HASHES_FILE).exists()
+
+
+def test_an_existing_key_wins_and_no_temp_key_is_left(_config, monkeypatch):
+    (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    kp = _config / R.VAULT_HASH_KEY_FILE
+    kp.write_text(KEY.hex() + "\n")
+    os.chmod(kp, 0o600)
+    monkeypatch.setattr(VH, "_vault_items", _items)
+    assert VH.build() == 0
+    assert kp.read_text() == KEY.hex() + "\n"
+    assert not list(_config.glob("*.tmp.*"))
+
+
+def test_a_killed_builds_leftover_is_removed(_config, monkeypatch):
+    (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    dead = _config / (R.VAULT_HASHES_FILE + ".tmp.999999999")  # no such pid
+    dead.write_text("leftover\n")
+    os.chmod(dead, 0o600)
+    monkeypatch.setattr(VH, "_vault_items", _items)
+    assert VH.build() == 0
+    assert not dead.exists()
+
+
+def test_the_list_holds_128_bit_entries(_config):
+    assert len(R.vault_hash(KEY, PLAIN)) == 32 and R.VAULT_HASHES_HEADER.endswith("hmac-sha256-128")

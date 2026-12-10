@@ -35,9 +35,10 @@ each value is fetched in process at pattern load (``bw --nointeraction``), or ha
 writer that spawned this process (:func:`needle_seed_fd`), and replaced on word boundaries with
 ``[redacted vault <label>]``. An item that cannot be fetched (a locked vault)
 fails every write closed, as an unreadable config does: a stale palace is visible and
-recoverable, a re-mined password is not. Every other vault secret is caught by keyed hash when
-``secret_vault_hashes`` is on: each token of a write is checked against a list built from the vault
-(``mempalace.vault_hashes``) and a listed one becomes ``[redacted vault listed]``; see ``_HashPass``.
+recoverable, a re-mined password is not. Any other vault secret printed as a whole token is caught by
+keyed hash when ``secret_vault_hashes`` is on: each token of a write is checked against a list built from
+the vault (``mempalace.vault_hashes``) and a listed one becomes ``[redacted vault listed]``; what counts as a
+token, and what is not matched, is the comment above ``VAULT_HASHES_FILE``.
 
 Known limits. Vendor shapes catch tokens with a recognisable prefix. A bare
 password or a provider token without one is caught only beside a secret-ish
@@ -352,29 +353,37 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # --- Every vault secret, by keyed hash (Flow 462f3772, 2026-12-10) ---------------------------------------
 # The shapes miss a short or plain password printed alone, and ``secret_vault_items`` holds at most five values
 # in memory. With ``"secret_vault_hashes": true`` in the config, every write is also checked against a list of
-# every vault secret, held as keyed hashes: HMAC-SHA256(key, value), first 8 bytes (64 bits, so no chance
-# matches over billions of tokens; a 32-bit slice gave 20 chance hits in 67 over the transcripts on 2026-12-10). Keyed,
-# because an unkeyed hash of a short password can be guessed offline by anyone who reads the list; the key is a
-# random 32 bytes the list builder made, never a vault value. Both files sit beside config.json, mode 0600, never
-# in a synced or mined tree, and are written by ``python -m mempalace.vault_hashes build`` (one ``bw
-# --nointeraction list items``, values in memory only).
-# Each write is cut into tokens three ways, as the 2026-12-10 transcript matcher did (whitespace/quote/bracket runs; those cut
-# again at = : @ /; pure [A-Za-z0-9_-] runs), after JSON escapes (\n, \", …) are blanked in place; each token of
-# 6..512 characters is hashed and looked up. A hit becomes ``[redacted vault listed]`` (no hash: the value may be
-# guessable). Known limits: a value holding whitespace, a quote, a comma, a backslash or a bracket is never one
-# token, so it is not found here (the five ``secret_vault_items`` needles match those); a value spelled another way
-# (URL-encoded, base64) is not found; a rotated value is found only after the list is rebuilt.
+# every vault secret, held as keyed hashes: HMAC-SHA256(key, value), first 16 bytes. At 1e9 token checks against
+# 2e3 entries a chance match is ~6e-27 likely (it would over-redact, never miss); a 32-bit slice gave 20 chance hits
+# in 67 over the transcripts on 2026-12-10. Keyed, because an unkeyed hash of a short password can be guessed
+# offline by anyone who reads the list; the key is a random 32 bytes the list builder made, never a vault value.
+# The key only protects the list from a reader who cannot also read the key: both files sit beside config.json,
+# mode 0600 in a directory only this user can write, never in a synced or mined tree. Written by
+# ``python -m mempalace.vault_hashes build`` (one vault CLI ``list items`` call, values in memory only).
+# What is matched (the contract, no wider): each write is cut into tokens three ways, as the 2026-12-10
+# transcript matcher did (whitespace/quote/bracket runs; those cut again at = : @ /; pure [A-Za-z0-9_-] runs),
+# once with JSON escapes (\n, \", \b, \f, \uXXXX, ...) blanked in place and once without; a token of 6..512
+# characters, or the same token less up to three trailing . ! ? : characters, is hashed and looked up. A hit
+# becomes ``[redacted vault listed]`` (no hash: the value may be guessable). Not matched: a value holding
+# whitespace, a quote, a comma, a backslash or a bracket (never one token; the five ``secret_vault_items`` needles
+# match those); a value glued to other text or punctuation the cuts above do not separate; a value inside an
+# existing placeholder; a value spelled another way (URL-encoded, base64); a rotated value until the list is rebuilt.
 VAULT_HASHES_FILE = "vault-hashes"
 VAULT_HASH_KEY_FILE = "vault-hash.key"
-VAULT_HASHES_HEADER = "mempalace-vault-hashes v1 hmac-sha256-64"
+VAULT_HASHES_HEADER = "mempalace-vault-hashes v1 hmac-sha256-128"
 HASH_KIND = "vault listed"
 _HASH_MIN, _HASH_MAX = 6, 512
-_HASH_ESCAPE = re.compile(r"\\+(?:[nrt\"/]|u[0-9a-fA-F]{4})")
+_HASH_HEX = 32  # 16 bytes
+# The suffix is optional, so a run of backslashes is consumed once whatever follows it (linear: a required suffix
+# made the search retry at every backslash of a long run, xreview r1). A lone run blanked is harmless: a backslash
+# already ends a token in every cut.
+_HASH_ESCAPE = re.compile(r"\\+(?:[bfnrt\"/]|u[0-9a-fA-F]{4})?")
 _HASH_TOKENS = (
     re.compile(r"[^\s\"'`,;()\[\]{}<>|\\]+"),
     re.compile(r"[^\s\"'`,;()\[\]{}<>|\\=:@/]+"),
     re.compile(r"[A-Za-z0-9_-]+"),
 )
+_HASH_TRAIL = ".!?:"
 _PLACEHOLDER_RX = re.compile(_PLACEHOLDER)
 
 
@@ -386,36 +395,71 @@ def _hash_files() -> Tuple[str, str]:
 
 
 def vault_hash(key: bytes, value: str) -> str:
-    """The list's entry for ``value``: HMAC-SHA256 under ``key``, first 8 bytes as 16 hex."""
+    """The list's entry for ``value``: HMAC-SHA256 under ``key``, first 16 bytes as 32 hex."""
     import hmac
 
-    return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:_HASH_HEX]
 
 
-def _read_private(path: str, what: str) -> str:
-    """A file only this user can read: a regular file, owned by this uid, no group or other bits. Anything
-    else (missing, a link, wider mode) fails closed."""
+def private_dir_problem(path: str) -> Optional[str]:
+    """Why ``path`` is not a directory only this user can change (None when it is): a real directory, owned by
+    this uid, no group or other write bit. Otherwise another user could swap the files in it."""
     import stat
 
     try:
         st = os.lstat(path)
     except OSError as exc:
-        raise SecretPatternsUnavailable(f"{what} unreadable ({type(exc).__name__})") from None
+        return f"unreadable ({type(exc).__name__})"
     if (
-        not stat.S_ISREG(st.st_mode)
+        not stat.S_ISDIR(st.st_mode)
         or st.st_uid != os.getuid()
-        or st.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+        or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
     ):
-        raise SecretPatternsUnavailable(f"{what} must be a regular 0600 file owned by this user")
+        return "must be a directory owned by this user with no group or other write"
+    return None
+
+
+def read_private(path: str) -> str:
+    """The text of a file only this user can read, checked on the open descriptor (no-follow open, then fstat,
+    so the file checked is the file read): a regular file, owned by this uid, no group or other bits, ASCII.
+    Raises OSError or ValueError otherwise."""
+    import stat
+
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
     try:
-        with open(path, "r", encoding="ascii") as f:
-            return f.read()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise SecretPatternsUnavailable(f"{what} unreadable ({type(exc).__name__})") from None
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.getuid()
+            or st.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+        ):
+            raise ValueError("not a regular 0600 file owned by this user")
+        chunks = []
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            chunks.append(b)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("ascii")
+
+
+def _read_private(path: str, what: str) -> str:
+    try:
+        return read_private(path)
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
+        raise SecretPatternsUnavailable(
+            f"{what} must be a readable regular 0600 file owned by this user ({type(exc).__name__})"
+        ) from None
 
 
 def _load_hashes() -> Tuple[bytes, frozenset]:
     list_path, key_path = _hash_files()
+    problem = private_dir_problem(os.path.dirname(list_path))
+    if problem:
+        raise SecretPatternsUnavailable(f"vault hash directory {problem}")
     key_text = _read_private(key_path, "vault hash key").strip()
     if not re.fullmatch(r"[0-9a-f]{64}", key_text):
         raise SecretPatternsUnavailable("vault hash key must be 64 lower-case hex")
@@ -423,7 +467,7 @@ def _load_hashes() -> Tuple[bytes, frozenset]:
     if not lines or lines[0].strip() != VAULT_HASHES_HEADER:
         raise SecretPatternsUnavailable("vault hash list has no v1 header")
     entries = [ln.strip() for ln in lines[1:] if ln.strip()]
-    if not entries or not all(re.fullmatch(r"[0-9a-f]{16}", e) for e in entries):
+    if not entries or not all(re.fullmatch(r"[0-9a-f]{%d}" % _HASH_HEX, e) for e in entries):
         # an empty list is a failed build, not a vault with no secrets
         raise SecretPatternsUnavailable("vault hash list is empty or malformed")
     return bytes.fromhex(key_text), frozenset(entries)
@@ -463,14 +507,20 @@ class _HashPass:
         hits = []
         for view, rx in [(v, r) for v in (blank, raw) for r in _HASH_TOKENS]:
             for m in rx.finditer(view):
-                tok = m.group(0)
-                if not _HASH_MIN <= len(tok) <= _HASH_MAX:
-                    continue
-                hit = seen.get(tok)
-                if hit is None:
-                    hit = seen[tok] = vault_hash(self._key, tok) in self._hashes
-                if hit:
-                    hits.append((m.start(), m.end()))
+                tok, end = m.group(0), m.end()
+                # the token, then the token less up to three trailing . ! ? : ("…was maple.harbor!." ends a sentence)
+                for k in range(4):
+                    if k and (len(tok) <= k or tok[-k] not in _HASH_TRAIL):
+                        break
+                    cand = tok[: len(tok) - k]
+                    if not _HASH_MIN <= len(cand) <= _HASH_MAX:
+                        continue
+                    hit = seen.get(cand)
+                    if hit is None:
+                        hit = seen[cand] = vault_hash(self._key, cand) in self._hashes
+                    if hit:
+                        hits.append((m.start(), end - k))
+                        break
         merged: List[Tuple[int, int]] = []
         for s, e in sorted(hits):
             if merged and s <= merged[-1][1]:

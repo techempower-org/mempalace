@@ -39,9 +39,10 @@ each value is fetched in process at pattern load (``bw --nointeraction``), or ha
 writer that spawned this process (:func:`needle_seed_fd`), and replaced on word boundaries with
 ``[redacted vault &lt;label>]``. An item that cannot be fetched (a locked vault)
 fails every write closed, as an unreadable config does: a stale palace is visible and
-recoverable, a re-mined password is not. Every other vault secret is caught by keyed hash when
-``secret_vault_hashes`` is on: each token of a write is checked against a list built from the vault
-(``mempalace.vault_hashes``) and a listed one becomes ``[redacted vault listed]``; see ``_HashPass``.
+recoverable, a re-mined password is not. Any other vault secret printed as a whole token is caught by
+keyed hash when ``secret_vault_hashes`` is on: each token of a write is checked against a list built from
+the vault (``mempalace.vault_hashes``) and a listed one becomes ``[redacted vault listed]``; what counts as a
+token, and what is not matched, is the comment above ``VAULT_HASHES_FILE``.
 
 Known limits. Vendor shapes catch tokens with a recognisable prefix. A bare
 password or a provider token without one is caught only beside a secret-ish
@@ -84,7 +85,26 @@ store a credential they would have caught, so the write stops instead.
 def vault_hash(key: bytes, value: str) -> str
 ```
 
-The list's entry for ``value``: HMAC-SHA256 under ``key``, first 8 bytes as 16 hex.
+The list's entry for ``value``: HMAC-SHA256 under ``key``, first 16 bytes as 32 hex.
+
+### `private_dir_problem`
+
+```python
+def private_dir_problem(path: str) -> Optional[str]
+```
+
+Why ``path`` is not a directory only this user can change (None when it is): a real directory, owned by
+this uid, no group or other write bit. Otherwise another user could swap the files in it.
+
+### `read_private`
+
+```python
+def read_private(path: str) -> str
+```
+
+The text of a file only this user can read, checked on the open descriptor (no-follow open, then fstat,
+so the file checked is the file read): a regular file, owned by this uid, no group or other bits, ASCII.
+Raises OSError or ValueError otherwise.
 
 ### `refresh_vault_needles`
 

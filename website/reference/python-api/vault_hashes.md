@@ -4,17 +4,27 @@ Source: [`mempalace/vault_hashes.py`](https://github.com/techempower-org/mempala
 
 Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
 
-    python -m mempalace.vault_hashes build     # one ``bw --nointeraction list items``; prints counts only
+    python -m mempalace.vault_hashes build     # one vault CLI ``list items`` call; prints counts only
     python -m mempalace.vault_hashes status    # the list's age and size; prints no hash
 
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
 number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
-as ``vault_hash(key, value)`` (HMAC-SHA256, 8 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v1 header.
-The key, 32 random bytes, is made once in ``&lt;config dir>/vault-hash.key`` (0600, created exclusively) and kept
-across rebuilds. No value, no item name and no hash is ever printed, logged or written anywhere else; the CLI's
-stdout is parsed in memory and dropped. The list is replaced atomically (a temp file in the same directory, then a
-rename), so a reader sees the old list or the new one, never part of one. A vault that cannot answer leaves the old
-list in place and exits 4.
+as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v1 header.
+The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
+``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
+published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
+one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
+No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
+or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.&lt;pid>``
+(0600, hashes only) beside the list; the next build removes such leftovers. Any failure prints one fixed line to
+stderr, leaves the old list in place and exits 4.
+
+## Classes
+
+### `class BuildFailed(Exception)`
+
+A build that cannot finish; its message is a fixed line holding no value, name or hash.
 
 ## Functions
 
