@@ -1,4 +1,4 @@
-"""Every vault secret is checked by keyed hash on every write (Flow 462f3772, Sen 2026-12-10).
+"""Every vault secret is checked by keyed hash on every write (Flow 462f3772, 2026-12-10).
 
 The shapes miss a short or plain password printed alone (75e825a1: 47 live vault values were found verbatim in
 session transcripts). With ``secret_vault_hashes`` on, a token whose HMAC is in the vault hash list becomes

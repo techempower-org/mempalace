@@ -349,16 +349,16 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
     )
 
 
-# --- Every vault secret, by keyed hash (Flow 462f3772, Sen 2026-12-10 08:21) -------------------------------
+# --- Every vault secret, by keyed hash (Flow 462f3772, 2026-12-10) ---------------------------------------
 # The shapes miss a short or plain password printed alone, and ``secret_vault_items`` holds at most five values
 # in memory. With ``"secret_vault_hashes": true`` in the config, every write is also checked against a list of
 # every vault secret, held as keyed hashes: HMAC-SHA256(key, value), first 8 bytes (64 bits, so no chance
-# matches over billions of tokens; realmwatch's 32-bit sha8 slice had 20 chance hits in 67 on 2026-12-10). Keyed,
+# matches over billions of tokens; a 32-bit slice gave 20 chance hits in 67 over the transcripts on 2026-12-10). Keyed,
 # because an unkeyed hash of a short password can be guessed offline by anyone who reads the list; the key is a
 # random 32 bytes the list builder made, never a vault value. Both files sit beside config.json, mode 0600, never
 # in a synced or mined tree, and are written by ``python -m mempalace.vault_hashes build`` (one ``bw
 # --nointeraction list items``, values in memory only).
-# Each write is cut into tokens three ways, as realmwatch's matcher did (whitespace/quote/bracket runs; those cut
+# Each write is cut into tokens three ways, as the 2026-12-10 transcript matcher did (whitespace/quote/bracket runs; those cut
 # again at = : @ /; pure [A-Za-z0-9_-] runs), after JSON escapes (\n, \", …) are blanked in place; each token of
 # 6..512 characters is hashed and looked up. A hit becomes ``[redacted vault listed]`` (no hash: the value may be
 # guessable). Known limits: a value holding whitespace, a quote, a comma, a backslash or a bracket is never one
