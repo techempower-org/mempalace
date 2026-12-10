@@ -4,8 +4,9 @@
     python -m mempalace.vault_hashes status    # the list's age and size; prints no hash
 
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
-number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
-as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v1 header.
+number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, except
+word-shaped values (``word_shaped``: one-case letters up to 12 long, or a dictionary word; counted, never listed),
+is written as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v1 header.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -69,7 +70,11 @@ def secret_values(items: Iterable[Any]) -> List[str]:
             add(login.get("totp"))
         fields = it.get("fields")
         for f in fields if isinstance(fields, list) else []:
-            if isinstance(f, dict) and f.get("type") in _SECRET_FIELD_TYPES:
+            if (
+                isinstance(f, dict)
+                and type(f.get("type")) is int
+                and f["type"] in _SECRET_FIELD_TYPES
+            ):
                 add(f.get("value"))
         card = it.get("card") or {}
         if isinstance(card, dict):
@@ -80,6 +85,36 @@ def secret_values(items: Iterable[Any]) -> List[str]:
             for k in ("ssn", "passportNumber", "licenseNumber"):
                 add(ident.get(k))
     return out
+
+
+# Word-shaped values are left out of the list (2026-12-10 palace measurement, before the flag went on): a vault
+# value that is an ordinary word (a weak password, a hidden field such as a network name) matched 1-2% of all
+# drawers across up to 50 wings, mostly in prose, so the list would redact that word everywhere. Left out: letters
+# of one case only, up to 12 characters, and any word in the system dictionaries (case-insensitive). Such values
+# are weak credentials; the remedy is rotating them, and build() reports how many it left out.
+_WORD_SHAPED = re.compile(r"[a-z]{1,12}|[A-Z]{1,12}")
+_DICTIONARIES = (
+    "/usr/share/dict/american-english",
+    "/usr/share/dict/british-english",
+    "/usr/share/dict/cracklib-small",
+)
+
+
+def dictionary_words(paths: Iterable[str] = _DICTIONARIES) -> frozenset:
+    """Lower-cased words of every dictionary file present (none present: an empty set)."""
+    words = set()
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                words.update(w.strip().lower() for w in f if w.strip())
+        except OSError:
+            continue
+    return frozenset(words)
+
+
+def word_shaped(value: str, words: frozenset) -> bool:
+    """A value the list leaves out: one-case letters up to 12 long, or a dictionary word."""
+    return bool(_WORD_SHAPED.fullmatch(value)) or value.lower() in words
 
 
 def _key(path: str) -> bytes:
@@ -177,7 +212,10 @@ def build() -> int:
     _remove_leftovers(list_path, key_path)
     items = _vault_items()  # before any key is made: a failed fetch leaves the directory as it was
     key = _key(key_path)
-    hashes = sorted({vault_hash(key, v) for v in secret_values(items)})
+    values = set(secret_values(items))
+    words = dictionary_words()
+    kept = {v for v in values if not word_shaped(v, words)}
+    hashes = sorted({vault_hash(key, v) for v in kept})
     if not hashes:
         raise BuildFailed("no secret field found; old list kept")
     tmp = f"{list_path}.tmp.{os.getpid()}"
@@ -190,7 +228,10 @@ def build() -> int:
         os.replace(tmp, list_path)
     finally:
         _unlink_quiet(tmp)
-    print(f"vault_hashes: {len(hashes)} hashes from {len(items)} items written (0600)")
+    print(
+        f"vault_hashes: {len(hashes)} hashes from {len(items)} items written (0600); "
+        f"{len(values) - len(kept)} word-shaped values left out (weak: rotate those items)"
+    )
     return 0
 
 

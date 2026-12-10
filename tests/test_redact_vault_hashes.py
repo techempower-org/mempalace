@@ -473,3 +473,59 @@ def test_a_platform_without_no_follow_refuses_instead_of_reading_weakly(_config,
     assert R.private_dir_problem(str(_config)) is not None
     monkeypatch.setattr(VH, "_vault_items", _items)
     assert VH.main(["build"]) == 4
+
+
+# ---- word-shaped values are left out (2026-12-10 palace measurement) ----
+
+
+@pytest.mark.parametrize(
+    "value,shaped",
+    [
+        ("harbors", True),  # one-case letters, <= 12
+        ("HARBORS", True),
+        ("abcdefghijkl", True),  # 12
+        ("abcdefghijklm", False),  # 13 letters, not a word
+        ("Harbors", False),  # mixed case, not a word
+        ("harbor7", False),
+        (PLAIN, False),  # 16 letters, not a word
+        ("internationalization", True),  # a dictionary word of any length
+        ("Internationalization", True),
+    ],
+)
+def test_word_shaped_values_are_recognised(value, shaped):
+    words = frozenset({"internationalization"})
+    assert VH.word_shaped(value, words) is shaped
+
+
+def test_the_builder_leaves_word_shaped_values_out_and_counts_them(_config, monkeypatch, capsys):
+    (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    items = _items() + [{"name": "w", "login": {"password": "harbors"}}]
+    monkeypatch.setattr(VH, "_vault_items", lambda: items)
+    monkeypatch.setattr(VH, "dictionary_words", lambda: frozenset())
+    assert VH.build() == 0
+    out = capsys.readouterr().out
+    assert "1 word-shaped values left out" in out and "harbors" not in out
+    R._cache["key"] = None
+    assert (
+        R.redact("the harbors were calm") == "the harbors were calm"
+    )  # not listed: never redacted
+    assert PLAIN not in R.redact(f"pw {PLAIN}")
+
+
+def test_dictionary_words_reads_what_is_present(tmp_path):
+    d = tmp_path / "words"
+    d.write_text("Harbor\nmaple\n\n")
+    assert VH.dictionary_words([str(d), str(tmp_path / "missing")]) == frozenset(
+        {"harbor", "maple"}
+    )
+
+
+def test_an_unhashable_field_type_is_skipped_not_fatal():
+    # #674: {"type": []} raised TypeError in the set membership test.
+    items = [
+        {
+            "name": "x",
+            "fields": [{"type": [], "value": "abcdef1"}, {"type": True, "value": "abcdef2"}],
+        }
+    ]
+    assert VH.secret_values(items) == []

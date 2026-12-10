@@ -373,7 +373,8 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # becomes ``[redacted vault listed]`` (no hash: the value may be guessable). Not matched: a value holding
 # whitespace, a quote, a comma, a backslash or a bracket (never one token; the five ``secret_vault_items`` needles
 # match those); a value glued to other text or punctuation the cuts above do not separate; a value inside an
-# existing placeholder; a value spelled another way (URL-encoded, base64); a rotated value until the list is rebuilt.
+# existing placeholder; a value spelled another way (URL-encoded, base64); a rotated value until the list is rebuilt;
+# a word-shaped value, which the builder leaves out of the list (``mempalace.vault_hashes.word_shaped``).
 VAULT_HASHES_FILE = "vault-hashes"
 VAULT_HASH_KEY_FILE = "vault-hash.key"
 VAULT_HASHES_HEADER = "mempalace-vault-hashes v1 hmac-sha256-128"
