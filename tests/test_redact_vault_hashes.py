@@ -529,6 +529,17 @@ def test_a_hidden_field_labelled_as_a_network_is_context_only(_config, monkeypat
 
 
 @pytest.mark.parametrize(
+    "label", ["account_password", "WIFI_PSK", "user token", "email pin", "host_api_key"]
+)
+def test_a_label_that_names_a_secret_stays_strong(_config, monkeypatch, label):
+    val = "Harbor" + "Net" + "5G7"
+    items = [{"name": "n", "fields": [{"name": label, "type": 1, "value": val}]}]
+    _build_with(_config, monkeypatch, items, words=frozenset())
+    assert _cue_lines(_config) == []
+    assert val not in R.redact(f"joined {val} today")
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "password={w}",
@@ -548,6 +559,11 @@ def test_a_hidden_field_labelled_as_a_network_is_context_only(_config, monkeypat
         "ssid: {w}",
         "network_name={w}",
         "postgres://admin:{w}@db/x",
+        '{{"clientSecret": "{w}"}}',
+        "apiKey={w}",
+        "accessToken: {w}",
+        "dbPassword={w}",
+        "wifiPskValue = {w}",
     ],
 )
 def test_a_context_only_value_goes_after_a_credential_cue(_config, monkeypatch, text):
@@ -568,6 +584,9 @@ def test_a_context_only_value_goes_after_a_credential_cue(_config, monkeypatch, 
         "keyboard = {w}",
         "compass: {w}",
         "the key {w} idea",
+        "monkeyBusiness: {w}",
+        "isPinned: {w}",
+        "keystone: {w}",
     ],
 )
 def test_a_context_only_value_stays_in_prose_and_lookalike_names(_config, monkeypatch, text):

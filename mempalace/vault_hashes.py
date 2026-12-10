@@ -62,7 +62,19 @@ def secret_values(items: Iterable[Any]) -> List[str]:
 _NON_SECRET_LABEL = re.compile(
     r"(?i)ssid|wi-?fi|wlan|network|user(?:name)?|e-?mail|account|host|domain|region|url"
 )
+# A label that also names a secret ("account_password", "wifi_psk", "user token") stays FREE: the value is a secret.
+_SECRET_LABEL = re.compile(r"(?i)pass|pwd|psk|secret|token|key|pin|cred|auth|otp|seed|cvv|code")
 FREE, LABEL, FIXED = "free", "label", "fixed"
+
+
+def _field_kind(label: Any) -> str:
+    if (
+        isinstance(label, str)
+        and _NON_SECRET_LABEL.search(label)
+        and not _SECRET_LABEL.search(label)
+    ):
+        return LABEL
+    return FREE
 
 
 def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
@@ -91,11 +103,7 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
                 and type(f.get("type")) is int
                 and f["type"] in _SECRET_FIELD_TYPES
             ):
-                label = f.get("name")
-                add(
-                    f.get("value"),
-                    LABEL if isinstance(label, str) and _NON_SECRET_LABEL.search(label) else FREE,
-                )
+                add(f.get("value"), _field_kind(f.get("name")))
         card = it.get("card") or {}
         if isinstance(card, dict):
             add(card.get("number"), FIXED)

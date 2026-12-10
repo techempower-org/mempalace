@@ -403,10 +403,20 @@ _CUE_ASSIGN = (
     r"|credentials?|auth|ssid|wifi|wlan|network"
 )
 _CUE_SPACE = r"pass(?:word|wd|phrase)?|pwd|pw|psk|pin|secret|token|api[_-]?key|apikey|ssid"
+# camelCase names (dbPassword, apiKey, clientSecret, accessTokenValue): case-sensitive, the cue word starts at a
+# capital after a lower-case head, so "monkeyBusiness" and "isPinned" do not cue (commit security review 2026-12-10)
+_CUE_CAMEL = (
+    r"Pass(?:word|wd|phrase)?|Pwd|Pw|Psk|Secret|Token|Api[_-]?Key|ApiKey|PrivateKey|Key|Pin|Creds?|Credentials?"
+    r"|Auth|Ssid|Wifi|Wlan|Network"
+)
 _HASH_CRED_CUE = re.compile(
     r"(?i)(?:"
     # name = value / name: value / "name": "value" / export NAME=value
     r"(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*(?:" + _CUE_ASSIGN + r")(?:[_.-][A-Za-z0-9]+)*"
+    r"[\"'`]?\s*[=:]\s*[\"'`]?"
+    r"|(?:^|[^A-Za-z0-9])(?-i:[a-z0-9]+(?:[A-Z][a-z0-9]*)*?(?:"
+    + _CUE_CAMEL
+    + r")(?:[A-Z][a-z0-9]*)*)"
     r"[\"'`]?\s*[=:]\s*[\"'`]?"
     # password value / the password is value / --token value / --api-key value
     r"|(?:^|[^A-Za-z0-9-])-{0,2}(?:"
