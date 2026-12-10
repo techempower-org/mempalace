@@ -83,4 +83,13 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 # intact, so the real fix is upgrading chromadb to 1.5.4+, which #581
 # proposes.  See #397 for the history of this line.
 
+# ONNX Runtime 1.29+ ships 1DS telemetry in its Linux and macOS wheels: a
+# process that loads it sends events to mobile.events.data.microsoft.com every
+# few seconds. Every embedding model here runs on ONNX Runtime, so a palace that
+# never leaves the machine would still phone home. ``disable_telemetry_events()``
+# does not stop the 1.32 uploads; this variable does, and ONNX Runtime reads it
+# when it starts, so it is set here, before any module imports onnxruntime.
+# setdefault, as above, so an exported value wins.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
 __all__ = ["__version__"]
