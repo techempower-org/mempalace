@@ -39,7 +39,9 @@ each value is fetched in process at pattern load (``bw --nointeraction``), or ha
 writer that spawned this process (:func:`needle_seed_fd`), and replaced on word boundaries with
 ``[redacted vault &lt;label>]``. An item that cannot be fetched (a locked vault)
 fails every write closed, as an unreadable config does: a stale palace is visible and
-recoverable, a re-mined password is not.
+recoverable, a re-mined password is not. Every other vault secret is caught by keyed hash when
+``secret_vault_hashes`` is on: each token of a write is checked against a list built from the vault
+(``mempalace.vault_hashes``) and a listed one becomes ``[redacted vault listed]``; see ``_HashPass``.
 
 Known limits. Vendor shapes catch tokens with a recognisable prefix. A bare
 password or a provider token without one is caught only beside a secret-ish
@@ -75,6 +77,14 @@ The configured secret patterns could not be read or compiled. Writing without th
 store a credential they would have caught, so the write stops instead.
 
 ## Functions
+
+### `vault_hash`
+
+```python
+def vault_hash(key: bytes, value: str) -> str
+```
+
+The list's entry for ``value``: HMAC-SHA256 under ``key``, first 8 bytes as 16 hex.
 
 ### `refresh_vault_needles`
 

@@ -440,6 +440,10 @@
         "link": "/reference/python-api/update_awareness"
       },
       {
+        "text": "mempalace.vault_hashes",
+        "link": "/reference/python-api/vault_hashes"
+      },
+      {
         "text": "mempalace.version",
         "link": "/reference/python-api/version"
       },
