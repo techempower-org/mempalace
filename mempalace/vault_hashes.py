@@ -4,9 +4,10 @@
     python -m mempalace.vault_hashes status    # the list's age and size; prints no hash
 
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
-number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, except
-word-shaped values (``word_shaped``: one-case letters up to 12 long, or a dictionary word; counted, never listed),
-is written as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v1 header.
+number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
+as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
+word-shaped login password or hidden field (``word_shaped``) is written ``c <hex>``, matched only after a
+credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -31,7 +32,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Iterable, List
+from typing import Any, Iterable, List, Tuple
 
 from .redact import (
     VAULT_HASHES_HEADER,
@@ -53,13 +54,20 @@ class BuildFailed(Exception):
 
 def secret_values(items: Iterable[Any]) -> List[str]:
     """Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimmed, 6..512 characters."""
-    out: List[str] = []
+    return [v for v, _free in secret_fields(items)]
 
-    def add(v: Any) -> None:
+
+def secret_fields(items: Iterable[Any]) -> List[Tuple[str, bool]]:
+    """(value, free-text) for every secret string: free-text is True for a login password or a hidden field
+    (a person chose it, so it can be an ordinary word), False for a TOTP seed, a card or an identity number
+    (never demoted to context-only)."""
+    out: List[Tuple[str, bool]] = []
+
+    def add(v: Any, free: bool = True) -> None:
         if isinstance(v, str):
             for s in {v, v.strip()}:
                 if _HASH_MIN <= len(s) <= _HASH_MAX:
-                    out.append(s)
+                    out.append((s, free))
 
     for it in items:
         if not isinstance(it, dict):
@@ -67,7 +75,7 @@ def secret_values(items: Iterable[Any]) -> List[str]:
         login = it.get("login") or {}
         if isinstance(login, dict):
             add(login.get("password"))
-            add(login.get("totp"))
+            add(login.get("totp"), free=False)
         fields = it.get("fields")
         for f in fields if isinstance(fields, list) else []:
             if (
@@ -78,25 +86,26 @@ def secret_values(items: Iterable[Any]) -> List[str]:
                 add(f.get("value"))
         card = it.get("card") or {}
         if isinstance(card, dict):
-            add(card.get("number"))
-            add(card.get("code"))
+            add(card.get("number"), free=False)
+            add(card.get("code"), free=False)
         ident = it.get("identity") or {}
         if isinstance(ident, dict):
             for k in ("ssn", "passportNumber", "licenseNumber"):
-                add(ident.get(k))
+                add(ident.get(k), free=False)
     return out
 
 
-# Word-shaped values are left out of the list (2026-12-10 palace measurement, before the flag went on): a vault
+# Word-shaped values are listed context-only (2026-12-10 palace measurement, before the flag went on): a vault
 # value that is an ordinary word (a weak password, a hidden field such as a network name) matched 1-2% of all
-# drawers across up to 50 wings, mostly in prose, so the list would redact that word everywhere. Left out: letters
-# of one case only, up to 12 characters, and any word in the system dictionaries (case-insensitive). Such values
-# are weak credentials; the remedy is rotating them, and build() reports how many it left out.
+# drawers across up to 50 wings, mostly in prose, so listed plainly it would be redacted everywhere. A login
+# password or hidden field that is letters of one case up to 12 long, or a word in the system English
+# dictionaries (case-insensitive), is written "c <hex>": redact matches it only right after a credential cue
+# ("password=", "token: ", "://user:"). TOTP seeds, card and identity numbers are never demoted. Such values are
+# weak credentials; the remedy is rotating them, and build() reports how many there are.
 _WORD_SHAPED = re.compile(r"[a-z]{1,12}|[A-Z]{1,12}")
 _DICTIONARIES = (
     "/usr/share/dict/american-english",
     "/usr/share/dict/british-english",
-    "/usr/share/dict/cracklib-small",
 )
 
 
@@ -113,7 +122,7 @@ def dictionary_words(paths: Iterable[str] = _DICTIONARIES) -> frozenset:
 
 
 def word_shaped(value: str, words: frozenset) -> bool:
-    """A value the list leaves out: one-case letters up to 12 long, or a dictionary word."""
+    """A value listed context-only (when free-text): one-case letters up to 12 long, or a dictionary word."""
     return bool(_WORD_SHAPED.fullmatch(value)) or value.lower() in words
 
 
@@ -212,25 +221,28 @@ def build() -> int:
     _remove_leftovers(list_path, key_path)
     items = _vault_items()  # before any key is made: a failed fetch leaves the directory as it was
     key = _key(key_path)
-    values = set(secret_values(items))
     words = dictionary_words()
-    kept = {v for v in values if not word_shaped(v, words)}
-    hashes = sorted({vault_hash(key, v) for v in kept})
-    if not hashes:
+    fields = secret_fields(items)
+    always = {v for v, free in fields if not (free and word_shaped(v, words))}
+    cue = {v for v, free in fields if free and word_shaped(v, words)} - always
+    hashes = sorted({vault_hash(key, v) for v in always})
+    cue_hashes = sorted({vault_hash(key, v) for v in cue} - set(hashes))
+    if not hashes and not cue_hashes:
         raise BuildFailed("no secret field found; old list kept")
     tmp = f"{list_path}.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="ascii") as f:
-            f.write(VAULT_HASHES_HEADER + "\n" + "\n".join(hashes) + "\n")
+            f.write(VAULT_HASHES_HEADER + "\n" + "".join(h + "\n" for h in hashes))
+            f.write("".join("c " + h + "\n" for h in cue_hashes))
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, list_path)
     finally:
         _unlink_quiet(tmp)
     print(
-        f"vault_hashes: {len(hashes)} hashes from {len(items)} items written (0600); "
-        f"{len(values) - len(kept)} word-shaped values left out (weak: rotate those items)"
+        f"vault_hashes: {len(hashes) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
+        f"{len(cue_hashes)} word-shaped, matched only after a credential cue (weak: rotate those items)"
     )
     return 0
 

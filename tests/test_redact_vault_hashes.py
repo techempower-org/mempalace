@@ -475,7 +475,9 @@ def test_a_platform_without_no_follow_refuses_instead_of_reading_weakly(_config,
     assert VH.main(["build"]) == 4
 
 
-# ---- word-shaped values are left out (2026-12-10 palace measurement) ----
+# ---- word-shaped values are matched only after a credential cue (2026-12-10 palace measurement) ----
+
+WORDY = "harbors"  # an ordinary word as a password
 
 
 @pytest.mark.parametrize(
@@ -497,19 +499,68 @@ def test_word_shaped_values_are_recognised(value, shaped):
     assert VH.word_shaped(value, words) is shaped
 
 
-def test_the_builder_leaves_word_shaped_values_out_and_counts_them(_config, monkeypatch, capsys):
+def _build_with(_config, monkeypatch, items):
     (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
-    items = _items() + [{"name": "w", "login": {"password": "harbors"}}]
     monkeypatch.setattr(VH, "_vault_items", lambda: items)
     monkeypatch.setattr(VH, "dictionary_words", lambda: frozenset())
     assert VH.build() == 0
-    out = capsys.readouterr().out
-    assert "1 word-shaped values left out" in out and "harbors" not in out
     R._cache["key"] = None
-    assert (
-        R.redact("the harbors were calm") == "the harbors were calm"
-    )  # not listed: never redacted
-    assert PLAIN not in R.redact(f"pw {PLAIN}")
+
+
+def test_a_word_shaped_password_is_listed_context_only_and_counted(_config, monkeypatch, capsys):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    out = capsys.readouterr().out
+    assert "1 word-shaped" in out and WORDY not in out
+    lines = (_config / R.VAULT_HASHES_FILE).read_text().splitlines()
+    assert lines[0] == R.VAULT_HASHES_HEADER and sum(ln.startswith("c ") for ln in lines) == 1
+    assert R.redact(f"the {WORDY} were calm") == f"the {WORDY} were calm"  # prose: kept
+    assert PLAIN not in R.redact(f"pw {PLAIN}")  # a strong entry still goes everywhere
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password={w}",
+        "PASSWORD: '{w}'",
+        'db_pass = "{w}"',
+        "api_token:{w}",
+        "the password is {w}",
+        "pin {w}",
+        "postgres://admin:{w}@db/x",
+        '{{"secret": "{w}"}}',
+    ],
+)
+def test_a_context_only_value_goes_after_a_credential_cue(_config, monkeypatch, text):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    out = R.redact(text.format(w=WORDY))
+    assert WORDY not in out and GONE in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["the {w} were calm", "Note: {w} ahead", "see {w}.", "user={w}", "keyboard layout for {w}"],
+)
+def test_a_context_only_value_stays_in_prose(_config, monkeypatch, text):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    t = text.format(w=WORDY)
+    assert R.redact(t) == t
+
+
+def test_totp_card_and_identity_values_are_never_context_only(_config, monkeypatch):
+    items = [
+        {"name": "t", "login": {"totp": "ABCDEFGHJK"}},  # one-case letters, but a seed
+        {"name": "i", "identity": {"licenseNumber": "QWERTYUI"}},
+    ]
+    _build_with(_config, monkeypatch, items)
+    lines = (_config / R.VAULT_HASHES_FILE).read_text().splitlines()
+    assert not any(ln.startswith("c ") for ln in lines)
+    assert "ABCDEFGHJK" not in R.redact("seed ABCDEFGHJK in prose")
+
+
+def test_a_v1_list_is_refused(_config):
+    _write(_config, header="mempalace-vault-hashes v1 hmac-sha256-128")
+    with pytest.raises(R.SecretPatternsUnavailable):
+        R.redact("anything")
 
 
 def test_dictionary_words_reads_what_is_present(tmp_path):

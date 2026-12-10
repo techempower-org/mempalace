@@ -8,9 +8,10 @@ Build the vault hash list that ``mempalace.redact`` checks every write against (
     python -m mempalace.vault_hashes status    # the list's age and size; prints no hash
 
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
-number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, except
-word-shaped values (``word_shaped``: one-case letters up to 12 long, or a dictionary word; counted, never listed),
-is written as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v1 header.
+number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
+as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
+word-shaped login password or hidden field (``word_shaped``) is written ``c &lt;hex>``, matched only after a
+credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -39,6 +40,16 @@ def secret_values(items: Iterable[Any]) -> List[str]
 
 Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimmed, 6..512 characters.
 
+### `secret_fields`
+
+```python
+def secret_fields(items: Iterable[Any]) -> List[Tuple[str, bool]]
+```
+
+(value, free-text) for every secret string: free-text is True for a login password or a hidden field
+(a person chose it, so it can be an ordinary word), False for a TOTP seed, a card or an identity number
+(never demoted to context-only).
+
 ### `dictionary_words`
 
 ```python
@@ -53,7 +64,7 @@ Lower-cased words of every dictionary file present (none present: an empty set).
 def word_shaped(value: str, words: frozenset) -> bool
 ```
 
-A value the list leaves out: one-case letters up to 12 long, or a dictionary word.
+A value listed context-only (when free-text): one-case letters up to 12 long, or a dictionary word.
 
 ### `build`
 
