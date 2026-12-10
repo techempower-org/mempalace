@@ -1,0 +1,232 @@
+"""Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
+
+    python -m mempalace.vault_hashes build     # one vault CLI ``list items`` call; prints counts only
+    python -m mempalace.vault_hashes status    # the list's age and size; prints no hash
+
+Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
+number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
+as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v1 header.
+The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
+``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
+published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
+one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
+A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
+or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.<pid>``
+(0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,
+permissions, a malformed answer) prints one line to stderr naming at most the error's type, leaves the old list
+in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere it refuses.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any, Iterable, List
+
+from .redact import (
+    VAULT_HASHES_HEADER,
+    _HASH_MAX,
+    _HASH_MIN,
+    _hash_files,
+    private_dir_problem,
+    read_private,
+    vault_hash,
+)
+
+_SECRET_FIELD_TYPES = {1}  # Bitwarden custom field type 1 = hidden
+EXIT_FAILED = 4
+
+
+class BuildFailed(Exception):
+    """A build that cannot finish; its message is a fixed line holding no value, name or hash."""
+
+
+def secret_values(items: Iterable[Any]) -> List[str]:
+    """Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimmed, 6..512 characters."""
+    out: List[str] = []
+
+    def add(v: Any) -> None:
+        if isinstance(v, str):
+            for s in {v, v.strip()}:
+                if _HASH_MIN <= len(s) <= _HASH_MAX:
+                    out.append(s)
+
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        login = it.get("login") or {}
+        if isinstance(login, dict):
+            add(login.get("password"))
+            add(login.get("totp"))
+        fields = it.get("fields")
+        for f in fields if isinstance(fields, list) else []:
+            if isinstance(f, dict) and f.get("type") in _SECRET_FIELD_TYPES:
+                add(f.get("value"))
+        card = it.get("card") or {}
+        if isinstance(card, dict):
+            add(card.get("number"))
+            add(card.get("code"))
+        ident = it.get("identity") or {}
+        if isinstance(ident, dict):
+            for k in ("ssn", "passportNumber", "licenseNumber"):
+                add(ident.get(k))
+    return out
+
+
+def _key(path: str) -> bytes:
+    """The HMAC key: reuse a private one, or make it once and publish it whole without replacing any key."""
+    tmp = f"{path}.tmp.{os.getpid()}"
+    key = secrets.token_bytes(32)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(key.hex() + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, path)  # atomic and never overwrites: a key already there wins
+            return key
+        except FileExistsError:
+            pass
+    finally:
+        _unlink_quiet(tmp)
+    try:
+        text = read_private(path).strip()
+    except (OSError, ValueError):
+        raise BuildFailed(
+            "the key file is not a regular 0600 file of this user; not touched"
+        ) from None
+    if not re.fullmatch(r"[0-9a-f]{64}", text):
+        raise BuildFailed("the key file is not 32 bytes as lower-case hex; not touched")
+    return bytes.fromhex(text)
+
+
+def _vault_items() -> List[Any]:
+    bw = shutil.which("bw") or os.path.expanduser("~/.local/bin/bw")
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    failed = None
+    try:
+        r = subprocess.run(
+            [bw, "--nointeraction", "list", "items"], capture_output=True, timeout=120, env=env
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        failed = type(exc).__name__
+    if failed is not None:  # raised outside the except: no chained exception holding CLI output
+        raise BuildFailed(f"vault unreachable ({failed}); old list kept")
+    if r.returncode != 0:
+        raise BuildFailed(f"vault answered rc {r.returncode}; old list kept")
+    try:
+        items = json.loads(r.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        items = None
+    if not isinstance(items, list) or not items:
+        raise BuildFailed("vault answered no item list; old list kept")
+    return items
+
+
+def _unlink_quiet(p: str) -> None:
+    """Remove ``p``; already gone (another sweeper, a finished builder) is the same outcome."""
+    try:
+        os.unlink(p)
+    except FileNotFoundError:
+        pass
+
+
+def _remove_leftovers(list_path: str, key_path: str) -> None:
+    """Temp files a killed build left (``<file>.tmp.<pid>``) whose pid no longer runs."""
+    for p in glob.glob(glob.escape(list_path) + ".tmp.*") + glob.glob(
+        glob.escape(key_path) + ".tmp.*"
+    ):
+        pid = p.rsplit(".", 1)[-1]
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            os.kill(int(pid), 0)
+            continue  # a live builder's file
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            continue
+        # A reused pid keeps a stale file (removed by a later build); a file named for a dead pid is no live
+        # builder's, since each builder names its files after its own pid.
+        _unlink_quiet(p)
+
+
+def build() -> int:
+    list_path, key_path = _hash_files()
+    d = os.path.dirname(list_path)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    problem = private_dir_problem(d)
+    if problem:
+        raise BuildFailed(f"the config dir {problem}; nothing written")
+    if os.path.lexists(list_path) and not os.path.lexists(key_path):
+        # A new key would sit beside a list hashed under the lost one: it would load, and match nothing.
+        raise BuildFailed(
+            "a list exists without its key; remove the list to start over; nothing written"
+        )
+    _remove_leftovers(list_path, key_path)
+    items = _vault_items()  # before any key is made: a failed fetch leaves the directory as it was
+    key = _key(key_path)
+    hashes = sorted({vault_hash(key, v) for v in secret_values(items)})
+    if not hashes:
+        raise BuildFailed("no secret field found; old list kept")
+    tmp = f"{list_path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(VAULT_HASHES_HEADER + "\n" + "\n".join(hashes) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, list_path)
+    finally:
+        _unlink_quiet(tmp)
+    print(f"vault_hashes: {len(hashes)} hashes from {len(items)} items written (0600)")
+    return 0
+
+
+def status() -> int:
+    list_path, _key_path = _hash_files()
+    try:
+        st = os.stat(list_path)
+        with open(list_path, "r", encoding="ascii") as f:
+            n = sum(1 for _ in f) - 1
+    except OSError:
+        print("vault_hashes: no list")
+        return 1
+    print(
+        f"vault_hashes: {n} hashes, built {(time.time() - st.st_mtime) / 3600:.1f} h ago, mode {st.st_mode & 0o777:o}"
+    )
+    return 0
+
+
+def main(argv: List[str]) -> int:
+    if argv == ["build"]:
+        try:
+            return build()
+        except BuildFailed as exc:
+            print(f"vault_hashes: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # A disk, permission or input failure: its type only, never its text (it may hold a path or a value).
+            print(
+                f"vault_hashes: build failed ({type(exc).__name__}); old list kept", file=sys.stderr
+            )
+            return EXIT_FAILED
+    if argv == ["status"]:
+        return status()
+    print("usage: python -m mempalace.vault_hashes build|status", file=sys.stderr)
+    return 22
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

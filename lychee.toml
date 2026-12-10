@@ -52,6 +52,12 @@ exclude = [
     # GitHub's redirect can return 404 to unauthenticated scrapers.
     '^https://github\.com/jphein/mempalace(/|$)',
 
+    # Links to this repo's own commits (FORK_CHANGELOG, README tables): the
+    # sha is in history, so they carry no lint value, and GitHub answers the
+    # runner's burst of them with 503s, a different sha each run (main red
+    # since d6c2138; 0d92cef/09713d9, then 2e6ced9/fdd0d7f, 2026-12-10).
+    '^https://github\.com/techempower-org/mempalace/commit/[0-9a-f]{7,40}$',
+
     # familiar.realm.watch is a PRIVATE repo (under both owners), so every link
     # into it 404s to an unauthenticated checker. They are real links for
     # people with access. Excluding them turned lychee green on main, which had

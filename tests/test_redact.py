@@ -469,11 +469,21 @@ def test_round_two_review_cases(text, expected):
     ],
 )
 def test_adversarial_runs_of_keys_scan_in_linear_time(text):
+    import sys
     import time
 
-    start = time.perf_counter()
-    redact(text)
-    assert time.perf_counter() - start < 2.0
+    # The bound catches quadratic scanning, not coverage's line tracer: on 3.10
+    # --cov traces ~9.8M lines for text2 and took it past 2 s on CI runners
+    # (2.04 s, 2.13 s on 2026-12-10, same on main's code). Time it untraced.
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        start = time.perf_counter()
+        redact(text)
+        elapsed = time.perf_counter() - start
+    finally:
+        sys.settrace(tracer)
+    assert elapsed < 2.0
 
 
 def test_references_and_masks_that_are_the_whole_value_are_kept():
