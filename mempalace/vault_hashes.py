@@ -58,16 +58,16 @@ def secret_values(items: Iterable[Any]) -> List[str]:
 
 
 # A hidden field whose label is exactly one of these (case, spaces, "_", "-" and "." ignored) names something that
-# is not a secret (a network name, a user name, a host): its value is listed context-only whatever its shape
-# (2026-12-10: the heaviest non-dictionary hitter was a network name). An allowlist, not a pattern: any other label,
-# such as "account 2fa" or "user recovery", stays FREE (xreview 2026-12-10).
+# is not a secret (a network name, a user name, a host), and whose value is name-shaped (name_shaped), is listed
+# context-only (2026-12-10: the heaviest non-dictionary hitter was a network name). An allowlist of name-shaped labels,
+# not a pattern: any other label, such as "account 2fa" or "user recovery", stays FREE (xreview 2026-12-10). Left
+# off on purpose: labels that can hold a secret in some vault (wifi, wlan, network: the passphrase; login, account,
+# server, url: a PIN, or a connection string with a password).
 _NON_SECRET_LABELS = frozenset(
     {
-        "ssid", "wifi", "wifiname", "wifissid", "wifinetwork", "wlan", "wlanname", "wlanssid",
-        "network", "networkname", "networkssid",
-        "user", "username", "userid", "login", "loginname", "account", "accountname", "accountid",
-        "email", "emailaddress", "mail",
-        "host", "hostname", "server", "domain", "region", "url", "website",
+        "ssid", "wifiname", "wifissid", "wlanname", "wlanssid", "networkname", "networkssid",
+        "user", "username", "userid", "email", "emailaddress",
+        "host", "hostname", "domain",
     }
 )  # fmt: skip
 FREE, LABEL, FIXED = "free", "label", "fixed"
@@ -148,9 +148,21 @@ def ordinary_word(value: str, words: frozenset) -> bool:
     return value.lower() in words
 
 
+def name_shaped(value: str) -> bool:
+    """At most two of the four character classes (lower, upper, digit, other): "harborview", "HARBOR-5", a user name
+    or an email address, never a random-looking "Xq7vLm2pRt9w". A labelled value must be name-shaped to be demoted."""
+    classes = (
+        any(c.islower() for c in value),
+        any(c.isupper() for c in value),
+        any(c.isdigit() for c in value),
+        any(not c.isalnum() for c in value),
+    )
+    return sum(classes) <= 2
+
+
 def context_only(value: str, kind: str, words: frozenset) -> bool:
-    """Listed "c <hex>": a non-secret-label hidden field, or a free-text value that is an ordinary word."""
-    return kind == LABEL or (kind == FREE and ordinary_word(value, words))
+    """Listed "c <hex>": a name-shaped value under an allowlisted label, or a free-text ordinary word."""
+    return (kind == LABEL and name_shaped(value)) or (kind != FIXED and ordinary_word(value, words))
 
 
 def _key(path: str) -> bytes:

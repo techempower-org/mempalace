@@ -67,13 +67,22 @@ def ordinary_word(value: str, words: frozenset) -> bool
 A word of the system English dictionaries (case-insensitive). No shape rule: a random one-case string is a
 real secret (a random 12-letter one holds ~56 bits) and stays matched everywhere.
 
+### `name_shaped`
+
+```python
+def name_shaped(value: str) -> bool
+```
+
+At most two of the four character classes (lower, upper, digit, other): "harborview", "HARBOR-5", a user name
+or an email address, never a random-looking "Xq7vLm2pRt9w". A labelled value must be name-shaped to be demoted.
+
 ### `context_only`
 
 ```python
 def context_only(value: str, kind: str, words: frozenset) -> bool
 ```
 
-Listed "c &lt;hex>": a non-secret-label hidden field, or a free-text value that is an ordinary word.
+Listed "c &lt;hex>": a name-shaped value under an allowlisted label, or a free-text ordinary word.
 
 ### `build`
 

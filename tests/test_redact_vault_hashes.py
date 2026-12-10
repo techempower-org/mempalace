@@ -520,8 +520,8 @@ def test_a_random_one_case_password_stays_strong(_config, monkeypatch):
 
 
 def test_a_hidden_field_labelled_as_a_network_is_context_only(_config, monkeypatch):
-    net = "Harbor" + "Net" + "5G7"  # not a word, but labelled as a network name
-    items = [{"name": "n", "fields": [{"name": "WIFI_NETWORK", "type": 1, "value": net}]}]
+    net = "harbor" + "net5"  # not a word, name-shaped, labelled as a network name
+    items = [{"name": "n", "fields": [{"name": "SSID", "type": 1, "value": net}]}]
     _build_with(_config, monkeypatch, items, words=frozenset())
     assert len(_cue_lines(_config)) == 1
     assert R.redact(f"joined {net} today") == f"joined {net} today"
@@ -540,11 +540,18 @@ def test_a_hidden_field_labelled_as_a_network_is_context_only(_config, monkeypat
         "user MFA",
         "account recovery",
         "network_backup_codes",
+        "server",
+        "url",
+        "login",
+        "account",
+        "wifi",
+        "WLAN",
+        "network",
         "",
     ],
 )
 def test_a_label_off_the_allowlist_stays_strong(_config, monkeypatch, label):
-    val = "Harbor" + "Net" + "5G7"
+    val = "harbor" + "net5"
     items = [{"name": "n", "fields": [{"name": label, "type": 1, "value": val}]}]
     _build_with(_config, monkeypatch, items, words=frozenset())
     assert _cue_lines(_config) == []
@@ -641,9 +648,9 @@ def test_many_cue_tier_words_scan_in_linear_time(_config, monkeypatch):
     assert _untraced(lambda: R.redact(text)) < 2.0
 
 
-@pytest.mark.parametrize("label", ["SSID", "Wi-Fi network", "wifi_name", "User Name", "host.name"])
+@pytest.mark.parametrize("label", ["SSID", "wifi_name", "Network Name", "User Name", "host.name"])
 def test_allowlisted_labels_are_context_only(_config, monkeypatch, label):
-    val = "Harbor" + "Net" + "5G7"
+    val = "harbor" + "net5"
     _build_with(
         _config,
         monkeypatch,
@@ -658,6 +665,35 @@ def test_camel_case_near_misses_scan_in_linear_time(_config, monkeypatch):
     near = "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJkLmNoPqRsTx"  # 47 chars of capitals, no cue word, no "="
     text = f"{near} {WORDY} " * 10_000
     assert _untraced(lambda: R.redact(text)) < 2.0
+
+
+@pytest.mark.parametrize("value", ["Xq7vLm2pRt9w", "harbor-View2", "Harbor_5g"])
+def test_a_random_looking_value_under_an_allowlisted_label_stays_strong(
+    _config, monkeypatch, value
+):
+    _build_with(
+        _config,
+        monkeypatch,
+        [{"name": "n", "fields": [{"name": "SSID", "type": 1, "value": value}]}],
+        words=frozenset(),
+    )
+    assert _cue_lines(_config) == []
+    assert value not in R.redact(f"joined {value} today")
+
+
+@pytest.mark.parametrize(
+    "value,shaped",
+    [
+        ("harborview", True),
+        ("HARBOR5", True),
+        ("HARBOR-5", False),
+        ("jp@example.org", True),
+        ("Xq7vLm2pRt9w", False),
+        ("Harbor5G", False),
+    ],
+)
+def test_name_shaped(value, shaped):
+    assert VH.name_shaped(value) is shaped
 
 
 def test_a_v1_list_is_refused(_config):
