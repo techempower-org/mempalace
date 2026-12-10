@@ -374,8 +374,8 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # whitespace, a quote, a comma, a backslash or a bracket (never one token; the five ``secret_vault_items`` needles
 # match those); a value glued to other text or punctuation the cuts above do not separate; a value inside an
 # existing placeholder; a value spelled another way (URL-encoded, base64); a rotated value until the list is rebuilt;
-# a context-only entry ("c <hex>": a dictionary-word login password or hidden field, or a hidden field whose label
-# says it is no secret, see ``mempalace.vault_hashes``) anywhere but right after a credential cue (_HASH_CRED_CUE),
+# a context-only entry ("c <hex>": a dictionary-word login password or hidden field, see ``mempalace.vault_hashes``)
+# anywhere but right after a credential cue (_HASH_CRED_CUE),
 # because an ordinary word listed as a secret would be redacted in every drawer and every write.
 VAULT_HASHES_FILE = "vault-hashes"
 VAULT_HASH_KEY_FILE = "vault-hash.key"

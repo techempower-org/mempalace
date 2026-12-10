@@ -10,8 +10,8 @@ Build the vault hash list that ``mempalace.redact`` checks every write against (
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
 number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
-login password or hidden field that is an ordinary word, or a hidden field labelled as a network, user or host
-(``context_only``), is written ``c &lt;hex>``, matched only after a credential cue.
+login password or hidden field that is an ordinary word (``context_only``) is written ``c &lt;hex>``, matched only
+after a credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -47,8 +47,8 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]
 ```
 
 (value, kind) for every secret string. FREE: a login password or a hidden field (a person chose it, so it
-can be an ordinary word); LABEL: a hidden field labelled as a network, user, host and the like; FIXED: a TOTP
-seed, a card or an identity number (never demoted to context-only).
+can be an ordinary word); FIXED: a TOTP seed, a card or an identity number (never demoted to context-only). A
+field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10).
 
 ### `dictionary_words`
 
@@ -67,22 +67,13 @@ def ordinary_word(value: str, words: frozenset) -> bool
 A word of the system English dictionaries (case-insensitive). No shape rule: a random one-case string is a
 real secret (a random 12-letter one holds ~56 bits) and stays matched everywhere.
 
-### `name_shaped`
-
-```python
-def name_shaped(value: str) -> bool
-```
-
-At most two of the four character classes (lower, upper, digit, other): "harborview", "HARBOR-5", a user name
-or an email address, never a random-looking "Xq7vLm2pRt9w". A labelled value must be name-shaped to be demoted.
-
 ### `context_only`
 
 ```python
 def context_only(value: str, kind: str, words: frozenset) -> bool
 ```
 
-Listed "c &lt;hex>": a name-shaped value under an allowlisted label, or a free-text ordinary word.
+Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary word.
 
 ### `build`
 
