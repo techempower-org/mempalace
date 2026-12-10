@@ -17,6 +17,8 @@ from mempalace import vault_hashes as VH
 
 # Built at run time so the file holds no credential-shaped literal: a plain lower-case password no shape takes.
 PLAIN = "maple" + "harbor" + "seven"
+# Starts with "n": after an escaped backslash ("\\\\n…") escape blanking alone would eat its first letter.
+N_PLAIN = "night" + "owl" + "forty"
 SHORT = "qz" + "7k" + "p2"  # 6 characters, the shortest the list holds
 KEY = bytes(range(32))
 GONE = "[redacted vault listed]"
@@ -33,7 +35,12 @@ def _config(tmp_path, monkeypatch):
 
 
 def _write(
-    cfg, values=(PLAIN, SHORT), enabled=True, key=KEY, mode=0o600, header=R.VAULT_HASHES_HEADER
+    cfg,
+    values=(PLAIN, SHORT, N_PLAIN),
+    enabled=True,
+    key=KEY,
+    mode=0o600,
+    header=R.VAULT_HASHES_HEADER,
 ):
     (cfg / "config.json").write_text(json.dumps({"secret_vault_hashes": enabled}))
     kp, lp = cfg / R.VAULT_HASH_KEY_FILE, cfg / R.VAULT_HASHES_FILE
@@ -51,6 +58,9 @@ def _write(
         "password: {v}",
         "login with {v}.",
         '{{"text": "env:\\n{v}\\n"}}',  # a raw JSONL line: escapes glue no letter onto it
+        '{{"p": "C:\\\\{v}"}}',  # an escaped backslash right before the value (JSON "\\\\")
+        '{{"p": "x\\\\\\\\{v}"}}',  # two escaped backslashes
+        "{v}\\n",
         "postgres://user:{v}@db/x",
         "--pass={v} --next",
         '"{v}"',
@@ -223,3 +233,11 @@ def test_a_vault_that_cannot_answer_keeps_the_old_list(_config, monkeypatch):
     with pytest.raises(SystemExit):
         VH.build()
     assert lp.read_text() == before
+
+
+@pytest.mark.parametrize("lead", ["\\\\", "\\\\\\\\", "\\", "x\\\\"])
+def test_a_value_starting_with_an_escape_letter_after_backslashes_is_redacted(_config, lead):
+    # Commit security review: "\\\\n<value>" (an escaped backslash, then a value starting "n").
+    _write(_config)
+    out = R.redact('{"p": "' + lead + N_PLAIN + '"}')
+    assert N_PLAIN not in out and GONE in out

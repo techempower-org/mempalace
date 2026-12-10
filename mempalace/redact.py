@@ -451,14 +451,18 @@ class _HashPass:
         self._key, self._hashes = key, hashes
 
     def spans(self, text: str) -> List[Tuple[int, int]]:
-        # JSON escapes blanked in place (same length), so a "\n" never glues an "n" onto the next token and
-        # every span maps straight back to the text; existing placeholders are never looked into.
-        blank = _HASH_ESCAPE.sub(lambda m: " " * len(m.group(0)), text)
-        blank = _PLACEHOLDER_RX.sub(lambda m: " " * len(m.group(0)), blank)
+        # Two views of the text, each the same length as it, so every span maps straight back; existing
+        # placeholders are blanked in both and never looked into. The first also blanks JSON escapes, so a
+        # "\n" never glues an "n" onto the next token. The second keeps them (a backslash is a delimiter of
+        # every tokeniser): blanking cannot tell an escape from an escaped backslash before a letter, so in
+        # "\\\\n<value>" it would eat the value's first "n" (commit security review, 2026-12-10). A hit in
+        # either view is redacted.
+        raw = _PLACEHOLDER_RX.sub(lambda m: " " * len(m.group(0)), text)
+        blank = _HASH_ESCAPE.sub(lambda m: " " * len(m.group(0)), raw)
         seen: Dict[str, bool] = {}
         hits = []
-        for rx in _HASH_TOKENS:
-            for m in rx.finditer(blank):
+        for view, rx in [(v, r) for v in (blank, raw) for r in _HASH_TOKENS]:
+            for m in rx.finditer(view):
                 tok = m.group(0)
                 if not _HASH_MIN <= len(tok) <= _HASH_MAX:
                     continue
