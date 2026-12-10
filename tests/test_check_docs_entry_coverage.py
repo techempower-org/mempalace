@@ -117,7 +117,10 @@ def test_a_merged_pr_without_an_entry_is_named(fixture_repo):
 
     assert "102" in r.stdout + r.stderr
     assert "feat: forgotten" in r.stdout + r.stderr, "the PR title must be printed"
-    assert "101" not in re.sub(r"#101\b", "", r.stdout + r.stderr).replace("102", "")
+    # The output names the baseline commit; a random sha can hold "101" (CI 2026-12-10: "...0801015..."),
+    # so commit shas are dropped before looking for the covered PR's number.
+    out = re.sub(r"\b[0-9a-f]{7,40}\b", "", r.stdout + r.stderr)
+    assert "101" not in re.sub(r"#101\b", "", out).replace("102", "")
 
 
 def test_a_fully_covered_repo_is_clean(fixture_repo):
