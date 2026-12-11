@@ -1,0 +1,18 @@
+seq: 219
+id: vault-hashes-context-only
+date: '2026-12-10'
+bucket: Changed
+commit: c420851
+fork_pr: 675
+area: Reliability
+summary: a dictionary-word password is listed context-only, redacted only after a credential cue; unhashable field types are skipped
+files:
+  - mempalace/redact.py
+  - mempalace/vault_hashes.py
+body: |
+  A 2% drawer sample showed the heavy hitters were login passwords that are
+  dictionary words, matching ordinary prose across many wings. Such a value is
+  now written `c <hex>` and redacted only right after a credential cue
+  (`password=`, `--token `, `ssid: `, URL userinfo). TOTP seeds, card and
+  identity numbers are never demoted, and a field's label never demotes a
+  value. Malformed item structures are skipped, not fatal.

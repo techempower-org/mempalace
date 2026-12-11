@@ -1,0 +1,19 @@
+seq: 220
+id: vault-hashes-refresh
+date: '2026-12-11'
+bucket: Added
+commit: cc147d6
+fork_pr: 676
+area: Reliability
+summary: the vault hash list stays current; a report-only diff, a max-age status and a systemd timer every 3 h
+files:
+  - mempalace/vault_hashes.py
+  - deploy/systemd/mempalace-vault-hashes.service
+  - deploy/systemd/mempalace-vault-hashes.timer
+body: |
+  `build` now syncs the vault CLI first. `diff` fetches the same answer and
+  prints counts of what a build would change (exit 0 current, 1 stale, 4
+  cannot tell), leaving list and key untouched. `status --max-age HOURS` reads
+  the list's age without a vault call. CLI calls take the host's vault lock.
+  The user timer runs `diff` every 3 h, or `build` after a drop-in; the daemon
+  re-reads a rebuilt list with no reload.

@@ -1,0 +1,23 @@
+seq: 218
+id: redact-vault-hash-list
+date: '2026-12-10'
+bucket: Added
+commit: 7ad6042
+fork_pr: 673
+area: Reliability
+summary: every write is checked against a keyed hash list of the vault's secrets, so a bare password with no shape is redacted
+files:
+  - mempalace/redact.py
+  - mempalace/vault_hashes.py
+body: |
+  A bare password has no shape the pattern passes can match. With
+  `"secret_vault_hashes": true`, `redact()` also cuts each text into
+  candidate tokens and looks each one up in `<config dir>/vault-hashes`:
+  HMAC-SHA256 (16 bytes) under a 32-byte key kept beside it, both 0600 in a
+  directory only the user can write. A hit becomes `[redacted vault listed]`,
+  with no hash, since the value may be guessable.
+
+  `python -m mempalace.vault_hashes build` writes the list from one vault CLI
+  `list items` answer. It prints counts only, replaces the list atomically and
+  keeps the old one on any failure (exit 4). A broken or foreign-owned list
+  fails closed.

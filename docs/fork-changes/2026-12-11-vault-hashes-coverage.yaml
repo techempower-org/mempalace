@@ -1,0 +1,22 @@
+seq: 221
+id: vault-hashes-coverage
+date: '2026-12-11'
+bucket: Changed
+commit: c69855a
+fork_pr: 680
+area: Reliability
+summary: the vault hash list also covers password history, secret-labelled text fields and secrets in notes
+files:
+  - mempalace/vault_hashes.py
+  - tests/test_vault_hashes_coverage.py
+body: |
+  Confirmed leaks held values outside the list: rotated passwords, text
+  fields named like `api_key` or `security_code`, and tokens in notes.
+  `secret_fields` now lists every `passwordHistory` password; a text field
+  whose label ends in a secret name; in notes, a `label: value` line under a
+  secret label (as written and less edge quotes, which the redactor cuts at)
+  and every token-shaped string. Token-shaped is a deliberately partial
+  heuristic: 20+ characters, letters and digits mixed, 3+ bits per character,
+  not a URL, path, UUID, dotted name or slug; with no system dictionary no
+  note token is listed.
+tests: 81 (tests/test_vault_hashes_coverage.py)

@@ -18,6 +18,77 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-11]
+
+
+### Added
+
+
+- **the vault hash list stays current; a report-only diff, a max-age status and a systemd timer every 3 h** ([`cc147d6`](https://github.com/techempower-org/mempalace/commit/cc147d6))
+  `build` now syncs the vault CLI first. `diff` fetches the same answer and
+  prints counts of what a build would change (exit 0 current, 1 stale, 4
+  cannot tell), leaving list and key untouched. `status --max-age HOURS` reads
+  the list's age without a vault call. CLI calls take the host's vault lock.
+  The user timer runs `diff` every 3 h, or `build` after a drop-in; the daemon
+  re-reads a rebuilt list with no reload.
+
+  *Files:* `mempalace/vault_hashes.py`, `deploy/systemd/mempalace-vault-hashes.service`, `deploy/systemd/mempalace-vault-hashes.timer`
+
+
+### Changed
+
+
+- **the vault hash list also covers password history, secret-labelled text fields and secrets in notes** ([`c69855a`](https://github.com/techempower-org/mempalace/commit/c69855a))
+  Confirmed leaks held values outside the list: rotated passwords, text
+  fields named like `api_key` or `security_code`, and tokens in notes.
+  `secret_fields` now lists every `passwordHistory` password; a text field
+  whose label ends in a secret name; in notes, a `label: value` line under a
+  secret label (as written and less edge quotes, which the redactor cuts at)
+  and every token-shaped string. Token-shaped is a deliberately partial
+  heuristic: 20+ characters, letters and digits mixed, 3+ bits per character,
+  not a URL, path, UUID, dotted name or slug; with no system dictionary no
+  note token is listed.
+
+  *Tests:* 81 (tests/test_vault_hashes_coverage.py)
+  *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_coverage.py`
+
+
+## [2026-12-10]
+
+
+### Added
+
+
+- **every write is checked against a keyed hash list of the vault's secrets, so a bare password with no shape is redacted** ([`7ad6042`](https://github.com/techempower-org/mempalace/commit/7ad6042))
+  A bare password has no shape the pattern passes can match. With
+  `"secret_vault_hashes": true`, `redact()` also cuts each text into
+  candidate tokens and looks each one up in `<config dir>/vault-hashes`:
+  HMAC-SHA256 (16 bytes) under a 32-byte key kept beside it, both 0600 in a
+  directory only the user can write. A hit becomes `[redacted vault listed]`,
+  with no hash, since the value may be guessable.
+
+  `python -m mempalace.vault_hashes build` writes the list from one vault CLI
+  `list items` answer. It prints counts only, replaces the list atomically and
+  keeps the old one on any failure (exit 4). A broken or foreign-owned list
+  fails closed.
+
+  *Files:* `mempalace/redact.py`, `mempalace/vault_hashes.py`
+
+
+### Changed
+
+
+- **a dictionary-word password is listed context-only, redacted only after a credential cue; unhashable field types are skipped** ([`c420851`](https://github.com/techempower-org/mempalace/commit/c420851))
+  A 2% drawer sample showed the heavy hitters were login passwords that are
+  dictionary words, matching ordinary prose across many wings. Such a value is
+  now written `c <hex>` and redacted only right after a credential cue
+  (`password=`, `--token `, `ssid: `, URL userinfo). TOTP seeds, card and
+  identity numbers are never demoted, and a field's label never demotes a
+  value. Malformed item structures are skipped, not fatal.
+
+  *Files:* `mempalace/redact.py`, `mempalace/vault_hashes.py`
+
+
 ## [2026-11-27]
 
 
