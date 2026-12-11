@@ -884,6 +884,8 @@ def test_delete_drawers_waits_for_an_edge_insert_in_flight_and_removes_that_edge
 
 @pgmark
 def test_delete_drawers_gives_up_after_its_lock_timeout_and_deletes_nothing(monkeypatch):
+    import threading
+
     import psycopg
 
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
@@ -894,9 +896,22 @@ def test_delete_drawers_gives_up_after_its_lock_timeout_and_deletes_nothing(monk
         _one_drawer_with_an_edge(kg)
         other = _age_conn_with_edge_insert_in_flight("d1")
         monkeypatch.setattr(KnowledgeGraphAGE, "DELETE_LOCK_TIMEOUT_MS", 300)
-        with pytest.raises(psycopg.errors.LockNotAvailable):
-            kg.delete_drawers(["d1"])
-        other.rollback()
+        result: dict = {}
+
+        def run():
+            try:
+                result["n"] = kg.delete_drawers(["d1"])
+            except Exception as e:  # noqa: BLE001
+                result["error"] = e
+
+        t = threading.Thread(target=run)
+        t.start()
+        t.join(3.0)
+        waited = t.is_alive()
+        other.rollback()  # release the writer either way, so a failing run ends instead of hanging
+        t.join(10)
+        assert not waited, "the delete waited past its lock timeout"
+        assert isinstance(result.get("error"), psycopg.errors.LockNotAvailable), result
         assert _cypher_count(kg, "MATCH (d:Drawer {id: 'd1'})") == 1
         assert _cypher_count(kg, "MATCH ()-[x]->()") == 1
         assert kg.delete_drawers(["d1"]) == 1  # the connection is usable again
