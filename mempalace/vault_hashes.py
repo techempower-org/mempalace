@@ -8,8 +8,10 @@ The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashe
 (report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
 list whenever its inode, mtime, ctime or size changes.
 
-Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
-number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
+Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
+seed, every hidden custom field and every text field under a secret label, a card's number and code, an identity's
+SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
+token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word (``context_only``) is written ``c <hex>``, matched only
 after a credential cue.
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import os
 import re
 import secrets
@@ -43,15 +46,98 @@ from .redact import (
     VAULT_HASHES_HEADER,
     _HASH_MAX,
     _HASH_MIN,
+    _HASH_TOKENS,
+    _HASH_TRAIL,
     SecretPatternsUnavailable,
     _hash_files,
     _load_hashes,
+    _secret_field,
     private_dir_problem,
     read_private,
     vault_hash,
 )
 
 _SECRET_FIELD_TYPES = {1}  # Bitwarden custom field type 1 = hidden
+_TEXT_FIELD_TYPE = 0  # a plain text custom field: listed only under a secret label (secret_label)
+
+# Labels a vault gives a code shown once, beyond the redactor's key names (Flow 868b38ff: realmwatch's confirmed
+# leaks held values under text fields named "api_key" and "security_code" that the list did not cover). A label can
+# PROMOTE a text field; it never demotes a value (secret_fields' docstring).
+_VAULT_LABEL = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:"
+    r"(?:security|recovery|backup|verification|activation|licen[cs]e)[^a-z0-9]?(?:codes?|keys?|phrases?)"
+    r"|seed[^a-z0-9]?(?:phrase|words?)|mnemonic|cvv2?|cvc2?"
+    r")(?:$|[^a-z0-9])"
+)
+_LABEL_MAX = 80
+
+
+def secret_label(name: Any) -> bool:
+    """A custom field's or a note line's label that names a secret: the redactor's own rule for a key name
+    (password, token, api key, client secret, pin, ...) or a vault label for a one-time code (security code,
+    recovery codes, seed phrase, CVV)."""
+    return (
+        isinstance(name, str)
+        and 0 < len(name) <= _LABEL_MAX
+        and (_secret_field(name) or bool(_VAULT_LABEL.search(name)))
+    )
+
+
+# A note's "label: value" line (one per line; the label holds no ":" or "=", so the first separator ends it).
+_NOTE_LINE = re.compile(r"^(?P<name>[^\n:=]{1,%d})[:=](?P<value>[^\n]*)$" % _LABEL_MAX, re.M)
+_NOTE_LABEL_LEAD = " \t>*#-"
+_NOTE_VALUE_QUOTES = "\"'`"
+_TOKEN_MIN = 20
+_TOKEN_CHARS = re.compile(r"[A-Za-z0-9_\-+/=.~]+")
+_TOKEN_ENTROPY = 3.0  # bits per character
+
+
+def _class_switches(s: str) -> int:
+    """How often the character class (lower, upper, digit) changes along s, punctuation skipped."""
+    n, last = 0, None
+    for ch in s:
+        c = "d" if ch.isdigit() else "l" if ch.islower() else "u" if ch.isupper() else None
+        if c is None:
+            continue
+        if last is not None and c != last:
+            n += 1
+        last = c
+    return n
+
+
+def token_shaped(s: str) -> bool:
+    """A note token worth listing: 20+ characters of key-ish alphabet, letters and digits mixed (4+ class changes),
+    3+ bits of entropy per character, not a URL, path or e-mail. Words, names, dates, paths and URLs in a note stay
+    out: over-listing one would redact it in every drawer."""
+    if not _TOKEN_MIN <= len(s) <= _HASH_MAX or not _TOKEN_CHARS.fullmatch(s):
+        return False
+    if s[0] in "/~." or not any(c.isdigit() for c in s) or not any(c.isalpha() for c in s):
+        return False
+    if _class_switches(s) < 4:
+        return False
+    counts = {}
+    for ch in s:
+        counts[ch] = counts.get(ch, 0) + 1
+    entropy = -sum(k / len(s) * math.log2(k / len(s)) for k in counts.values())
+    return entropy >= _TOKEN_ENTROPY
+
+
+def _note_secrets(notes: str) -> Tuple[List[str], List[str]]:
+    """(labelled values, tokens) in an item's notes: the value of each "label: value" line whose label names a
+    secret, and every token-shaped piece of the text, cut the way the redactor cuts text (_HASH_TOKENS, then less
+    trailing . ! ? :), so every listed token is one the redactor can meet."""
+    labelled = []
+    for m in _NOTE_LINE.finditer(notes):
+        if secret_label(m.group("name").strip(_NOTE_LABEL_LEAD)):
+            labelled.append(m.group("value").strip().strip(_NOTE_VALUE_QUOTES))
+    tokens = []
+    for rx in _HASH_TOKENS:
+        for m in rx.finditer(notes):
+            cand = m.group(0)
+            for s in {cand, cand.rstrip(_HASH_TRAIL)}:
+                if token_shaped(s):
+                    tokens.append(s)
+    return labelled, tokens
 EXIT_FAILED = 4
 
 
@@ -68,8 +154,9 @@ FREE, FIXED = "free", "fixed"
 
 
 def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
-    """(value, kind) for every secret string. FREE: a login password or a hidden field (a person chose it, so it
-    can be an ordinary word); FIXED: a TOTP seed, a card or an identity number (never demoted to context-only). A
+    """(value, kind) for every secret string. FREE: a login password, current or in its history, a hidden field, a
+    text field under a secret label or a note's labelled value (a person chose it, so it can be an ordinary word);
+    FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
     field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10)."""
     out: List[Tuple[str, str]] = []
 
@@ -86,14 +173,26 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
         if isinstance(login, dict):
             add(login.get("password"))
             add(login.get("totp"), FIXED)
+        # A rotated password is still a secret: it sits in old transcripts and mail, and may be reused elsewhere.
+        history = it.get("passwordHistory")
+        for h in history if isinstance(history, list) else []:
+            if isinstance(h, dict):
+                add(h.get("password"))
         fields = it.get("fields")
         for f in fields if isinstance(fields, list) else []:
-            if (
-                isinstance(f, dict)
-                and type(f.get("type")) is int
-                and f["type"] in _SECRET_FIELD_TYPES
+            if not isinstance(f, dict) or type(f.get("type")) is not int:
+                continue
+            if f["type"] in _SECRET_FIELD_TYPES or (
+                f["type"] == _TEXT_FIELD_TYPE and secret_label(f.get("name"))
             ):
                 add(f.get("value"))
+        notes = it.get("notes")
+        if isinstance(notes, str) and notes:
+            labelled, tokens = _note_secrets(notes)
+            for v in labelled:
+                add(v)
+            for v in tokens:
+                add(v, FIXED)
         card = it.get("card") or {}
         if isinstance(card, dict):
             add(card.get("number"), FIXED)
