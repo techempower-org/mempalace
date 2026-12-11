@@ -337,8 +337,13 @@ transaction.
    statement runs, are stored as a mark, and every unmarked tombstone the statement's snapshot sees gets
    that mark. Those tombstones committed before the snapshot, so a writer that saw their vertex began
    before it and is either in the mark or already ended.
-2. **Horizon**, its own statement: the marks none of whose vxids is still open. While a prepared (2PC)
-   transaction exists, none.
+2. **Horizon**, two statements in this order. First, the marks none of whose vxids is still held. A
+   vxid is released only after its transaction is visible as committed or aborted, or, for PREPARE
+   TRANSACTION, after it is listed in ``pg_prepared_xacts`` (PG16: ``EndPrepare`` marks it valid before
+   ``LockReleaseAll``). Then, in the next statement, none at all while ``pg_prepared_xacts`` has a row:
+   a writer that prepared is still listed there, and one that has since finished is visible as
+   finished (``COMMIT PREPARED`` leaves the proc array before it leaves that list). Checked the other
+   way round, a writer could prepare between the two checks and pass both.
 3. **Retire**, the next statement (a fresh snapshot, so it sees every commit of transactions that had
    ended by step 2): a batch of those marks' tombstones, and every edge that points at them, in one
    statement, committed per batch; then the emptied marks.

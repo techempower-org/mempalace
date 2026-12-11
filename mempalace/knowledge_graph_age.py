@@ -1216,8 +1216,13 @@ class KnowledgeGraphAGE:
            statement runs, are stored as a mark, and every unmarked tombstone the statement's snapshot sees gets
            that mark. Those tombstones committed before the snapshot, so a writer that saw their vertex began
            before it and is either in the mark or already ended.
-        2. **Horizon**, its own statement: the marks none of whose vxids is still open. While a prepared (2PC)
-           transaction exists, none.
+        2. **Horizon**, two statements in this order. First, the marks none of whose vxids is still held. A
+           vxid is released only after its transaction is visible as committed or aborted, or, for PREPARE
+           TRANSACTION, after it is listed in ``pg_prepared_xacts`` (PG16: ``EndPrepare`` marks it valid before
+           ``LockReleaseAll``). Then, in the next statement, none at all while ``pg_prepared_xacts`` has a row:
+           a writer that prepared is still listed there, and one that has since finished is visible as
+           finished (``COMMIT PREPARED`` leaves the proc array before it leaves that list). Checked the other
+           way round, a writer could prepare between the two checks and pass both.
         3. **Retire**, the next statement (a fresh snapshot, so it sees every commit of transactions that had
            ended by step 2): a batch of those marks' tombstones, and every edge that points at them, in one
            statement, committed per batch; then the emptied marks.
@@ -1236,11 +1241,11 @@ class KnowledgeGraphAGE:
             f"  HAVING EXISTS (SELECT 1 FROM {table} WHERE mark IS NULL) RETURNING mark)"
             f" UPDATE {table} t SET mark = m.mark FROM m WHERE t.mark IS NULL"
         )
-        horizon_sql = (
+        released_sql = (
             f"SELECT coalesce(array_agg(mk.mark), '{{}}') FROM {marks} mk"
-            " WHERE NOT EXISTS (SELECT 1 FROM pg_prepared_xacts)"
-            "  AND NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'virtualxid' AND l.virtualxid = ANY(mk.vxids))"
+            " WHERE NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'virtualxid' AND l.virtualxid = ANY(mk.vxids))"
         )
+        prepared_sql = "SELECT EXISTS (SELECT 1 FROM pg_prepared_xacts)"
         retire_sql = (
             f"WITH t AS (DELETE FROM {table} WHERE id IN"
             f" (SELECT id FROM {table} WHERE mark = ANY(%s) ORDER BY mark, id LIMIT %s) RETURNING id),"
@@ -1275,8 +1280,12 @@ class KnowledgeGraphAGE:
         def _retire() -> tuple:
             with self._conn.cursor() as cur:
                 self._age_session(cur)
-                cur.execute(horizon_sql)
+                cur.execute(released_sql)
                 ready = list(cur.fetchone()[0] or [])
+                if ready:  # only after the released check: see step 2
+                    cur.execute(prepared_sql)
+                    if cur.fetchone()[0]:
+                        ready = []
                 row = (0, 0)
                 if ready:
                     cur.execute(retire_sql, (ready, int(batch)))

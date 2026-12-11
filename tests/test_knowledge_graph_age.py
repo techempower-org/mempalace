@@ -1347,3 +1347,98 @@ def test_a_prepared_two_phase_transaction_holds_every_retirement_back():
                 pass
             writer.close()
         kg.close()
+
+
+@pgmark
+def test_a_writer_that_prepares_between_the_horizon_checks_holds_retirement_back():
+    """xreview round 6: a writer with an uncommitted edge to a deleted vertex runs PREPARE TRANSACTION right
+    after collection's first horizon check. Its vxid is then gone and it is listed as prepared; with the vxid
+    check first and the prepared check after, nothing retires until COMMIT PREPARED makes its edge visible."""
+    if _max_prepared_transactions() == 0:
+        pytest.skip("max_prepared_transactions is 0: two-phase commit is off on this server")
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    writer = None
+    try:
+        _one_drawer_with_an_edge(kg)
+        writer = _age_conn()
+        with writer.cursor() as cur:  # open before the delete commits, so it is in the mark
+            cur.execute("SELECT 1")
+        assert kg.delete_drawers(["d1"]) == 1
+        with kg._conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM mempalace_kg.\"Entity\" WHERE ((properties::text)::jsonb->>'name') = 'E'"
+            )
+            entity = cur.fetchone()[0]
+            cur.execute(f"SELECT id FROM mempalace_kg.{KnowledgeGraphAGE.TOMBSTONES}")
+            gone = cur.fetchone()[0]
+        kg._conn.commit()
+        with writer.cursor() as cur:
+            cur.execute(
+                'INSERT INTO mempalace_kg."MENTIONS" (start_id, end_id, properties)'
+                " VALUES (%s::text::graphid, %s::text::graphid, '{}'::text::agtype)",
+                (str(gone), str(entity)),
+            )
+
+        real = kg._conn
+        fired = []
+
+        class _Cur:
+            def __init__(self, cur):
+                self._cur = cur
+
+            def __enter__(self):
+                self._cur.__enter__()
+                return self
+
+            def __exit__(self, *a):
+                return self._cur.__exit__(*a)
+
+            def __getattr__(self, name):
+                return getattr(self._cur, name)
+
+            def execute(self, sql, params=None):
+                r = self._cur.execute(sql, params)
+                q = sql.lstrip().upper()
+                if (
+                    not fired
+                    and q.startswith("SELECT")
+                    and ("PG_LOCKS" in q or "PG_PREPARED_XACTS" in q)
+                ):
+                    with writer.cursor() as wc:
+                        wc.execute("PREPARE TRANSACTION 'mp683b'")
+                    fired.append(q)
+                return r
+
+        class _Conn:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def cursor(self):
+                return _Cur(real.cursor())
+
+        kg._conn = _Conn()
+        try:
+            first = kg.collect_dangling_edges()
+        finally:
+            kg._conn = real
+        assert fired, "no horizon check ran"
+        assert first["marked"] == 1 and first["tombstones"] == 0, first
+        assert _tombstone_count(kg) == 1
+
+        writer.autocommit = True
+        with writer.cursor() as cur:
+            cur.execute("COMMIT PREPARED 'mp683b'")
+        assert _dangling_edges(kg) == 1
+        assert kg.collect_dangling_edges() == {"marked": 0, "tombstones": 1, "edges": 1}
+        assert _dangling_edges(kg) == 0
+    finally:
+        if writer is not None:
+            try:
+                writer.autocommit = True
+                writer.execute("ROLLBACK PREPARED 'mp683b'")
+            except Exception:  # noqa: BLE001
+                pass
+            writer.close()
+        kg.close()
