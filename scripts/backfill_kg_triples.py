@@ -15,7 +15,7 @@ JP asked for 24 in-flight requests against the extractor. Morpheus's
 worker uses ``asyncio + semaphore(N)`` to fan out, so a single python
 process with ``--workers 24`` keeps 24 concurrent HTTP requests against
 the llama-server endpoint. The llama-server runs with ``--parallel 8``
-(see ``scratch/kg-extract/llama-server-extractor.service``), so excess
+(see ``deploy/systemd/llama-server-extractor.service``), so excess
 requests queue at the server — but throughput is server-bound either
 way, so concurrency above 8 just keeps the pipe full.
 
