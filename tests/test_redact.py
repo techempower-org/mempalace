@@ -2704,3 +2704,30 @@ def test_a_ppk_flattened_onto_the_count_line_before_its_mac_is_taken(n):
     out = redact(f"Private-Lines: {n} " + " ".join(runs) + " Private-MAC: " + "0" * 40)
     assert all(r[:12] not in out for r in runs) and out.count("[redacted ppk") == 1, out
     assert out.endswith(" Private-MAC: " + "0" * 40)
+
+
+@pytest.mark.parametrize("blank", [" ", "%20", "%09"], ids=["space", "url-space", "url-tab"])
+@pytest.mark.parametrize("tail", ["QUJDRA==", "QUJD", "=AbCd", "QUJDREVGR0hJSktM"[:15]])
+def test_a_flattened_key_with_a_short_last_run_is_taken_whole(blank, tail):
+    body = "".join(_random.Random(80).choices(_string.ascii_letters + _string.digits, k=64))
+    head, end = _RSA_HEAD, _RSA_END
+    if blank != " ":
+        head, end = head.replace(" ", "%20"), end.replace(" ", "%20")
+    out = redact("k=" + head + blank + body + blank + tail + blank + end + "&n=1")
+    assert (
+        out.startswith("k=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+    out = redact(
+        "Private-Lines: 2" + blank + body + blank + tail + blank + "Private-MAC: " + "0" * 40
+    )
+    assert out.startswith("[redacted ppk sha256:") and out.endswith(
+        "]" + blank + "Private-MAC: " + "0" * 40
+    ), out
+
+
+def test_a_short_word_after_a_flattened_run_without_end_is_left():
+    body = "".join(_random.Random(81).choices(_string.ascii_letters + _string.digits, k=64))
+    out = redact(_RSA_HEAD + " " + body + " and then some prose")
+    assert out.endswith(" and then some prose")
