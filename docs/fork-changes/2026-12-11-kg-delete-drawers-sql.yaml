@@ -18,6 +18,7 @@ body: |
   one statement, after locking the edge tables, and records each deleted
   vertex's graphid as a tombstone. A writer running a cached plan can still
   attach an edge to a vertex as it goes, so the sweep first removes edges
-  that point at tombstones older than an hour. A 500-id batch took 1.5 s
-  on the production graph, against about 16 s per statement for the Cypher
-  form.
+  that point at tombstones, retiring a tombstone only once every
+  transaction that was open when it was first seen has ended. A 500-id
+  batch took 1.5 s on the production graph, against about 16 s per
+  statement for the Cypher form.

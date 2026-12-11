@@ -167,9 +167,8 @@ class KnowledgeGraphAGE:
     # lock_timeout for delete_drawers' edge-table LOCK: how long it waits for edge writers in flight
     # before giving up (LockNotAvailable, nothing deleted). It bounds that one wait, not the time the lock is then held.
     DELETE_LOCK_TIMEOUT_MS = 5000
-    # Graphids of vertices delete_drawers removed, kept until collect_dangling_edges has swept edges to them.
+    # Graphids of vertices delete_drawers removed, kept until collect_dangling_edges can retire them safely.
     TOMBSTONES = "mempalace_vertex_tombstones"
-    TOMBSTONE_SETTLE_S = 3600.0
 
     def __init__(self, dsn: str):
         """Open a Postgres connection and ensure `mempalace_kg` exists.
@@ -1196,59 +1195,94 @@ class KnowledgeGraphAGE:
         """The tombstone table lives in the graph's schema, so ``clear()`` (drop_graph) takes it with the graph."""
         cur.execute(
             f'CREATE TABLE IF NOT EXISTS "{self.GRAPH_NAME}".{self.TOMBSTONES}'
-            " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT now())"
+            " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT clock_timestamp(), seen_at timestamptz)"
         )
 
     def collect_dangling_edges(
-        self,
-        *,
-        settle_s: float = TOMBSTONE_SETTLE_S,
-        batch: int = 5000,
-        max_batches: int = 1000,
-        budget_s: float = 600.0,
+        self, *, batch: int = 5000, max_batches: int = 1000, budget_s: float = 600.0
     ) -> dict:
-        """Remove edges that point at vertices :meth:`delete_drawers` deleted, then forget those vertices.
+        """Remove edges that point at vertices :meth:`delete_drawers` deleted, and forget those vertices once no
+        writer can still attach an edge to them.
 
-        Only tombstones older than ``settle_s`` are taken, so a writer that was already past its snapshot when
-        the vertex went has finished: writers are bounded by their ``statement_timeout`` (30 s for the palace
-        role on 2026-12-11), far below the default hour. One statement per batch, committed per batch; the
-        tombstone rows and the edges go together. Returns ``{"tombstones": n, "edges": m}``; ``{}`` when the
-        graph has no tombstone table yet.
+        A writer that can attach an edge to a deleted vertex saw the vertex, so its transaction began before the
+        delete committed. Retirement is therefore keyed to transactions, never to a clock:
+
+        1. **Mark.** Every tombstone this connection can see has committed; it gets ``seen_at =
+           clock_timestamp()`` (later than its delete's commit) and is committed.
+        2. **Horizon.** In its own statement, the oldest ``xact_start`` of any other open transaction in the
+           cluster (``pg_stat_activity``). A tombstone with ``seen_at`` before it is safe to retire: every
+           transaction that was open when its delete committed has ended, committed or not.
+        3. **Retire.** The next statement takes a fresh snapshot, so it sees every edge those transactions
+           committed. It deletes a batch of the safe tombstones and every edge that points at them, in one
+           statement, committed per batch.
+
+        A writer idle in its transaction holds retirement back until it ends; the tombstone is kept and a later
+        call collects it. That needs every session visible: if this role cannot read other sessions'
+        ``pg_stat_activity`` (neither superuser nor ``pg_read_all_stats``), nothing is retired.
+
+        Returns ``{"marked": n, "tombstones": n, "edges": m}`` (plus ``"stopped": "budget"``), ``{}`` when the
+        graph has no tombstone table yet, or ``{"skipped": reason}``.
         """
         graph = self.GRAPH_NAME
-        sql = (
-            f'WITH t AS (DELETE FROM "{graph}".{self.TOMBSTONES} WHERE id IN'
-            f' (SELECT id FROM "{graph}".{self.TOMBSTONES}'
-            "   WHERE deleted_at < now() - make_interval(secs => %s) ORDER BY deleted_at, id LIMIT %s)"
-            "  RETURNING id),"
+        table = f'"{graph}".{self.TOMBSTONES}'
+        horizon_sql = (
+            "SELECT coalesce(min(xact_start), clock_timestamp()) FROM pg_stat_activity"
+            " WHERE pid <> pg_backend_pid() AND xact_start IS NOT NULL AND backend_type = 'client backend'"
+        )
+        retire_sql = (
+            f"WITH t AS (DELETE FROM {table} WHERE id IN"
+            f" (SELECT id FROM {table} WHERE seen_at < %s ORDER BY seen_at, id LIMIT %s) RETURNING id),"
             f' e AS (DELETE FROM "{graph}"._ag_label_edge x'
             "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM t)) OR x.end_id = ANY(ARRAY(SELECT id FROM t))"
             "  RETURNING 1)"
             " SELECT (SELECT count(*) FROM t), (SELECT count(*) FROM e)"
         )
         started = time.monotonic()
-        out = {"tombstones": 0, "edges": 0}
 
-        def _one() -> Optional[tuple]:
+        def _mark() -> Any:
             with self._conn.cursor() as cur:
                 self._age_session(cur)
-                cur.execute("SELECT to_regclass(%s)", (f'"{graph}".{self.TOMBSTONES}',))
+                cur.execute("SELECT to_regclass(%s)", (table,))
                 if cur.fetchone()[0] is None:
-                    row = None
+                    result: Any = None
                 else:
-                    cur.execute(sql, (float(settle_s), int(batch)))
-                    row = cur.fetchone()
+                    cur.execute(
+                        "SELECT r.rolsuper OR pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')"
+                        " FROM pg_roles r WHERE r.rolname = current_user"
+                    )
+                    if not cur.fetchone()[0]:
+                        result = "cannot read other sessions in pg_stat_activity"
+                    else:
+                        cur.execute(
+                            f"UPDATE {table} SET seen_at = clock_timestamp() WHERE seen_at IS NULL"
+                        )
+                        result = max(int(cur.rowcount or 0), 0)
+            self._conn.commit()
+            return result
+
+        def _retire() -> tuple:
+            with self._conn.cursor() as cur:
+                self._age_session(cur)
+                cur.execute(horizon_sql)
+                horizon = cur.fetchone()[0]
+                cur.execute(retire_sql, (horizon, int(batch)))
+                row = cur.fetchone()
             self._conn.commit()
             return row
 
+        with self._lock:
+            marked = self._with_conn_retry(_mark)
+        if marked is None:
+            return {}
+        if isinstance(marked, str):
+            return {"skipped": marked}
+        out: dict = {"marked": marked, "tombstones": 0, "edges": 0}
         for _ in range(max_batches):
             if time.monotonic() - started > budget_s:
                 out["stopped"] = "budget"
                 break
             with self._lock:
-                row = self._with_conn_retry(_one)
-            if row is None:
-                return {}
+                row = self._with_conn_retry(_retire)
             out["tombstones"] += int(row[0])
             out["edges"] += int(row[1])
             if int(row[0]) < batch:

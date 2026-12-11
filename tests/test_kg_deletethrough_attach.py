@@ -829,7 +829,6 @@ def test_the_sweep_constants_match_the_graph_class():
 
     assert q.GRAPH == KnowledgeGraphAGE.GRAPH_NAME
     assert q.TOMBSTONES == KnowledgeGraphAGE.TOMBSTONES
-    assert q.TOMBSTONE_SETTLE_S == KnowledgeGraphAGE.TOMBSTONE_SETTLE_S
 
 
 @_pt.mark.parametrize("tombstones", [None, False])
@@ -853,13 +852,28 @@ def test_no_settled_tombstone_builds_no_connection_for_collection(monkeypatch, t
     assert built == [] and "dangling" not in out
 
 
-def test_settled_tombstones_are_collected_first_within_the_budget(monkeypatch):
+def _clock(monkeypatch, *readings):
+    """time.monotonic for kg_delete_queue: the given readings, then the last one forever."""
+    from mempalace import kg_delete_queue as q
+
+    it = iter(readings)
+    last = [readings[-1]]
+
+    def mono():
+        last[0] = next(it, last[0])
+        return last[0]
+
+    monkeypatch.setattr(q.time, "monotonic", mono)
+
+
+def test_tombstones_are_collected_first_with_the_budget_that_is_left(monkeypatch):
     from mempalace.kg_delete_queue import sweep
 
     db = _QueueDB()
     db.tombstones = True
     db.enqueue("d1")
     order = []
+    _clock(monkeypatch, 0.0, 10.0)  # sweep start, then the reading before collection
 
     class _KG(_SweepKG):
         def __init__(self, dsn):
@@ -875,5 +889,23 @@ def test_settled_tombstones_are_collected_first_within_the_budget(monkeypatch):
 
     monkeypatch.setattr("mempalace.knowledge_graph_age.KnowledgeGraphAGE", _KG)
     out = sweep("postgresql://fake/t1", connect=db.connect, budget_s=42.0)
-    assert order == [("collect", {"budget_s": 42.0}), ("delete", ["d1"])]
+    assert order == [("collect", {"budget_s": 32.0}), ("delete", ["d1"])]
     assert out["dangling"] == {"tombstones": 3, "edges": 1} and out["removed"] == 1
+
+
+def test_no_collection_once_the_budget_is_spent(monkeypatch):
+    from mempalace.kg_delete_queue import sweep
+
+    db = _QueueDB()
+    db.tombstones = True
+    built = []
+
+    class _KG(_SweepKG):
+        def __init__(self, dsn):
+            super().__init__()
+            built.append(dsn)
+
+    monkeypatch.setattr("mempalace.knowledge_graph_age.KnowledgeGraphAGE", _KG)
+    _clock(monkeypatch, 0.0, 50.0)
+    out = sweep("postgresql://fake/t2", connect=db.connect, budget_s=42.0)
+    assert built == [] and "dangling" not in out

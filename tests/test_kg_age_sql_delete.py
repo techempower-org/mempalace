@@ -187,3 +187,26 @@ def test_a_rollback_forgets_the_age_preamble():
     kg = _kg(conn)
     kg._rollback_quietly()
     assert kg._age_loaded is False
+
+
+def test_collection_retires_nothing_when_this_role_cannot_see_other_sessions():
+    """Retirement waits for every older open transaction, read from pg_stat_activity; a role that cannot read
+    other sessions there would see none and retire too early, so it retires nothing."""
+
+    class _Cur(_RecCursor):
+        def fetchone(self):
+            if self._last and "to_regclass" in self._last:
+                return ('"mempalace_kg".mempalace_vertex_tombstones',)
+            if self._last and "pg_read_all_stats" in self._last:
+                return (False,)
+            raise AssertionError(f"unexpected fetch after {self._last!r}")
+
+    class _Conn(_RecConn):
+        def cursor(self):
+            return _Cur(self.log, None, 0)
+
+    conn = _Conn()
+    out = _kg(conn).collect_dangling_edges()
+    assert out == {"skipped": "cannot read other sessions in pg_stat_activity"}
+    assert not [s for s in _statements(conn) if "UPDATE" in s or "DELETE" in s]
+    assert conn.log[-1][0] == "commit"

@@ -321,16 +321,30 @@ connection is never left idle in one; an empty ``drawer_ids`` touches nothing.
 #### `collect_dangling_edges`
 
 ```python
-def collect_dangling_edges(self, *, settle_s: float = TOMBSTONE_SETTLE_S, batch: int = 5000, max_batches: int = 1000, budget_s: float = 600.0) -> dict
+def collect_dangling_edges(self, *, batch: int = 5000, max_batches: int = 1000, budget_s: float = 600.0) -> dict
 ```
 
-Remove edges that point at vertices :meth:`delete_drawers` deleted, then forget those vertices.
+Remove edges that point at vertices :meth:`delete_drawers` deleted, and forget those vertices once no
+writer can still attach an edge to them.
 
-Only tombstones older than ``settle_s`` are taken, so a writer that was already past its snapshot when
-the vertex went has finished: writers are bounded by their ``statement_timeout`` (30 s for the palace
-role on 2026-12-11), far below the default hour. One statement per batch, committed per batch; the
-tombstone rows and the edges go together. Returns ``&#123;"tombstones": n, "edges": m}``; ``&#123;}`` when the
-graph has no tombstone table yet.
+A writer that can attach an edge to a deleted vertex saw the vertex, so its transaction began before the
+delete committed. Retirement is therefore keyed to transactions, never to a clock:
+
+1. **Mark.** Every tombstone this connection can see has committed; it gets ``seen_at =
+   clock_timestamp()`` (later than its delete's commit) and is committed.
+2. **Horizon.** In its own statement, the oldest ``xact_start`` of any other open transaction in the
+   cluster (``pg_stat_activity``). A tombstone with ``seen_at`` before it is safe to retire: every
+   transaction that was open when its delete committed has ended, committed or not.
+3. **Retire.** The next statement takes a fresh snapshot, so it sees every edge those transactions
+   committed. It deletes a batch of the safe tombstones and every edge that points at them, in one
+   statement, committed per batch.
+
+A writer idle in its transaction holds retirement back until it ends; the tombstone is kept and a later
+call collects it. That needs every session visible: if this role cannot read other sessions'
+``pg_stat_activity`` (neither superuser nor ``pg_read_all_stats``), nothing is retired.
+
+Returns ``&#123;"marked": n, "tombstones": n, "edges": m}`` (plus ``"stopped": "budget"``), ``&#123;}`` when the
+graph has no tombstone table yet, or ``&#123;"skipped": reason}``.
 
 #### `seed_from_entity_facts`
 

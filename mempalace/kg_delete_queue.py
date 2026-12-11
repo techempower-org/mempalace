@@ -57,9 +57,7 @@ BATCH = 500
 MAX_BATCHES = 2000
 BUDGET_S = 1800.0  # the sweep stops starting new batches after this many seconds
 GRAPH = "mempalace_kg"
-# KnowledgeGraphAGE.TOMBSTONES / TOMBSTONE_SETTLE_S (a test keeps them equal)
-TOMBSTONES = "mempalace_vertex_tombstones"
-TOMBSTONE_SETTLE_S = 3600.0
+TOMBSTONES = "mempalace_vertex_tombstones"  # KnowledgeGraphAGE.TOMBSTONES (a test keeps them equal)
 # The sweep's AGE connection gets its own statement limit: a role-level default
 # (30 s in production) cancelled a DETACH DELETE that took 70-91 s under load
 # (2026-11-13). A libpq startup option overrides the role setting.
@@ -187,16 +185,13 @@ def _ids_with_vertex(cur, ids: List[str]) -> List[str]:
 
 
 def _tombstones_due(cur) -> bool:
-    """Whether a tombstone is past its settle time, read on the plain connection so
+    """Whether any tombstone waits for collection, read on the plain connection so
     a night with nothing to collect builds no AGE connection."""
     table = f'"{GRAPH}".{TOMBSTONES}'
     cur.execute("SELECT to_regclass(%s)", (table,))
     if cur.fetchone()[0] is None:
         return False
-    cur.execute(
-        f"SELECT EXISTS (SELECT 1 FROM {table} WHERE deleted_at < now() - make_interval(secs => %s))",
-        (float(TOMBSTONE_SETTLE_S),),
-    )
+    cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table})")
     return bool(cur.fetchone()[0])
 
 
@@ -263,10 +258,11 @@ def sweep(
                 return {"skipped": "another sweep is running"}
             cur.execute(_DDL)
             due = _tombstones_due(cur)
-        if due:
+        left_s = budget_s - (time.monotonic() - started)
+        if due and left_s > 0:
             collect = getattr(_kg(), "collect_dangling_edges", None)
             if collect is not None:
-                out["dangling"] = collect(budget_s=budget_s)
+                out["dangling"] = collect(budget_s=left_s)
         held: List[str] = []  # live rows on fresh entries, kept queued: not re-read this sweep
         for _ in range(max_batches):
             if time.monotonic() - started > budget_s:
