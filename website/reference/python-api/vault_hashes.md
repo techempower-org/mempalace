@@ -12,8 +12,10 @@ The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashe
 (report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
 list whenever its inode, mtime, ctime or size changes.
 
-Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
-number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
+Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
+seed, every hidden custom field and every text field under a secret label, a card's number and code, an identity's
+SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
+token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word (``context_only``) is written ``c &lt;hex>``, matched only
 after a credential cue.
@@ -37,6 +39,29 @@ A build that cannot finish; its message is a fixed line holding no value, name o
 
 ## Functions
 
+### `secret_label`
+
+```python
+def secret_label(name: Any) -> bool
+```
+
+A custom field's or a note line's label that names a secret, ending with it: the redactor's own rule for a
+key name (password, token, api key, client secret, pin, ...) or a vault label for a one-time code (security
+code, recovery codes, seed phrase, CVV).
+
+### `token_shaped`
+
+```python
+def token_shaped(s: str, words: frozenset = frozenset()) -> bool
+```
+
+A note token worth listing: 20+ characters of key-ish alphabet, letters and digits mixed (4+ class changes),
+3+ bits of entropy per character. Out: URLs and e-mails (":" and "@" are outside the alphabet), absolute paths,
+UUIDs, dotted names with a short part (versions, hostnames, file names), and slugs or relative paths, i.e. any
+token one of whose separated parts is a dictionary word of 4+ letters. Over-listing one would redact it in
+every drawer, so this is a deliberately partial heuristic: a random token of one class only (all letters, all
+digits), or with letters and digits in a few long runs, is left to a labelled note line.
+
 ### `secret_values`
 
 ```python
@@ -51,8 +76,9 @@ Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimm
 def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]
 ```
 
-(value, kind) for every secret string. FREE: a login password or a hidden field (a person chose it, so it
-can be an ordinary word); FIXED: a TOTP seed, a card or an identity number (never demoted to context-only). A
+(value, kind) for every secret string. FREE: a login password, current or in its history, a hidden field, a
+text field under a secret label or a note's labelled value (a person chose it, so it can be an ordinary word);
+FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
 field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10).
 
 ### `dictionary_words`

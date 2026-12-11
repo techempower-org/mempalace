@@ -22,12 +22,31 @@ OLD_PW = "cobalt" + "lantern" + "29"  # a rotated password: no shape rule takes 
 TEXT_SECRET = "ferry" + "quartz" + "1188"
 NOTE_VALUE = "willow" + "signal" + "4417"
 HEX_TOKEN = hashlib.sha256(b"vault-hashes coverage hex").hexdigest()  # 64 hex characters
-B64_TOKEN = base64.urlsafe_b64encode(hashlib.sha256(b"vault-hashes coverage b64").digest()).decode().rstrip("=")
-PREFIXED = "tok" + "_" + hashlib.sha1(b"vault-hashes coverage prefixed").hexdigest()[:30].upper() + "x9q"
+B64_TOKEN = (
+    base64.urlsafe_b64encode(hashlib.sha256(b"vault-hashes coverage b64").digest())
+    .decode()
+    .rstrip("=")
+)
+PREFIXED = (
+    "tok" + "_" + hashlib.sha1(b"vault-hashes coverage prefixed").hexdigest()[:30].upper() + "x9q"
+)
 
 
 # The system dictionaries differ by host (CI has none): the slug rule reads this fixed set instead.
-WORDS = frozenset({"docs", "release", "service", "prod", "final", "version", "notes", "nightly", "compute", "harbor"})
+WORDS = frozenset(
+    {
+        "docs",
+        "release",
+        "service",
+        "prod",
+        "final",
+        "version",
+        "notes",
+        "nightly",
+        "compute",
+        "harbor",
+    }
+)
 
 
 @pytest.fixture(autouse=True)
@@ -71,7 +90,10 @@ def test_a_rotated_password_in_the_history_is_listed():
 
 
 def test_a_malformed_history_is_skipped_not_fatal():
-    items = [{"name": "a", "passwordHistory": "x"}, {"name": "b", "passwordHistory": [None, 3, {"password": 5}]}]
+    items = [
+        {"name": "a", "passwordHistory": "x"},
+        {"name": "b", "passwordHistory": [None, 3, {"password": 5}]},
+    ]
     assert VH.secret_fields(items) == []
 
 
@@ -80,8 +102,20 @@ def test_a_malformed_history_is_skipped_not_fatal():
 
 @pytest.mark.parametrize(
     "label",
-    ["api_key", "API Key", "security_code", "Security Code", "Recovery codes", "backup code", "Seed phrase",
-     "CVV", "client secret", "token", "Password", "license key"],
+    [
+        "api_key",
+        "API Key",
+        "security_code",
+        "Security Code",
+        "Recovery codes",
+        "backup code",
+        "Seed phrase",
+        "CVV",
+        "client secret",
+        "token",
+        "Password",
+        "license key",
+    ],
 )
 def test_a_text_field_under_a_secret_label_is_listed(label):
     items = [{"name": "a", "fields": [{"name": label, "type": 0, "value": TEXT_SECRET}]}]
@@ -90,9 +124,23 @@ def test_a_text_field_under_a_secret_label_is_listed(label):
 
 @pytest.mark.parametrize(
     "label",
-    ["note", "username", "Email", "URL", "Account", "region", "codes of conduct", "Security", None, 7,
-     # a label that mentions a secret without naming one (xreview #680 r1)
-     "Security code documentation", "Recovery codes help URL", "License key format example", "token help"],
+    [
+        "note",
+        "username",
+        "Email",
+        "URL",
+        "Account",
+        "region",
+        "codes of conduct",
+        "Security",
+        None,
+        7,
+        # a label that mentions a secret without naming one (xreview #680 r1)
+        "Security code documentation",
+        "Recovery codes help URL",
+        "License key format example",
+        "token help",
+    ],
 )
 def test_a_text_field_under_another_label_stays_out(label):
     items = [{"name": "a", "fields": [{"name": label, "type": 0, "value": TEXT_SECRET}]}]
@@ -100,7 +148,12 @@ def test_a_text_field_under_another_label_stays_out(label):
 
 
 def test_a_boolean_or_linked_field_is_never_listed_by_its_label():
-    items = [{"name": "a", "fields": [{"name": "api_key", "type": t, "value": TEXT_SECRET} for t in (2, 3)]}]
+    items = [
+        {
+            "name": "a",
+            "fields": [{"name": "api_key", "type": t, "value": TEXT_SECRET} for t in (2, 3)],
+        }
+    ]
     assert VH.secret_values(items) == []
 
 
@@ -109,10 +162,18 @@ def test_a_boolean_or_linked_field_is_never_listed_by_its_label():
 
 @pytest.mark.parametrize(
     "line",
-    ["API key: {v}", "- Security code = {v}", "Recovery phrase: `{v}`", "  * token:{v}", 'client_secret: "{v}"'],
+    [
+        "API key: {v}",
+        "- Security code = {v}",
+        "Recovery phrase: `{v}`",
+        "  * token:{v}",
+        'client_secret: "{v}"',
+    ],
 )
 def test_a_labelled_note_line_is_listed(line):
-    items = [{"name": "n", "type": 2, "notes": "account notes\n" + line.format(v=NOTE_VALUE) + "\nmore"}]
+    items = [
+        {"name": "n", "type": 2, "notes": "account notes\n" + line.format(v=NOTE_VALUE) + "\nmore"}
+    ]
     assert _kinds(items).get(NOTE_VALUE) == VH.FREE
 
 
@@ -143,14 +204,18 @@ def test_an_unpaired_quote_is_kept_and_its_body_listed_too():
 
 @pytest.mark.parametrize("text", ['password="{v}" set', "the old password: {v}' (rotated)"])
 def test_quote_bearing_note_values_reach_the_redactor(_config, monkeypatch, text):
-    _build(_config, monkeypatch, [{"name": "n", "notes": f'Password: "{QUOTED}"\npin: {QUOTED}x\''}])
+    _build(
+        _config, monkeypatch, [{"name": "n", "notes": f'Password: "{QUOTED}"\npin: {QUOTED}x\''}]
+    )
     for v in (QUOTED, QUOTED + "x"):
         out = R.redact(text.format(v=v))
         assert v not in out and GONE in out
 
 
 @pytest.mark.parametrize("token", [HEX_TOKEN, B64_TOKEN, PREFIXED])
-@pytest.mark.parametrize("template", ["{t}", "key below\n{t}\n", "use {t}.", "export X={t}", "(see {t})"])
+@pytest.mark.parametrize(
+    "template", ["{t}", "key below\n{t}\n", "use {t}.", "export X={t}", "(see {t})"]
+)
 def test_a_token_in_a_note_is_listed_fixed(token, template):
     items = [{"name": "n", "type": 2, "notes": template.format(t=token)}]
     assert _kinds(items).get(token) == VH.FIXED

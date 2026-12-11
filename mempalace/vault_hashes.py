@@ -136,7 +136,9 @@ def token_shaped(s: str, words: frozenset = frozenset()) -> bool:
     if "." in s and min(len(p) for p in s.split(".")) < _DOTTED_PART_MIN:
         return False
     parts = _TOKEN_SEP.split(s)
-    if len(parts) > 1 and any(len(p) >= _SLUG_WORD_MIN and p.isalpha() and p.lower() in words for p in parts):
+    if len(parts) > 1 and any(
+        len(p) >= _SLUG_WORD_MIN and p.isalpha() and p.lower() in words for p in parts
+    ):
         return False
     counts = {}
     for ch in s:
@@ -163,6 +165,8 @@ def _note_secrets(notes: str, words: frozenset = frozenset()) -> Tuple[List[str]
                 if token_shaped(s, words):
                     tokens.append(s)
     return labelled, tokens
+
+
 EXIT_FAILED = 4
 
 
@@ -184,7 +188,9 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
     FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
     field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10)."""
     out: List[Tuple[str, str]] = []
-    words: Optional[frozenset] = None  # read once, at the first note (the slug rule of token_shaped)
+    words: Optional[frozenset] = (
+        None  # read once, at the first note (the slug rule of token_shaped)
+    )
 
     def add(v: Any, kind: str = FREE) -> None:
         if isinstance(v, str):
