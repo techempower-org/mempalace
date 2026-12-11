@@ -2351,3 +2351,90 @@ def test_mining_a_scrubbed_source_stays_clean(tmp_path):
     assert _SLUG not in joined and _UUID not in joined
     assert _ASSIGN not in joined
     assert "REDACTED-" in joined
+
+
+# Canvas LMS access tokens: a numeric id, "~", 64 alphanumerics (Sen 2026-12-11: one was pasted into a
+# session). Fakes built from a prefix and filler at run time.
+def _canvas(body_len=64, prefix="1013", fill="aB3"):
+    return prefix + "~" + (fill * body_len)[:body_len]
+
+
+@pytest.mark.parametrize(
+    "fill",
+    ["aB3", "ab3", "AB3", "aBc", "000"],
+    ids=["mixed", "lower", "upper", "letters", "digits"],
+)
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "{}",
+        "Authorization: Bearer {}",
+        '{{"token": "{}"}}',
+        "see {} for access",
+        "line\\n{}",
+        "line\\r{}",
+        "line\\t{}",
+        "line%0A{}",
+        "line%0a{}",
+        "line%0D{}",
+        "line%09{}",
+        "line%20{}",
+        "access_token%3D{}%26x%3D1",
+        "%22{}%22",
+    ],
+    ids=[
+        "bare",
+        "bearer",
+        "json",
+        "prose",
+        "json-lf",
+        "json-cr",
+        "json-tab",
+        "url-lf",
+        "url-lf-lower",
+        "url-cr",
+        "url-tab",
+        "url-space",
+        "url-query",
+        "url-quoted",
+    ],
+)
+def test_a_canvas_token_becomes_one_canvas_placeholder(fill, wrap):
+    tok = _canvas(fill=fill)
+    assert redact(wrap.format(tok)) == wrap.format(_placeholder("canvas", tok))
+
+
+@pytest.mark.parametrize("digits", [1, 20], ids=["1-digit-id", "20-digit-id"])
+def test_a_canvas_id_of_one_to_twenty_digits_is_taken(digits):
+    tok = _canvas(prefix="7" * digits)
+    assert redact("x " + tok) == "x " + _placeholder("canvas", tok)
+
+
+def test_a_canvas_token_in_an_assignment_is_gone():
+    tok = _canvas(fill="aBc")
+    assert tok.split("~")[1][:16] not in redact("token=" + tok + "&x=1")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _canvas(63),
+        _canvas(65),
+        _canvas() + "7",
+        "~" + "aB3" * 21 + "a",
+        "path/x" + _canvas(),
+        "~" + _canvas(),
+        _canvas(prefix="7" * 21),
+    ],
+    ids=[
+        "63-char-body",
+        "65-char-body-letter",
+        "digit-after",
+        "no-id",
+        "letter-before",
+        "tilde-before",
+        "21-digit-id",
+    ],
+)
+def test_near_canvas_shapes_are_not_named_canvas(text):
+    assert "[redacted canvas" not in redact(text)

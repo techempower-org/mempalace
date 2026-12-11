@@ -142,6 +142,13 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # A DigitalOcean GenAI / model-access key: "sk-do-" and a token. Its own kind, ahead of litellm, so
     # it is named for what it is and a body of letters in one case (which litellm leaves) is caught too.
     "digitalocean": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))sk-do-[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
+    # A Canvas LMS access token: a numeric id (shard or global id, a 64-bit integer: 1 to 20 digits),
+    # "~", exactly 64 alphanumerics, in any mix of letters and digits (2026-12-11: one was pasted into a
+    # session). It also starts after a JSON escape (\n, \r, \t) or any URL escape (%0A, %20, %3D, %22,
+    # ...), never inside one, so an encoded query or quoted value is taken. Accepted false positive: an id-~-64-hex shape in
+    # a path (a checksum) looks the same and is taken. The same text is the claude-config guard's
+    # VENDOR["canvas"] (a drift test there).
+    "canvas": r"(?:(?<![A-Za-z0-9~%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))[0-9]{1,20}~[A-Za-z0-9]{64}(?![A-Za-z0-9])",
     "litellm": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))sk-"
     r"(?!(?:ecdsa-sha2-nistp256|ssh-ed25519)(?:-cert-v01)?@openssh\.com(?![A-Za-z0-9_.-]))"
     r"(?:(?=[a-z0-9_-]{0,1000}[A-Z])(?=[A-Z0-9_-]{0,1000}[a-z])"
