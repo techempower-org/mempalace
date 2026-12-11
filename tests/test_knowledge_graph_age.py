@@ -809,3 +809,113 @@ def test_delete_drawers_on_a_graph_with_no_drawer_label_is_a_no_op():
         assert kg._conn.info.transaction_status == 0  # IDLE: the probe was committed
     finally:
         kg.close()
+
+
+def _age_conn_with_edge_insert_in_flight(drawer_id: str):
+    """A second connection that has inserted (not committed) a MENTIONS edge on ``drawer_id``."""
+    import psycopg
+
+    other = psycopg.connect(POSTGRES_DSN)
+    with other.cursor() as cur:
+        cur.execute("LOAD 'age'")
+        cur.execute('SET search_path = ag_catalog, "$user", public')
+        cur.execute(
+            "SELECT * FROM cypher('mempalace_kg', $$ "
+            f"MATCH (d:Drawer {{id: '{drawer_id}'}}), (e:Entity {{name: 'E'}}) "
+            "CREATE (d)-[:MENTIONS {count: 2}]->(e) $$) AS (v agtype)"
+        )
+    return other
+
+
+def _one_drawer_with_an_edge(kg) -> None:
+    kg.clear()
+    kg._run_cypher(
+        "CREATE (d:Drawer {id: 'd1'})-[:MENTIONS {count: 1}]->(e:Entity {name: 'E'})", {}
+    )
+
+
+def _dangling_edges(kg) -> int:
+    with kg._conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM mempalace_kg._ag_label_edge e WHERE NOT EXISTS"
+            " (SELECT 1 FROM mempalace_kg._ag_label_vertex v WHERE v.id = e.start_id)"
+            " OR NOT EXISTS (SELECT 1 FROM mempalace_kg._ag_label_vertex v WHERE v.id = e.end_id)"
+        )
+        n = cur.fetchone()[0]
+    kg._conn.commit()
+    return n
+
+
+@pgmark
+def test_delete_drawers_waits_for_an_edge_insert_in_flight_and_removes_that_edge_too():
+    """AGE has no endpoint foreign keys: without the edge lock, an edge committed by another transaction
+    while the delete runs would be left pointing at a deleted vertex."""
+    import threading
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    other = None
+    try:
+        _one_drawer_with_an_edge(kg)
+        other = _age_conn_with_edge_insert_in_flight("d1")
+        result: dict = {}
+
+        def run():
+            try:
+                result["n"] = kg.delete_drawers(["d1"])
+            except Exception as e:  # noqa: BLE001
+                result["error"] = e
+
+        t = threading.Thread(target=run)
+        t.start()
+        t.join(1.0)
+        assert t.is_alive(), f"the delete did not wait for the edge insert in flight: {result}"
+        other.commit()
+        t.join(10)
+        assert not t.is_alive() and result.get("n") == 1, result
+        assert _cypher_count(kg, "MATCH ()-[x]->()") == 0
+        assert _dangling_edges(kg) == 0
+    finally:
+        if other is not None:
+            other.close()
+        kg.close()
+
+
+@pgmark
+def test_delete_drawers_gives_up_after_its_lock_timeout_and_deletes_nothing(monkeypatch):
+    import psycopg
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    other = None
+    try:
+        _one_drawer_with_an_edge(kg)
+        other = _age_conn_with_edge_insert_in_flight("d1")
+        monkeypatch.setattr(KnowledgeGraphAGE, "DELETE_LOCK_TIMEOUT_MS", 300)
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            kg.delete_drawers(["d1"])
+        other.rollback()
+        assert _cypher_count(kg, "MATCH (d:Drawer {id: 'd1'})") == 1
+        assert _cypher_count(kg, "MATCH ()-[x]->()") == 1
+        assert kg.delete_drawers(["d1"]) == 1  # the connection is usable again
+        assert _dangling_edges(kg) == 0
+    finally:
+        if other is not None:
+            other.close()
+        kg.close()
+
+
+@pgmark
+def test_delete_drawers_without_commit_is_undone_by_a_rollback():
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        _one_drawer_with_an_edge(kg)
+        assert kg.delete_drawers(["d1"], commit=False) == 1
+        kg._conn.rollback()
+        assert _cypher_count(kg, "MATCH (d:Drawer {id: 'd1'})-[:MENTIONS]->(:Entity)") == 1
+    finally:
+        kg.close()

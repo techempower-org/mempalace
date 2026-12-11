@@ -163,6 +163,9 @@ class KnowledgeGraphAGE:
     """
 
     GRAPH_NAME = "mempalace_kg"
+    # How long delete_drawers waits for in-flight edge writers before giving up. Edge writers that arrive
+    # while it waits queue behind its lock request, so this bounds their stall too.
+    DELETE_LOCK_TIMEOUT_MS = 5000
 
     def __init__(self, dsn: str):
         """Open a Postgres connection and ensure `mempalace_kg` exists.
@@ -1117,20 +1120,33 @@ class KnowledgeGraphAGE:
         branch). The orphan sweep's batched ``DETACH DELETE`` died on it on 2026-11-16 with ``UndefinedTable:
         relation "mempalace_kg.<garbage>" does not exist``.
 
-        Two statements in one transaction. Every edge label table inherits ``_ag_label_edge``, so one DELETE
-        on the parent reaches all of them, current and future; MENTIONS and RELATION are searched through
-        their ``start_id``/``end_id`` indexes, the small CONTAINS and SHARED_VIA tables by a scan. Then the
-        vertices, through ``drawer_id_unique`` (the same expression). The drawer lookup runs inside each
-        statement, so a vertex is never deleted with an edge left pointing at it. A graph with no Drawer
-        label table has nothing to delete.
+        AGE keeps no foreign keys between edges and vertices, so endpoint integrity is this method's job:
+
+        * The edges and the vertices go in ONE statement (data-modifying CTEs share one snapshot). The doomed
+          vertices are chosen once, by ``drawer_id_unique``, and the edge delete and the vertex delete both use
+          that set; a Drawer created with the same id by another transaction is never deleted here without its
+          edges.
+        * Before it, ``LOCK _ag_label_edge IN SHARE ROW EXCLUSIVE MODE`` (it reaches every edge label table):
+          an edge insert in flight commits first, and no new one starts until this transaction ends, so every
+          edge that touches a doomed vertex is visible to the delete. Readers are not blocked. The wait is
+          bounded by :attr:`DELETE_LOCK_TIMEOUT_MS` (``LockNotAvailable`` then, nothing deleted).
+
+        Every edge label table inherits ``_ag_label_edge``, so one DELETE on the parent reaches all of them;
+        MENTIONS and RELATION are searched through their ``start_id``/``end_id`` indexes, the small CONTAINS and
+        SHARED_VIA tables by a scan. A graph with no Drawer label table has nothing to delete. With ``commit``
+        (the default) the transaction is committed whatever was found, so the connection is never left idle in
+        one; an empty ``drawer_ids`` touches nothing.
         """
         if not drawer_ids:
             return 0
         ids = sorted({sanitize_kg_value(d, "drawer_id") for d in drawer_ids})
         graph = self.GRAPH_NAME
-        doomed = (
-            f'ARRAY(SELECT d.id FROM "{graph}"."Drawer" d '
-            "WHERE ((d.properties::text)::jsonb->>'id') = ANY(%s))"
+        by_id = "((d.properties::text)::jsonb->>'id') = ANY(%s)"
+        delete_sql = (
+            f'WITH v AS MATERIALIZED (SELECT d.id FROM "{graph}"."Drawer" d WHERE {by_id}),'
+            f' e AS (DELETE FROM "{graph}"._ag_label_edge x'
+            "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM v)) OR x.end_id = ANY(ARRAY(SELECT id FROM v)))"
+            f' DELETE FROM "{graph}"."Drawer" d WHERE {by_id} AND d.id = ANY(ARRAY(SELECT id FROM v))'
         )
 
         def _execute() -> int:
@@ -1139,17 +1155,11 @@ class KnowledgeGraphAGE:
                 self._age_session(cur)
                 cur.execute("SELECT to_regclass(%s)", (f'"{graph}"."Drawer"',))
                 if cur.fetchone()[0] is not None:
-                    cur.execute(
-                        f'DELETE FROM "{graph}"._ag_label_edge e '
-                        f"WHERE e.start_id = ANY({doomed}) OR e.end_id = ANY({doomed})",
-                        (ids, ids),
-                    )
-                    cur.execute(
-                        f'DELETE FROM "{graph}"."Drawer" d WHERE ((d.properties::text)::jsonb->>\'id\') = ANY(%s)',
-                        (ids,),
-                    )
+                    cur.execute(f"SET LOCAL lock_timeout = {int(self.DELETE_LOCK_TIMEOUT_MS)}")
+                    cur.execute(f'LOCK TABLE "{graph}"._ag_label_edge IN SHARE ROW EXCLUSIVE MODE')
+                    cur.execute("SET LOCAL lock_timeout TO DEFAULT")
+                    cur.execute(delete_sql, (ids, ids))
                     removed = max(int(cur.rowcount or 0), 0)
-            # after the bare probe too, so the connection never sits idle in a transaction
             if commit:
                 self._conn.commit()
             return removed

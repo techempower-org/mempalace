@@ -35,7 +35,7 @@ class _RecCursor:
     def execute(self, sql, params=None):
         self._log.append(("execute", sql, params))
         self._last = sql
-        self.rowcount = self._rowcount if sql.lstrip().upper().startswith("DELETE") else -1
+        self.rowcount = self._rowcount if _is_delete(sql) else -1
 
     def fetchone(self):
         if self._last and "to_regclass" in self._last:
@@ -61,6 +61,10 @@ class _RecConn:
 
     def rollback(self):
         self.log.append(("rollback", None, None))
+
+
+def _is_delete(sql):
+    return "DELETE FROM" in sql.upper()
 
 
 def _kg(conn):
@@ -93,24 +97,28 @@ def test_drawer_delete_runs_no_cypher_delete(call):
     assert not [s for s in stmts if _CYPHER_DELETE.search(s)], stmts
 
 
-def test_edges_go_before_the_vertex_in_one_transaction():
+def test_edges_and_vertices_go_in_one_statement_after_the_edge_lock():
+    """One statement, one snapshot: the doomed set is chosen once and both deletes use it. The edge lock
+    comes first, under a bounded lock_timeout that is reset before the delete."""
     conn = _RecConn()
     kg = _kg(conn)
     kg.delete_drawers(["d1", "d2"])
-    deletes = [
-        (i, s)
-        for i, (k, s, _) in enumerate(conn.log)
-        if k == "execute" and s.lstrip().upper().startswith("DELETE")
-    ]
-    assert len(deletes) == 2, deletes
-    (i_edge, edge_sql), (i_vertex, vertex_sql) = deletes
+    stmts = _statements(conn)
+    deletes = [i for i, s in enumerate(stmts) if _is_delete(s)]
+    assert len(deletes) == 1, stmts
+    sql = stmts[deletes[0]]
     # Every edge label inherits _ag_label_edge, so one DELETE on the parent reaches all of them.
-    assert '"mempalace_kg"._ag_label_edge' in edge_sql
-    assert "start_id" in edge_sql and "end_id" in edge_sql
-    assert '"mempalace_kg"."Drawer"' in vertex_sql
-    assert i_edge < i_vertex
+    assert 'DELETE FROM "mempalace_kg"._ag_label_edge' in sql
+    assert 'DELETE FROM "mempalace_kg"."Drawer"' in sql
+    assert "start_id" in sql and "end_id" in sql
+    assert sql.lstrip().upper().startswith("WITH V AS MATERIALIZED")
+    i_lock = next(i for i, s in enumerate(stmts) if s.upper().startswith("LOCK TABLE"))
+    assert '"mempalace_kg"._ag_label_edge IN SHARE ROW EXCLUSIVE MODE' in stmts[i_lock]
+    assert stmts[i_lock - 1].startswith("SET LOCAL lock_timeout = ")
+    assert stmts[i_lock + 1] == "SET LOCAL lock_timeout TO DEFAULT"
+    assert i_lock < deletes[0]
     commits = [i for i, (k, _, _) in enumerate(conn.log) if k == "commit"]
-    assert commits == [len(conn.log) - 1], conn.log  # one commit, after both deletes
+    assert commits == [len(conn.log) - 1], conn.log  # one commit, after the delete
 
 
 def test_ids_are_passed_as_parameters_never_inlined():
@@ -118,9 +126,7 @@ def test_ids_are_passed_as_parameters_never_inlined():
     kg = _kg(conn)
     kg.delete_drawers(["d1", "o'brien"])
     deletes = [
-        (sql, params)
-        for kind, sql, params in conn.log
-        if kind == "execute" and sql.lstrip().upper().startswith("DELETE")
+        (sql, params) for kind, sql, params in conn.log if kind == "execute" and _is_delete(sql)
     ]
     assert deletes
     for sql, params in deletes:
@@ -142,7 +148,7 @@ def test_commit_false_leaves_the_transaction_open():
 def test_no_drawer_label_table_means_nothing_to_delete():
     conn = _RecConn(regclass=None)
     assert _kg(conn).delete_drawers(["d1"]) == 0
-    assert not [s for s in _statements(conn) if s.lstrip().upper().startswith("DELETE")]
+    assert not [s for s in _statements(conn) if _is_delete(s)]
     # the probe opened a transaction; it is committed, not left idle (#574)
     assert conn.log[-1][0] == "commit"
 
@@ -161,7 +167,7 @@ def test_a_fresh_session_loads_age_before_the_deletes():
     kg.delete_drawers(["d1"])
     stmts = _statements(conn)
     i_path = next(i for i, s in enumerate(stmts) if "search_path" in s)
-    i_del = next(i for i, s in enumerate(stmts) if s.lstrip().upper().startswith("DELETE"))
+    i_del = next(i for i, s in enumerate(stmts) if _is_delete(s))
     assert stmts[0] == "LOAD 'age'" and i_path < i_del
     kg.delete_drawers(["d2"])  # once per session
     assert sum("search_path" in s for s in _statements(conn)) == 1
