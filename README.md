@@ -297,6 +297,10 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| the vault hash list also covers password history, secret-labelled text fields and secrets in notes | — | [`c69855a`](https://github.com/techempower-org/mempalace/commit/c69855a) |
+| the vault hash list stays current; a report-only diff, a max-age status and a systemd timer every 3 h | — | [`cc147d6`](https://github.com/techempower-org/mempalace/commit/cc147d6) |
+| a dictionary-word password is listed context-only, redacted only after a credential cue; unhashable field types are skipped | — | [`c420851`](https://github.com/techempower-org/mempalace/commit/c420851) |
+| every write is checked against a keyed hash list of the vault's secrets, so a bare password with no shape is redacted | — | [`7ad6042`](https://github.com/techempower-org/mempalace/commit/7ad6042) |
 | a mine child takes its redact needles from the writer that spawned it, and the refresher fetches only items whose revision moved | — | [`25fb26f`](https://github.com/techempower-org/mempalace/commit/25fb26f) |
 | the source_file lookup index carries id, so a common file's limited read stops walking the primary key | — | [`116337a`](https://github.com/techempower-org/mempalace/commit/116337a) |
 | redaction takes bcrypt password hashes ($2a$/$2b$/$2y$) as their own strong kind | — | [`9929cad`](https://github.com/techempower-org/mempalace/commit/9929cad) |

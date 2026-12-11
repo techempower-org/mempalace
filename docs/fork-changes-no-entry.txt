@@ -24,3 +24,6 @@
 602  docs only: decision spec for a fleet dreaming job (docs/superpowers/specs/2026-11-05-dreaming-decision.md); no behaviour change. Nothing a FORK_CHANGELOG reader needs.
 663  tests only: the suite's per-test chromadb reset stops Systems before clearing the cache, so it fits a 1024 fd limit; no package change. Nothing a FORK_CHANGELOG reader needs.
 664  tests only: the curated-docs doctor tests pin the mcp_bridge check, so they pass on a host without the bridge on PATH; no package change. Nothing a FORK_CHANGELOG reader needs.
+677  repo hygiene: untracks scratch/ files and moves one unit file under deploy/systemd/, with a test that nothing under scratch/ is tracked; no package change. Nothing a FORK_CHANGELOG reader needs.
+678  tests only: pytest keeps tmp_path dirs of failed tests only (tmp_path_retention_policy); no package change. Nothing a FORK_CHANGELOG reader needs.
+679  docs only: docs/CHECKS.md lists the repo's systemd timers, with a test that keeps it complete; no behaviour change. Nothing a FORK_CHANGELOG reader needs.
