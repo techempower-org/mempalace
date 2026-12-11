@@ -2508,7 +2508,7 @@ def test_a_pem_first_line_followed_by_prose_is_taken_and_the_prose_stays():
 
 
 def test_a_ppk_line_followed_by_prose_is_taken_and_the_prose_stays():
-    line = _pem_lines(seed=26, n=1)[0]
+    line = _pem_lines(seed=26, n=1)[0][:40] + "+" + _pem_lines(seed=26, n=1)[0][40:]
     out = redact("Private-Lines: 14\\n" + line + " trailing words")
     assert line[:20] not in out and out.endswith(" trailing words")
     assert out.startswith("[redacted ppk sha256:"), out
@@ -2590,3 +2590,96 @@ def test_a_key_after_a_url_escaped_break_is_taken(esc, kind, value):
         and f"[redacted {kind} sha256:" in out
         and out.startswith("line" + esc)
     )
+
+
+# xreview round 1 on #686: escapes are never taken from inside, encoded blanks have one owner, prose after a
+# header stays, glued bodies of letters and digits only are keys when a line end follows.
+_HEX64 = "".join(_random.Random(64).choices("0123456789abcdef", k=64))
+_SHA40 = "".join(_random.Random(40).choices("0123456789abcdef", k=40))
+
+
+@pytest.mark.parametrize("esc", ["%0A", "%0D", "%09", "%20", "%2F", "%3D"])
+def test_a_git_sha_after_a_url_escape_is_left_whole(esc):
+    text = "line" + esc + _SHA40
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("esc", ["%0A", "%20", "%3D"])
+@pytest.mark.parametrize(
+    "kind,value",
+    [
+        ("hex", _HEX64),
+        ("token", SHAPE_TOKEN),
+        ("litellm", FAKE["litellm"]),
+        ("digitalocean", FAKE["digitalocean"]),
+        ("blob", "eyJ" + "A1b2" * 25),
+    ],
+    ids=["hex", "token", "litellm", "digitalocean", "blob"],
+)
+def test_a_value_after_a_url_escape_is_taken_and_the_escape_stays(esc, kind, value):
+    assert redact("line" + esc + value) == "line" + esc + _placeholder(kind, value)
+
+
+def test_a_vault_needle_after_a_url_escape_is_found():
+    import re
+
+    from mempalace.redact import _needle_pattern
+
+    rx = re.compile(_needle_pattern("Secr3tValue9"))
+    assert rx.search("line%0ASecr3tValue9") and rx.search("q%3DSecr3tValue9&x")
+    assert not rx.search("xSecr3tValue9")
+
+
+@pytest.mark.parametrize("blank", ["%20", "%09"])
+@pytest.mark.parametrize("armour", ["raw", "escaped"])
+def test_a_pem_flattened_with_url_escaped_blanks_is_taken(blank, armour):
+    lines = _pem_lines(seed=31, n=3)
+    head, end = _RSA_HEAD, _RSA_END
+    if armour == "escaped":
+        head, end = head.replace(" ", "%20"), end.replace(" ", "%20")
+    out = redact("u=" + head + blank + blank.join(lines) + blank + end + "&n=1")
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+
+
+def test_a_pem_with_url_escaped_indentation_is_taken():
+    lines = _pem_lines(seed=32, n=3)
+    out = redact(
+        "u=" + _RSA_HEAD + "%0A%20%20" + "%0A%20%20".join(lines) + "%0A%20%20" + _RSA_END + "&n=1"
+    )
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+
+
+@pytest.mark.parametrize("head", [_RSA_HEAD, "Private-Lines: 2"], ids=["pem", "ppk"])
+@pytest.mark.parametrize("sep", ["\n", "\\n"], ids=["newline", "json-escaped"])
+def test_prose_after_a_header_line_is_left_alone(head, sep):
+    text = head + sep + "ImplementationDetails are explained below."
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "end", ["\n" + _RSA_END, " " + _RSA_END, "\n"], ids=["end-line", "end-same-line", "line-end"]
+)
+def test_a_glued_body_of_letters_and_digits_only_is_taken(end):
+    body = "A1b2" * 16
+    out = redact(_RSA_HEAD + body + end + "\nafter")
+    assert (
+        out.startswith("[redacted pem sha256:") and out.endswith("\nafter") and body[:12] not in out
+    ), out
+
+
+def test_a_url_escaped_body_with_encoded_padding_is_taken():
+    lines = [ln.replace("+", "%2B").replace("/", "%2F") for ln in _pem_lines(seed=33, n=2)]
+    out = redact("u=" + _RSA_HEAD + "%0A" + "%0A".join(lines) + "QUJD%3D%3D%0A" + _RSA_END + "&n=1")
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out

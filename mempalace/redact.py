@@ -102,48 +102,53 @@ _PEM_SEP = (
     r"(?:\r\n|\r(?!\n)|\n|\\{1,3}r\\{1,3}n|\\{1,3}r(?!\\{1,3}n)|\\{1,3}n"
     r"|%0[Dd]%0[Aa]|%0[Dd](?!%0[Aa])|%0[Aa])"
 )
+# A blank is a space or a tab, raw or URL-escaped (%20, %09): one token each, so blanks split one way.
+_PEM_BL = r"(?:[ \t]|%20|%09)"
 # A line number (from a numbered listing) belongs to the lead, never to a short body line.
 _PEM_LINE_NO = r"\d{1,6}(?:\t|→|\\{1,3}t)"
-_PEM_LEAD = rf"[ \t]*(?:>[ \t]*){{0,4}}(?:{_PEM_LINE_NO}[ \t]*)?"
+_PEM_LEAD = rf"{_PEM_BL}*(?:>{_PEM_BL}*){{0,4}}(?:{_PEM_LINE_NO}{_PEM_BL}*)?"
 # The armour may be URL-escaped too: a dash as %2D, a space as %20 or "+".
 _PEM_DASH5 = r"(?:-|%2[Dd]){5}"
 _PEM_SP = r"(?: |%20|\+)"
 _PEM_EOL = rf"(?=[\r\n]|\\{{1,3}}[rn]|%0[AaDd]|{_PEM_DASH5}END|$|[\"'`&]|\.\.\.|…)"
 # One base64 character, or a URL-escaped "+", "/" or "=".
 _PEM_B64 = r"(?:[A-Za-z0-9+/=]|%2[BbFf]|%3[Dd])"
+# A run that reads as base64 with no line end after it: 40+ holding a "+" or "/" (prose words hold neither).
+_PEM_STRONG = rf"(?={_PEM_B64}{{0,200}}(?:[+/]|%2[BbFf])){_PEM_B64}{{40,}}"
+# A body line: 16+ ending at a line end (its trailing blanks with it), or a strong run (prose after it stays).
+_PEM_LINE = rf"(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|{_PEM_STRONG})"
 _PEM_LABEL = rf"(?:[A-Z]|{_PEM_SP}){{0,40}}PRIVATE{_PEM_SP}KEY(?:{_PEM_SP}BLOCK)?{_PEM_DASH5}"
 _PEM_BEGIN = rf"{_PEM_DASH5}BEGIN{_PEM_SP}{_PEM_LABEL}"
 _PEM_END = rf"{_PEM_DASH5}END{_PEM_SP}{_PEM_LABEL}"
 _PEM_GAP = rf"(?:{_PEM_SEP}{_PEM_LEAD})"
 # A short line counts as key only as the last data line: right before END, or before a PGP checksum
 # line ("=" and 4 characters) and END.
-_PEM_LAST = rf"(?={_PEM_GAP}*(?:=[A-Za-z0-9+/]{{4}}[ \t]*{_PEM_GAP}*)?{_PEM_END})"
+_PEM_LAST = rf"(?={_PEM_GAP}*(?:=[A-Za-z0-9+/]{{4}}{_PEM_BL}*{_PEM_GAP}*)?{_PEM_END})"
 _PEM = (
-    # The BEGIN line owns its trailing blanks. The body starts on the BEGIN line after at least one
-    # blank, or after header lines and line breaks. A header line's value is taken whole and never
-    # given back (a lookahead captures it, a backreference consumes it: an atomic group that works
-    # on Python 3.10), so a run of long header lines cannot be retried at every shorter length.
-    # On the BEGIN line the body is blank-separated runs of 16+ ending at a line end (a key flattened
-    # onto one line), or, glued to the header, one run of 40+ holding a "+" or "/" (prose words hold
-    # neither). After a line break the first body line needs no line end: prose after it stays. A body
-    # wrapped at a short width (lines under 16) is a key only when its END line closes it.
-    rf"{_PEM_BEGIN}[ \t]*"
-    rf"(?:(?<=[ \t]){_PEM_B64}{{16,}}(?:[ \t]+{_PEM_B64}{{16,}})*[ \t]*{_PEM_EOL}"
-    rf"|(?={_PEM_B64}{{0,200}}(?:[+/]|%2[BbFf])){_PEM_B64}{{40,}}"
-    rf"|(?:{_PEM_GAP}+(?!{_PEM_LINE_NO}){_PEM_B64}{{1,76}}[ \t]*){{2,}}(?={_PEM_GAP}*{_PEM_END})"
+    # The BEGIN line owns its trailing blanks. A header line's value is taken whole and never given
+    # back (a lookahead captures it, a backreference consumes it: an atomic group that works on Python
+    # 3.10), so a run of long header lines cannot be retried at every shorter length.
+    # The body starts on the BEGIN line (glued or after blanks): runs of 16+ separated by blanks and
+    # ending at a line end or END (a key flattened onto one line), or one strong run. Or it starts after
+    # header lines and line breaks with a body line. A body wrapped at a short width (lines under 16)
+    # is a key only when its END line closes it.
+    rf"{_PEM_BEGIN}{_PEM_BL}*"
+    rf"(?:{_PEM_B64}{{16,}}(?:{_PEM_BL}+{_PEM_B64}{{16,}})*{_PEM_BL}*{_PEM_EOL}"
+    rf"|{_PEM_STRONG}"
+    rf"|(?:{_PEM_GAP}+(?!{_PEM_LINE_NO}){_PEM_B64}{{1,76}}{_PEM_BL}*){{2,}}(?={_PEM_GAP}*{_PEM_END})"
     rf"|(?:{_PEM_GAP}[A-Za-z][A-Za-z0-9-]{{0,40}}:(?=(?P<pemhv>(?:(?!{_PEM_SEP})[^\r\n])*))(?P=pemhv))*"
-    rf"{_PEM_GAP}+{_PEM_B64}{{16,}}(?:[ \t]*{_PEM_EOL})?)"
-    rf"(?:{_PEM_GAP}+(?:{_PEM_B64}{{16,}}[ \t]*{_PEM_EOL}|{_PEM_B64}{{1,15}}[ \t]*{_PEM_LAST}))*"
+    rf"{_PEM_GAP}+{_PEM_LINE})"
+    rf"(?:{_PEM_GAP}+(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*{_PEM_LAST}))*"
     rf"(?:{_PEM_GAP}*{_PEM_END})?"
 )
 # A PuTTY private key file's private lines: the count line and the base64 lines after it, each of
 # 16+ characters or the short last one right before Private-MAC (prose after it stays). The first
-# line needs no line end, as in the PEM body.
-_PPK_SHORT = rf"{_PEM_B64}{{1,15}}[ \t]*(?={_PEM_GAP}Private-MAC:)"
+# line may sit on the count line, and is a body line as in the PEM body.
+_PPK_SHORT = rf"(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*(?={_PEM_GAP}Private-MAC:)"
 _PPK = (
-    r"Private-Lines:[ \t]*\d{1,3}[ \t]*"
-    rf"(?:{_PEM_GAP}(?:{_PEM_B64}{{16,}}(?:[ \t]*{_PEM_EOL})?|{_PPK_SHORT})|{_PEM_B64}{{16,}}(?:[ \t]*{_PEM_EOL})?)"
-    rf"(?:{_PEM_GAP}(?:{_PEM_B64}{{16,}}[ \t]*{_PEM_EOL}|{_PPK_SHORT}))*"
+    rf"Private-Lines:{_PEM_BL}*\d{{1,3}}{_PEM_BL}*"
+    rf"(?:{_PEM_GAP}(?:{_PEM_LINE}|{_PPK_SHORT})|{_PEM_LINE})"
+    rf"(?:{_PEM_GAP}(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|{_PPK_SHORT}))*"
 )
 
 DEFAULT_PATTERNS: Dict[str, str] = {
@@ -195,7 +200,7 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # item, password and all (2026-11-07). Compact JSON encodes to "eyJ", pretty JSON to "ewo",
     # "ew0" or "eyA". It must start a run (or follow a raw JSONL escape), so a long path holding
     # "…news/…" is not taken from its middle. A short one ("eyJ" + a cursor) is left alone.
-    "blob": r"(?:(?<![A-Za-z0-9+])|(?<=\\[nrt])|(?<=%0[AaDd9]|%20))e[wy][A-Za-z0-9+/]{98,}={0,2}",
+    "blob": r"(?:(?<![A-Za-z0-9+%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))e[wy][A-Za-z0-9+/]{98,}={0,2}",
     # A TOTP or HOTP provisioning URI: its secret= is the second factor's seed.
     "otpauth": r"otpauth://[A-Za-z]{4}/[^\s\"'\\<>]+",
     # A bcrypt password hash. 2026-11-24: Caddy basic_auth lines and an app's admin user row reached 14
@@ -222,14 +227,14 @@ SHAPE_PATTERNS: Dict[str, str] = {
     # A token of 20+ from [A-Za-z0-9_-] holding upper case AND lower case AND a digit. It must be a
     # whole run: not started right after a backslash (so in raw JSONL "\n<token>" the "n" of the
     # escape is never taken; the second branch starts the match after the escape instead).
-    "token": r"(?:(?<![A-Za-z0-9_\\-])|(?<=\\[nrt])|(?<=%0[AaDd9]|%20))"
+    "token": r"(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
     r"(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"  # a git sha in any case is never a token
     r"(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[0-9])"
     r"[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     # A hex run of 32+ (64-hex master keys, 32-hex API keys), EXCEPT exactly 40: a git commit sha,
     # one of the palace's most-searched strings. Cost, accepted by the lead 2026-11-15: a 40-hex
     # secret (a legacy GitHub OAuth token) passes, and sha256 digests in logs are redacted.
-    "hex": r"(?:(?<![A-Za-z0-9_\\-])|(?<=\\[nrt])|(?<=%0[AaDd9]|%20))(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"
+    "hex": r"(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"
     r"(?=[0-9]*[a-fA-F])"  # at least one letter: an all-digit run is a number, not hex (32 random hex
     # digits hold no letter about 3 times in ten million)
     r"[0-9a-fA-F]{32,}(?![A-Za-z0-9_-])",
@@ -724,7 +729,7 @@ def _needle_pattern(value: str) -> str:
                 spellings.add(_json.dumps(once, ensure_ascii=ascii_twice)[1:-1])
     alts = []
     for v in sorted((v for v in spellings if len(v.strip()) >= 6), key=len, reverse=True):
-        head = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=%0[AaDd9]|%20))" if v[0].isalnum() else ""
+        head = r"(?:(?<![A-Za-z0-9%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))" if v[0].isalnum() else ""
         tail = r"(?![A-Za-z0-9])" if v[-1].isalnum() else ""
         alts.append(f"{head}{re.escape(v)}{tail}")
     if not alts:
