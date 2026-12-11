@@ -2351,3 +2351,46 @@ def test_mining_a_scrubbed_source_stays_clean(tmp_path):
     assert _SLUG not in joined and _UUID not in joined
     assert _ASSIGN not in joined
     assert "REDACTED-" in joined
+
+
+# Canvas LMS access tokens: a numeric id, "~", 64 alphanumerics (Sen 2026-12-11: one was pasted into a
+# session). Fakes built from a prefix and filler at run time.
+def _canvas(body_len=64, prefix="1013", fill="aB3"):
+    return prefix + "~" + (fill * body_len)[:body_len]
+
+
+@pytest.mark.parametrize(
+    "fill",
+    ["aB3", "ab3", "AB3", "aBc", "000"],
+    ids=["mixed", "lower", "upper", "letters", "digits"],
+)
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "{}",
+        "Authorization: Bearer {}",
+        '{{"token": "{}"}}',
+        "line\\n{}",
+        "line%0A{}",
+        "see {} for access",
+    ],
+    ids=["bare", "bearer", "json", "json-escaped-break", "url-escaped-break", "prose"],
+)
+def test_a_canvas_token_is_taken_whatever_its_letters(fill, wrap):
+    tok = _canvas(fill=fill)
+    out = redact(wrap.format(tok))
+    assert tok.split("~")[1][:16] not in out and "[redacted canvas sha256:" in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [_canvas(63), _canvas(65), "~" + "aB3" * 21 + "a", "path/x" + _canvas()],
+    ids=["63-char-body", "65-char-body", "no-id", "inside-a-word"],
+)
+def test_near_canvas_shapes_are_not_named_canvas(text):
+    assert "[redacted canvas" not in redact(text)
+
+
+def test_a_canvas_token_in_an_assignment_is_gone():
+    tok = _canvas(fill="aBc")
+    assert tok.split("~")[1][:16] not in redact("token=" + tok + "&x=1")

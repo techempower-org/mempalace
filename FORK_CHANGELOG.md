@@ -24,6 +24,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
+- **redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits** (`HEAD` — pending resolution)
+  A Canvas token was pasted into a session on 2026-12-11. Its 64-character
+  tail was caught only by the generic token shape, which needs upper case,
+  lower case and a digit, so a tail of one class would have passed. The new
+  canvas kind takes the whole token in any mix, after a JSON- or URL-escaped
+  break too, and leaves 63- or 65-character bodies, an id-less tilde string
+  and a token inside a longer word alone. The claude-config guard carries
+  the same text.
+
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 - **the vault hash list stays current; a report-only diff, a max-age status and a systemd timer every 3 h** ([`cc147d6`](https://github.com/techempower-org/mempalace/commit/cc147d6))
   `build` now syncs the vault CLI first. `diff` fetches the same answer and
   prints counts of what a build would change (exit 0 current, 1 stale, 4
