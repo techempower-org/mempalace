@@ -2,13 +2,9 @@ seq: 222
 id: kg-delete-drawers-sql
 date: '2026-12-11'
 bucket: Fixed
-commit: HEAD
-fork_pr: 683
+commit: 72afe78
 area: Knowledge graph
 summary: drawer deletes in the AGE graph run as plain SQL under an edge-table lock, never a Cypher DETACH DELETE, and edges a cached-plan writer leaves behind are collected
-files:
-  - mempalace/knowledge_graph_age.py
-  - mempalace/kg_delete_queue.py
 body: |
   On AGE PG16 1.6.0 a Cypher DELETE can open a table by a garbage label
   name (apache/age#2588, unfixed on the PG16 branch); the nightly delete
@@ -22,3 +18,7 @@ body: |
   transaction that was open when it was first seen has ended. A 500-id
   batch took 1.5 s on the production graph, against about 16 s per
   statement for the Cypher form.
+fork_pr: 683
+files:
+- mempalace/knowledge_graph_age.py
+- mempalace/kg_delete_queue.py

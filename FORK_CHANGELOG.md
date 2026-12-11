@@ -56,7 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **drawer deletes in the AGE graph run as plain SQL under an edge-table lock, never a Cypher DETACH DELETE, and edges a cached-plan writer leaves behind are collected** (`HEAD` — pending resolution)
+- **drawer deletes in the AGE graph run as plain SQL under an edge-table lock, never a Cypher DETACH DELETE, and edges a cached-plan writer leaves behind are collected** ([`72afe78`](https://github.com/techempower-org/mempalace/commit/72afe78))
   On AGE PG16 1.6.0 a Cypher DELETE can open a table by a garbage label
   name (apache/age#2588, unfixed on the PG16 branch); the nightly delete
   sweep died on it on 2026-11-16 and stayed paused with about 230,000 ids
