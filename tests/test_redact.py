@@ -2727,7 +2727,13 @@ def test_a_flattened_key_with_a_short_last_run_is_taken_whole(blank, tail):
     ), out
 
 
-def test_a_short_word_after_a_flattened_run_without_end_is_left():
+@pytest.mark.parametrize(
+    "after",
+    [" and then some prose", " ok\nNext line", " ok"],
+    ids=["prose", "line-end", "text-end"],
+)
+def test_a_short_word_after_a_flattened_run_without_end_is_left(after):
+    # A short last run belongs to the key only when END closes it.
     body = "".join(_random.Random(81).choices(_string.ascii_letters + _string.digits, k=64))
-    out = redact(_RSA_HEAD + " " + body + " and then some prose")
-    assert out.endswith(" and then some prose")
+    out = redact(_RSA_HEAD + " " + body + after)
+    assert out.endswith(after), out
