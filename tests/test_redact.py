@@ -1989,8 +1989,26 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
 
 @pytest.mark.parametrize(
     "tail",
-    [" \n" * 5000 + "!", "\t \n" * 5000 + "!", " \\n" * 5000 + "!", "  7\t \n" * 5000 + "!"],
-    ids=["blank-lines", "tab-blank-lines", "escaped-blank-lines", "numbered-blank-lines"],
+    [
+        " \n" * 5000 + "!",
+        "\t \n" * 5000 + "!",
+        " \\n" * 5000 + "!",
+        "  7\t \n" * 5000 + "!",
+        " \r\n" * 5000 + "!",
+        " \\r\\n" * 5000 + "!",
+        " %0D%0A" * 5000 + "!",
+        "> \n" * 5000 + "!",
+    ],
+    ids=[
+        "blank-lines",
+        "tab-blank-lines",
+        "escaped-blank-lines",
+        "numbered-blank-lines",
+        "crlf-blank-lines",
+        "escaped-crlf-blank-lines",
+        "url-crlf-blank-lines",
+        "quoted-blank-lines",
+    ],
 )
 @pytest.mark.parametrize("where", ["after-header", "after-a-body-line"])
 def test_runs_of_blank_lines_cannot_stall_the_matcher(tail, where):
@@ -2475,7 +2493,11 @@ def test_a_pem_body_glued_to_its_header_is_taken():
 def test_a_pem_flattened_onto_one_line_with_blanks_is_taken():
     lines = _pem_lines(seed=24, n=3)
     out = redact(f"{_RSA_HEAD} {' '.join(lines)} {_RSA_END} after")
-    assert all(ln[:20] not in out for ln in lines) and out.endswith(" after")
+    assert (
+        out.startswith("[redacted pem sha256:")
+        and out.endswith("] after")
+        and out.count("[redacted") == 1
+    ), out
 
 
 def test_a_pem_first_line_followed_by_prose_is_taken_and_the_prose_stays():
@@ -2505,7 +2527,11 @@ def test_a_url_escaped_pem_is_taken(head):
     lines = [ln.replace("+", "%2B").replace("/", "%2F") for ln in _pem_lines(seed=27, n=3)]
     out = redact("u=" + head + "%0A" + "%0A".join(lines) + "&next=1")
     assert all(ln[:20] not in out for ln in lines), out
-    assert "[redacted pem sha256:" in out and out.endswith("&next=1")
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&next=1")
+        and out.count("[redacted") == 1
+    ), out
 
 
 def test_a_header_mentioned_in_prose_is_left_alone():
