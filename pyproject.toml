@@ -264,6 +264,11 @@ quote-style = "double"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-m 'not benchmark and not slow and not stress'"
+# A passing test's tmp_path is removed when it ends; only failed tests' dirs stay (last 3 runs) to debug.
+# The default kept every test's dir from the last 3 runs under $TMPDIR, which on a host with a small tmpfs
+# /tmp (familiar: 512 MB) piled up hundreds of MB. Not a fixed --basetemp: pytest wipes the basetemp at the
+# start of each run, so two runs sharing one would delete each other's files.
+tmp_path_retention_policy = "failed"
 markers = [
     "benchmark: scale/performance benchmark tests",
     "slow: tests that take more than 30 seconds",
