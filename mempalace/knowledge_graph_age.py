@@ -163,8 +163,8 @@ class KnowledgeGraphAGE:
     """
 
     GRAPH_NAME = "mempalace_kg"
-    # How long delete_drawers waits for in-flight edge writers before giving up. Edge writers that arrive
-    # while it waits queue behind its lock request, so this bounds their stall too.
+    # lock_timeout for delete_drawers' edge-table LOCK: how long it waits for edge writers in flight
+    # before giving up (LockNotAvailable, nothing deleted). It bounds that one wait, not the time the lock is then held.
     DELETE_LOCK_TIMEOUT_MS = 5000
 
     def __init__(self, dsn: str):
@@ -1127,15 +1127,27 @@ class KnowledgeGraphAGE:
           that set; a Drawer created with the same id by another transaction is never deleted here without its
           edges.
         * Before it, ``LOCK _ag_label_edge IN SHARE ROW EXCLUSIVE MODE`` (it reaches every edge label table):
-          an edge insert in flight commits first, and no new one starts until this transaction ends, so every
-          edge that touches a doomed vertex is visible to the delete. Readers are not blocked. The wait is
-          bounded by :attr:`DELETE_LOCK_TIMEOUT_MS` (``LockNotAvailable`` then, nothing deleted).
+          an edge insert in flight commits first, so its edge is visible to the delete. A Cypher edge writer
+          that starts while the lock is held waits for it, and AGE takes that lock before the writer's
+          statement snapshot, so once let through the writer no longer sees the deleted Drawer and writes no
+          edge to it (measured on AGE PG16 1.6.0 for MATCH+CREATE, the ``replace_mentions`` UNWIND form and
+          MERGE; tested in ``test_an_edge_writer_queued_behind_the_delete_cannot_attach_to_the_deleted_drawer``).
+          Readers are not blocked. :attr:`DELETE_LOCK_TIMEOUT_MS` bounds the wait for the lock
+          (``LockNotAvailable`` then, nothing deleted); the caller's own ``lock_timeout`` is restored for the
+          delete. The lock is held until the transaction ends: about 1.5 s for a 500-id batch on the
+          production graph (2026-12-11), and for as long as the caller keeps a ``commit=False`` transaction
+          open.
+        * Conditions this rests on, true of every writer in this package (2026-12-11): a Drawer vertex's
+          ``id`` property is never changed (a concurrent change would make the vertex delete skip a vertex
+          whose edges were already removed), and no writer updates a Drawer row and then writes an edge in
+          one transaction (that order against this one is a deadlock; PostgreSQL aborts one side, and the
+          sweep leaves its batch queued).
 
         Every edge label table inherits ``_ag_label_edge``, so one DELETE on the parent reaches all of them;
         MENTIONS and RELATION are searched through their ``start_id``/``end_id`` indexes, the small CONTAINS and
         SHARED_VIA tables by a scan. A graph with no Drawer label table has nothing to delete. With ``commit``
-        (the default) the transaction is committed whatever was found, so the connection is never left idle in
-        one; an empty ``drawer_ids`` touches nothing.
+        (the default) the transaction is committed whatever was found, including after a bare probe, so the
+        connection is never left idle in one; an empty ``drawer_ids`` touches nothing.
         """
         if not drawer_ids:
             return 0
@@ -1155,9 +1167,13 @@ class KnowledgeGraphAGE:
                 self._age_session(cur)
                 cur.execute("SELECT to_regclass(%s)", (f'"{graph}"."Drawer"',))
                 if cur.fetchone()[0] is not None:
-                    cur.execute(f"SET LOCAL lock_timeout = {int(self.DELETE_LOCK_TIMEOUT_MS)}")
+                    cur.execute(
+                        "SELECT current_setting('lock_timeout'), set_config('lock_timeout', %s, true)",
+                        (f"{int(self.DELETE_LOCK_TIMEOUT_MS)}ms",),
+                    )
+                    prior = cur.fetchone()[0]
                     cur.execute(f'LOCK TABLE "{graph}"._ag_label_edge IN SHARE ROW EXCLUSIVE MODE')
-                    cur.execute("SET LOCAL lock_timeout TO DEFAULT")
+                    cur.execute("SELECT set_config('lock_timeout', %s, true)", (prior,))
                     cur.execute(delete_sql, (ids, ids))
                     removed = max(int(cur.rowcount or 0), 0)
             if commit:

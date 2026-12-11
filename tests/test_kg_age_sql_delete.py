@@ -40,6 +40,8 @@ class _RecCursor:
     def fetchone(self):
         if self._last and "to_regclass" in self._last:
             return (self._regclass,)
+        if self._last and "current_setting('lock_timeout')" in self._last:
+            return ("7s", "5000ms")
         return None
 
     def fetchall(self):
@@ -114,8 +116,11 @@ def test_edges_and_vertices_go_in_one_statement_after_the_edge_lock():
     assert sql.lstrip().upper().startswith("WITH V AS MATERIALIZED")
     i_lock = next(i for i, s in enumerate(stmts) if s.upper().startswith("LOCK TABLE"))
     assert '"mempalace_kg"._ag_label_edge IN SHARE ROW EXCLUSIVE MODE' in stmts[i_lock]
-    assert stmts[i_lock - 1].startswith("SET LOCAL lock_timeout = ")
-    assert stmts[i_lock + 1] == "SET LOCAL lock_timeout TO DEFAULT"
+    assert "set_config('lock_timeout', %s, true)" in stmts[i_lock - 1]
+    assert "set_config('lock_timeout', %s, true)" in stmts[i_lock + 1]
+    params = [p for k, _, p in conn.log if k == "execute"]
+    assert params[i_lock - 1] == ("5000ms",)
+    assert params[i_lock + 1] == ("7s",)  # the caller's own lock_timeout, restored for the delete
     assert i_lock < deletes[0]
     commits = [i for i, (k, _, _) in enumerate(conn.log) if k == "commit"]
     assert commits == [len(conn.log) - 1], conn.log  # one commit, after the delete

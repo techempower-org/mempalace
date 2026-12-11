@@ -934,3 +934,103 @@ def test_delete_drawers_without_commit_is_undone_by_a_rollback():
         assert _cypher_count(kg, "MATCH (d:Drawer {id: 'd1'})-[:MENTIONS]->(:Entity)") == 1
     finally:
         kg.close()
+
+
+@pgmark
+def test_an_edge_writer_queued_behind_the_delete_cannot_attach_to_the_deleted_drawer():
+    """The writer starts after the delete statement ran and before it commits (the deleter holds the edge lock).
+    AGE takes the label-table lock before the writer's statement snapshot, so once let through the writer no
+    longer sees the drawer and writes nothing. Without the lock it commits an edge to the deleted vertex."""
+    import threading
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    other = None
+    try:
+        _one_drawer_with_an_edge(kg)
+        import psycopg
+
+        other = psycopg.connect(POSTGRES_DSN)
+        with other.cursor() as cur:
+            cur.execute("LOAD 'age'")
+            cur.execute('SET search_path = ag_catalog, "$user", public')
+        other.commit()
+        writer: dict = {}
+
+        def write_edge():
+            try:
+                with other.cursor() as cur:
+                    cur.execute(
+                        "SELECT * FROM cypher('mempalace_kg', $$ MATCH (d:Drawer {id: 'd1'}), (e:Entity {name: 'E'}) "
+                        "CREATE (d)-[:MENTIONS {count: 2}]->(e) $$) AS (v agtype)"
+                    )
+                other.commit()
+                writer["done"] = True
+            except Exception as e:  # noqa: BLE001
+                other.rollback()
+                writer["error"] = e
+
+        real = kg._conn
+        threads: list = []
+
+        class _Cur:
+            def __init__(self, cur):
+                self._cur = cur
+
+            def __enter__(self):
+                self._cur.__enter__()
+                return self
+
+            def __exit__(self, *a):
+                return self._cur.__exit__(*a)
+
+            def __getattr__(self, name):
+                return getattr(self._cur, name)
+
+            def execute(self, sql, params=None):
+                r = self._cur.execute(sql, params)
+                if sql.lstrip().upper().startswith("WITH V AS MATERIALIZED"):
+                    t = threading.Thread(target=write_edge)
+                    t.start()
+                    t.join(1.0)  # with the lock it stays blocked until the delete commits
+                    threads.append(t)
+                return r
+
+        class _Conn:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def cursor(self):
+                return _Cur(real.cursor())
+
+        kg._conn = _Conn()
+        assert kg.delete_drawers(["d1"]) == 1
+        kg._conn = real
+        assert threads, "the delete statement never ran"
+        threads[0].join(10)
+        assert not threads[0].is_alive() and "error" not in writer, writer
+        assert _dangling_edges(kg) == 0
+        assert _cypher_count(kg, "MATCH ()-[x]->()") == 0
+    finally:
+        if other is not None:
+            other.close()
+        kg.close()
+
+
+@pgmark
+def test_delete_drawers_restores_the_callers_lock_timeout():
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        _one_drawer_with_an_edge(kg)
+        with kg._conn.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout = '2s'")
+        assert kg.delete_drawers(["d1"], commit=False) == 1
+        with kg._conn.cursor() as cur:
+            cur.execute("SHOW lock_timeout")
+            assert cur.fetchone()[0] == "2s"
+        kg._conn.rollback()
+    finally:
+        kg.close()
