@@ -115,6 +115,11 @@ exclude = [
     # #226 on 2026-05-26, two of them on rerun. Page is live in
     # browsers. Cited from docs/research/uncertainty-aware-retrieval.md.
     '^https://www\.csail\.mit\.edu/',
+
+    # techcommunity.microsoft.com failed from GitHub runners twice on
+    # 2026-12-11 (a 30 s timeout on #676, a 502 on #679) for the same
+    # article cited in docs/BIBLIOGRAPHY.md:99; live in browsers.
+    '^https://techcommunity\.microsoft\.com/blog/adforpostgresql/combining-pgvector-and-apache-age',
 ]
 
 # Exclude path patterns from the *scan* (not just from URL checking).
