@@ -2,7 +2,7 @@ seq: 5
 id: deploy-script
 date: '2026-04-26'
 bucket: Added
-commit: 8252025
+commit: '8252025'
 area: CLI
 summary: scripts/deploy.sh — one-command Syncthing-aware redeploy
 body: |

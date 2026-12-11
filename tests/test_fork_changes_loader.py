@@ -225,3 +225,29 @@ class TestIncludeHead:
             fork_changes.iter_commit_refs(fork_changes.load_entries(tmp_path), include_head=True)
             == []
         )
+
+
+@pytest.mark.parametrize("raw", ["0000000", "1234567", "0123456"])
+def test_an_unquoted_numeric_commit_is_refused_by_name(tmp_path, raw):
+    # YAML reads these as numbers (0, an int, octal): the sha's digits are gone, and 0 used to
+    # look like "no commit", so check-docs step 2b skipped the entry.
+    p = tmp_path / "2026-12-11-numeric.yaml"
+    p.write_text(
+        "seq: 1\nid: numeric\ndate: '2026-12-11'\nbucket: Fixed\n"
+        f"commit: {raw}\narea: CLI\nsummary: s\n"
+    )
+    with pytest.raises(
+        fork_changes.ManifestError, match=r"numeric\.yaml: 'commit' must be a string"
+    ):
+        fork_changes.load_entries(tmp_path)
+
+
+def test_a_quoted_numeric_commit_loads_as_written(tmp_path):
+    p = tmp_path / "2026-12-11-quoted.yaml"
+    p.write_text(
+        "seq: 1\nid: quoted\ndate: '2026-12-11'\nbucket: Fixed\n"
+        "commit: '0123456'\narea: CLI\nsummary: s\n"
+    )
+    (entry,) = fork_changes.load_entries(tmp_path)
+    assert entry["commit"] == "0123456"
+    assert fork_changes.iter_commit_refs([entry]) == [("quoted", "0123456")]
