@@ -54,10 +54,12 @@ class _FakeCli:
 
     def __init__(self, items, sync_rc=0, list_rc=0):
         self.calls, self.items, self.sync_rc, self.list_rc = [], items, sync_rc, list_rc
+        self.kws = []
 
     def __call__(self, argv, **kw):
         args = [a for a in argv[1:] if a != "--nointeraction"]
         self.calls.append(args)
+        self.kws.append(kw)
         if args == ["sync"]:
             return subprocess.CompletedProcess(argv, self.sync_rc, b"Syncing complete.", b"")
         if args == ["list", "items"]:
@@ -164,6 +166,78 @@ def test_diff_of_an_unusable_list_exits_4_naming_no_value(_config, monkeypatch, 
     assert VH.main(["diff"]) == VH.EXIT_FAILED
     err = capsys.readouterr().err
     assert "unusable" in err and PLAIN not in err
+
+
+@pytest.mark.parametrize("where", ["list", "key"])
+def test_a_malformed_list_or_key_holding_a_value_never_reaches_the_output(
+    _config, monkeypatch, capsys, where
+):
+    # xreview r1: diff printed the loader's exception text. The output is a fixed line and the type only.
+    _write(_config, _strong(PLAIN))
+    target = _config / (R.VAULT_HASHES_FILE if where == "list" else R.VAULT_HASH_KEY_FILE)
+    bad = (R.VAULT_HASHES_HEADER + "\n" + PLAIN + "\n") if where == "list" else (PLAIN + "\n")
+    target.write_text(bad)
+    os.chmod(target, 0o600)
+    monkeypatch.setattr(VH, "_vault_items", lambda: _items(PLAIN))
+    assert VH.main(["diff"]) == VH.EXIT_FAILED
+    out = capsys.readouterr()
+    assert "unusable (SecretPatternsUnavailable)" in out.err
+    assert PLAIN not in out.err + out.out and str(_config) not in out.err + out.out
+
+
+def test_a_cli_call_that_times_out_names_only_the_type(_config, monkeypatch, capsys):
+    _write(_config, _strong(PLAIN))
+
+    def hang(argv, **kw):
+        raise subprocess.TimeoutExpired(
+            argv, kw.get("timeout"), output=PLAIN.encode(), stderr=b"err"
+        )
+
+    monkeypatch.setattr(VH.subprocess, "run", hang)
+    assert VH.main(["diff"]) == VH.EXIT_FAILED
+    out = capsys.readouterr()
+    assert "vault unreachable (TimeoutExpired)" in out.err and PLAIN not in out.err + out.out
+
+
+def test_each_cli_call_outlasts_the_host_locks_wait(_config, monkeypatch):
+    # xreview r1: a 120 s subprocess timeout equal to the CLI host lock's 120 s wait let a legitimate wait for
+    # another CLI process use up the whole budget. The wait is set explicitly and the timeout covers it plus a run.
+    (_config / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    cli = _FakeCli(_items(PLAIN))
+    monkeypatch.setattr(VH.subprocess, "run", cli)
+    assert VH.build() == 0
+    assert len(cli.kws) == 2
+    for kw in cli.kws:
+        wait = int(kw["env"]["VAULT_CLI_LOCK_WAIT"])
+        assert kw["timeout"] >= wait + 60, (kw["timeout"], wait)
+
+
+def test_diff_sees_a_strong_listed_value_the_vault_now_calls_context_only(
+    _config, monkeypatch, capsys
+):
+    _write(
+        _config, _strong(PLAIN)
+    )  # listed strong; the vault's value is now an ordinary word (cue tier)
+    monkeypatch.setattr(VH, "context_only", lambda v, kind, words: v == PLAIN)
+    monkeypatch.setattr(VH, "_vault_items", lambda: _items(PLAIN))
+    assert VH.main(["diff"]) == VH.EXIT_STALE
+    assert "1 listed in the other tier" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [[], [{"name": "n", "login": {"password": "abc"}}], [{"name": "n", "notes": "text"}]],
+    ids=["empty", "too-short", "no-secret-field"],
+)
+def test_diff_of_a_vault_answer_with_no_secret_cannot_tell(_config, monkeypatch, answer):
+    _write(_config, _strong(PLAIN))
+    lp = _config / R.VAULT_HASHES_FILE
+    before = lp.read_bytes()
+    monkeypatch.setattr(VH.subprocess, "run", _FakeCli(answer))
+    assert (
+        VH.main(["diff"]) == VH.EXIT_FAILED
+    )  # never "current" on an answer that holds nothing to compare
+    assert lp.read_bytes() == before
 
 
 def test_status_max_age_turns_age_into_an_exit_code(_config, capsys):

@@ -170,16 +170,25 @@ def _key(path: str) -> bytes:
     return bytes.fromhex(text)
 
 
+# A host may wrap the CLI with a host-wide lock that waits up to VAULT_CLI_LOCK_WAIT seconds before the call
+# runs (vault-gate's cli-lock). The wait is set here, and each call's timeout covers it plus the call itself, so a
+# legitimate wait for another CLI process never uses up the whole budget (xreview r1 on #676).
+_CLI_LOCK_WAIT = 120
+_CLI_RUN = 180
+CLI_TIMEOUT = _CLI_LOCK_WAIT + _CLI_RUN
+
+
 def _cli(args: List[str], what: str) -> bytes:
     """One vault CLI call, ``--nointeraction``; its stdout is returned in memory and never printed. A failure is a
     fixed line naming the step and the error's type or the exit code, never the CLI's output."""
     bw = shutil.which("bw") or os.path.expanduser("~/.local/bin/bw")
     env = dict(os.environ)
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    env["VAULT_CLI_LOCK_WAIT"] = str(_CLI_LOCK_WAIT)
     failed = None
     try:
         r = subprocess.run(
-            [bw, "--nointeraction", *args], capture_output=True, timeout=120, env=env
+            [bw, "--nointeraction", *args], capture_output=True, timeout=CLI_TIMEOUT, env=env
         )
     except (OSError, subprocess.SubprocessError) as exc:
         failed = type(exc).__name__
@@ -255,7 +264,9 @@ def build() -> int:
             "a list exists without its key; remove the list to start over; nothing written"
         )
     _remove_leftovers(list_path, key_path)
-    items = _vault_items()  # before any key is made: a failed fetch leaves the directory as it was
+    items = (
+        _vault_items()
+    )  # before any key is made: a failed fetch makes no key and keeps the old list
     key = _key(key_path)
     hashes, cue_hashes = _entries(items, key)
     if not hashes and not cue_hashes:
@@ -282,16 +293,22 @@ EXIT_STALE = 1
 
 
 def diff() -> int:
-    """Report-only: how far the list on disk is from the vault now, as counts. Writes nothing and never makes a
-    key (a list with no key, or no list, has nothing to compare). Exit 0 when every vault secret is listed in its
-    tier, 1 when the list is stale (a vault secret missing, or listed in the other tier), 4 when it cannot tell."""
+    """Report-only: how far the list on disk is from the vault now, as counts. It never writes, replaces or
+    creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
+    has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
+    when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
+    the other tier), 4 when it cannot tell."""
     list_path, key_path = _hash_files()
     if not (os.path.lexists(list_path) and os.path.lexists(key_path)):
-        raise BuildFailed("no list or no key to compare with (run build); nothing written")
+        raise BuildFailed("no list or no key to compare with (run build); list and key untouched")
     try:
         key, strong, cue = _load_hashes()
-    except SecretPatternsUnavailable as exc:  # fixed lines naming at most an error type
-        raise BuildFailed(f"the list on disk is unusable: {exc}") from None
+    except SecretPatternsUnavailable as exc:
+        # A fixed line and the error's type only: never the exception's text (xreview r1 on #676).
+        raise BuildFailed(
+            f"the list or key on disk is unusable ({type(exc).__name__}); "
+            "`status` shows its age; rebuild with `build`"
+        ) from None
     age_h = (time.time() - os.stat(list_path).st_mtime) / 3600
     items = _vault_items()
     want_strong, want_cue = (frozenset(x) for x in _entries(items, key))
@@ -305,7 +322,7 @@ def diff() -> int:
     print(
         f"vault_hashes diff: {'STALE' if stale else 'current'}: {missing} vault secrets not on the list, "
         f"{retier} listed in the other tier, {gone} listed values no longer in the vault; "
-        f"list built {age_h:.1f} h ago from {len(items)} items now in the vault; nothing written"
+        f"list built {age_h:.1f} h ago from {len(items)} items now in the vault; list and key untouched"
     )
     return EXIT_STALE if stale else 0
 

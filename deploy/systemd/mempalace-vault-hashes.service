@@ -7,8 +7,10 @@ Documentation=https://github.com/techempower-org/mempalace/blob/main/mempalace/v
 #   cp deploy/systemd/mempalace-vault-hashes.{service,timer} ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user enable --now mempalace-vault-hashes.timer
 #
-# Mode: "diff" (the default here) fetches the vault and prints counts of what a build would change, writing
-# nothing; exit 1 means the list is stale, so the unit shows failed. After a few reports read as expected, switch
+# Mode: "diff" (the default here) fetches the vault and prints counts of what a build would change; it leaves
+# the list and its key untouched (the CLI's sync updates only the CLI's own local copy). Exit 1 means the list is
+# stale and exit 4 that it cannot tell; either shows the unit failed in `systemctl --user --failed` and the journal
+# (status, not an alert: a CHECK reads it). After a few reports read as expected, switch
 # to "build" with a drop-in (Environment=VAULT_HASHES_MODE=build). A build keeps the key and replaces the list
 # atomically; the daemon re-reads it on its next write, with no reload. A failed fetch (vault locked or logged out)
 # exits 4 and keeps the old list: the unit shows failed until a run succeeds.
@@ -21,6 +23,7 @@ Environment=VAULT_HASHES_MODE=diff
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # The interpreter whose environment imports the same mempalace the daemon runs (adjust to your install).
 ExecStart=%h/.local/share/palace-daemon/venv/bin/python -m mempalace.vault_hashes ${VAULT_HASHES_MODE}
-TimeoutStartSec=10min
+# Two CLI calls (sync, list), each allowed 300 s (a 120 s host-lock wait + 180 s to run): 10 min, plus start-up.
+TimeoutStartSec=12min
 Nice=15
 IOSchedulingClass=idle

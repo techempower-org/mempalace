@@ -92,9 +92,11 @@ def build() -> int
 def diff() -> int
 ```
 
-Report-only: how far the list on disk is from the vault now, as counts. Writes nothing and never makes a
-key (a list with no key, or no list, has nothing to compare). Exit 0 when every vault secret is listed in its
-tier, 1 when the list is stale (a vault secret missing, or listed in the other tier), 4 when it cannot tell.
+Report-only: how far the list on disk is from the vault now, as counts. It never writes, replaces or
+creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
+has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
+when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
+the other tier), 4 when it cannot tell.
 
 ### `status`
 
