@@ -297,7 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
-| redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits | — | `HEAD` — pending resolution |
+| redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits | — | [`ccabc47`](https://github.com/techempower-org/mempalace/commit/ccabc47) |
 | drawer deletes in the AGE graph run as plain SQL under an edge-table lock, never a Cypher DETACH DELETE, and edges a cached-plan writer leaves behind are collected | — | [`72afe78`](https://github.com/techempower-org/mempalace/commit/72afe78) |
 | the vault hash list also covers password history, secret-labelled text fields and secrets in notes | — | [`c69855a`](https://github.com/techempower-org/mempalace/commit/c69855a) |
 | the vault hash list stays current; a report-only diff, a max-age status and a systemd timer every 3 h | — | [`cc147d6`](https://github.com/techempower-org/mempalace/commit/cc147d6) |

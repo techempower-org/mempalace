@@ -2,13 +2,9 @@ seq: 224
 id: redact-canvas-tokens
 date: '2026-12-11'
 bucket: Added
-commit: HEAD
-fork_pr: 685
+commit: ccabc47
 area: Privacy
 summary: redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits
-files:
-  - mempalace/redact.py
-  - tests/test_redact.py
 body: |
   A Canvas token was pasted into a session on 2026-12-11. Its 64-character
   tail was caught only by the generic token shape, which needs upper case,
@@ -18,3 +14,7 @@ body: |
   quoted value), and leaves 63- or 65-character bodies, an id-less tilde
   string and a token inside a longer word alone. The claude-config guard
   carries the same text.
+fork_pr: 685
+files:
+- mempalace/redact.py
+- tests/test_redact.py

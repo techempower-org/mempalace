@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
-- **redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits** (`HEAD` — pending resolution)
+- **redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits** ([`ccabc47`](https://github.com/techempower-org/mempalace/commit/ccabc47))
   A Canvas token was pasted into a session on 2026-12-11. Its 64-character
   tail was caught only by the generic token shape, which needs upper case,
   lower case and a digit, so a tail of one class would have passed. The new
