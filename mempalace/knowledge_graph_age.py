@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any, Optional
 
 from .config import sanitize_iso_temporal, sanitize_kg_value
@@ -163,6 +164,13 @@ class KnowledgeGraphAGE:
     """
 
     GRAPH_NAME = "mempalace_kg"
+    # lock_timeout for delete_drawers' edge-table LOCK: how long it waits for edge writers in flight
+    # before giving up (LockNotAvailable, nothing deleted). It bounds that one wait, not the time the lock is then held.
+    DELETE_LOCK_TIMEOUT_MS = 5000
+    # Graphids of vertices delete_drawers removed, kept until collect_dangling_edges can retire them safely.
+    TOMBSTONES = "mempalace_vertex_tombstones"
+    # One row per collection mark: the vxids of the transactions open when its tombstones were marked.
+    TOMBSTONE_MARKS = "mempalace_vertex_tombstone_marks"
 
     def __init__(self, dsn: str):
         """Open a Postgres connection and ensure `mempalace_kg` exists.
@@ -264,6 +272,8 @@ class KnowledgeGraphAGE:
         conn = self._conn
         if conn is None:
             return
+        # A SET search_path issued inside the rolled-back transaction is undone with it: redo the AGE preamble.
+        self._age_loaded = False
         try:
             conn.rollback()
         except Exception:
@@ -1047,6 +1057,15 @@ class KnowledgeGraphAGE:
         )
         return len(merged)
 
+    def _age_session(self, cur) -> None:
+        """``LOAD 'age'`` and AGE's ``search_path`` once per connection, as :meth:`_run_cypher` does. Plain SQL on
+        the label tables needs it too: the ``graphid`` comparison operators live in ``ag_catalog``, and a
+        reconnect (:meth:`_connect`) starts a session without them."""
+        if not self._age_loaded:
+            cur.execute("LOAD 'age'")
+            cur.execute('SET search_path = ag_catalog, "$user", public')
+            self._age_loaded = True
+
     def _delete_drawer_mentions(self, drawer_id: str, *, commit: bool) -> None:
         """Delete one drawer's MENTIONS edges with plain SQL on AGE's label tables.
 
@@ -1060,6 +1079,7 @@ class KnowledgeGraphAGE:
 
         def _execute() -> None:
             with self._conn.cursor() as cur:
+                self._age_session(cur)
                 if not getattr(self, "_mentions_table_ready", False):
                     cur.execute("SELECT to_regclass(%s)", (f'"{graph}"."MENTIONS"',))
                     if cur.fetchone()[0] is None:
@@ -1091,48 +1111,205 @@ class KnowledgeGraphAGE:
         """Remove a Drawer node and all its edges from the AGE graph.
 
         Returns the number of Drawer nodes removed (0 if the id wasn't
-        present, ≥1 if dedup hasn't run and there are duplicates).
-        Idempotent — calling on an already-deleted id is a no-op.
-
-        Used by the delete-through hook so drawer deletes propagate to
-        the graph; without it, orphan Drawer nodes accumulate over time
-        (one per delete since 2026-05-22 AGE rollout).
+        present). Idempotent: calling on an already-deleted id is a no-op.
+        Same path as :meth:`delete_drawers`.
         """
-        drawer_id = sanitize_kg_value(drawer_id, "drawer_id")
-        rows = self._run_cypher(
-            """
-            MATCH (d:Drawer {id: $did})
-            DETACH DELETE d
-            RETURN 1 AS deleted
-            """,
-            {"did": drawer_id},
-            commit=commit,
-        )
-        return len(rows)
+        return self.delete_drawers([drawer_id], commit=commit)
 
     def delete_drawers(self, drawer_ids: list, *, commit: bool = True) -> int:
-        """Batched delete via UNWIND. Returns total Drawer nodes removed.
+        """Remove Drawer nodes and every edge that touches them. Returns the number of Drawer nodes removed.
 
-        Use when removing many drawers in one logical transaction — one
-        Cypher round-trip instead of N — mirroring the UNWIND batching
-        ``backfill_age`` uses for adds (commit ``4fbd8c6``).
+        Plain SQL on AGE's label tables, never a Cypher ``DELETE``: AGE PG16 1.6.0 can open a table by a
+        garbage label name inside one (``check_for_connected_edges`` reads edge-label names through pointers
+        into heap tuples it holds no pin on; apache/age#2588, fixed on master by PR #2351, not on the PG16
+        branch). The orphan sweep's batched ``DETACH DELETE`` died on it on 2026-11-16 with ``UndefinedTable:
+        relation "mempalace_kg.<garbage>" does not exist``.
+
+        AGE keeps no foreign keys between edges and vertices, so endpoint integrity is this method's job:
+
+        * The edges and the vertices go in ONE statement (data-modifying CTEs share one snapshot). The doomed
+          vertices are chosen once, by ``drawer_id_unique``, and the edge delete and the vertex delete both use
+          that set; a Drawer created with the same id by another transaction is never deleted here without its
+          edges.
+        * Before it, ``LOCK _ag_label_edge IN SHARE ROW EXCLUSIVE MODE`` (it reaches every edge label table):
+          an edge insert in flight commits first, so its edge is visible to the delete, and a writer whose
+          statement is parsed while the lock is held takes it before its snapshot, so it no longer sees the
+          deleted Drawer once let through. Readers are not blocked. :attr:`DELETE_LOCK_TIMEOUT_MS` bounds the
+          wait for the lock (``LockNotAvailable`` then, nothing deleted); the caller's own ``lock_timeout`` is
+          restored for the delete. The lock is held until the transaction ends: about 1.5 s for a 500-id batch
+          on the production graph (2026-12-11), and for as long as a ``commit=False`` caller keeps it open.
+        * The lock does not cover every writer: a statement run from a cached plan (``prepare=True``, or
+          psycopg's auto-prepare after five runs of the same text) takes its label lock after its snapshot and
+          can still attach an edge to the deleted vertex (measured on AGE PG16 1.6.0, 2026-12-11). So the same
+          statement records each deleted vertex's graphid in :attr:`TOMBSTONES`; AGE never reuses a graphid,
+          so any edge that points at one is garbage, and :meth:`collect_dangling_edges` removes it later.
+
+        Conditions this rests on, true of every writer in this package (2026-12-11): a Drawer vertex's ``id``
+        property is never changed (a concurrent change would make the vertex delete skip a vertex whose edges
+        were already removed), and no writer updates a Drawer row and then writes an edge in one transaction
+        (that order against this one is a deadlock; PostgreSQL aborts one side, and the sweep leaves its batch
+        queued).
+
+        Every edge label table inherits ``_ag_label_edge``, so one DELETE on the parent reaches all of them;
+        MENTIONS and RELATION are searched through their ``start_id``/``end_id`` indexes, the small CONTAINS and
+        SHARED_VIA tables by a scan. A graph with no Drawer label table has nothing to delete. With ``commit``
+        (the default) the transaction is committed whatever was found, including after a bare probe, so the
+        connection is never left idle in one; an empty ``drawer_ids`` touches nothing.
         """
         if not drawer_ids:
             return 0
-        ids = [sanitize_kg_value(d, "drawer_id") for d in drawer_ids]
-        rows = self._run_cypher(
-            """
-            UNWIND $ids AS did
-            MATCH (d:Drawer {id: did})
-            DETACH DELETE d
-            RETURN 1 AS deleted
-            """,
-            {"ids": ids},
-            commit=commit,
-            # Without fetch the call returned [] and this count was always 0, which hid that nothing was deleted.
-            fetch=True,
+        ids = sorted({sanitize_kg_value(d, "drawer_id") for d in drawer_ids})
+        graph = self.GRAPH_NAME
+        by_id = "((d.properties::text)::jsonb->>'id') = ANY(%s)"
+        delete_sql = (
+            f'WITH v AS MATERIALIZED (SELECT d.id FROM "{graph}"."Drawer" d WHERE {by_id}),'
+            f' e AS (DELETE FROM "{graph}"._ag_label_edge x'
+            "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM v)) OR x.end_id = ANY(ARRAY(SELECT id FROM v))),"
+            f' gone AS (DELETE FROM "{graph}"."Drawer" d WHERE {by_id} AND d.id = ANY(ARRAY(SELECT id FROM v))'
+            "  RETURNING d.id)"
+            f' INSERT INTO "{graph}".{self.TOMBSTONES} (id) SELECT id FROM gone ON CONFLICT (id) DO NOTHING'
         )
-        return len(rows)
+
+        def _execute() -> int:
+            removed = 0
+            with self._conn.cursor() as cur:
+                self._age_session(cur)
+                cur.execute("SELECT to_regclass(%s)", (f'"{graph}"."Drawer"',))
+                if cur.fetchone()[0] is not None:
+                    self._ensure_tombstones(cur)
+                    cur.execute(
+                        "SELECT current_setting('lock_timeout'), set_config('lock_timeout', %s, true)",
+                        (f"{int(self.DELETE_LOCK_TIMEOUT_MS)}ms",),
+                    )
+                    prior = cur.fetchone()[0]
+                    cur.execute(f'LOCK TABLE "{graph}"._ag_label_edge IN SHARE ROW EXCLUSIVE MODE')
+                    cur.execute("SELECT set_config('lock_timeout', %s, true)", (prior,))
+                    cur.execute(delete_sql, (ids, ids))
+                    removed = max(int(cur.rowcount or 0), 0)
+            if commit:
+                self._conn.commit()
+            return removed
+
+        with self._lock:
+            return self._with_conn_retry(_execute)
+
+    def _ensure_tombstones(self, cur) -> None:
+        """The tombstone table lives in the graph's schema, so ``clear()`` (drop_graph) takes it with the graph."""
+        cur.execute(
+            f'CREATE TABLE IF NOT EXISTS "{self.GRAPH_NAME}".{self.TOMBSTONES}'
+            " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT clock_timestamp(), mark bigint)"
+        )
+
+    def collect_dangling_edges(
+        self, *, batch: int = 5000, max_batches: int = 1000, budget_s: float = 600.0
+    ) -> dict:
+        """Remove edges that point at vertices :meth:`delete_drawers` deleted, and forget those vertices once no
+        writer can still attach an edge to them.
+
+        A writer that can attach an edge to a deleted vertex saw the vertex, so its transaction began before the
+        delete committed. Retirement waits for every such transaction to end, using virtual transaction ids
+        (the barrier ``CREATE INDEX CONCURRENTLY`` uses), not clocks: every open transaction holds a lock on its
+        own vxid until it ends, ``pg_locks`` lists it to any role, and a vxid is never reused by a later
+        transaction.
+
+        1. **Mark**, one statement: the vxids of every other open transaction, read from ``pg_locks`` while the
+           statement runs, are stored as a mark, and every unmarked tombstone the statement's snapshot sees gets
+           that mark. Those tombstones committed before the snapshot, so a writer that saw their vertex began
+           before it and is either in the mark or already ended.
+        2. **Horizon**, two statements in this order. First, the marks none of whose vxids is still held. A
+           vxid is released only after its transaction is visible as committed or aborted, or, for PREPARE
+           TRANSACTION, after it is listed in ``pg_prepared_xacts`` (PG16: ``EndPrepare`` marks it valid before
+           ``LockReleaseAll``). Then, in the next statement, none at all while ``pg_prepared_xacts`` has a row:
+           a writer that prepared is still listed there, and one that has since finished is visible as
+           finished (``COMMIT PREPARED`` leaves the proc array before it leaves that list). Checked the other
+           way round, a writer could prepare between the two checks and pass both.
+        3. **Retire**, the next statement (a fresh snapshot, so it sees every commit of transactions that had
+           ended by step 2): a batch of those marks' tombstones, and every edge that points at them, in one
+           statement, committed per batch; then the emptied marks.
+
+        A writer idle in its transaction holds its mark back until it ends; a later call collects it. Returns
+        ``{"marked": n, "tombstones": n, "edges": m}`` (plus ``"stopped": "budget"``), or ``{}`` when the graph has
+        no tombstone table yet.
+        """
+        graph = self.GRAPH_NAME
+        table = f'"{graph}".{self.TOMBSTONES}'
+        marks = f'"{graph}".{self.TOMBSTONE_MARKS}'
+        mark_sql = (
+            f"WITH m AS (INSERT INTO {marks} (vxids)"
+            "  SELECT coalesce(array_agg(l.virtualxid), '{}') FROM pg_locks l"
+            "  WHERE l.locktype = 'virtualxid' AND l.pid IS DISTINCT FROM pg_backend_pid()"
+            f"  HAVING EXISTS (SELECT 1 FROM {table} WHERE mark IS NULL) RETURNING mark)"
+            f" UPDATE {table} t SET mark = m.mark FROM m WHERE t.mark IS NULL"
+        )
+        released_sql = (
+            f"SELECT coalesce(array_agg(mk.mark), '{{}}') FROM {marks} mk"
+            " WHERE NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'virtualxid' AND l.virtualxid = ANY(mk.vxids))"
+        )
+        prepared_sql = "SELECT EXISTS (SELECT 1 FROM pg_prepared_xacts)"
+        retire_sql = (
+            f"WITH t AS (DELETE FROM {table} WHERE id IN"
+            f" (SELECT id FROM {table} WHERE mark = ANY(%s) ORDER BY mark, id LIMIT %s) RETURNING id),"
+            f' e AS (DELETE FROM "{graph}"._ag_label_edge x'
+            "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM t)) OR x.end_id = ANY(ARRAY(SELECT id FROM t))"
+            "  RETURNING 1)"
+            " SELECT (SELECT count(*) FROM t), (SELECT count(*) FROM e)"
+        )
+        drop_marks_sql = (
+            f"DELETE FROM {marks} mk WHERE mk.mark = ANY(%s)"
+            f" AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.mark = mk.mark)"
+        )
+        started = time.monotonic()
+
+        def _mark() -> Optional[int]:
+            with self._conn.cursor() as cur:
+                self._age_session(cur)
+                cur.execute("SELECT to_regclass(%s)", (table,))
+                if cur.fetchone()[0] is None:
+                    marked = None
+                else:
+                    cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS mark bigint")
+                    cur.execute(
+                        f"CREATE TABLE IF NOT EXISTS {marks} (mark bigserial PRIMARY KEY, vxids text[] NOT NULL)"
+                    )
+                    self._conn.commit()
+                    cur.execute(mark_sql)
+                    marked = max(int(cur.rowcount or 0), 0)
+            self._conn.commit()
+            return marked
+
+        def _retire() -> tuple:
+            with self._conn.cursor() as cur:
+                self._age_session(cur)
+                cur.execute(released_sql)
+                ready = list(cur.fetchone()[0] or [])
+                if ready:  # only after the released check: see step 2
+                    cur.execute(prepared_sql)
+                    if cur.fetchone()[0]:
+                        ready = []
+                row = (0, 0)
+                if ready:
+                    cur.execute(retire_sql, (ready, int(batch)))
+                    row = cur.fetchone()
+                    cur.execute(drop_marks_sql, (ready,))
+            self._conn.commit()
+            return row
+
+        with self._lock:
+            marked = self._with_conn_retry(_mark)
+        if marked is None:
+            return {}
+        out: dict = {"marked": marked, "tombstones": 0, "edges": 0}
+        for _ in range(max_batches):
+            if time.monotonic() - started > budget_s:
+                out["stopped"] = "budget"
+                break
+            with self._lock:
+                row = self._with_conn_retry(_retire)
+            out["tombstones"] += int(row[0])
+            out["edges"] += int(row[1])
+            if int(row[0]) < batch:
+                break
+        return out
 
     def seed_from_entity_facts(self, entity_facts: dict) -> int:
         """Seed the graph from fact_checker.py ENTITY_FACTS dict.

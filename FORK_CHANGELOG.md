@@ -53,6 +53,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_coverage.py`
 
 
+### Fixed
+
+
+- **drawer deletes in the AGE graph run as plain SQL under an edge-table lock, never a Cypher DETACH DELETE, and edges a cached-plan writer leaves behind are collected** (`HEAD` — pending resolution)
+  On AGE PG16 1.6.0 a Cypher DELETE can open a table by a garbage label
+  name (apache/age#2588, unfixed on the PG16 branch); the nightly delete
+  sweep died on it on 2026-11-16 and stayed paused with about 230,000 ids
+  queued. `delete_drawers` now removes the edges (one DELETE on
+  `_ag_label_edge`, which every edge label inherits) and the Drawer rows in
+  one statement, after locking the edge tables, and records each deleted
+  vertex's graphid as a tombstone. A writer running a cached plan can still
+  attach an edge to a vertex as it goes, so the sweep first removes edges
+  that point at tombstones, retiring a tombstone only once every
+  transaction that was open when it was first seen has ended. A 500-id
+  batch took 1.5 s on the production graph, against about 16 s per
+  statement for the Cypher form.
+
+  *Files:* `mempalace/knowledge_graph_age.py`, `mempalace/kg_delete_queue.py`
+
+
 ## [2026-12-10]
 
 

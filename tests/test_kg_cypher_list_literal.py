@@ -55,12 +55,36 @@ def _capturing_kg(rows):
     return kg
 
 
-def test_delete_drawers_unwinds_a_real_list_and_counts_what_it_removed():
-    kg = _capturing_kg(rows=[(1,), (1,)])
-    assert kg.delete_drawers(["d1", "d2"]) == 2
-    ((sql, commit, fetch),) = kg.sent
-    assert sql.startswith("UNWIND ['d1', 'd2'] AS did MATCH (d:Drawer {id: did}) DETACH DELETE d")
-    assert commit is True and fetch is True
+def test_delete_drawers_sends_no_cypher():
+    """Since #683 ``delete_drawers`` is plain SQL (a Cypher DELETE can open a garbage label on AGE PG16 1.6.0,
+    apache/age#2588); its SQL is tested in test_kg_age_sql_delete.py."""
+    import threading
+
+    class _Cur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchone(self):
+            return (None,)  # no Drawer label table
+
+    class _Conn:
+        def cursor(self):
+            return _Cur()
+
+        def commit(self):
+            pass
+
+    kg = _capturing_kg(rows=[(1,)])
+    kg._conn, kg._lock, kg._age_loaded = _Conn(), threading.RLock(), True
+    kg._with_conn_retry = lambda fn: fn()
+    assert kg.delete_drawers(["d1", "d2"]) == 0
+    assert kg.sent == []
 
 
 def test_delete_drawers_with_nothing_to_delete_sends_nothing():
