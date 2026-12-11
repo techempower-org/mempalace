@@ -2693,3 +2693,14 @@ def test_a_url_escaped_body_with_encoded_padding_is_taken():
         and out.endswith("]&n=1")
         and out.count("[redacted") == 1
     ), out
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_a_ppk_flattened_onto_the_count_line_before_its_mac_is_taken(n):
+    runs = [
+        "".join(_random.Random(70 + i).choices(_string.ascii_letters + _string.digits, k=64))
+        for i in range(n)
+    ]
+    out = redact(f"Private-Lines: {n} " + " ".join(runs) + " Private-MAC: " + "0" * 40)
+    assert all(r[:12] not in out for r in runs) and out.count("[redacted ppk") == 1, out
+    assert out.endswith(" Private-MAC: " + "0" * 40)

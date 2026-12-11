@@ -145,9 +145,15 @@ _PEM = (
 # 16+ characters or the short last one right before Private-MAC (prose after it stays). The first
 # line may sit on the count line, and is a body line as in the PEM body.
 _PPK_SHORT = rf"(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*(?={_PEM_GAP}Private-MAC:)"
+# On the count line the body may be flattened: runs of 16+ separated by blanks, ending at a line end
+# or right before Private-MAC (which closes a PuTTY key as END closes a PEM).
+_PPK_FLAT = (
+    rf"{_PEM_B64}{{16,}}(?:{_PEM_BL}+{_PEM_B64}{{16,}})*"
+    rf"(?:{_PEM_BL}*{_PEM_EOL}|(?={_PEM_BL}+Private-MAC:))"
+)
 _PPK = (
     rf"Private-Lines:{_PEM_BL}*\d{{1,3}}{_PEM_BL}*"
-    rf"(?:{_PEM_GAP}(?:{_PEM_LINE}|{_PPK_SHORT})|{_PEM_LINE})"
+    rf"(?:{_PEM_GAP}(?:{_PEM_LINE}|{_PPK_SHORT})|{_PPK_FLAT}|{_PEM_STRONG})"
     rf"(?:{_PEM_GAP}(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|{_PPK_SHORT}))*"
 )
 
