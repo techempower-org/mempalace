@@ -62,20 +62,22 @@ _TEXT_FIELD_TYPE = 0  # a plain text custom field: listed only under a secret la
 
 # Labels a vault gives a code shown once, beyond the redactor's key names (Flow 868b38ff: realmwatch's confirmed
 # leaks held values under text fields named "api_key" and "security_code" that the list did not cover). A label can
-# PROMOTE a text field; it never demotes a value (secret_fields' docstring).
+# PROMOTE a text field; it never demotes a value (secret_fields' docstring). The code word must END the label, as the
+# redactor's own key-name rule requires: "Recovery codes" names the secret, "Recovery codes help URL" only mentions
+# one (xreview #680 r1).
 _VAULT_LABEL = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:"
     r"(?:security|recovery|backup|verification|activation|licen[cs]e)[^a-z0-9]?(?:codes?|keys?|phrases?)"
     r"|seed[^a-z0-9]?(?:phrase|words?)|mnemonic|cvv2?|cvc2?"
-    r")(?:$|[^a-z0-9])"
+    r")[^a-z0-9]*$"
 )
 _LABEL_MAX = 80
 
 
 def secret_label(name: Any) -> bool:
-    """A custom field's or a note line's label that names a secret: the redactor's own rule for a key name
-    (password, token, api key, client secret, pin, ...) or a vault label for a one-time code (security code,
-    recovery codes, seed phrase, CVV)."""
+    """A custom field's or a note line's label that names a secret, ending with it: the redactor's own rule for a
+    key name (password, token, api key, client secret, pin, ...) or a vault label for a one-time code (security
+    code, recovery codes, seed phrase, CVV)."""
     return (
         isinstance(name, str)
         and 0 < len(name) <= _LABEL_MAX
@@ -90,6 +92,19 @@ _NOTE_VALUE_QUOTES = "\"'`"
 _TOKEN_MIN = 20
 _TOKEN_CHARS = re.compile(r"[A-Za-z0-9_\-+/=.~]+")
 _TOKEN_ENTROPY = 3.0  # bits per character
+_TOKEN_SEP = re.compile(r"[-_.~+=/]+")
+_DOTTED_PART_MIN = 10  # a JWT's parts are long; a version's, a hostname's or a file name's are not
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_SLUG_WORD_MIN = 4
+
+
+def _unwrap(value: str) -> List[str]:
+    """A note value as written (trimmed), and less any quote at its edges. The redactor's cuts stop at every quote,
+    so a quote-bearing value is never one of its candidates: for a quoted value ("...") and for a secret that itself
+    ends in a quote alike, the quote-less body is what it meets in a transcript. The value as written is kept too,
+    never replaced (xreview #680 r1)."""
+    v = value.strip()
+    return [v, v.strip(_NOTE_VALUE_QUOTES)]
 
 
 def _class_switches(s: str) -> int:
@@ -105,15 +120,23 @@ def _class_switches(s: str) -> int:
     return n
 
 
-def token_shaped(s: str) -> bool:
+def token_shaped(s: str, words: frozenset = frozenset()) -> bool:
     """A note token worth listing: 20+ characters of key-ish alphabet, letters and digits mixed (4+ class changes),
-    3+ bits of entropy per character, not a URL, path or e-mail. Words, names, dates, paths and URLs in a note stay
-    out: over-listing one would redact it in every drawer."""
+    3+ bits of entropy per character. Out: URLs and e-mails (":" and "@" are outside the alphabet), absolute paths,
+    UUIDs, dotted names with a short part (versions, hostnames, file names), and slugs or relative paths, i.e. any
+    token one of whose separated parts is a dictionary word of 4+ letters. Over-listing one would redact it in
+    every drawer, so this is a deliberately partial heuristic: a random token of one class only (all letters, all
+    digits), or with letters and digits in a few long runs, is left to a labelled note line."""
     if not _TOKEN_MIN <= len(s) <= _HASH_MAX or not _TOKEN_CHARS.fullmatch(s):
         return False
     if s[0] in "/~." or not any(c.isdigit() for c in s) or not any(c.isalpha() for c in s):
         return False
-    if _class_switches(s) < 4:
+    if _UUID.fullmatch(s) or _class_switches(s) < 4:
+        return False
+    if "." in s and min(len(p) for p in s.split(".")) < _DOTTED_PART_MIN:
+        return False
+    parts = _TOKEN_SEP.split(s)
+    if len(parts) > 1 and any(len(p) >= _SLUG_WORD_MIN and p.isalpha() and p.lower() in words for p in parts):
         return False
     counts = {}
     for ch in s:
@@ -122,20 +145,22 @@ def token_shaped(s: str) -> bool:
     return entropy >= _TOKEN_ENTROPY
 
 
-def _note_secrets(notes: str) -> Tuple[List[str], List[str]]:
+def _note_secrets(notes: str, words: frozenset = frozenset()) -> Tuple[List[str], List[str]]:
     """(labelled values, tokens) in an item's notes: the value of each "label: value" line whose label names a
-    secret, and every token-shaped piece of the text, cut the way the redactor cuts text (_HASH_TOKENS, then less
-    trailing . ! ? :), so every listed token is one the redactor can meet."""
+    secret (as written, and unwrapped from a matched pair of quotes), and every token-shaped piece of the text, cut
+    the way the redactor cuts text (_HASH_TOKENS, then less trailing . ! ? :), so each listed token is a candidate
+    the redactor itself produces. A labelled value holding whitespace is listed but never matched: the redactor
+    never takes one as a single token (redact's VAULT_HASHES notes)."""
     labelled = []
     for m in _NOTE_LINE.finditer(notes):
         if secret_label(m.group("name").strip(_NOTE_LABEL_LEAD)):
-            labelled.append(m.group("value").strip().strip(_NOTE_VALUE_QUOTES))
+            labelled.extend(_unwrap(m.group("value")))
     tokens = []
     for rx in _HASH_TOKENS:
         for m in rx.finditer(notes):
             cand = m.group(0)
             for s in {cand, cand.rstrip(_HASH_TRAIL)}:
-                if token_shaped(s):
+                if token_shaped(s, words):
                     tokens.append(s)
     return labelled, tokens
 EXIT_FAILED = 4
@@ -159,6 +184,7 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
     FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
     field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10)."""
     out: List[Tuple[str, str]] = []
+    words: Optional[frozenset] = None  # read once, at the first note (the slug rule of token_shaped)
 
     def add(v: Any, kind: str = FREE) -> None:
         if isinstance(v, str):
@@ -188,7 +214,9 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
                 add(f.get("value"))
         notes = it.get("notes")
         if isinstance(notes, str) and notes:
-            labelled, tokens = _note_secrets(notes)
+            if words is None:
+                words = dictionary_words()
+            labelled, tokens = _note_secrets(notes, words)
             for v in labelled:
                 add(v)
             for v in tokens:

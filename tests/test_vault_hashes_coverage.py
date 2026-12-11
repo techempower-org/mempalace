@@ -26,6 +26,15 @@ B64_TOKEN = base64.urlsafe_b64encode(hashlib.sha256(b"vault-hashes coverage b64"
 PREFIXED = "tok" + "_" + hashlib.sha1(b"vault-hashes coverage prefixed").hexdigest()[:30].upper() + "x9q"
 
 
+# The system dictionaries differ by host (CI has none): the slug rule reads this fixed set instead.
+WORDS = frozenset({"docs", "release", "service", "prod", "final", "version", "notes", "nightly", "compute", "harbor"})
+
+
+@pytest.fixture(autouse=True)
+def _words(monkeypatch):
+    monkeypatch.setattr(VH, "dictionary_words", lambda *a, **k: WORDS)
+
+
 @pytest.fixture(autouse=True)
 def _config(tmp_path, monkeypatch):
     cfg = tmp_path / "config"
@@ -80,7 +89,10 @@ def test_a_text_field_under_a_secret_label_is_listed(label):
 
 
 @pytest.mark.parametrize(
-    "label", ["note", "username", "Email", "URL", "Account", "region", "codes of conduct", "Security", None, 7]
+    "label",
+    ["note", "username", "Email", "URL", "Account", "region", "codes of conduct", "Security", None, 7,
+     # a label that mentions a secret without naming one (xreview #680 r1)
+     "Security code documentation", "Recovery codes help URL", "License key format example", "token help"],
 )
 def test_a_text_field_under_another_label_stays_out(label):
     items = [{"name": "a", "fields": [{"name": label, "type": 0, "value": TEXT_SECRET}]}]
@@ -109,6 +121,34 @@ def test_an_unlabelled_note_line_is_not_listed():
     assert NOTE_VALUE not in VH.secret_values(items)
 
 
+def test_a_note_line_that_only_mentions_a_secret_is_not_listed():
+    notes = f"Security code documentation: {NOTE_VALUE}\nRecovery codes help URL: {NOTE_VALUE}x"
+    assert VH.secret_fields([{"name": "n", "type": 2, "notes": notes}]) == []
+
+
+QUOTED = "aB7" + "cD8" + "eF9"
+
+
+def test_a_quoted_value_is_listed_bare_and_as_written():
+    vals = VH.secret_values([{"name": "n", "notes": f'Password: "{QUOTED}"'}])
+    assert QUOTED in vals and f'"{QUOTED}"' in vals
+
+
+def test_an_unpaired_quote_is_kept_and_its_body_listed_too():
+    # The secret really ends in a quote. The value as written stays listed; the redactor cuts at quotes, so the
+    # body is what it meets in a transcript, and that is listed as well.
+    vals = VH.secret_values([{"name": "n", "notes": f"Password: {QUOTED}'"}])
+    assert f"{QUOTED}'" in vals and QUOTED in vals
+
+
+@pytest.mark.parametrize("text", ['password="{v}" set', "the old password: {v}' (rotated)"])
+def test_quote_bearing_note_values_reach_the_redactor(_config, monkeypatch, text):
+    _build(_config, monkeypatch, [{"name": "n", "notes": f'Password: "{QUOTED}"\npin: {QUOTED}x\''}])
+    for v in (QUOTED, QUOTED + "x"):
+        out = R.redact(text.format(v=v))
+        assert v not in out and GONE in out
+
+
 @pytest.mark.parametrize("token", [HEX_TOKEN, B64_TOKEN, PREFIXED])
 @pytest.mark.parametrize("template", ["{t}", "key below\n{t}\n", "use {t}.", "export X={t}", "(see {t})"])
 def test_a_token_in_a_note_is_listed_fixed(token, template):
@@ -134,11 +174,40 @@ def test_a_dotted_token_ending_a_sentence_is_listed_whole():
         "Call the support line on weekdays, ask for the 2024 renewal form",
         "aaaa1111aaaa1111aaaa1111",
         "ABCDEFGHIJKLMNOPQRST1",
+        # xreview #680 r1: relative paths, UUIDs, versions, slugs and hostnames
+        "docs/release/v1a2b3c4d5e6f7",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "1.113.2-nightly.20261211a9b8",
+        "v2.0.1-rc7.build20261211x9",  # only the dotted rule takes this one
+        "my-service-2024-prod-v3-eu1x",
+        "ip-10-0-6-11.us-west-2.compute.internal",
+        "harbor-7f3a-9c2e-41b8-final2",
     ],
 )
 def test_words_paths_urls_dates_and_low_entropy_runs_stay_out(text):
     items = [{"name": "n", "type": 2, "notes": text}]
     assert [v for v, k in VH.secret_fields(items) if k == VH.FIXED] == []
+
+
+def test_a_one_class_random_token_is_left_to_a_labelled_line():
+    # The documented gap: a random all-letter token is not token-shaped (no digit), so only a label lists it.
+    alpha = "".join(c for c in B64_TOKEN if c.isalpha())[:28]
+    assert [v for v, k in VH.secret_fields([{"name": "n", "notes": alpha}]) if k == VH.FIXED] == []
+    assert alpha in VH.secret_values([{"name": "n", "notes": f"api key: {alpha}"}])
+
+
+def test_a_dotted_token_reaches_the_redactor_whole(_config, monkeypatch):
+    dotted = ".".join(p[:24] for p in (B64_TOKEN, HEX_TOKEN, PREFIXED))
+    _build(_config, monkeypatch, [{"name": "n", "notes": f"session: see {dotted}."}])
+    out = R.redact(f"it was {dotted}. Then")
+    assert dotted not in out and GONE in out
+
+
+def test_a_dictionary_word_in_the_history_goes_only_after_a_cue(_config, monkeypatch):
+    word = "harbor"  # in WORDS, so the build lists it context-only
+    _build(_config, monkeypatch, [{"name": "a", "passwordHistory": [{"password": word}]}])
+    assert R.redact(f"the {word} was calm") == f"the {word} was calm"
+    assert word not in R.redact(f"password: {word}")
 
 
 def test_every_note_token_is_one_the_redactor_meets(_config, monkeypatch):
