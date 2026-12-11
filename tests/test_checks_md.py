@@ -6,10 +6,13 @@ where to look all live in that row.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
-SKIP = {".git", ".venv", "node_modules", "tmp", "scratch", ".claude"}
 
 
 def _rows():
@@ -25,12 +28,26 @@ def _rows():
     return header, rows
 
 
+def _tracked_timers():
+    """Every tracked *.timer, wherever it sits (xreview r1 on #679: no directory is skipped)."""
+    if shutil.which("git") is None or not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
+    out = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.timer"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return [p for p in out.decode().split("\0") if p]
+
+
 def _repo_timers():
-    found = set()
-    for p in ROOT.rglob("*.timer"):
-        if not SKIP.intersection(p.relative_to(ROOT).parts):
-            found.add(p.name)
-    return found
+    return {Path(p).name for p in _tracked_timers()}
+
+
+def test_timer_file_names_are_unique():
+    # rows are keyed by file name: two tracked timers with one name would share a row
+    names = [Path(p).name for p in _tracked_timers()]
+    assert len(names) == len(set(names)), sorted(n for n in names if names.count(n) > 1)
 
 
 def test_the_table_has_its_columns():
