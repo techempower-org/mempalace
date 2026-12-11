@@ -28,10 +28,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A Canvas token was pasted into a session on 2026-12-11. Its 64-character
   tail was caught only by the generic token shape, which needs upper case,
   lower case and a digit, so a tail of one class would have passed. The new
-  canvas kind takes the whole token in any mix, after a JSON- or URL-escaped
-  break too, and leaves 63- or 65-character bodies, an id-less tilde string
-  and a token inside a longer word alone. The claude-config guard carries
-  the same text.
+  canvas kind takes the whole token in any mix, with an id of 1 to 20
+  digits, also after a JSON escape or any URL escape (an encoded query or
+  quoted value), and leaves 63- or 65-character bodies, an id-less tilde
+  string and a token inside a longer word alone. The claude-config guard
+  carries the same text.
 
   *Files:* `mempalace/redact.py`, `tests/test_redact.py`
 
