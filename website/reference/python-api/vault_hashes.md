@@ -60,7 +60,9 @@ A note token worth listing: 20+ characters of key-ish alphabet, letters and digi
 UUIDs, dotted names with a short part (versions, hostnames, file names), and slugs or relative paths, i.e. any
 token one of whose separated parts is a dictionary word of 4+ letters. Over-listing one would redact it in
 every drawer, so this is a deliberately partial heuristic: a random token of one class only (all letters, all
-digits), or with letters and digits in a few long runs, is left to a labelled note line.
+digits), or with letters and digits in a few long runs, is left to a labelled note line. With no dictionary
+(``words`` empty: no system word list on the host) nothing is token-shaped, since the slug rule cannot run;
+labelled note lines are still listed (xreview #680 r2).
 
 ### `secret_values`
 

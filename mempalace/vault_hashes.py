@@ -126,7 +126,11 @@ def token_shaped(s: str, words: frozenset = frozenset()) -> bool:
     UUIDs, dotted names with a short part (versions, hostnames, file names), and slugs or relative paths, i.e. any
     token one of whose separated parts is a dictionary word of 4+ letters. Over-listing one would redact it in
     every drawer, so this is a deliberately partial heuristic: a random token of one class only (all letters, all
-    digits), or with letters and digits in a few long runs, is left to a labelled note line."""
+    digits), or with letters and digits in a few long runs, is left to a labelled note line. With no dictionary
+    (``words`` empty: no system word list on the host) nothing is token-shaped, since the slug rule cannot run;
+    labelled note lines are still listed (xreview #680 r2)."""
+    if not words:
+        return False
     if not _TOKEN_MIN <= len(s) <= _HASH_MAX or not _TOKEN_CHARS.fullmatch(s):
         return False
     if s[0] in "/~." or not any(c.isdigit() for c in s) or not any(c.isalpha() for c in s):

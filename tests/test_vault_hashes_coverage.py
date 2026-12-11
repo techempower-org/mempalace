@@ -202,7 +202,16 @@ def test_an_unpaired_quote_is_kept_and_its_body_listed_too():
     assert f"{QUOTED}'" in vals and QUOTED in vals
 
 
-@pytest.mark.parametrize("text", ['password="{v}" set', "the old password: {v}' (rotated)"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password="{v}" set',
+        "the old password: {v}' (rotated)",
+        # no credential cue: only the hash list can take these (xreview #680 r2)
+        'previous value was "{v}" yesterday',
+        "previous value was {v}' yesterday",
+    ],
+)
 def test_quote_bearing_note_values_reach_the_redactor(_config, monkeypatch, text):
     _build(
         _config, monkeypatch, [{"name": "n", "notes": f'Password: "{QUOTED}"\npin: {QUOTED}x\''}]
@@ -210,6 +219,22 @@ def test_quote_bearing_note_values_reach_the_redactor(_config, monkeypatch, text
     for v in (QUOTED, QUOTED + "x"):
         out = R.redact(text.format(v=v))
         assert v not in out and GONE in out
+
+
+def test_cue_free_text_keeps_the_value_without_the_list(_config):
+    # The control for the cue-free cases above: no other rule takes the value, so the list is what redacts it.
+    (_config / "config.json").write_text("{}")
+    assert QUOTED in R.redact(f'previous value was "{QUOTED}" yesterday')
+
+
+def test_without_a_dictionary_no_note_token_is_listed(monkeypatch):
+    # A host with no system word list cannot tell a slug or relative path from a token: it lists none, and labelled
+    # note lines still go (xreview #680 r2).
+    monkeypatch.setattr(VH, "dictionary_words", lambda *a, **k: frozenset())
+    notes = f"docs/release/v1a2b3c4d5e6f7\n{HEX_TOKEN}\napi key: {NOTE_VALUE}"
+    kinds = _kinds([{"name": "n", "notes": notes}])
+    assert [v for v, k in kinds.items() if k == VH.FIXED] == []
+    assert kinds.get(NOTE_VALUE) == VH.FREE
 
 
 @pytest.mark.parametrize("token", [HEX_TOKEN, B64_TOKEN, PREFIXED])
