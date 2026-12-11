@@ -345,6 +345,7 @@ class _QueueDB:
         self._order = 0
         self._seq = 0
         self.lock_owner = None
+        self.tombstones = None  # None: no tombstone table; else True/False: a settled one exists
 
     def enqueue(self, *ids, table="mempalace_drawers", settled=True, sequence=True):
         """``sequence``: versions from a global sequence (the shipped SQL); False
@@ -378,6 +379,10 @@ class _QueueDB:
                     if ok:
                         db.lock_owner = conn
                     self._rows = [(ok,)]
+                elif q1.startswith("SELECT to_regclass"):
+                    self._rows = [(None if db.tombstones is None else params[0],)]
+                elif q1.startswith("SELECT EXISTS"):
+                    self._rows = [(bool(db.tombstones),)]
                 elif q1.startswith("INSERT"):
                     if "insert" in db.fail:
                         raise RuntimeError("db down")
@@ -815,3 +820,60 @@ def test_long_statements_without_the_driver(monkeypatch, dsn, want):
 
     monkeypatch.setattr(builtins, "__import__", no_psycopg)
     assert want in q._long_statements(dsn)
+
+
+# --- dangling-edge collection at the start of a sweep (apache/age#2588 follow-up) ---
+def test_the_sweep_constants_match_the_graph_class():
+    from mempalace import kg_delete_queue as q
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    assert q.GRAPH == KnowledgeGraphAGE.GRAPH_NAME
+    assert q.TOMBSTONES == KnowledgeGraphAGE.TOMBSTONES
+    assert q.TOMBSTONE_SETTLE_S == KnowledgeGraphAGE.TOMBSTONE_SETTLE_S
+
+
+@_pt.mark.parametrize("tombstones", [None, False])
+def test_no_settled_tombstone_builds_no_connection_for_collection(monkeypatch, tombstones):
+    from mempalace.kg_delete_queue import sweep
+
+    db = _QueueDB()
+    db.tombstones = tombstones
+    built = []
+
+    class _KG(_SweepKG):
+        def __init__(self, dsn):
+            super().__init__()
+            built.append(dsn)
+
+        def collect_dangling_edges(self, **kw):  # pragma: no cover - must not run
+            raise AssertionError("collected with nothing due")
+
+    monkeypatch.setattr("mempalace.knowledge_graph_age.KnowledgeGraphAGE", _KG)
+    out = sweep("postgresql://fake/t0", connect=db.connect)
+    assert built == [] and "dangling" not in out
+
+
+def test_settled_tombstones_are_collected_first_within_the_budget(monkeypatch):
+    from mempalace.kg_delete_queue import sweep
+
+    db = _QueueDB()
+    db.tombstones = True
+    db.enqueue("d1")
+    order = []
+
+    class _KG(_SweepKG):
+        def __init__(self, dsn):
+            super().__init__()
+
+        def collect_dangling_edges(self, **kw):
+            order.append(("collect", kw))
+            return {"tombstones": 3, "edges": 1}
+
+        def delete_drawers(self, ids):
+            order.append(("delete", list(ids)))
+            return super().delete_drawers(ids)
+
+    monkeypatch.setattr("mempalace.knowledge_graph_age.KnowledgeGraphAGE", _KG)
+    out = sweep("postgresql://fake/t1", connect=db.connect, budget_s=42.0)
+    assert order == [("collect", {"budget_s": 42.0}), ("delete", ["d1"])]
+    assert out["dangling"] == {"tombstones": 3, "edges": 1} and out["removed"] == 1

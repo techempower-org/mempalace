@@ -57,6 +57,9 @@ BATCH = 500
 MAX_BATCHES = 2000
 BUDGET_S = 1800.0  # the sweep stops starting new batches after this many seconds
 GRAPH = "mempalace_kg"
+# KnowledgeGraphAGE.TOMBSTONES / TOMBSTONE_SETTLE_S (a test keeps them equal)
+TOMBSTONES = "mempalace_vertex_tombstones"
+TOMBSTONE_SETTLE_S = 3600.0
 # The sweep's AGE connection gets its own statement limit: a role-level default
 # (30 s in production) cancelled a DETACH DELETE that took 70-91 s under load
 # (2026-11-13). A libpq startup option overrides the role setting.
@@ -183,6 +186,20 @@ def _ids_with_vertex(cur, ids: List[str]) -> List[str]:
     return [i for i in ids if i in have]
 
 
+def _tombstones_due(cur) -> bool:
+    """Whether a tombstone is past its settle time, read on the plain connection so
+    a night with nothing to collect builds no AGE connection."""
+    table = f'"{GRAPH}".{TOMBSTONES}'
+    cur.execute("SELECT to_regclass(%s)", (table,))
+    if cur.fetchone()[0] is None:
+        return False
+    cur.execute(
+        f"SELECT EXISTS (SELECT 1 FROM {table} WHERE deleted_at < now() - make_interval(secs => %s))",
+        (float(TOMBSTONE_SETTLE_S),),
+    )
+    return bool(cur.fetchone()[0])
+
+
 def _long_statements(dsn: str) -> str:
     """``dsn`` with a startup ``options`` that sets this connection's statement limit."""
     opt = f"-c statement_timeout={SWEEP_STATEMENT_TIMEOUT_MS}"
@@ -212,8 +229,12 @@ def sweep(
     delete. Stops when the queue is empty, after ``max_batches``, or once
     ``budget_s`` has passed. Each batch's wall time is logged and returned. An
     error stops the sweep; the failing batch and everything after it stay queued.
-    ``kg`` is built lazily (only when a vertex needs deleting) with its own
-    statement limit."""
+    ``kg`` is built lazily with its own statement limit.
+
+    First, edges that point at vertices an earlier sweep deleted are collected
+    (``KnowledgeGraphAGE.collect_dangling_edges``: a writer running from a cached
+    plan can attach an edge to a vertex as it is deleted). It shares
+    ``budget_s``; a ``kg`` without the method skips it."""
     started = time.monotonic()
 
     def _kg():
@@ -241,6 +262,11 @@ def sweep(
             if not cur.fetchone()[0]:
                 return {"skipped": "another sweep is running"}
             cur.execute(_DDL)
+            due = _tombstones_due(cur)
+        if due:
+            collect = getattr(_kg(), "collect_dangling_edges", None)
+            if collect is not None:
+                out["dangling"] = collect(budget_s=budget_s)
         held: List[str] = []  # live rows on fresh entries, kept queued: not re-read this sweep
         for _ in range(max_batches):
             if time.monotonic() - started > budget_s:

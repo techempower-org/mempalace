@@ -936,85 +936,181 @@ def test_delete_drawers_without_commit_is_undone_by_a_rollback():
         kg.close()
 
 
-@pgmark
-def test_an_edge_writer_queued_behind_the_delete_cannot_attach_to_the_deleted_drawer():
-    """The writer starts after the delete statement ran and before it commits (the deleter holds the edge lock).
-    AGE takes the label-table lock before the writer's statement snapshot, so once let through the writer no
-    longer sees the drawer and writes nothing. Without the lock it commits an edge to the deleted vertex."""
-    import threading
+_WRITE_EDGE_TO_D1 = (
+    "SELECT * FROM cypher('mempalace_kg', $$ MATCH (d:Drawer {id: 'd1'}), (e:Entity {name: 'E'}) "
+    "CREATE (d)-[:MENTIONS {count: 2}]->(e) $$) AS (v agtype)"
+)
 
+
+def _age_conn():
+    import psycopg
+
+    c = psycopg.connect(POSTGRES_DSN)
+    with c.cursor() as cur:
+        cur.execute("LOAD 'age'")
+        cur.execute('SET search_path = ag_catalog, "$user", public')
+    c.commit()
+    return c
+
+
+def _delete_d1_with_a_writer_queued(kg, *, prepared: bool) -> dict:
+    """Run the real ``delete_drawers(["d1"])``; between its delete statement and its commit, start a Cypher
+    writer on another connection and wait until ``pg_blocking_pids`` shows it waiting on the deleter. With
+    ``prepared`` the writer's statement was prepared and run once before (a cached plan)."""
+    import threading
+    import time
+
+    writer_conn, observer = _age_conn(), _age_conn()
+    kw = {"prepare": True} if prepared else {}
+    if prepared:
+        with writer_conn.cursor() as cur:
+            cur.execute(_WRITE_EDGE_TO_D1, **kw)
+        writer_conn.commit()
+    out: dict = {"blocked_by_deleter": False}
+
+    def write_edge():
+        try:
+            with writer_conn.cursor() as cur:
+                cur.execute(_WRITE_EDGE_TO_D1, **kw)
+            writer_conn.commit()
+            out["writer"] = "committed"
+        except Exception as e:  # noqa: BLE001
+            writer_conn.rollback()
+            out["writer"] = e
+
+    real = kg._conn
+    threads: list = []
+
+    class _Cur:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def __enter__(self):
+            self._cur.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            return self._cur.__exit__(*a)
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+        def execute(self, sql, params=None):
+            r = self._cur.execute(sql, params)
+            if sql.lstrip().upper().startswith("WITH V AS MATERIALIZED"):
+                t = threading.Thread(target=write_edge)
+                t.start()
+                threads.append(t)
+                end = time.monotonic() + 5
+                while time.monotonic() < end and t.is_alive():
+                    with observer.cursor() as oc:
+                        oc.execute("SELECT pg_blocking_pids(%s)", (writer_conn.info.backend_pid,))
+                        pids = oc.fetchone()[0]
+                    observer.commit()
+                    if real.info.backend_pid in pids:
+                        out["blocked_by_deleter"] = True
+                        break
+                    time.sleep(0.02)
+            return r
+
+    class _Conn:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def cursor(self):
+            return _Cur(real.cursor())
+
+    kg._conn = _Conn()
+    try:
+        out["deleted"] = kg.delete_drawers(["d1"])
+    finally:
+        kg._conn = real
+        for t in threads:
+            t.join(10)
+        writer_conn.close()
+        observer.close()
+    out["writer_ran"] = bool(threads)
+    return out
+
+
+@pgmark
+def test_a_fresh_edge_writer_queued_behind_the_delete_writes_nothing():
+    """AGE takes the label-table lock while it parses a fresh statement, before the statement's snapshot: once
+    let through, the writer no longer sees the deleted Drawer. Without the lock the writer is not blocked and
+    commits an edge to the deleted vertex."""
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
 
     kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
-    other = None
     try:
         _one_drawer_with_an_edge(kg)
-        import psycopg
-
-        other = psycopg.connect(POSTGRES_DSN)
-        with other.cursor() as cur:
-            cur.execute("LOAD 'age'")
-            cur.execute('SET search_path = ag_catalog, "$user", public')
-        other.commit()
-        writer: dict = {}
-
-        def write_edge():
-            try:
-                with other.cursor() as cur:
-                    cur.execute(
-                        "SELECT * FROM cypher('mempalace_kg', $$ MATCH (d:Drawer {id: 'd1'}), (e:Entity {name: 'E'}) "
-                        "CREATE (d)-[:MENTIONS {count: 2}]->(e) $$) AS (v agtype)"
-                    )
-                other.commit()
-                writer["done"] = True
-            except Exception as e:  # noqa: BLE001
-                other.rollback()
-                writer["error"] = e
-
-        real = kg._conn
-        threads: list = []
-
-        class _Cur:
-            def __init__(self, cur):
-                self._cur = cur
-
-            def __enter__(self):
-                self._cur.__enter__()
-                return self
-
-            def __exit__(self, *a):
-                return self._cur.__exit__(*a)
-
-            def __getattr__(self, name):
-                return getattr(self._cur, name)
-
-            def execute(self, sql, params=None):
-                r = self._cur.execute(sql, params)
-                if sql.lstrip().upper().startswith("WITH V AS MATERIALIZED"):
-                    t = threading.Thread(target=write_edge)
-                    t.start()
-                    t.join(1.0)  # with the lock it stays blocked until the delete commits
-                    threads.append(t)
-                return r
-
-        class _Conn:
-            def __getattr__(self, name):
-                return getattr(real, name)
-
-            def cursor(self):
-                return _Cur(real.cursor())
-
-        kg._conn = _Conn()
-        assert kg.delete_drawers(["d1"]) == 1
-        kg._conn = real
-        assert threads, "the delete statement never ran"
-        threads[0].join(10)
-        assert not threads[0].is_alive() and "error" not in writer, writer
+        out = _delete_d1_with_a_writer_queued(kg, prepared=False)
+        assert out["writer_ran"] and out["deleted"] == 1, out
+        assert out["blocked_by_deleter"], out
+        assert out["writer"] == "committed", out
         assert _dangling_edges(kg) == 0
         assert _cypher_count(kg, "MATCH ()-[x]->()") == 0
     finally:
-        if other is not None:
-            other.close()
+        kg.close()
+
+
+@pgmark
+def test_a_prepared_edge_writer_can_leave_a_dangling_edge_which_collection_removes():
+    """A cached plan takes its label lock after its snapshot (measured 2026-12-11): the queued writer still
+    sees the deleted Drawer and attaches an edge to it. The tombstone written by the delete lets
+    collect_dangling_edges remove that edge, and only once the tombstone has settled."""
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        _one_drawer_with_an_edge(kg)
+        out = _delete_d1_with_a_writer_queued(kg, prepared=True)
+        assert out["writer_ran"] and out["deleted"] == 1 and out["blocked_by_deleter"], out
+        assert out["writer"] == "committed", out
+        dangling = _dangling_edges(kg)
+        # AGE PG16 1.6.0: the cached plan locks after its snapshot. If an AGE upgrade makes this 0, the lock alone
+        # covers prepared writers too; keep the collection test below by seeding the dangling edge by hand.
+        assert dangling == 1, "the AGE behaviour collection guards against was not reproduced"
+
+        assert kg.collect_dangling_edges(settle_s=3600) == {"tombstones": 0, "edges": 0}
+        assert _dangling_edges(kg) == dangling, "a tombstone younger than settle_s is kept"
+
+        assert kg.collect_dangling_edges(settle_s=0) == {"tombstones": 1, "edges": dangling}
+        assert _dangling_edges(kg) == 0
+        assert kg.collect_dangling_edges(settle_s=0) == {"tombstones": 0, "edges": 0}
+    finally:
+        kg.close()
+
+
+@pgmark
+def test_tombstones_record_deleted_vertices_only_and_go_with_the_graph():
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        kg.clear()
+        assert kg.collect_dangling_edges(settle_s=0) == {}  # no tombstone table yet
+        kg._run_cypher(
+            "CREATE (:Drawer {id: 'a'}), (:Drawer {id: 'b'}), (:Drawer {id: 'keep'})", {}
+        )
+        with kg._conn.cursor() as cur:
+            cur.execute(
+                "SELECT d.id FROM mempalace_kg.\"Drawer\" d WHERE ((d.properties::text)::jsonb->>'id') IN ('a', 'b')"
+            )
+            doomed = sorted(str(r[0]) for r in cur.fetchall())
+        kg._conn.commit()
+        assert kg.delete_drawers(["a", "b", "never-filed"]) == 2
+        with kg._conn.cursor() as cur:
+            cur.execute(
+                f"SELECT id::text FROM mempalace_kg.{KnowledgeGraphAGE.TOMBSTONES} ORDER BY 1"
+            )
+            assert sorted(r[0] for r in cur.fetchall()) == doomed
+        kg._conn.commit()
+        kg.clear()  # drop_graph takes the tombstone table with the schema
+        with kg._conn.cursor() as cur:
+            cur.execute("SELECT to_regclass(%s)", (f"mempalace_kg.{KnowledgeGraphAGE.TOMBSTONES}",))
+            assert cur.fetchone()[0] is None
+        kg._conn.commit()
+    finally:
         kg.close()
 
 

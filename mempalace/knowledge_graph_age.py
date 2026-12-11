@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any, Optional
 
 from .config import sanitize_iso_temporal, sanitize_kg_value
@@ -166,6 +167,9 @@ class KnowledgeGraphAGE:
     # lock_timeout for delete_drawers' edge-table LOCK: how long it waits for edge writers in flight
     # before giving up (LockNotAvailable, nothing deleted). It bounds that one wait, not the time the lock is then held.
     DELETE_LOCK_TIMEOUT_MS = 5000
+    # Graphids of vertices delete_drawers removed, kept until collect_dangling_edges has swept edges to them.
+    TOMBSTONES = "mempalace_vertex_tombstones"
+    TOMBSTONE_SETTLE_S = 3600.0
 
     def __init__(self, dsn: str):
         """Open a Postgres connection and ensure `mempalace_kg` exists.
@@ -1127,21 +1131,23 @@ class KnowledgeGraphAGE:
           that set; a Drawer created with the same id by another transaction is never deleted here without its
           edges.
         * Before it, ``LOCK _ag_label_edge IN SHARE ROW EXCLUSIVE MODE`` (it reaches every edge label table):
-          an edge insert in flight commits first, so its edge is visible to the delete. A Cypher edge writer
-          that starts while the lock is held waits for it, and AGE takes that lock before the writer's
-          statement snapshot, so once let through the writer no longer sees the deleted Drawer and writes no
-          edge to it (measured on AGE PG16 1.6.0 for MATCH+CREATE, the ``replace_mentions`` UNWIND form and
-          MERGE; tested in ``test_an_edge_writer_queued_behind_the_delete_cannot_attach_to_the_deleted_drawer``).
-          Readers are not blocked. :attr:`DELETE_LOCK_TIMEOUT_MS` bounds the wait for the lock
-          (``LockNotAvailable`` then, nothing deleted); the caller's own ``lock_timeout`` is restored for the
-          delete. The lock is held until the transaction ends: about 1.5 s for a 500-id batch on the
-          production graph (2026-12-11), and for as long as the caller keeps a ``commit=False`` transaction
-          open.
-        * Conditions this rests on, true of every writer in this package (2026-12-11): a Drawer vertex's
-          ``id`` property is never changed (a concurrent change would make the vertex delete skip a vertex
-          whose edges were already removed), and no writer updates a Drawer row and then writes an edge in
-          one transaction (that order against this one is a deadlock; PostgreSQL aborts one side, and the
-          sweep leaves its batch queued).
+          an edge insert in flight commits first, so its edge is visible to the delete, and a writer whose
+          statement is parsed while the lock is held takes it before its snapshot, so it no longer sees the
+          deleted Drawer once let through. Readers are not blocked. :attr:`DELETE_LOCK_TIMEOUT_MS` bounds the
+          wait for the lock (``LockNotAvailable`` then, nothing deleted); the caller's own ``lock_timeout`` is
+          restored for the delete. The lock is held until the transaction ends: about 1.5 s for a 500-id batch
+          on the production graph (2026-12-11), and for as long as a ``commit=False`` caller keeps it open.
+        * The lock does not cover every writer: a statement run from a cached plan (``prepare=True``, or
+          psycopg's auto-prepare after five runs of the same text) takes its label lock after its snapshot and
+          can still attach an edge to the deleted vertex (measured on AGE PG16 1.6.0, 2026-12-11). So the same
+          statement records each deleted vertex's graphid in :attr:`TOMBSTONES`; AGE never reuses a graphid,
+          so any edge that points at one is garbage, and :meth:`collect_dangling_edges` removes it later.
+
+        Conditions this rests on, true of every writer in this package (2026-12-11): a Drawer vertex's ``id``
+        property is never changed (a concurrent change would make the vertex delete skip a vertex whose edges
+        were already removed), and no writer updates a Drawer row and then writes an edge in one transaction
+        (that order against this one is a deadlock; PostgreSQL aborts one side, and the sweep leaves its batch
+        queued).
 
         Every edge label table inherits ``_ag_label_edge``, so one DELETE on the parent reaches all of them;
         MENTIONS and RELATION are searched through their ``start_id``/``end_id`` indexes, the small CONTAINS and
@@ -1157,8 +1163,10 @@ class KnowledgeGraphAGE:
         delete_sql = (
             f'WITH v AS MATERIALIZED (SELECT d.id FROM "{graph}"."Drawer" d WHERE {by_id}),'
             f' e AS (DELETE FROM "{graph}"._ag_label_edge x'
-            "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM v)) OR x.end_id = ANY(ARRAY(SELECT id FROM v)))"
-            f' DELETE FROM "{graph}"."Drawer" d WHERE {by_id} AND d.id = ANY(ARRAY(SELECT id FROM v))'
+            "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM v)) OR x.end_id = ANY(ARRAY(SELECT id FROM v))),"
+            f' gone AS (DELETE FROM "{graph}"."Drawer" d WHERE {by_id} AND d.id = ANY(ARRAY(SELECT id FROM v))'
+            "  RETURNING d.id)"
+            f' INSERT INTO "{graph}".{self.TOMBSTONES} (id) SELECT id FROM gone ON CONFLICT (id) DO NOTHING'
         )
 
         def _execute() -> int:
@@ -1167,6 +1175,7 @@ class KnowledgeGraphAGE:
                 self._age_session(cur)
                 cur.execute("SELECT to_regclass(%s)", (f'"{graph}"."Drawer"',))
                 if cur.fetchone()[0] is not None:
+                    self._ensure_tombstones(cur)
                     cur.execute(
                         "SELECT current_setting('lock_timeout'), set_config('lock_timeout', %s, true)",
                         (f"{int(self.DELETE_LOCK_TIMEOUT_MS)}ms",),
@@ -1182,6 +1191,69 @@ class KnowledgeGraphAGE:
 
         with self._lock:
             return self._with_conn_retry(_execute)
+
+    def _ensure_tombstones(self, cur) -> None:
+        """The tombstone table lives in the graph's schema, so ``clear()`` (drop_graph) takes it with the graph."""
+        cur.execute(
+            f'CREATE TABLE IF NOT EXISTS "{self.GRAPH_NAME}".{self.TOMBSTONES}'
+            " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT now())"
+        )
+
+    def collect_dangling_edges(
+        self,
+        *,
+        settle_s: float = TOMBSTONE_SETTLE_S,
+        batch: int = 5000,
+        max_batches: int = 1000,
+        budget_s: float = 600.0,
+    ) -> dict:
+        """Remove edges that point at vertices :meth:`delete_drawers` deleted, then forget those vertices.
+
+        Only tombstones older than ``settle_s`` are taken, so a writer that was already past its snapshot when
+        the vertex went has finished: writers are bounded by their ``statement_timeout`` (30 s for the palace
+        role on 2026-12-11), far below the default hour. One statement per batch, committed per batch; the
+        tombstone rows and the edges go together. Returns ``{"tombstones": n, "edges": m}``; ``{}`` when the
+        graph has no tombstone table yet.
+        """
+        graph = self.GRAPH_NAME
+        sql = (
+            f'WITH t AS (DELETE FROM "{graph}".{self.TOMBSTONES} WHERE id IN'
+            f' (SELECT id FROM "{graph}".{self.TOMBSTONES}'
+            "   WHERE deleted_at < now() - make_interval(secs => %s) ORDER BY deleted_at, id LIMIT %s)"
+            "  RETURNING id),"
+            f' e AS (DELETE FROM "{graph}"._ag_label_edge x'
+            "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM t)) OR x.end_id = ANY(ARRAY(SELECT id FROM t))"
+            "  RETURNING 1)"
+            " SELECT (SELECT count(*) FROM t), (SELECT count(*) FROM e)"
+        )
+        started = time.monotonic()
+        out = {"tombstones": 0, "edges": 0}
+
+        def _one() -> Optional[tuple]:
+            with self._conn.cursor() as cur:
+                self._age_session(cur)
+                cur.execute("SELECT to_regclass(%s)", (f'"{graph}".{self.TOMBSTONES}',))
+                if cur.fetchone()[0] is None:
+                    row = None
+                else:
+                    cur.execute(sql, (float(settle_s), int(batch)))
+                    row = cur.fetchone()
+            self._conn.commit()
+            return row
+
+        for _ in range(max_batches):
+            if time.monotonic() - started > budget_s:
+                out["stopped"] = "budget"
+                break
+            with self._lock:
+                row = self._with_conn_retry(_one)
+            if row is None:
+                return {}
+            out["tombstones"] += int(row[0])
+            out["edges"] += int(row[1])
+            if int(row[0]) < batch:
+                break
+        return out
 
     def seed_from_entity_facts(self, entity_facts: dict) -> int:
         """Seed the graph from fact_checker.py ENTITY_FACTS dict.
