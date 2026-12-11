@@ -7,9 +7,14 @@ production graph (2026-11-13: 17.0 s for one vertex, 21.1 s for four), and the
 miners delete stale drawers while holding the palace mine lock.
 
 So the delete hook only records the ids in a small table (one upsert), and
-:func:`sweep` removes the queued vertices later in batches: one ``DETACH
-DELETE`` statement per batch, so the fixed cost is paid once per batch rather
-than once per delete. The nightly dream run calls :func:`sweep_from_env`.
+:func:`sweep` removes the queued vertices later in batches: one graph delete
+per batch, so the fixed cost is paid once per batch rather than once per
+delete. The nightly dream run calls :func:`sweep_from_env`.
+
+The graph delete is ``KnowledgeGraphAGE.delete_drawers``: plain SQL on the
+label tables, never a Cypher ``DETACH DELETE``, which on AGE PG16 1.6.0 can
+open a table by a garbage label name (apache/age#2588; the sweep died on it on
+2026-11-16 with ``UndefinedTable: relation "mempalace_kg.<garbage>"``).
 
 Correctness rules the sweep keeps:
 
@@ -24,14 +29,14 @@ Correctness rules the sweep keeps:
   (id, version) pairs it selected, so a delete of the same id that lands while
   a batch is in flight stays queued.
 * One sweeper at a time (a session advisory lock); a second one skips.
-* Only ids that still have a vertex reach the DETACH DELETE. Drawer vertices
+* Only ids that still have a vertex reach the graph delete. Drawer vertices
   are created only for drawers whose row exists (write-through on add,
   backfill_age from rows), so a vertex that appears for a queued id after the
   probe belongs to a re-added, live drawer and is right to keep. Residual (same
   class as the re-add race above): a backfill that read the row before its
   delete and writes the vertex after the probe leaves an orphan.
 * A batch leaves the queue only after its graph delete returned. Residual: a
-  drawer re-added between the liveness check and the DETACH DELETE loses its
+  drawer re-added between the liveness check and the graph delete loses its
   vertex; with write-through off a re-added drawer has none anyway.
 """
 
@@ -159,8 +164,9 @@ def _live_ids(cur, table: str, ids: List[str]) -> set:
 def _ids_with_vertex(cur, ids: List[str]) -> List[str]:
     """The ids that have a Drawer vertex, via the ``drawer_id_unique`` btree
     (8 ms for 500 ids in production) -- most queued ids have none (drawers
-    filed while write-through was off), and skipping them skips the ~16 s fixed
-    cost of a DETACH DELETE. No Drawer label table means no vertices."""
+    filed while write-through was off), and a batch with none skips the graph
+    delete (and its scans of the unindexed CONTAINS/SHARED_VIA edge tables)
+    entirely. No Drawer label table means no vertices."""
     if not ids:
         return []
     try:
@@ -202,8 +208,8 @@ def sweep(
     settle_hours: int = SETTLE_HOURS,
 ) -> dict:
     """Remove queued Drawer vertices, oldest first, ``batch`` queue entries at a
-    time; only ids that still have a vertex reach the (one per batch) DETACH
-    DELETE. Stops when the queue is empty, after ``max_batches``, or once
+    time; only ids that still have a vertex reach the (one per batch) graph
+    delete. Stops when the queue is empty, after ``max_batches``, or once
     ``budget_s`` has passed. Each batch's wall time is logged and returned. An
     error stops the sweep; the failing batch and everything after it stay queued.
     ``kg`` is built lazily (only when a vertex needs deleting) with its own

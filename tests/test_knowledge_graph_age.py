@@ -732,3 +732,80 @@ def test_ensure_edge_endpoint_indexes_skips_absent_then_installs():
         assert _present(kg) == wanted
     finally:
         kg.close()
+
+
+# ── drawer delete as plain SQL (apache/age#2588) ─────────────────────
+
+
+def _cypher_count(kg, q: str) -> int:
+    rows = kg._run_cypher(f"{q} RETURN count(*) AS n", {}, fetch=True)
+    return int(rows[0]["n"] if isinstance(rows[0], dict) else rows[0][0])
+
+
+@pgmark
+def test_delete_drawers_removes_vertices_and_every_edge_label_touching_them():
+    """Edges of all four labels, in both directions, go with their drawers; a kept drawer, its
+    edges and the entities stay. Runs the plain-SQL path that replaced the Cypher DETACH DELETE."""
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        kg.clear()
+        kg._run_cypher(
+            "CREATE (w:Wing {name: 'w'}), (r:Room {name: 'r'}), (e:Entity {name: 'E'}),"
+            " (d1:Drawer {id: 'd1'}), (d2:Drawer {id: 'd2'}), (k:Drawer {id: 'keep'}),"
+            " (w)-[:CONTAINS]->(r),"
+            " (r)-[:CONTAINS]->(d1), (r)-[:CONTAINS]->(d2), (r)-[:CONTAINS]->(k),"
+            " (d1)-[:MENTIONS {count: 1}]->(e), (d2)-[:MENTIONS {count: 1}]->(e), (k)-[:MENTIONS {count: 1}]->(e),"
+            " (e)-[:RELATION {relation_type: 'x'}]->(d1), (d2)-[:RELATION {relation_type: 'y'}]->(k),"
+            " (d1)-[:SHARED_VIA {via_room: 'r'}]->(k), (k)-[:SHARED_VIA {via_room: 'r'}]->(d2)",
+            {},
+        )
+        assert _cypher_count(kg, "MATCH ()-[x]->()") == 11
+
+        assert kg.delete_drawers(["d1", "d2", "never-filed"]) == 2
+
+        assert _cypher_count(kg, "MATCH (d:Drawer)") == 1
+        assert _cypher_count(kg, "MATCH (d:Drawer {id: 'keep'})") == 1
+        assert _cypher_count(kg, "MATCH (n:Entity)") == 1
+        # left: w->r, r->keep, keep->E; every edge that touched d1 or d2 is gone
+        assert _cypher_count(kg, "MATCH ()-[x]->()") == 3
+        assert _cypher_count(kg, "MATCH (:Room)-[:CONTAINS]->(:Drawer {id: 'keep'})") == 1
+        assert _cypher_count(kg, "MATCH (:Drawer {id: 'keep'})-[:MENTIONS]->(:Entity)") == 1
+        with kg._conn.cursor() as cur:  # no edge row points at a deleted vertex
+            cur.execute(
+                "SELECT count(*) FROM mempalace_kg._ag_label_edge e WHERE NOT EXISTS"
+                " (SELECT 1 FROM mempalace_kg._ag_label_vertex v WHERE v.id = e.start_id)"
+                " OR NOT EXISTS (SELECT 1 FROM mempalace_kg._ag_label_vertex v WHERE v.id = e.end_id)"
+            )
+            assert cur.fetchone()[0] == 0
+        kg._conn.commit()
+
+        # idempotent, and the single-id form takes the same path
+        assert kg.delete_drawers(["d1", "d2"]) == 0
+        assert kg.delete_drawer("keep") == 1
+        assert _cypher_count(kg, "MATCH (d:Drawer)") == 0
+        assert _cypher_count(kg, "MATCH ()-[x]->()") == 1  # w->r
+    finally:
+        kg.close()
+
+
+@pgmark
+def test_delete_drawers_on_a_graph_with_no_drawer_label_is_a_no_op():
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        kg.clear()
+        with kg._conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('mempalace_kg.\"Drawer\"')")
+            has_drawer_table = cur.fetchone()[0] is not None
+        kg._conn.commit()
+        if has_drawer_table:
+            pytest.skip(
+                "init created the Drawer label (index bootstrap); the probe path is covered by the unit test"
+            )
+        assert kg.delete_drawers(["d1"]) == 0
+        assert kg._conn.info.transaction_status == 0  # IDLE: the probe was committed
+    finally:
+        kg.close()

@@ -264,6 +264,8 @@ class KnowledgeGraphAGE:
         conn = self._conn
         if conn is None:
             return
+        # A SET search_path issued inside the rolled-back transaction is undone with it: redo the AGE preamble.
+        self._age_loaded = False
         try:
             conn.rollback()
         except Exception:
@@ -1047,6 +1049,15 @@ class KnowledgeGraphAGE:
         )
         return len(merged)
 
+    def _age_session(self, cur) -> None:
+        """``LOAD 'age'`` and AGE's ``search_path`` once per connection, as :meth:`_run_cypher` does. Plain SQL on
+        the label tables needs it too: the ``graphid`` comparison operators live in ``ag_catalog``, and a
+        reconnect (:meth:`_connect`) starts a session without them."""
+        if not self._age_loaded:
+            cur.execute("LOAD 'age'")
+            cur.execute('SET search_path = ag_catalog, "$user", public')
+            self._age_loaded = True
+
     def _delete_drawer_mentions(self, drawer_id: str, *, commit: bool) -> None:
         """Delete one drawer's MENTIONS edges with plain SQL on AGE's label tables.
 
@@ -1060,6 +1071,7 @@ class KnowledgeGraphAGE:
 
         def _execute() -> None:
             with self._conn.cursor() as cur:
+                self._age_session(cur)
                 if not getattr(self, "_mentions_table_ready", False):
                     cur.execute("SELECT to_regclass(%s)", (f'"{graph}"."MENTIONS"',))
                     if cur.fetchone()[0] is None:
@@ -1091,48 +1103,59 @@ class KnowledgeGraphAGE:
         """Remove a Drawer node and all its edges from the AGE graph.
 
         Returns the number of Drawer nodes removed (0 if the id wasn't
-        present, ≥1 if dedup hasn't run and there are duplicates).
-        Idempotent — calling on an already-deleted id is a no-op.
-
-        Used by the delete-through hook so drawer deletes propagate to
-        the graph; without it, orphan Drawer nodes accumulate over time
-        (one per delete since 2026-05-22 AGE rollout).
+        present). Idempotent: calling on an already-deleted id is a no-op.
+        Same path as :meth:`delete_drawers`.
         """
-        drawer_id = sanitize_kg_value(drawer_id, "drawer_id")
-        rows = self._run_cypher(
-            """
-            MATCH (d:Drawer {id: $did})
-            DETACH DELETE d
-            RETURN 1 AS deleted
-            """,
-            {"did": drawer_id},
-            commit=commit,
-        )
-        return len(rows)
+        return self.delete_drawers([drawer_id], commit=commit)
 
     def delete_drawers(self, drawer_ids: list, *, commit: bool = True) -> int:
-        """Batched delete via UNWIND. Returns total Drawer nodes removed.
+        """Remove Drawer nodes and every edge that touches them. Returns the number of Drawer nodes removed.
 
-        Use when removing many drawers in one logical transaction — one
-        Cypher round-trip instead of N — mirroring the UNWIND batching
-        ``backfill_age`` uses for adds (commit ``4fbd8c6``).
+        Plain SQL on AGE's label tables, never a Cypher ``DELETE``: AGE PG16 1.6.0 can open a table by a
+        garbage label name inside one (``check_for_connected_edges`` reads edge-label names through pointers
+        into heap tuples it holds no pin on; apache/age#2588, fixed on master by PR #2351, not on the PG16
+        branch). The orphan sweep's batched ``DETACH DELETE`` died on it on 2026-11-16 with ``UndefinedTable:
+        relation "mempalace_kg.<garbage>" does not exist``.
+
+        Two statements in one transaction. Every edge label table inherits ``_ag_label_edge``, so one DELETE
+        on the parent reaches all of them, current and future; MENTIONS and RELATION are searched through
+        their ``start_id``/``end_id`` indexes, the small CONTAINS and SHARED_VIA tables by a scan. Then the
+        vertices, through ``drawer_id_unique`` (the same expression). The drawer lookup runs inside each
+        statement, so a vertex is never deleted with an edge left pointing at it. A graph with no Drawer
+        label table has nothing to delete.
         """
         if not drawer_ids:
             return 0
-        ids = [sanitize_kg_value(d, "drawer_id") for d in drawer_ids]
-        rows = self._run_cypher(
-            """
-            UNWIND $ids AS did
-            MATCH (d:Drawer {id: did})
-            DETACH DELETE d
-            RETURN 1 AS deleted
-            """,
-            {"ids": ids},
-            commit=commit,
-            # Without fetch the call returned [] and this count was always 0, which hid that nothing was deleted.
-            fetch=True,
+        ids = sorted({sanitize_kg_value(d, "drawer_id") for d in drawer_ids})
+        graph = self.GRAPH_NAME
+        doomed = (
+            f'ARRAY(SELECT d.id FROM "{graph}"."Drawer" d '
+            "WHERE ((d.properties::text)::jsonb->>'id') = ANY(%s))"
         )
-        return len(rows)
+
+        def _execute() -> int:
+            removed = 0
+            with self._conn.cursor() as cur:
+                self._age_session(cur)
+                cur.execute("SELECT to_regclass(%s)", (f'"{graph}"."Drawer"',))
+                if cur.fetchone()[0] is not None:
+                    cur.execute(
+                        f'DELETE FROM "{graph}"._ag_label_edge e '
+                        f"WHERE e.start_id = ANY({doomed}) OR e.end_id = ANY({doomed})",
+                        (ids, ids),
+                    )
+                    cur.execute(
+                        f'DELETE FROM "{graph}"."Drawer" d WHERE ((d.properties::text)::jsonb->>\'id\') = ANY(%s)',
+                        (ids,),
+                    )
+                    removed = max(int(cur.rowcount or 0), 0)
+            # after the bare probe too, so the connection never sits idle in a transaction
+            if commit:
+                self._conn.commit()
+            return removed
+
+        with self._lock:
+            return self._with_conn_retry(_execute)
 
     def seed_from_entity_facts(self, entity_facts: dict) -> int:
         """Seed the graph from fact_checker.py ENTITY_FACTS dict.
