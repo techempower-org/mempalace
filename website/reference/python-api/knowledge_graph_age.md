@@ -328,23 +328,24 @@ Remove edges that point at vertices :meth:`delete_drawers` deleted, and forget t
 writer can still attach an edge to them.
 
 A writer that can attach an edge to a deleted vertex saw the vertex, so its transaction began before the
-delete committed. Retirement is therefore keyed to transactions, never to a clock:
+delete committed. Retirement waits for every such transaction to end, using virtual transaction ids
+(the barrier ``CREATE INDEX CONCURRENTLY`` uses), not clocks: every open transaction holds a lock on its
+own vxid until it ends, ``pg_locks`` lists it to any role, and a vxid is never reused by a later
+transaction.
 
-1. **Mark.** Every tombstone this connection can see has committed; it gets ``seen_at =
-   clock_timestamp()`` (later than its delete's commit) and is committed.
-2. **Horizon.** In its own statement, the oldest ``xact_start`` of any other open transaction in the
-   cluster (``pg_stat_activity``). A tombstone with ``seen_at`` before it is safe to retire: every
-   transaction that was open when its delete committed has ended, committed or not.
-3. **Retire.** The next statement takes a fresh snapshot, so it sees every edge those transactions
-   committed. It deletes a batch of the safe tombstones and every edge that points at them, in one
-   statement, committed per batch.
+1. **Mark**, one statement: the vxids of every other open transaction, read from ``pg_locks`` while the
+   statement runs, are stored as a mark, and every unmarked tombstone the statement's snapshot sees gets
+   that mark. Those tombstones committed before the snapshot, so a writer that saw their vertex began
+   before it and is either in the mark or already ended.
+2. **Horizon**, its own statement: the marks none of whose vxids is still open. While a prepared (2PC)
+   transaction exists, none.
+3. **Retire**, the next statement (a fresh snapshot, so it sees every commit of transactions that had
+   ended by step 2): a batch of those marks' tombstones, and every edge that points at them, in one
+   statement, committed per batch; then the emptied marks.
 
-A writer idle in its transaction holds retirement back until it ends; the tombstone is kept and a later
-call collects it. That needs every session visible: if this role cannot read other sessions'
-``pg_stat_activity`` (neither superuser nor ``pg_read_all_stats``), nothing is retired.
-
-Returns ``&#123;"marked": n, "tombstones": n, "edges": m}`` (plus ``"stopped": "budget"``), ``&#123;}`` when the
-graph has no tombstone table yet, or ``&#123;"skipped": reason}``.
+A writer idle in its transaction holds its mark back until it ends; a later call collects it. Returns
+``&#123;"marked": n, "tombstones": n, "edges": m}`` (plus ``"stopped": "budget"``), or ``&#123;}`` when the graph has
+no tombstone table yet.
 
 #### `seed_from_entity_facts`
 

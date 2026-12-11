@@ -169,6 +169,8 @@ class KnowledgeGraphAGE:
     DELETE_LOCK_TIMEOUT_MS = 5000
     # Graphids of vertices delete_drawers removed, kept until collect_dangling_edges can retire them safely.
     TOMBSTONES = "mempalace_vertex_tombstones"
+    # One row per collection mark: the vxids of the transactions open when its tombstones were marked.
+    TOMBSTONE_MARKS = "mempalace_vertex_tombstone_marks"
 
     def __init__(self, dsn: str):
         """Open a Postgres connection and ensure `mempalace_kg` exists.
@@ -1195,7 +1197,7 @@ class KnowledgeGraphAGE:
         """The tombstone table lives in the graph's schema, so ``clear()`` (drop_graph) takes it with the graph."""
         cur.execute(
             f'CREATE TABLE IF NOT EXISTS "{self.GRAPH_NAME}".{self.TOMBSTONES}'
-            " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT clock_timestamp(), seen_at timestamptz)"
+            " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT clock_timestamp(), mark bigint)"
         )
 
     def collect_dangling_edges(
@@ -1205,68 +1207,81 @@ class KnowledgeGraphAGE:
         writer can still attach an edge to them.
 
         A writer that can attach an edge to a deleted vertex saw the vertex, so its transaction began before the
-        delete committed. Retirement is therefore keyed to transactions, never to a clock:
+        delete committed. Retirement waits for every such transaction to end, using virtual transaction ids
+        (the barrier ``CREATE INDEX CONCURRENTLY`` uses), not clocks: every open transaction holds a lock on its
+        own vxid until it ends, ``pg_locks`` lists it to any role, and a vxid is never reused by a later
+        transaction.
 
-        1. **Mark.** Every tombstone this connection can see has committed; it gets ``seen_at =
-           clock_timestamp()`` (later than its delete's commit) and is committed.
-        2. **Horizon.** In its own statement, the oldest ``xact_start`` of any other open transaction in the
-           cluster (``pg_stat_activity``). A tombstone with ``seen_at`` before it is safe to retire: every
-           transaction that was open when its delete committed has ended, committed or not.
-        3. **Retire.** The next statement takes a fresh snapshot, so it sees every edge those transactions
-           committed. It deletes a batch of the safe tombstones and every edge that points at them, in one
-           statement, committed per batch.
+        1. **Mark**, one statement: the vxids of every other open transaction, read from ``pg_locks`` while the
+           statement runs, are stored as a mark, and every unmarked tombstone the statement's snapshot sees gets
+           that mark. Those tombstones committed before the snapshot, so a writer that saw their vertex began
+           before it and is either in the mark or already ended.
+        2. **Horizon**, its own statement: the marks none of whose vxids is still open. While a prepared (2PC)
+           transaction exists, none.
+        3. **Retire**, the next statement (a fresh snapshot, so it sees every commit of transactions that had
+           ended by step 2): a batch of those marks' tombstones, and every edge that points at them, in one
+           statement, committed per batch; then the emptied marks.
 
-        A writer idle in its transaction holds retirement back until it ends; the tombstone is kept and a later
-        call collects it. That needs every session visible: if this role cannot read other sessions'
-        ``pg_stat_activity`` (neither superuser nor ``pg_read_all_stats``), nothing is retired.
-
-        Returns ``{"marked": n, "tombstones": n, "edges": m}`` (plus ``"stopped": "budget"``), ``{}`` when the
-        graph has no tombstone table yet, or ``{"skipped": reason}``.
+        A writer idle in its transaction holds its mark back until it ends; a later call collects it. Returns
+        ``{"marked": n, "tombstones": n, "edges": m}`` (plus ``"stopped": "budget"``), or ``{}`` when the graph has
+        no tombstone table yet.
         """
         graph = self.GRAPH_NAME
         table = f'"{graph}".{self.TOMBSTONES}'
+        marks = f'"{graph}".{self.TOMBSTONE_MARKS}'
+        mark_sql = (
+            f"WITH m AS (INSERT INTO {marks} (vxids)"
+            "  SELECT coalesce(array_agg(l.virtualxid), '{}') FROM pg_locks l"
+            "  WHERE l.locktype = 'virtualxid' AND l.pid IS DISTINCT FROM pg_backend_pid()"
+            f"  HAVING EXISTS (SELECT 1 FROM {table} WHERE mark IS NULL) RETURNING mark)"
+            f" UPDATE {table} t SET mark = m.mark FROM m WHERE t.mark IS NULL"
+        )
         horizon_sql = (
-            "SELECT coalesce(min(xact_start), clock_timestamp()) FROM pg_stat_activity"
-            " WHERE pid <> pg_backend_pid() AND xact_start IS NOT NULL AND backend_type = 'client backend'"
+            f"SELECT coalesce(array_agg(mk.mark), '{{}}') FROM {marks} mk"
+            " WHERE NOT EXISTS (SELECT 1 FROM pg_prepared_xacts)"
+            "  AND NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'virtualxid' AND l.virtualxid = ANY(mk.vxids))"
         )
         retire_sql = (
             f"WITH t AS (DELETE FROM {table} WHERE id IN"
-            f" (SELECT id FROM {table} WHERE seen_at < %s ORDER BY seen_at, id LIMIT %s) RETURNING id),"
+            f" (SELECT id FROM {table} WHERE mark = ANY(%s) ORDER BY mark, id LIMIT %s) RETURNING id),"
             f' e AS (DELETE FROM "{graph}"._ag_label_edge x'
             "  WHERE x.start_id = ANY(ARRAY(SELECT id FROM t)) OR x.end_id = ANY(ARRAY(SELECT id FROM t))"
             "  RETURNING 1)"
             " SELECT (SELECT count(*) FROM t), (SELECT count(*) FROM e)"
         )
+        drop_marks_sql = (
+            f"DELETE FROM {marks} mk WHERE mk.mark = ANY(%s)"
+            f" AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.mark = mk.mark)"
+        )
         started = time.monotonic()
 
-        def _mark() -> Any:
+        def _mark() -> Optional[int]:
             with self._conn.cursor() as cur:
                 self._age_session(cur)
                 cur.execute("SELECT to_regclass(%s)", (table,))
                 if cur.fetchone()[0] is None:
-                    result: Any = None
+                    marked = None
                 else:
+                    cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS mark bigint")
                     cur.execute(
-                        "SELECT r.rolsuper OR pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')"
-                        " FROM pg_roles r WHERE r.rolname = current_user"
+                        f"CREATE TABLE IF NOT EXISTS {marks} (mark bigserial PRIMARY KEY, vxids text[] NOT NULL)"
                     )
-                    if not cur.fetchone()[0]:
-                        result = "cannot read other sessions in pg_stat_activity"
-                    else:
-                        cur.execute(
-                            f"UPDATE {table} SET seen_at = clock_timestamp() WHERE seen_at IS NULL"
-                        )
-                        result = max(int(cur.rowcount or 0), 0)
+                    self._conn.commit()
+                    cur.execute(mark_sql)
+                    marked = max(int(cur.rowcount or 0), 0)
             self._conn.commit()
-            return result
+            return marked
 
         def _retire() -> tuple:
             with self._conn.cursor() as cur:
                 self._age_session(cur)
                 cur.execute(horizon_sql)
-                horizon = cur.fetchone()[0]
-                cur.execute(retire_sql, (horizon, int(batch)))
-                row = cur.fetchone()
+                ready = list(cur.fetchone()[0] or [])
+                row = (0, 0)
+                if ready:
+                    cur.execute(retire_sql, (ready, int(batch)))
+                    row = cur.fetchone()
+                    cur.execute(drop_marks_sql, (ready,))
             self._conn.commit()
             return row
 
@@ -1274,8 +1289,6 @@ class KnowledgeGraphAGE:
             marked = self._with_conn_retry(_mark)
         if marked is None:
             return {}
-        if isinstance(marked, str):
-            return {"skipped": marked}
         out: dict = {"marked": marked, "tombstones": 0, "edges": 0}
         for _ in range(max_batches):
             if time.monotonic() - started > budget_s:

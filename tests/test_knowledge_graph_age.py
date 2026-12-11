@@ -1227,7 +1227,7 @@ def test_delete_drawers_restores_the_callers_lock_timeout():
 @pgmark
 def test_a_tombstone_committed_after_the_marking_waits_for_the_next_call():
     """Only marked tombstones retire. One committed between the mark and the retire statement has no
-    seen_at, and a transaction that may have seen its vertex can still be open."""
+    mark, and a transaction that may have seen its vertex can still be open."""
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
 
     kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
@@ -1256,7 +1256,7 @@ def test_a_tombstone_committed_after_the_marking_waits_for_the_next_call():
         assert out["marked"] == 1, out
         with kg._conn.cursor() as cur:
             cur.execute(
-                f"SELECT count(*) FROM mempalace_kg.{KnowledgeGraphAGE.TOMBSTONES} WHERE seen_at IS NULL"
+                f"SELECT count(*) FROM mempalace_kg.{KnowledgeGraphAGE.TOMBSTONES} WHERE mark IS NULL"
             )
             assert cur.fetchone()[0] == 1, "d1's tombstone was retired without being marked"
         kg._conn.commit()
@@ -1264,4 +1264,86 @@ def test_a_tombstone_committed_after_the_marking_waits_for_the_next_call():
         if other is not None:
             other.close()
         deleter.close()
+        kg.close()
+
+
+@pgmark
+def test_collection_upgrades_a_tombstone_table_from_an_earlier_shape():
+    """xreview round 5: a tombstone table created before the mark column existed gets it, and its tombstones
+    follow the normal mark-then-retire path."""
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        _one_drawer_with_an_edge(kg)
+        with kg._conn.cursor() as cur:
+            cur.execute(
+                f"CREATE TABLE mempalace_kg.{KnowledgeGraphAGE.TOMBSTONES}"
+                " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT now())"
+            )
+        kg._conn.commit()
+        assert kg.delete_drawers(["d1"]) == 1
+        assert kg.collect_dangling_edges() == {"marked": 1, "tombstones": 1, "edges": 0}
+        assert _tombstone_count(kg) == 0
+    finally:
+        kg.close()
+
+
+def _max_prepared_transactions() -> int:
+    import psycopg
+
+    with psycopg.connect(POSTGRES_DSN) as c:
+        return int(c.execute("SHOW max_prepared_transactions").fetchone()[0])
+
+
+@pgmark
+def test_a_prepared_two_phase_transaction_holds_every_retirement_back():
+    """xreview round 5: a writer that inserts its edge and then PREPAREs its transaction leaves the open-
+    transaction view while its edge is still invisible. While any prepared transaction exists, nothing retires."""
+    if _max_prepared_transactions() == 0:
+        pytest.skip("max_prepared_transactions is 0: two-phase commit is off on this server")
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    writer = None
+    try:
+        _one_drawer_with_an_edge(kg)
+        writer = _age_conn()
+        with writer.cursor() as cur:  # saw d1 before the delete; it inserts its edge after
+            cur.execute("SELECT 1")
+        assert kg.delete_drawers(["d1"]) == 1
+        with (
+            kg._conn.cursor() as cur
+        ):  # the edge a stale writer would write: seeded by hand, then 2PC-prepared
+            cur.execute(
+                "SELECT id FROM mempalace_kg.\"Entity\" WHERE ((properties::text)::jsonb->>'name') = 'E'"
+            )
+            entity = cur.fetchone()[0]
+            cur.execute(f"SELECT id FROM mempalace_kg.{KnowledgeGraphAGE.TOMBSTONES}")
+            gone = cur.fetchone()[0]
+        kg._conn.commit()
+        with writer.cursor() as cur:
+            cur.execute(
+                'INSERT INTO mempalace_kg."MENTIONS" (start_id, end_id, properties)'
+                " VALUES (%s::text::graphid, %s::text::graphid, '{}'::text::agtype)",
+                (str(gone), str(entity)),
+            )
+            cur.execute("PREPARE TRANSACTION 'mp683'")
+        writer.autocommit = True
+
+        assert kg.collect_dangling_edges()["tombstones"] == 0
+        assert _tombstone_count(kg) == 1
+        with writer.cursor() as cur:
+            cur.execute("COMMIT PREPARED 'mp683'")
+        assert _dangling_edges(kg) == 1
+        assert kg.collect_dangling_edges() == {"marked": 0, "tombstones": 1, "edges": 1}
+        assert _dangling_edges(kg) == 0
+    finally:
+        if writer is not None:
+            try:
+                writer.autocommit = True
+                writer.execute("ROLLBACK PREPARED 'mp683'")
+            except Exception:  # noqa: BLE001
+                pass
+            writer.close()
         kg.close()
