@@ -1998,6 +1998,8 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
         " \\r\\n" * 5000 + "!",
         " %0D%0A" * 5000 + "!",
         "> \n" * 5000 + "!",
+        " " * 5000 + "!",
+        "%20" * 3000 + "!",
     ],
     ids=[
         "blank-lines",
@@ -2008,6 +2010,8 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
         "escaped-crlf-blank-lines",
         "url-crlf-blank-lines",
         "quoted-blank-lines",
+        "one-long-blank-run",
+        "one-long-url-blank-run",
     ],
 )
 @pytest.mark.parametrize("where", ["after-header", "after-a-body-line"])
@@ -2661,6 +2665,12 @@ def test_a_pem_with_url_escaped_indentation_is_taken():
 @pytest.mark.parametrize("sep", ["\n", "\\n"], ids=["newline", "json-escaped"])
 def test_prose_after_a_header_line_is_left_alone(head, sep):
     text = head + sep + "ImplementationDetails are explained below."
+    assert redact(text) == text
+
+
+def test_a_long_word_glued_to_a_header_with_prose_after_is_left_alone():
+    # A glued run with no + or / is a key only when a line end follows it.
+    text = _RSA_HEAD + "Implementation" * 4 + "Details and more prose."
     assert redact(text) == text
 
 
