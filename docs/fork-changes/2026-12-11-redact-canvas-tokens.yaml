@@ -3,7 +3,7 @@ id: redact-canvas-tokens
 date: '2026-12-11'
 bucket: Added
 commit: HEAD
-fork_pr: 0
+fork_pr: 685
 area: Privacy
 summary: redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits
 files:
