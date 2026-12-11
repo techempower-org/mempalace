@@ -1,0 +1,16 @@
+[Unit]
+Description=MemPalace vault hash list every 3 hours (Flow 4186c47c)
+Documentation=https://github.com/techempower-org/mempalace/blob/main/mempalace/vault_hashes.py
+
+[Timer]
+# Every 3 h (in build mode): a secret added to the vault is hashed within about 3 h 10 min, the spread included,
+# when the run succeeds. Each run is one vault CLI sync and one list
+# call under the CLI's host lock. The 10 min spread keeps it off the hour, where other vault timers start.
+# Persistent: a run missed while the host was down fires once at boot.
+OnCalendar=*-*-* 00/3:20:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=mempalace-vault-hashes.service
+
+[Install]
+WantedBy=timers.target

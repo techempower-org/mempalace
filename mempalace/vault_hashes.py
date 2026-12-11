@@ -1,7 +1,12 @@
 """Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
 
-    python -m mempalace.vault_hashes build     # one vault CLI ``list items`` call; prints counts only
-    python -m mempalace.vault_hashes status    # the list's age and size; prints no hash
+    python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
+    python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
+
+The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
+(report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
+list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
 number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
@@ -32,13 +37,15 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Iterable, List, Tuple
+from typing import Any, Iterable, List, Optional, Tuple
 
 from .redact import (
     VAULT_HASHES_HEADER,
     _HASH_MAX,
     _HASH_MIN,
+    SecretPatternsUnavailable,
     _hash_files,
+    _load_hashes,
     private_dir_problem,
     read_private,
     vault_hash,
@@ -163,23 +170,42 @@ def _key(path: str) -> bytes:
     return bytes.fromhex(text)
 
 
-def _vault_items() -> List[Any]:
+# A host may wrap the CLI with a host-wide lock that waits up to VAULT_CLI_LOCK_WAIT seconds before the call
+# runs (vault-gate's cli-lock). The wait is set here, and each call's timeout covers it plus the call itself, so a
+# legitimate wait for another CLI process never uses up the whole budget (xreview r1 on #676).
+_CLI_LOCK_WAIT = 120
+_CLI_RUN = 180
+CLI_TIMEOUT = _CLI_LOCK_WAIT + _CLI_RUN
+
+
+def _cli(args: List[str], what: str) -> bytes:
+    """One vault CLI call, ``--nointeraction``; its stdout is returned in memory and never printed. A failure is a
+    fixed line naming the step and the error's type or the exit code, never the CLI's output."""
     bw = shutil.which("bw") or os.path.expanduser("~/.local/bin/bw")
     env = dict(os.environ)
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    env["VAULT_CLI_LOCK_WAIT"] = str(_CLI_LOCK_WAIT)
     failed = None
     try:
         r = subprocess.run(
-            [bw, "--nointeraction", "list", "items"], capture_output=True, timeout=120, env=env
+            [bw, "--nointeraction", *args], capture_output=True, timeout=CLI_TIMEOUT, env=env
         )
     except (OSError, subprocess.SubprocessError) as exc:
         failed = type(exc).__name__
     if failed is not None:  # raised outside the except: no chained exception holding CLI output
         raise BuildFailed(f"vault unreachable ({failed}); old list kept")
     if r.returncode != 0:
-        raise BuildFailed(f"vault answered rc {r.returncode}; old list kept")
+        raise BuildFailed(f"vault {what}answered rc {r.returncode}; old list kept")
+    return r.stdout
+
+
+def _vault_items() -> List[Any]:
+    # The CLI lists its LOCAL copy, which changes only on an unlock or a sync: without this sync, an item added
+    # in the vault after that copy was taken is never hashed, however often the list is rebuilt (Flow 4186c47c).
+    _cli(["sync"], "sync ")
+    out = _cli(["list", "items"], "")
     try:
-        items = json.loads(r.stdout.decode("utf-8"))
+        items = json.loads(out.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         items = None
     if not isinstance(items, list) or not items:
@@ -215,6 +241,16 @@ def _remove_leftovers(list_path: str, key_path: str) -> None:
         _unlink_quiet(p)
 
 
+def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
+    """The list's strong entries and its context-only entries for ``items`` under ``key``, sorted."""
+    words = dictionary_words()
+    fields = secret_fields(items)
+    always = {v for v, kind in fields if not context_only(v, kind, words)}
+    cue = {v for v, kind in fields if context_only(v, kind, words)} - always
+    hashes = sorted({vault_hash(key, v) for v in always})
+    return hashes, sorted({vault_hash(key, v) for v in cue} - set(hashes))
+
+
 def build() -> int:
     list_path, key_path = _hash_files()
     d = os.path.dirname(list_path)
@@ -228,14 +264,11 @@ def build() -> int:
             "a list exists without its key; remove the list to start over; nothing written"
         )
     _remove_leftovers(list_path, key_path)
-    items = _vault_items()  # before any key is made: a failed fetch leaves the directory as it was
+    items = (
+        _vault_items()
+    )  # before any key is made: a failed fetch makes no key and keeps the old list
     key = _key(key_path)
-    words = dictionary_words()
-    fields = secret_fields(items)
-    always = {v for v, kind in fields if not context_only(v, kind, words)}
-    cue = {v for v, kind in fields if context_only(v, kind, words)} - always
-    hashes = sorted({vault_hash(key, v) for v in always})
-    cue_hashes = sorted({vault_hash(key, v) for v in cue} - set(hashes))
+    hashes, cue_hashes = _entries(items, key)
     if not hashes and not cue_hashes:
         raise BuildFailed("no secret field found; old list kept")
     tmp = f"{list_path}.tmp.{os.getpid()}"
@@ -256,7 +289,45 @@ def build() -> int:
     return 0
 
 
-def status() -> int:
+EXIT_STALE = 1
+
+
+def diff() -> int:
+    """Report-only: how far the list on disk is from the vault now, as counts. It never writes, replaces or
+    creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
+    has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
+    when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
+    the other tier), 4 when it cannot tell."""
+    list_path, key_path = _hash_files()
+    if not (os.path.lexists(list_path) and os.path.lexists(key_path)):
+        raise BuildFailed("no list or no key to compare with (run build); list and key untouched")
+    try:
+        key, strong, cue = _load_hashes()
+    except SecretPatternsUnavailable as exc:
+        # A fixed line and the error's type only: never the exception's text (xreview r1 on #676).
+        raise BuildFailed(
+            f"the list or key on disk is unusable ({type(exc).__name__}); "
+            "`status` shows its age; rebuild with `build`"
+        ) from None
+    age_h = (time.time() - os.stat(list_path).st_mtime) / 3600
+    items = _vault_items()
+    want_strong, want_cue = (frozenset(x) for x in _entries(items, key))
+    if not want_strong and not want_cue:
+        raise BuildFailed("no secret field found; nothing compared")
+    listed = strong | cue
+    missing = len((want_strong | want_cue) - listed)
+    retier = len((want_strong & cue) | (want_cue & strong))
+    gone = len(listed - (want_strong | want_cue))
+    stale = missing or retier
+    print(
+        f"vault_hashes diff: {'STALE' if stale else 'current'}: {missing} vault secrets not on the list, "
+        f"{retier} listed in the other tier, {gone} listed values no longer in the vault; "
+        f"list built {age_h:.1f} h ago from {len(items)} items now in the vault; list and key untouched"
+    )
+    return EXIT_STALE if stale else 0
+
+
+def status(max_age_h: Optional[float] = None) -> int:
     list_path, _key_path = _hash_files()
     try:
         st = os.stat(list_path)
@@ -265,28 +336,45 @@ def status() -> int:
     except OSError:
         print("vault_hashes: no list")
         return 1
+    age_h = (time.time() - st.st_mtime) / 3600
+    stale = max_age_h is not None and age_h > max_age_h
     print(
-        f"vault_hashes: {n} hashes, built {(time.time() - st.st_mtime) / 3600:.1f} h ago, mode {st.st_mode & 0o777:o}"
+        f"vault_hashes: {n} hashes, built {age_h:.1f} h ago, mode {st.st_mode & 0o777:o}"
+        + (f"; STALE: older than {max_age_h:g} h" if stale else "")
     )
-    return 0
+    return EXIT_STALE if stale else 0
+
+
+def _guarded(fn, what: str) -> int:
+    try:
+        return fn()
+    except BuildFailed as exc:
+        print(f"vault_hashes: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        # A disk, permission or input failure: its type only, never its text (it may hold a path or a value).
+        print(f"vault_hashes: {what} failed ({type(exc).__name__}); old list kept", file=sys.stderr)
+        return EXIT_FAILED
+
+
+USAGE = "usage: python -m mempalace.vault_hashes build | diff | status [--max-age HOURS]"
 
 
 def main(argv: List[str]) -> int:
     if argv == ["build"]:
-        try:
-            return build()
-        except BuildFailed as exc:
-            print(f"vault_hashes: {exc}", file=sys.stderr)
-            return EXIT_FAILED
-        except (OSError, ValueError, TypeError, AttributeError) as exc:
-            # A disk, permission or input failure: its type only, never its text (it may hold a path or a value).
-            print(
-                f"vault_hashes: build failed ({type(exc).__name__}); old list kept", file=sys.stderr
-            )
-            return EXIT_FAILED
+        return _guarded(build, "build")
+    if argv == ["diff"]:
+        return _guarded(diff, "diff")
     if argv == ["status"]:
         return status()
-    print("usage: python -m mempalace.vault_hashes build|status", file=sys.stderr)
+    if len(argv) == 3 and argv[:2] == ["status", "--max-age"]:
+        try:
+            hours = float(argv[2])
+        except ValueError:
+            hours = -1.0
+        if 0 < hours < float("inf"):  # NaN fails both comparisons
+            return status(hours)
+    print(USAGE, file=sys.stderr)
     return 22
 
 

@@ -4,8 +4,13 @@ Source: [`mempalace/vault_hashes.py`](https://github.com/techempower-org/mempala
 
 Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
 
-    python -m mempalace.vault_hashes build     # one vault CLI ``list items`` call; prints counts only
-    python -m mempalace.vault_hashes status    # the list's age and size; prints no hash
+    python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
+    python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
+
+The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
+(report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
+list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password and TOTP seed, every hidden custom field, a card's
 number and code, an identity's SSN, passport and licence numbers) of 6+ characters, trimmed and as is, is written
@@ -81,10 +86,22 @@ Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary
 def build() -> int
 ```
 
+### `diff`
+
+```python
+def diff() -> int
+```
+
+Report-only: how far the list on disk is from the vault now, as counts. It never writes, replaces or
+creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
+has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
+when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
+the other tier), 4 when it cannot tell.
+
 ### `status`
 
 ```python
-def status() -> int
+def status(max_age_h: Optional[float] = None) -> int
 ```
 
 ### `main`
