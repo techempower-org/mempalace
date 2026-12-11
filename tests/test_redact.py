@@ -1993,7 +1993,9 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
         " \n" * 5000 + "!",
         "\t \n" * 5000 + "!",
         " \\n" * 5000 + "!",
-        "  7\t \n" * 5000 + "!",
+        # A line number read as a short last body line is a quadratic walk (25 s at 8000 lines):
+        # 20000 lines keep that far past the limit, where 5000 sat right at it.
+        "  7\t \n" * 20000 + "!",
         " \r\n" * 5000 + "!",
         " \\r\\n" * 5000 + "!",
         " %0D%0A" * 5000 + "!",
