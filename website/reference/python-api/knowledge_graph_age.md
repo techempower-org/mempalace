@@ -270,12 +270,8 @@ def delete_drawer(self, drawer_id: str, *, commit: bool = True) -> int
 Remove a Drawer node and all its edges from the AGE graph.
 
 Returns the number of Drawer nodes removed (0 if the id wasn't
-present, ≥1 if dedup hasn't run and there are duplicates).
-Idempotent — calling on an already-deleted id is a no-op.
-
-Used by the delete-through hook so drawer deletes propagate to
-the graph; without it, orphan Drawer nodes accumulate over time
-(one per delete since 2026-05-22 AGE rollout).
+present). Idempotent: calling on an already-deleted id is a no-op.
+Same path as :meth:`delete_drawers`.
 
 #### `delete_drawers`
 
@@ -283,11 +279,58 @@ the graph; without it, orphan Drawer nodes accumulate over time
 def delete_drawers(self, drawer_ids: list, *, commit: bool = True) -> int
 ```
 
-Batched delete via UNWIND. Returns total Drawer nodes removed.
+Remove Drawer nodes and every edge that touches them. Returns the number of Drawer nodes removed.
 
-Use when removing many drawers in one logical transaction — one
-Cypher round-trip instead of N — mirroring the UNWIND batching
-``backfill_age`` uses for adds (commit ``4fbd8c6``).
+Plain SQL on AGE's label tables, never a Cypher ``DELETE``: AGE PG16 1.6.0 can open a table by a
+garbage label name inside one (``check_for_connected_edges`` reads edge-label names through pointers
+into heap tuples it holds no pin on; apache/age#2588, fixed on master by PR #2351, not on the PG16
+branch). The orphan sweep's batched ``DETACH DELETE`` died on it on 2026-11-16 with ``UndefinedTable:
+relation "mempalace_kg.&lt;garbage>" does not exist``.
+
+AGE keeps no foreign keys between edges and vertices, so endpoint integrity is this method's job:
+
+* The edges and the vertices go in ONE statement (data-modifying CTEs share one snapshot). The doomed
+  vertices are chosen once, by ``drawer_id_unique``, and the edge delete and the vertex delete both use
+  that set; a Drawer created with the same id by another transaction is never deleted here without its
+  edges.
+* Before it, ``LOCK _ag_label_edge IN SHARE ROW EXCLUSIVE MODE`` (it reaches every edge label table):
+  an edge insert in flight commits first, so its edge is visible to the delete, and a writer whose
+  statement is parsed while the lock is held takes it before its snapshot, so it no longer sees the
+  deleted Drawer once let through. Readers are not blocked. :attr:`DELETE_LOCK_TIMEOUT_MS` bounds the
+  wait for the lock (``LockNotAvailable`` then, nothing deleted); the caller's own ``lock_timeout`` is
+  restored for the delete. The lock is held until the transaction ends: about 1.5 s for a 500-id batch
+  on the production graph (2026-12-11), and for as long as a ``commit=False`` caller keeps it open.
+* The lock does not cover every writer: a statement run from a cached plan (``prepare=True``, or
+  psycopg's auto-prepare after five runs of the same text) takes its label lock after its snapshot and
+  can still attach an edge to the deleted vertex (measured on AGE PG16 1.6.0, 2026-12-11). So the same
+  statement records each deleted vertex's graphid in :attr:`TOMBSTONES`; AGE never reuses a graphid,
+  so any edge that points at one is garbage, and :meth:`collect_dangling_edges` removes it later.
+
+Conditions this rests on, true of every writer in this package (2026-12-11): a Drawer vertex's ``id``
+property is never changed (a concurrent change would make the vertex delete skip a vertex whose edges
+were already removed), and no writer updates a Drawer row and then writes an edge in one transaction
+(that order against this one is a deadlock; PostgreSQL aborts one side, and the sweep leaves its batch
+queued).
+
+Every edge label table inherits ``_ag_label_edge``, so one DELETE on the parent reaches all of them;
+MENTIONS and RELATION are searched through their ``start_id``/``end_id`` indexes, the small CONTAINS and
+SHARED_VIA tables by a scan. A graph with no Drawer label table has nothing to delete. With ``commit``
+(the default) the transaction is committed whatever was found, including after a bare probe, so the
+connection is never left idle in one; an empty ``drawer_ids`` touches nothing.
+
+#### `collect_dangling_edges`
+
+```python
+def collect_dangling_edges(self, *, settle_s: float = TOMBSTONE_SETTLE_S, batch: int = 5000, max_batches: int = 1000, budget_s: float = 600.0) -> dict
+```
+
+Remove edges that point at vertices :meth:`delete_drawers` deleted, then forget those vertices.
+
+Only tombstones older than ``settle_s`` are taken, so a writer that was already past its snapshot when
+the vertex went has finished: writers are bounded by their ``statement_timeout`` (30 s for the palace
+role on 2026-12-11), far below the default hour. One statement per batch, committed per batch; the
+tombstone rows and the edges go together. Returns ``&#123;"tombstones": n, "edges": m}``; ``&#123;}`` when the
+graph has no tombstone table yet.
 
 #### `seed_from_entity_facts`
 

@@ -11,9 +11,14 @@ production graph (2026-11-13: 17.0 s for one vertex, 21.1 s for four), and the
 miners delete stale drawers while holding the palace mine lock.
 
 So the delete hook only records the ids in a small table (one upsert), and
-:func:`sweep` removes the queued vertices later in batches: one ``DETACH
-DELETE`` statement per batch, so the fixed cost is paid once per batch rather
-than once per delete. The nightly dream run calls :func:`sweep_from_env`.
+:func:`sweep` removes the queued vertices later in batches: one graph delete
+per batch, so the fixed cost is paid once per batch rather than once per
+delete. The nightly dream run calls :func:`sweep_from_env`.
+
+The graph delete is ``KnowledgeGraphAGE.delete_drawers``: plain SQL on the
+label tables, never a Cypher ``DETACH DELETE``, which on AGE PG16 1.6.0 can
+open a table by a garbage label name (apache/age#2588; the sweep died on it on
+2026-11-16 with ``UndefinedTable: relation "mempalace_kg.&lt;garbage>"``).
 
 Correctness rules the sweep keeps:
 
@@ -28,14 +33,14 @@ Correctness rules the sweep keeps:
   (id, version) pairs it selected, so a delete of the same id that lands while
   a batch is in flight stays queued.
 * One sweeper at a time (a session advisory lock); a second one skips.
-* Only ids that still have a vertex reach the DETACH DELETE. Drawer vertices
+* Only ids that still have a vertex reach the graph delete. Drawer vertices
   are created only for drawers whose row exists (write-through on add,
   backfill_age from rows), so a vertex that appears for a queued id after the
   probe belongs to a re-added, live drawer and is right to keep. Residual (same
   class as the re-add race above): a backfill that read the row before its
   delete and writes the vertex after the probe leaves an orphan.
 * A batch leaves the queue only after its graph delete returned. Residual: a
-  drawer re-added between the liveness check and the DETACH DELETE loses its
+  drawer re-added between the liveness check and the graph delete loses its
   vertex; with write-through off a re-added drawer has none anyway.
 
 ## Functions
@@ -57,12 +62,16 @@ def sweep(dsn: str, kg: Any = None, *, batch: int = BATCH, max_batches: int = MA
 ```
 
 Remove queued Drawer vertices, oldest first, ``batch`` queue entries at a
-time; only ids that still have a vertex reach the (one per batch) DETACH
-DELETE. Stops when the queue is empty, after ``max_batches``, or once
+time; only ids that still have a vertex reach the (one per batch) graph
+delete. Stops when the queue is empty, after ``max_batches``, or once
 ``budget_s`` has passed. Each batch's wall time is logged and returned. An
 error stops the sweep; the failing batch and everything after it stay queued.
-``kg`` is built lazily (only when a vertex needs deleting) with its own
-statement limit.
+``kg`` is built lazily with its own statement limit.
+
+First, edges that point at vertices an earlier sweep deleted are collected
+(``KnowledgeGraphAGE.collect_dangling_edges``: a writer running from a cached
+plan can attach an edge to a vertex as it is deleted). It shares
+``budget_s``; a ``kg`` without the method skips it.
 
 ### `sweep_from_env`
 

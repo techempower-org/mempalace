@@ -316,6 +316,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| drawer deletes in the AGE graph run as plain SQL under an edge-table lock, never a Cypher DETACH DELETE, and edges a cached-plan writer leaves behind are collected | — | `HEAD` — pending resolution |
 | the vault hash list also covers password history, secret-labelled text fields and secrets in notes | — | [`c69855a`](https://github.com/techempower-org/mempalace/commit/c69855a) |
 | the vault hash list stays current; a report-only diff, a max-age status and a systemd timer every 3 h | — | [`cc147d6`](https://github.com/techempower-org/mempalace/commit/cc147d6) |
 | a dictionary-word password is listed context-only, redacted only after a credential cue; unhashable field types are skipped | — | [`c420851`](https://github.com/techempower-org/mempalace/commit/c420851) |

@@ -237,6 +237,7 @@ def _sql_kg(regclass):
     kg._conn = _Conn(regclass)
     kg._lock = threading.RLock()
     kg._with_conn_retry = lambda fn: fn()
+    kg._age_loaded = True  # __init__ loaded the AGE session
     return kg
 
 

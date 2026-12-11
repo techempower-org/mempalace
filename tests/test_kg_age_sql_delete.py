@@ -76,6 +76,9 @@ def _kg(conn):
     kg._conn = conn
     kg._lock = threading.RLock()
     kg._age_loaded = True
+    kg._with_conn_retry = lambda fn: (
+        fn()
+    )  # the real one imports psycopg, absent from the plain CI job
     return kg
 
 
