@@ -3,7 +3,7 @@ id: redact-pem-ppk-layouts
 date: '2026-12-11'
 bucket: Fixed
 commit: HEAD
-fork_pr: 0
+fork_pr: 686
 area: Privacy
 summary: redaction takes private keys in more layouts, and keys after a URL-escaped line break
 files:
