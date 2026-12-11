@@ -1,0 +1,22 @@
+seq: 223
+id: redact-pem-ppk-layouts
+date: '2026-12-11'
+bucket: Fixed
+commit: HEAD
+fork_pr: 0
+area: Privacy
+summary: redaction takes private keys in more layouts, and keys after a URL-escaped line break
+files:
+  - mempalace/redact.py
+  - tests/test_redact.py
+body: |
+  A parity run of fake samples against the claude-config secret guard found
+  key layouts the guard caught and redaction missed. PEM keys are now taken
+  when the body is glued to the header, flattened onto one line with blanks,
+  wrapped at a short width (only when its END line closes it), quoted with
+  "> ", followed by prose, or broken by a lone CR. PuTTY keys are taken when
+  quoted or when the first line sits on the Private-Lines line. A URL-escaped
+  key (%0A breaks, %2D dashes, %20 spaces, %2B/%2F/%3D in the body) is taken
+  too, and %0A, %0D, %09 or %20 before a token now counts as a boundary, as
+  a JSON escape already did, so a DigitalOcean key or a base64 blob after
+  one is caught.

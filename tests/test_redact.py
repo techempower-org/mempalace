@@ -2438,3 +2438,129 @@ def test_a_canvas_token_in_an_assignment_is_gone():
 )
 def test_near_canvas_shapes_are_not_named_canvas(text):
     assert "[redacted canvas" not in redact(text)
+
+
+# Flow 7701e0f6 (parity corpus of row ac5381cf): layouts the guard's VENDOR pem/ppk caught and palace missed,
+# and separators both missed. Fake base64 only.
+_RSA_HEAD = "-----" + "BEGIN RSA " + "PRIVATE KEY-----"
+_RSA_END = "-----" + "END RSA " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["\r", "\\r", "\\\\r", "%0A", "%0a", "%0D%0A"],
+    ids=["lone-cr", "json-lone-r", "json-lone-r-twice", "url-lf", "url-lf-lower", "url-crlf"],
+)
+def test_a_pem_block_with_other_line_breaks_becomes_one_placeholder(sep):
+    lines = _pem_lines(seed=21)
+    out = redact(f"key{sep}" + sep.join([_RSA_HEAD, *lines, _RSA_END]) + f"{sep}next")
+    assert all(ln[:20] not in out for ln in lines), out
+    assert "[redacted pem sha256:" in out and out.endswith(f"]{sep}next")
+
+
+@pytest.mark.parametrize("sep", ["\r", "%0A"], ids=["lone-cr", "url-lf"])
+def test_a_ppk_with_other_line_breaks_is_taken(sep):
+    priv = _pem_lines(seed=22, n=2)
+    out = redact(sep.join(["Private-Lines: 2", *priv, "Private-MAC: " + "ab" * 32]))
+    assert all(p[:20] not in out for p in priv) and "[redacted ppk sha256:" in out
+
+
+def test_a_pem_body_glued_to_its_header_is_taken():
+    lines = _pem_lines(seed=23, n=2)
+    out = redact(f"key={_RSA_HEAD}{lines[0]}{lines[1]} rest of note")
+    assert lines[0][:20] not in out and lines[1][-20:] not in out and out.endswith(" rest of note")
+    assert out.startswith("key=[redacted pem sha256:"), out
+
+
+def test_a_pem_flattened_onto_one_line_with_blanks_is_taken():
+    lines = _pem_lines(seed=24, n=3)
+    out = redact(f"{_RSA_HEAD} {' '.join(lines)} {_RSA_END} after")
+    assert all(ln[:20] not in out for ln in lines) and out.endswith(" after")
+
+
+def test_a_pem_first_line_followed_by_prose_is_taken_and_the_prose_stays():
+    line = _pem_lines(seed=25, n=1)[0]
+    out = redact(_RSA_HEAD + "\\n" + line + " and then some prose")
+    assert line[:20] not in out and out.endswith(" and then some prose")
+    assert out.startswith("[redacted pem sha256:"), out
+
+
+def test_a_ppk_line_followed_by_prose_is_taken_and_the_prose_stays():
+    line = _pem_lines(seed=26, n=1)[0]
+    out = redact("Private-Lines: 14\\n" + line + " trailing words")
+    assert line[:20] not in out and out.endswith(" trailing words")
+    assert out.startswith("[redacted ppk sha256:"), out
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "-----BEGIN%20RSA%20PRIVATE%20KEY-----",
+        "%2D%2D%2D%2D%2DBEGIN%20RSA%20PRIVATE%20KEY%2D%2D%2D%2D%2D",
+        "%2d%2d%2d%2d%2dBEGIN+RSA+PRIVATE+KEY%2d%2d%2d%2d%2d",
+    ],
+    ids=["spaces", "dashes-and-spaces", "lower-plus"],
+)
+def test_a_url_escaped_pem_is_taken(head):
+    lines = [ln.replace("+", "%2B").replace("/", "%2F") for ln in _pem_lines(seed=27, n=3)]
+    out = redact("u=" + head + "%0A" + "%0A".join(lines) + "&next=1")
+    assert all(ln[:20] not in out for ln in lines), out
+    assert "[redacted pem sha256:" in out and out.endswith("&next=1")
+
+
+def test_a_header_mentioned_in_prose_is_left_alone():
+    text = f"Paste the {_RSA_HEAD} block here, then the rest of the instructions follow."
+    assert redact(text) == text
+
+
+def test_a_pem_wrapped_at_a_short_width_is_taken_when_its_end_line_closes_it():
+    body = ["MIIEA1b+"] * 12
+    out = redact("\n".join([_RSA_HEAD, *body, _RSA_END]) + "\nafter")
+    assert (
+        out.startswith("[redacted pem sha256:")
+        and out.endswith("]\nafter")
+        and "MIIEA1b+" not in out
+    )
+
+
+def test_short_lines_after_a_header_without_an_end_line_are_left_alone():
+    text = _RSA_HEAD + "\nshort\nlines\nof prose"
+    assert "short\nlines\nof prose" in redact(text)
+
+
+def test_a_quoted_pem_is_taken():
+    lines = _pem_lines(seed=28, n=2)
+    out = redact("> " + "\n> ".join([_RSA_HEAD, *lines, _RSA_END]) + "\n> after")
+    assert (
+        all(ln[:20] not in out for ln in lines)
+        and "[redacted pem sha256:" in out
+        and out.endswith("\n> after")
+    )
+
+
+def test_a_quoted_ppk_is_taken():
+    priv = _pem_lines(seed=29, n=1)[0]
+    out = redact("> Private-Lines: 1\n> " + priv + "\n> Private-MAC: " + "0" * 40)
+    assert priv[:20] not in out and "[redacted ppk sha256:" in out
+
+
+@pytest.mark.parametrize("gap", ["", " "], ids=["glued", "blank"])
+def test_a_ppk_line_on_the_count_line_is_taken(gap):
+    priv = _pem_lines(seed=30, n=1)[0]
+    out = redact("Private-Lines: 1" + gap + priv)
+    assert priv[:20] not in out and out.startswith("[redacted ppk sha256:")
+
+
+@pytest.mark.parametrize("esc", ["%0A", "%0a", "%0D", "%09", "%20"])
+@pytest.mark.parametrize(
+    "kind,value",
+    [("digitalocean", "sk-do-" + "A1b2" * 10), ("blob", "eyJ" + "A1b2" * 25)],
+    ids=["digitalocean", "blob"],
+)
+def test_a_key_after_a_url_escaped_break_is_taken(esc, kind, value):
+    out = redact("line" + esc + value)
+    assert (
+        value[:12] not in out
+        and f"[redacted {kind} sha256:" in out
+        and out.startswith("line" + esc)
+    )
