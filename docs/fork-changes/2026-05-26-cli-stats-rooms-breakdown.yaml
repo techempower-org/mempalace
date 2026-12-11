@@ -2,7 +2,7 @@ seq: 69
 id: cli-stats-rooms-breakdown
 date: '2026-05-26'
 bucket: Added
-commit: 1673465
+commit: '1673465'
 area: CLI
 summary: 'mempalace stats: add ROOMS breakdown (drawer count by room) to the dashboard'
 body: |

@@ -142,6 +142,15 @@ def load_entries(dirpath: Path | str = ENTRIES_DIR) -> list[dict]:
                 f"duplicate entry id {entry_id!r} in {path.name} and {seen[entry_id].name}"
             )
         seen[entry_id] = path
+        commit = data.get("commit")
+        if commit is not None and not isinstance(commit, str):
+            # An unquoted all-digit sha is a YAML number: 0000000 reads as 0, which iter_commit_refs
+            # then took for "no commit" and step 2b never checked; 0123456 reads as octal, another
+            # value entirely. Coercing cannot recover the digits, so refuse it by name.
+            raise ManifestError(
+                f"{path.name}: 'commit' must be a string, but YAML read {type(commit).__name__} "
+                f"{commit!r}; quote the sha (commit: '0123456')"
+            )
         data["date"] = _date_str(data.get("date"))
         data.setdefault("_path", str(path))
         entries.append(data)
