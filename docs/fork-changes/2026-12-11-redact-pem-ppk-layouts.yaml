@@ -12,7 +12,9 @@ files:
 body: |
   A parity run of fake samples against the claude-config secret guard found
   key layouts the guard caught and redaction missed. PEM keys are now taken
-  when the body is glued to the header, flattened onto one line with blanks,
+  when the body is glued to the header, flattened onto one line with blanks
+  (a short last run counts when END or Private-MAC closes it, on the same
+  line or the next, so a short word right there goes with the key),
   wrapped at a short width (only when its END line closes it), quoted with
   "> ", followed by prose, or broken by a lone CR; prose right after a
   header is left alone. PuTTY keys are taken when quoted or when the first
