@@ -197,6 +197,11 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     r"|(?=[A-Z0-9_-]{0,1000}[a-z])(?=[A-Za-z_-]{0,1000}[0-9]))"
     r"[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
     "github": r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}",
+    # A "pat_" personal access token with a base64 or base64url body (2026-12-12: one, about 90
+    # characters, was pasted into plan-chat and printed into a lead's transcript). The body may hold
+    # "+", "/" and "=", which end every other run here, so it is its own kind. It starts a token, or
+    # follows a raw JSONL escape or a URL escape, as the sk- kinds do.
+    "pat": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))pat_[A-Za-z0-9+/=_-]{40,1000}",
     # Bot, user, app-level, refresh and rotated tokens: xoxb-, xoxp-, xapp-, xoxe-, xoxe.xoxp-.
     "slack": r"(?:xox[abposre](?:\.xox[abposre])?|xapp)-[0-9]+-[A-Za-z0-9-]{20,}",
     "aws": r"(?:AKIA|ASIA)[0-9A-Z]{16}",
@@ -340,9 +345,59 @@ def _shape_pass() -> Pass:
 _SHAPE_HINT = re.compile(r"[A-Za-z0-9_+/=-]{17}")
 
 
+# A base64 secret with no vendor prefix (2026-12-12). The token kind's alphabet stops at "+" and "/",
+# so a bare base64 key was cut into pieces there and every piece under 20 characters was stored as it
+# was: 637 of 1600 probes leaked a run of 8+, the longest 72. This kind takes the WHOLE run of the
+# base64 alphabet (both variants: "+/" and "-_", "=" padding), 24 to 4000 characters, holding "+", "/"
+# or "=" (a run without them is the token kind's), upper case, lower case and a digit. It starts a run
+# (or follows a raw JSONL or URL escape), so it is never taken from the middle of one.
+#
+# Paths, URLs and dates are runs of this alphabet too, so the regex only proposes and
+# ``_looks_encoded`` decides: at least 15% upper case, 15% lower case, 5% digits, and a change of case
+# between adjacent letters at least once per 8 characters. Random base64 averages 41% / 41% / 16% and
+# about one case change per 3 characters; a path ("-home-jp-Projects-x/2ca17ab7-9efe-…", "src/main/
+# java/…/PlayerScreen2") has almost no upper case and few case changes. A rejected run is left as it
+# was for the other shape kinds, so nothing they caught before is lost.
+_ENCODED = re.compile(
+    r"(?:(?<![A-Za-z0-9_+/=\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+    r"(?=[A-Za-z0-9_+/=-]{0,4000}[+/=])"
+    r"[A-Za-z0-9_+/=-]{24,4000}(?![A-Za-z0-9_+/=-])"
+)
+
+
+def _looks_encoded(s: str) -> bool:
+    n = len(s)
+    upper = sum(1 for c in s if "A" <= c <= "Z")
+    lower = sum(1 for c in s if "a" <= c <= "z")
+    digit = sum(1 for c in s if "0" <= c <= "9")
+    if upper * 100 < 15 * n or lower * 100 < 15 * n or digit * 100 < 5 * n:
+        return False
+    changes = sum(
+        1
+        for a, b in zip(s, s[1:])
+        if a.isascii()
+        and b.isascii()
+        and a.isalpha()
+        and b.isalpha()
+        and a.isupper() != b.isupper()
+    )
+    return changes * 8 >= n
+
+
+def _redact_encoded(text: str) -> str:
+    def replace(m: re.Match) -> str:
+        s = m.group(0)
+        if len(set(s)) < _SHAPE_MIN_DISTINCT or not _looks_encoded(s):
+            return s
+        return _placeholder("encoded", s)
+
+    return _ENCODED.sub(replace, text)
+
+
 def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     if not _SHAPE_HINT.search(text):
         return text
+    text = _redact_encoded(text)
     combined, kinds = _shape_pass()
 
     def replace(m: re.Match) -> str:

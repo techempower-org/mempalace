@@ -2794,3 +2794,83 @@ def test_a_short_word_between_a_flattened_run_and_its_closer_is_taken(sep):
     assert out.startswith("[redacted pem sha256:") and "ok" not in out, out
     out = redact("Private-Lines: 2 " + body + " ok" + sep + "Private-MAC: " + "0" * 40)
     assert out.startswith("[redacted ppk sha256:") and " ok" not in out, out
+
+
+# 2026-12-12: a "pat_" + base64 token (about 90 characters) was pasted into plan-chat and printed
+# into a lead's transcript. The token kind stops at "+" and "/", so a base64 key was stored in
+# pieces: 637 of these 1600 probes leaked a run of 8+ characters, the longest 72. Fake values only,
+# built here from a seeded generator.
+def _longest_surviving_run(body, out, floor=8):
+    for n in range(len(body), floor - 1, -1):
+        if any(body[i : i + n] in out for i in range(len(body) - n + 1)):
+            return n
+    return 0
+
+
+def _encoded_probes():
+    import base64
+
+    rnd = _random.Random(1212)
+    for i in range(400):
+        raw = rnd.randbytes(66)  # 88 characters of base64, about 90 with the prefix
+        body = (base64.urlsafe_b64encode if i % 2 else base64.b64encode)(raw).decode()
+        tok = ("pat_" + body) if i % 4 < 2 else body  # half prefixed, half bare
+        for ctx in (
+            f"here is the token {tok} thanks",
+            json.dumps({"content": f"key:\n{tok}"})[1:-1],  # raw JSONL, right after a \n escape
+            f'"{tok}"',
+            f"token={tok}",
+        ):
+            yield body, ctx
+
+
+def test_base64_secrets_leak_no_run_of_eight():
+    runs = [_longest_surviving_run(body, redact(ctx)) for body, ctx in _encoded_probes()]
+    leaks = [n for n in runs if n]
+    assert len(runs) == 1600
+    assert leaks == [], f"{len(leaks)} of 1600 leaked, longest {max(leaks)}"
+
+
+def test_a_pat_token_gets_its_own_kind_and_redaction_is_idempotent():
+    import base64
+
+    body = base64.b64encode(_random.Random(5).randbytes(66)).decode()
+    out = redact(f"x pat_{body} y")
+    assert out == f"x {_ph('pat', 'pat_' + body)} y"
+    assert redact(out) == out
+
+
+def test_a_bare_base64_key_with_slashes_is_one_placeholder():
+    import base64
+
+    rnd = _random.Random(11)
+    body = next(
+        b
+        for b in (base64.b64encode(rnd.randbytes(33)).decode() for _ in range(500))
+        if "/" in b and "+" in b
+    )
+    out = redact(f"k {body} k")
+    assert out == f"k {_ph('encoded', body)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "/home/jp/Projects/memorypalace/mempalace/redact.py",
+        "~/.claude/projects/-home-jp-Projects-palace-nemotron/2ca17ab7-9efe-4c37-bc71-2a23568bc11c.jsonl",
+        "-home-jp-Projects-palace-nemotron/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
+        "Projects/palace-nemotron/scratch/age-orphans/p95-sweep-20261213",
+        "app/src/main/java/in/jphe/storyvox/ui/PlayerScreen2",
+        "https://github.com/techempower-org/mempalace/blob/main/mempalace/redact.py",
+        "see techempower-org/palace-daemon/pull/385 and jphein/forge-gateway#70",
+        "dates 2026/12/12 and 12/12/2026, times 09:43:07, ratio 50/60",
+        "origin/main..HEAD on fix/redact-pat-token-2026-12-12",
+        "PATH=/usr/local/bin:/usr/bin:/home/jp/.local/bin",
+        "x=1+2=3 and C++/Java/Python3 and a/b/c/d/e/f/g/h/i/j/k/l",
+        "srv/fleet/transcripts/Katana/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
+        "drawer_palace_nemotron_references_d6daffa975cc887fcae92963/sessions/2026-12-12",
+    ],
+)
+def test_encoded_kind_keeps_paths_urls_and_dates(plain):
+    assert redact(plain) == plain
