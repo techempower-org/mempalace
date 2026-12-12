@@ -572,6 +572,37 @@ def test_a_fixed_letters_only_value_is_never_demoted(_config, monkeypatch):
     assert seed not in R.redact(f"seed {seed} here")
 
 
+# Factory and placeholder passwords (Flow d377ca50): built at run time, never listed when a person typed them.
+@pytest.mark.parametrize(
+    "default",
+    ["pass" + "word", "Pass" + "word", "1234" + "5678", "1234" + "56789", "change" + "me"],
+)
+@pytest.mark.parametrize(
+    "where",
+    [
+        lambda d: {"login": {"password": d}},
+        lambda d: {"passwordHistory": [{"password": d}]},
+        lambda d: {"fields": [{"name": "pw", "type": 1, "value": d}]},
+        lambda d: {"notes": "password: " + d},
+    ],
+    ids=["password", "history", "hidden", "note"],
+)
+def test_a_public_default_password_is_not_listed(_config, monkeypatch, default, where):
+    items = [dict(name="d", **where(default)), {"name": "k", "login": {"password": PLAIN}}]
+    _build_with(_config, monkeypatch, items, words=frozenset({"password"}))
+    lines = _config.joinpath(R.VAULT_HASHES_FILE).read_text().splitlines()
+    assert len(lines) == 2  # the header and PLAIN only
+    # the DSN form is the shape redactor's (URL userinfo, any value); the list must not add prose hits
+    assert R.redact(f"the example uses {default} here") == f"the example uses {default} here"
+    assert PLAIN not in R.redact(f"pw {PLAIN}")
+
+
+def test_a_default_shaped_card_number_is_still_listed(_config, monkeypatch):
+    code = "1234" + "56"
+    _build_with(_config, monkeypatch, [{"name": "c", "card": {"code": code}}], words=frozenset())
+    assert code not in R.redact(f"code {code} here")
+
+
 @pytest.mark.parametrize(
     "label",
     [

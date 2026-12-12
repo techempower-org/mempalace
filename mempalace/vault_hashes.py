@@ -288,6 +288,48 @@ def short_letters(value: str) -> bool:
     return value.isalpha() and len(value) <= _SHORT_LETTERS_MAX
 
 
+# Factory and placeholder passwords (2026-12-11, Flow d377ca50): a login whose password is "password",
+# "12345678" or "changeme" holds no secret, and listing it took every DSN example, CRC check value and Elastic
+# quick-start in the synced notes. Such a value (a person typed it: FREE) is left off the list entirely, since a
+# cue does not help: "password=password" is how a placeholder reads. TOTP seeds, card and identity numbers are
+# never left off. Values under 6 characters are never listed anyway. A login using one of these needs a new
+# password, not redaction.
+_PUBLIC_DEFAULTS = frozenset(
+    {
+        "password",
+        "passw0rd",
+        "password1",
+        "password123",
+        "changeme",
+        "changeit",
+        "letmein",
+        "welcome",
+        "default",
+        "secret",
+        "qwerty",
+        "qwertyuiop",
+        "abc123",
+        "iloveyou",
+        "administrator",
+        "raspberry",
+        "123456",
+        "1234567",
+        "12345678",
+        "123456789",
+        "1234567890",
+        "111111",
+        "000000",
+        "654321",
+        "666666",
+    }
+)
+
+
+def public_default(value: str, kind: str) -> bool:
+    """A login password or hidden field (FREE) that is a well-known factory or placeholder password."""
+    return kind == FREE and value.lower() in _PUBLIC_DEFAULTS
+
+
 def context_only(value: str, kind: str, words: frozenset) -> bool:
     """Listed "c <hex>": a login password or hidden field (FREE) that is an ordinary word or short letters only."""
     return kind == FREE and (ordinary_word(value, words) or short_letters(value))
@@ -396,6 +438,10 @@ def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
     """The list's strong entries and its context-only entries for ``items`` under ``key``, sorted."""
     words = dictionary_words()
     fields = secret_fields(items)
+    fixed = {
+        v for v, kind in fields if kind != FREE
+    }  # a seed or number is listed whatever it reads as
+    fields = [(v, kind) for v, kind in fields if v in fixed or not public_default(v, kind)]
     always = {v for v, kind in fields if not context_only(v, kind, words)}
     cue = {v for v, kind in fields if context_only(v, kind, words)} - always
     hashes = sorted({vault_hash(key, v) for v in always})
