@@ -13,8 +13,8 @@ seed, every hidden custom field and every text field under a secret label, a car
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
-login password or hidden field that is an ordinary word (``context_only``) is written ``c <hex>``, matched only
-after a credential cue.
+login password or hidden field that is an ordinary word or a short run of letters only, such as a name
+(``context_only``), is written ``c <hex>``, matched only after a credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -250,6 +250,11 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
 # shape (the other heavy hitter, a hidden field under a bare network label, included: over-redaction is the safe
 # direction). TOTP seeds, card and identity numbers are never demoted. A dictionary-word password is a weak
 # credential; the remedy is rotating it, and build() reports how many there are.
+# Short letters-only values are context-only too (2026-12-11, Flow d377ca50): the memory-secrets CHECK went from 0
+# to 289 files after the list took password history and labelled fields (#680), and the heaviest needle was a
+# 9-letter name in 116 files that no dictionary lists. Names, places and brands are open-ended, so the rule is a
+# shape, not a list: letters only, at most _SHORT_LETTERS_MAX of them (a random 10 lower-case letters is ~47 bits;
+# 11 or more stay strong, so a random 12-letter secret is still matched everywhere).
 _DICTIONARIES = (
     "/usr/share/dict/american-english",
     "/usr/share/dict/british-english",
@@ -274,9 +279,18 @@ def ordinary_word(value: str, words: frozenset) -> bool:
     return value.lower() in words
 
 
+_SHORT_LETTERS_MAX = 10
+
+
+def short_letters(value: str) -> bool:
+    """Letters only (any script) and at most _SHORT_LETTERS_MAX of them: a name, a place or a brand reads this way
+    whether or not a dictionary lists it."""
+    return value.isalpha() and len(value) <= _SHORT_LETTERS_MAX
+
+
 def context_only(value: str, kind: str, words: frozenset) -> bool:
-    """Listed "c <hex>": a login password or hidden field (FREE) that is an ordinary word."""
-    return kind == FREE and ordinary_word(value, words)
+    """Listed "c <hex>": a login password or hidden field (FREE) that is an ordinary word or short letters only."""
+    return kind == FREE and (ordinary_word(value, words) or short_letters(value))
 
 
 def _key(path: str) -> bytes:
@@ -421,7 +435,7 @@ def build() -> int:
         _unlink_quiet(tmp)
     print(
         f"vault_hashes: {len(hashes) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
-        f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords)"
+        f"{len(cue_hashes)} context-only (ordinary words or short letters only: rotate those passwords)"
     )
     return 0
 

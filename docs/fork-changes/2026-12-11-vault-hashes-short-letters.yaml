@@ -1,0 +1,20 @@
+seq: 225
+id: vault-hashes-short-letters
+date: '2026-12-11'
+bucket: Changed
+commit: HEAD
+area: Reliability
+summary: a password or hidden field of ten or fewer letters only (a name) is listed context-only
+files:
+  - mempalace/redact.py
+  - mempalace/vault_hashes.py
+  - tests/test_redact_vault_hashes.py
+body: |
+  After the list took password history and labelled fields, one vault value,
+  a 9-letter name that no dictionary lists, matched 116 synced notes. A login
+  password, history entry, hidden field or labelled value made of letters only,
+  ten or fewer of them, is now written `c <hex>` like a dictionary word: it is
+  redacted only right after a credential cue (`password=`, `--token `,
+  `ssid: `, URL userinfo). Eleven letters or more, or any digit or punctuation,
+  stays matched everywhere. TOTP seeds, card and identity numbers are never
+  demoted.

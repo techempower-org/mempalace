@@ -519,6 +519,59 @@ def test_a_random_one_case_password_stays_strong(_config, monkeypatch):
     assert RANDOM_ONE_CASE not in R.redact(f"it was {RANDOM_ONE_CASE} in prose")
 
 
+# A name no dictionary lists, built at run time (Flow d377ca50: a 9-letter name as a vault value was in 116 files).
+NAME_LIKE = "Qu" + "ilvarth"
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"name": "p", "login": {"password": NAME_LIKE}},
+        {"name": "h", "passwordHistory": [{"password": NAME_LIKE}]},
+        {"name": "f", "fields": [{"name": "wifi", "type": 1, "value": NAME_LIKE}]},
+        {"name": "n", "notes": "password: " + NAME_LIKE},
+        # the shortest listed length, then 10 letters: the longest demoted
+        {"name": "s", "login": {"password": "zq" + "xv" + "bn"}},
+        {"name": "t", "login": {"password": "qwhz" + "kvbnmp"}},
+    ],
+)
+def test_short_letters_only_values_are_context_only(_config, monkeypatch, item):
+    _build_with(_config, monkeypatch, [item], words=frozenset())
+    val = (
+        item.get("login", {}).get("password")
+        or (item.get("passwordHistory") or [{}])[0].get("password")
+        or (item.get("fields") or [{}])[0].get("value")
+        or item["notes"].split(": ", 1)[1]
+    )
+    assert len(_cue_lines(_config)) == 1
+    assert len(_config.joinpath(R.VAULT_HASHES_FILE).read_text().splitlines()) == 2
+    assert R.redact(f"lunch with {val} today") == f"lunch with {val} today"  # prose: kept
+    cued = R.redact(f"password={val}")
+    assert val not in cued and GONE in cued  # after a cue: taken
+
+
+@pytest.mark.parametrize(
+    "val",
+    [
+        "qwhzk" + "vbnmpt",  # 11 letters: strong
+        "Quilv" + "arth7",  # a digit: strong
+        "Quil-" + "varth",  # punctuation: strong
+    ],
+)
+def test_longer_or_mixed_values_stay_strong(_config, monkeypatch, val):
+    items = [{"name": "x", "login": {"password": val}}]
+    _build_with(_config, monkeypatch, items, words=frozenset())
+    assert _cue_lines(_config) == []
+    assert val not in R.redact(f"lunch with {val} today")
+
+
+def test_a_fixed_letters_only_value_is_never_demoted(_config, monkeypatch):
+    seed = "JBSW" + "YDPE"  # a TOTP seed of letters only: FIXED, never context-only
+    _build_with(_config, monkeypatch, [{"name": "o", "login": {"totp": seed}}], words=frozenset())
+    assert _cue_lines(_config) == []
+    assert seed not in R.redact(f"seed {seed} here")
+
+
 @pytest.mark.parametrize(
     "label",
     [
