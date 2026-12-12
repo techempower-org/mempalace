@@ -6,7 +6,7 @@ Keys for a dream run, read quietly from env files instead of systemd ``Environme
 
 systemd logs a line of an ``EnvironmentFile=`` it cannot parse, in full, so a secrets file must never be one
 (2026-11-14). ``--key-file`` names such a file (0600, ``NAME=value`` lines); the run reads only the names it needs
-from it, and only when the environment does not already set them.
+from it (the two API keys and the Postgres DSN), and only when the environment does not already set them.
 
 ## Functions
 

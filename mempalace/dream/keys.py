@@ -2,7 +2,7 @@
 
 systemd logs a line of an ``EnvironmentFile=`` it cannot parse, in full, so a secrets file must never be one
 (2026-11-14). ``--key-file`` names such a file (0600, ``NAME=value`` lines); the run reads only the names it needs
-from it, and only when the environment does not already set them.
+from it (the two API keys and the Postgres DSN), and only when the environment does not already set them.
 """
 
 from __future__ import annotations
@@ -10,7 +10,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-NAMES = ("PALACE_API_KEY", "DREAM_LLM_API_KEY")
+# The DSN holds the database password, so it is a key too: the nightly KG delete sweep needs it
+# (12-12: without it every night skipped the sweep).
+NAMES = ("PALACE_API_KEY", "DREAM_LLM_API_KEY", "MEMPALACE_POSTGRES_DSN")
 
 
 def read_var(path: Path, name: str) -> str:
