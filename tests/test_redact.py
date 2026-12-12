@@ -2016,14 +2016,19 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
         "one-long-url-blank-run",
     ],
 )
-@pytest.mark.parametrize("where", ["after-header", "after-a-body-line"])
+@pytest.mark.parametrize("where", ["after-header", "after-a-body-line", "after-a-flattened-run"])
 def test_runs_of_blank_lines_cannot_stall_the_matcher(tail, where):
     # A subprocess with a hard limit: an exponential split would never return. Each rule gets its
-    # own input, so the tail really is walked by both.
+    # own input, so the tail really is walked by both. The flattened case ends on a short run, so
+    # the walk is the short run's search for a closer on a later line.
     import subprocess
     import sys
 
-    body = "\n" + "A" * 64 + "\n" if where == "after-a-body-line" else "\n"
+    body = {
+        "after-header": "\n",
+        "after-a-body-line": "\n" + "A" * 64 + "\n",
+        "after-a-flattened-run": " " + "A" * 64 + " QUJD",
+    }[where]
     code = (
         "import re, sys; from mempalace.redact import _PEM, _PPK; "
         "t = sys.stdin.read(); a, b = t.split('\\x00'); "
@@ -2739,3 +2744,32 @@ def test_a_short_word_after_a_flattened_run_without_end_is_left(after):
     body = "".join(_random.Random(81).choices(_string.ascii_letters + _string.digits, k=64))
     out = redact(_RSA_HEAD + " " + body + after)
     assert out.endswith(after), out
+
+
+@pytest.mark.parametrize("sep", ["\n", "\\n", "%0A", "\r\n"], ids=["lf", "json", "url", "crlf"])
+@pytest.mark.parametrize("trail", ["", " "], ids=["bare", "trailing-blank"])
+@pytest.mark.parametrize("tail", ["QUJD", "QUJDREVGR0hJSktM"[:15]])
+def test_a_flattened_key_whose_short_last_run_ends_its_line_is_taken_whole(sep, trail, tail):
+    # The flattened body fills one line and END (or Private-MAC) sits on the next.
+    body = "".join(_random.Random(82).choices(_string.ascii_letters + _string.digits, k=64))
+    out = redact("k=" + _RSA_HEAD + " " + body + " " + tail + trail + sep + _RSA_END + "&n=1")
+    assert (
+        out.startswith("k=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+    mac = "Private-MAC: " + "0" * 40
+    out = redact("Private-Lines: 2 " + body + " " + tail + trail + sep + mac)
+    assert out.startswith("[redacted ppk sha256:") and out.endswith("]" + sep + mac), out
+    assert body[:12] not in out and tail not in out
+
+
+@pytest.mark.parametrize("sep", [" ", "\n"], ids=["same-line", "next-line"])
+def test_a_short_word_between_a_flattened_run_and_its_closer_is_taken(sep):
+    # Accepted on purpose: before END or Private-MAC a short base64-shaped word cannot be told from a
+    # short last run, so it goes with the key. Without a closer it stays (the test above).
+    body = "".join(_random.Random(83).choices(_string.ascii_letters + _string.digits, k=64))
+    out = redact(_RSA_HEAD + " " + body + " ok" + sep + _RSA_END)
+    assert out.startswith("[redacted pem sha256:") and "ok" not in out, out
+    out = redact("Private-Lines: 2 " + body + " ok" + sep + "Private-MAC: " + "0" * 40)
+    assert out.startswith("[redacted ppk sha256:") and " ok" not in out, out

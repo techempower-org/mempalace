@@ -131,10 +131,12 @@ _PEM = (
     # The body starts on the BEGIN line (glued or after blanks): runs of 16+ separated by blanks and
     # ending at a line end or END (a key flattened onto one line), or one strong run. Or it starts after
     # header lines and line breaks with a body line. A body wrapped at a short width (lines under 16)
-    # is a key only when its END line closes it.
+    # is a key only when its END line closes it. A flattened body's last run may be short when END
+    # closes it, on the same line or a later one: a short word there cannot be told from a key's
+    # tail, so it goes with the key (without END it stays).
     rf"{_PEM_BEGIN}{_PEM_BL}*"
     rf"(?:{_PEM_B64}{{16,}}(?:{_PEM_BL}+{_PEM_B64}{{16,}})*"
-    rf"(?:{_PEM_BL}+{_PEM_B64}{{1,15}}(?={_PEM_BL}*{_PEM_END}))?{_PEM_BL}*{_PEM_EOL}"
+    rf"(?:{_PEM_BL}+{_PEM_B64}{{1,15}}(?={_PEM_BL}*{_PEM_LAST}))?{_PEM_BL}*{_PEM_EOL}"
     rf"|{_PEM_STRONG}"
     rf"|(?:{_PEM_GAP}+(?!{_PEM_LINE_NO}){_PEM_B64}{{1,76}}{_PEM_BL}*){{2,}}(?={_PEM_GAP}*{_PEM_END})"
     rf"|(?:{_PEM_GAP}[A-Za-z][A-Za-z0-9-]{{0,40}}:(?=(?P<pemhv>(?:(?!{_PEM_SEP})[^\r\n])*))(?P=pemhv))*"
@@ -147,11 +149,12 @@ _PEM = (
 # line may sit on the count line, and is a body line as in the PEM body.
 _PPK_SHORT = rf"(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*(?={_PEM_GAP}Private-MAC:)"
 # On the count line the body may be flattened: runs of 16+ separated by blanks, ending at a line end
-# or right before Private-MAC (which closes a PuTTY key as END closes a PEM); before Private-MAC the
-# last run may be short, as in the PEM flattened body before END.
+# or right before Private-MAC (which closes a PuTTY key as END closes a PEM); before Private-MAC, on
+# the same line or the next, the last run may be short, as in the PEM flattened body before END.
 _PPK_FLAT = (
     rf"{_PEM_B64}{{16,}}(?:{_PEM_BL}+{_PEM_B64}{{16,}})*"
-    rf"(?:{_PEM_BL}*{_PEM_EOL}|(?:{_PEM_BL}+{_PEM_B64}{{1,15}})?(?={_PEM_BL}+Private-MAC:))"
+    rf"(?:{_PEM_BL}+{_PEM_B64}{{1,15}}{_PEM_BL}*(?={_PEM_GAP}Private-MAC:)"
+    rf"|{_PEM_BL}*{_PEM_EOL}|(?:{_PEM_BL}+{_PEM_B64}{{1,15}})?(?={_PEM_BL}+Private-MAC:))"
 )
 _PPK = (
     rf"Private-Lines:{_PEM_BL}*\d{{1,3}}{_PEM_BL}*"
