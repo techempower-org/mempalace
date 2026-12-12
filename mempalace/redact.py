@@ -201,11 +201,14 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # characters, was pasted into plan-chat and printed into a lead's transcript). The body may hold
     # "+", "/" and "=", which end every other run here, so it is its own kind. It starts a token, or
     # follows a raw JSONL escape or a URL escape, as the sk- kinds do.
-    # Unbounded: the whole body is taken however long it is (one class, so still linear). Upper and
-    # lower case are required, so a snake_case name ("pat_token_validation_check") is left.
+    # The body is unbounded: it is taken whole however long it is. An upper and a lower case letter
+    # must appear in its first 200 units, so a snake_case name ("pat_token_validation_check") is
+    # left. That window is bounded on purpose: unbounded, the two lookaheads rescanned the rest of
+    # the run from every "pat_" start, quadratic on "pat_/pat_/…" (xreview r2 of #690).
     # The body's units are the encoded kind's (_ENC_UNIT), so a JSON "\/" or a URL "%2F" does not end it.
     "pat": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))pat_"
-    r"(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd])*[A-Z])(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd])*[a-z])"
+    r"(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd]){0,200}?[A-Z])"
+    r"(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd]){0,200}?[a-z])"
     r"(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd]){20,}",
     # Bot, user, app-level, refresh and rotated tokens: xoxb-, xoxp-, xapp-, xoxe-, xoxe.xoxp-.
     "slack": r"(?:xox[abposre](?:\.xox[abposre])?|xapp)-[0-9]+-[A-Za-z0-9-]{20,}",
@@ -423,8 +426,24 @@ def _class_changes(s: str) -> int:
     return sum(1 for a, b in zip(s, s[1:]) if 0 != _char_class(a) != _char_class(b) != 0)
 
 
-# The first "=" (or "%3D") that is not trailing padding: the end of an assignment's name.
-_ENC_ASSIGN = re.compile(r"(?:=|%3[Dd])(?!(?:=|%3[Dd])*$)")
+_ENC_EQ = re.compile(r"=|%3[Dd]")
+
+
+def _assignment_end(s: str) -> int:
+    """End of the first "=" (or "%3D") before any trailing padding, or -1: the end of a name.
+
+    The padding is stripped once, then one forward search: a lookahead per "=" rescanned the padding
+    from every one of them, quadratic on a long run of "=" (xreview r2 of #690)."""
+    end = len(s)
+    while end:
+        if s[end - 1] == "=":
+            end -= 1
+        elif end >= 3 and s[end - 3 : end] in ("%3D", "%3d"):
+            end -= 3
+        else:
+            break
+    m = _ENC_EQ.search(s, 0, end)
+    return m.end() if m else -1
 
 
 def _is_encoded(s: str) -> bool:
@@ -436,9 +455,9 @@ def _redact_encoded(text: str) -> str:
         s = m.group(0)
         # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
         # run's mix, so the value is judged alone first, and only it is replaced; the name stays.
-        eq = _ENC_ASSIGN.search(s)
-        if eq and _is_encoded(s[eq.end() :]):
-            return s[: eq.end()] + _placeholder("encoded", s[eq.end() :])
+        eq = _assignment_end(s)
+        if eq > 0 and _is_encoded(s[eq:]):
+            return s[:eq] + _placeholder("encoded", s[eq:])
         if _is_encoded(s):
             return _placeholder("encoded", s)
         return s

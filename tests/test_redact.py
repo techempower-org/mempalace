@@ -2926,7 +2926,7 @@ def test_a_key_longer_than_any_old_bound_is_taken_whole():
     ],
     ids=["slash-runs", "plus-runs", "escaped-slashes", "url-escapes", "near-misses", "pat-heads"],
 )
-def test_encoded_and_pat_scan_in_linear_time(text):
+def test_encoded_and_pat_scan_in_linear_time_flat(text):
     import sys
     import time
 
@@ -2981,9 +2981,44 @@ def test_a_bare_base64_key_with_slashes_is_one_placeholder():
         "srv/fleet/transcripts/Katana/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
         "drawer_palace_nemotron_references_d6daffa975cc887fcae92963/sessions/2026-12-12",
         "SECRET_FILE=/run/secrets/calcom and key=REDACTED-xxxxxxxxxxxxxxxxxxxx",
+        "pat_" + "x" * 250 + "A" * 30 + " a pat_ with one case in its first 200 units",
         "compare Claude/OpenAI/Gemini on it",
         "def pat_token_validation_check_name(): pass",
     ],
 )
 def test_encoded_kind_keeps_paths_urls_and_dates(plain):
     assert redact(plain) == plain
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "pat_/" * n,
+        lambda n: "pat_\\/" * n,
+        lambda n: "Ab3dEf9hJkLmNoPqRsTu+" + "=" * (5 * n),
+        lambda n: "Ab3dEf9hJkLmNoPqRsTu+" + "%3D" * (2 * n),
+        lambda n: "k=" * (3 * n),
+        lambda n: "A/" * (3 * n),
+    ],
+    ids=["pat-slash", "pat-escaped-slash", "padding", "url-padding", "assignments", "slash-runs"],
+)
+def test_encoded_and_pat_time_grows_linearly(make):
+    """xreview r2 of #690: 4x the input must cost about 4x the time, not 16x."""
+    import sys
+    import time
+
+    def timed(text):
+        best = float("inf")
+        for _ in range(3):
+            t0 = time.perf_counter()
+            redact(text)
+            best = min(best, time.perf_counter() - t0)
+        return best
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        small, large = timed(make(4_000)), timed(make(16_000))
+    finally:
+        sys.settrace(tracer)
+    assert large < 8 * small + 0.05, (small, large)
