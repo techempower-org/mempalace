@@ -325,9 +325,40 @@ _PUBLIC_DEFAULTS = frozenset(
 )
 
 
+# Strings printed in documentation, of any kind (Flow d377ca50): a vault item's TOTP field held a library's
+# example seed, and its notes the header of a JWT, the same "eyJhbGci..." that starts most signed tokens.
+_PUBLIC_EXAMPLES = frozenset({"JBSWY3DPEHPK3PXP", "base32secret3232"})
+_JWT_HEADER_KEYS = frozenset({"alg", "typ", "kid", "cty"})
+
+
+def jwt_header(value: str) -> bool:
+    """A base64url JSON object naming only a JWT's algorithm, type, key id or content type: a token's public
+    first part, never its secret."""
+    import base64
+
+    if (
+        not value.startswith("eyJ")
+        or len(value) > 512
+        or not re.fullmatch(r"[A-Za-z0-9_-]+=*", value)
+    ):
+        return False
+    try:
+        obj = json.loads(
+            base64.urlsafe_b64decode(value.rstrip("=") + "=" * (-len(value.rstrip("=")) % 4))
+        )
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(obj, dict) and "alg" in obj and set(obj) <= _JWT_HEADER_KEYS
+
+
 def public_default(value: str, kind: str) -> bool:
-    """A login password or hidden field (FREE) that is a well-known factory or placeholder password."""
-    return kind == FREE and value.lower() in _PUBLIC_DEFAULTS
+    """A login password or hidden field (FREE) that is a well-known factory or placeholder password, or any
+    value that is a documentation example or a JWT header."""
+    return (
+        (kind == FREE and value.lower() in _PUBLIC_DEFAULTS)
+        or value in _PUBLIC_EXAMPLES
+        or jwt_header(value)
+    )
 
 
 def context_only(value: str, kind: str, words: frozenset) -> bool:
@@ -438,7 +469,8 @@ def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
     """The list's strong entries and its context-only entries for ``items`` under ``key``, sorted."""
     words = dictionary_words()
     fields = secret_fields(items)
-    # only FREE pairs are dropped: a seed or number of the same value is still listed
+    # a factory password is dropped only as a FREE pair (a seed or number of the same value is still listed);
+    # a documentation example or a JWT header is dropped whatever field holds it
     fields = [(v, kind) for v, kind in fields if not public_default(v, kind)]
     always = {v for v, kind in fields if not context_only(v, kind, words)}
     cue = {v for v, kind in fields if context_only(v, kind, words)} - always

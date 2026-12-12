@@ -597,6 +597,48 @@ def test_a_public_default_password_is_not_listed(_config, monkeypatch, default, 
     assert PLAIN not in R.redact(f"pw {PLAIN}")
 
 
+def _b64url(obj):
+    import base64
+
+    return (
+        base64.urlsafe_b64encode(json.dumps(obj, separators=(",", ":")).encode())
+        .decode()
+        .rstrip("=")
+    )
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"login": {"totp": "JBSW" + "Y3DPEHPK3PXP"}},  # a library's documented example seed
+        {"notes": "HA_TOKEN: " + _b64url({"alg": "HS256", "typ": "JWT"})},
+        {"notes": "token: " + _b64url({"typ": "JWT", "alg": "RS256", "kid": "k1"})},
+        {"fields": [{"name": "jwt", "type": 1, "value": _b64url({"alg": "ES256"})}]},
+    ],
+    ids=["example-seed", "hs256-header", "rs256-header-kid", "hidden-header"],
+)
+def test_a_documentation_example_or_jwt_header_is_not_listed(_config, monkeypatch, item):
+    items = [dict(name="e", **item), {"name": "k", "login": {"password": PLAIN}}]
+    _build_with(_config, monkeypatch, items, words=frozenset())
+    assert len(_config.joinpath(R.VAULT_HASHES_FILE).read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [
+        {"sub": "1234567890", "name": "x", "iat": 1516239022},  # a payload, not a header
+        {"alg": "HS256", "typ": "JWT", "jku": "https://k.example"},  # a key outside the header set
+        {"typ": "JWT"},  # no alg
+    ],
+    ids=["payload", "extra-key", "no-alg"],
+)
+def test_other_base64_json_values_stay_listed(_config, monkeypatch, obj):
+    val = _b64url(obj)
+    items = [{"name": "j", "fields": [{"name": "t", "type": 1, "value": val}]}]
+    _build_with(_config, monkeypatch, items, words=frozenset())
+    assert val not in R.redact(f"value {val} here")
+
+
 def test_a_default_shaped_card_number_is_still_listed(_config, monkeypatch):
     code = "1234" + "56"
     _build_with(_config, monkeypatch, [{"name": "c", "card": {"code": code}}], words=frozenset())
