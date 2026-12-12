@@ -2794,3 +2794,231 @@ def test_a_short_word_between_a_flattened_run_and_its_closer_is_taken(sep):
     assert out.startswith("[redacted pem sha256:") and "ok" not in out, out
     out = redact("Private-Lines: 2 " + body + " ok" + sep + "Private-MAC: " + "0" * 40)
     assert out.startswith("[redacted ppk sha256:") and " ok" not in out, out
+
+
+# 2026-12-12: a "pat_" + base64 token (about 90 characters) was pasted into plan-chat and printed
+# into a lead's transcript. The token kind stops at "+" and "/", so a base64 key was stored in
+# pieces: 637 of these 1600 probes leaked a run of 8+ characters, the longest 72. Fake values only,
+# built here from a seeded generator.
+def _longest_surviving_run(body, out, floor=8):
+    for n in range(len(body), floor - 1, -1):
+        if any(body[i : i + n] in out for i in range(len(body) - n + 1)):
+            return n
+    return 0
+
+
+def _encoded_probes():
+    import base64
+
+    rnd = _random.Random(1212)
+    for i in range(400):
+        raw = rnd.randbytes(66)  # 88 characters of base64, about 90 with the prefix
+        body = (base64.urlsafe_b64encode if i % 2 else base64.b64encode)(raw).decode()
+        tok = ("pat_" + body) if i % 4 < 2 else body  # half prefixed, half bare
+        for ctx in (
+            f"here is the token {tok} thanks",
+            json.dumps({"content": f"key:\n{tok}"})[1:-1],  # raw JSONL, right after a \n escape
+            f'"{tok}"',
+            f"token={tok}",
+        ):
+            yield body, ctx
+
+
+def test_base64_secrets_leak_no_run_of_eight():
+    runs = [_longest_surviving_run(body, redact(ctx)) for body, ctx in _encoded_probes()]
+    leaks = [n for n in runs if n]
+    assert len(runs) == 1600
+    assert leaks == [], f"{len(leaks)} of 1600 leaked, longest {max(leaks)}"
+
+
+_ENC_CONTEXTS = {
+    "prose": lambda t: f"here is {t} ok",
+    "jsonl": lambda t: json.dumps({"c": f"k:\n{t}"})[1:-1],
+    "quoted": lambda t: f'"{t}"',
+    "assign": lambda t: f"token={t}",
+    "json-escaped-slash": lambda t: json.dumps({"c": t})[1:-1].replace("/", "\\/"),
+    "url-query": lambda t: (
+        "https://x.example/cb?code=" + __import__("urllib.parse").parse.quote(t, safe="") + "&s=1"
+    ),
+    "after-colon": lambda t: f"host:{t}",
+    "sentence-end": lambda t: f"it was {t}.",
+}
+
+
+def _key_has_marker(body):
+    return "+" in body or "/" in body or body.endswith("=")
+
+
+@pytest.mark.parametrize("nbytes", [15, 16, 18, 24, 32, 33, 48, 66, 96])
+@pytest.mark.parametrize("variant", ["std", "std-nopad", "url", "url-nopad"])
+@pytest.mark.parametrize("prefix", ["pat_", ""], ids=["pat", "bare"])
+def test_base64_keys_by_length_context_and_variant(nbytes, variant, prefix):
+    """Every pat_ key, and every bare key holding "+", "/", "=" padding or a digit, leaks no run of 8+.
+
+    Not pinned here, and measured instead: a bare key with NONE of those characters is the token
+    kind's, which needs a digit, so the ~(54/64)^n of such keys with no digit stay as they were before
+    this change (3.4% at 20 characters, 0.4% at 32, under 0.1% from 44); and a "/"-only key fails the
+    path gate by chance about 1 in 10,000 (2 of 21,600 measured). Both are below.
+    """
+    import base64
+
+    enc = base64.urlsafe_b64encode if variant.startswith("url") else base64.b64encode
+    rnd = _random.Random(nbytes * 31 + len(variant) * 7 + len(prefix))
+    checked = 0
+    for _ in range(60):
+        body = enc(rnd.randbytes(nbytes)).decode()
+        if variant.endswith("nopad"):
+            body = body.rstrip("=")
+        if not prefix and not _key_has_marker(body) and not any(c.isdigit() for c in body):
+            continue  # the token kind's digit rule, measured in the docstring
+        for name, wrap in _ENC_CONTEXTS.items():
+            text = wrap(prefix + body)
+            n = _longest_surviving_run(body, redact(text))
+            assert n == 0, f"{name}: a run of {n} survived from {text!r}"
+            checked += 1
+    assert checked >= 8 * 20
+
+
+def test_residual_rates_for_bare_keys_are_what_the_docstring_says():
+    import base64
+
+    rnd = _random.Random(2026)
+    gate_misses = 0
+    for _ in range(2000):
+        body = base64.b64encode(rnd.randbytes(18)).decode()  # 24 characters, the short end
+        if _key_has_marker(body) and _longest_surviving_run(body, redact(f"k {body} k")):
+            gate_misses += 1
+    assert (
+        gate_misses <= 4
+    )  # measured 2 in 21,600 across lengths; 4 of 2000 here would be a regression
+
+
+def test_a_json_escaped_slash_and_url_escapes_do_not_cut_a_key():
+    body = "Ab3dEf9hJkLmNoPq/rStUv2xYz+aB4dEfGh/jK"
+    assert _longest_surviving_run(body, redact(body.replace("/", "\\/"))) == 0
+    q = body.replace("/", "%2F").replace("+", "%2B") + "%3D"
+    out = redact("https://x.example/cb?code=" + q + "&s=1")
+    assert _longest_surviving_run(body, out) == 0
+    assert out.startswith("https://x.example/cb?code=[redacted encoded sha256:") and out.endswith(
+        "]&s=1"
+    )
+
+
+def test_a_key_longer_than_any_old_bound_is_taken_whole():
+    import base64
+
+    body = base64.b64encode(_random.Random(9).randbytes(4500)).decode()  # 6000 characters
+    for tok in (body, "pat_" + body):
+        out = redact(f"x {tok} y")
+        assert _longest_surviving_run(body, out) == 0
+        assert out.count("[redacted ") == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A/" * 60_000,
+        "Ab1+" * 30_000,
+        "\\/" * 60_000,
+        "%2F" * 40_000,
+        ("x" * 19 + "/") * 6_000,
+        "pat_" * 30_000,
+    ],
+    ids=["slash-runs", "plus-runs", "escaped-slashes", "url-escapes", "near-misses", "pat-heads"],
+)
+def test_encoded_and_pat_scan_in_linear_time_flat(text):
+    import sys
+    import time
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        t0 = time.perf_counter()
+        redact(text)
+        elapsed = time.perf_counter() - t0
+    finally:
+        sys.settrace(tracer)
+    assert elapsed < 2.0, elapsed
+
+
+def test_a_pat_token_gets_its_own_kind_and_redaction_is_idempotent():
+    import base64
+
+    body = base64.b64encode(_random.Random(5).randbytes(66)).decode()
+    out = redact(f"x pat_{body} y")
+    assert out == f"x {_ph('pat', 'pat_' + body)} y"
+    assert redact(out) == out
+
+
+def test_a_bare_base64_key_with_slashes_is_one_placeholder():
+    import base64
+
+    rnd = _random.Random(11)
+    body = next(
+        b
+        for b in (base64.b64encode(rnd.randbytes(33)).decode() for _ in range(500))
+        if "/" in b and "+" in b
+    )
+    out = redact(f"k {body} k")
+    assert out == f"k {_ph('encoded', body)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "/home/jp/Projects/memorypalace/mempalace/redact.py",
+        "~/.claude/projects/-home-jp-Projects-palace-nemotron/2ca17ab7-9efe-4c37-bc71-2a23568bc11c.jsonl",
+        "-home-jp-Projects-palace-nemotron/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
+        "Projects/palace-nemotron/scratch/age-orphans/p95-sweep-20261213",
+        "app/src/main/java/in/jphe/storyvox/ui/PlayerScreen2",
+        "https://github.com/techempower-org/mempalace/blob/main/mempalace/redact.py",
+        "see techempower-org/palace-daemon/pull/385 and jphein/forge-gateway#70",
+        "dates 2026/12/12 and 12/12/2026, times 09:43:07, ratio 50/60",
+        "origin/main..HEAD on fix/redact-pat-token-2026-12-12",
+        "PATH=/usr/local/bin:/usr/bin:/home/jp/.local/bin",
+        "x=1+2=3 and C++/Java/Python3 and a/b/c/d/e/f/g/h/i/j/k/l",
+        "srv/fleet/transcripts/Katana/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
+        "drawer_palace_nemotron_references_d6daffa975cc887fcae92963/sessions/2026-12-12",
+        "SECRET_FILE=/run/secrets/calcom and key=REDACTED-xxxxxxxxxxxxxxxxxxxx",
+        "pat_" + "x" * 250 + "A" * 30 + " a pat_ with one case in its first 200 units",
+        "compare Claude/OpenAI/Gemini on it",
+        "def pat_token_validation_check_name(): pass",
+    ],
+)
+def test_encoded_kind_keeps_paths_urls_and_dates(plain):
+    assert redact(plain) == plain
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "pat_/" * n,
+        lambda n: "pat_\\/" * n,
+        lambda n: "Ab3dEf9hJkLmNoPqRsTu+" + "=" * (5 * n),
+        lambda n: "Ab3dEf9hJkLmNoPqRsTu+" + "%3D" * (2 * n),
+        lambda n: "k=" * (3 * n),
+        lambda n: "A/" * (3 * n),
+    ],
+    ids=["pat-slash", "pat-escaped-slash", "padding", "url-padding", "assignments", "slash-runs"],
+)
+def test_encoded_and_pat_time_grows_linearly(make):
+    """xreview r2 of #690: 4x the input must cost about 4x the time, not 16x."""
+    import sys
+    import time
+
+    def timed(text):
+        best = float("inf")
+        for _ in range(3):
+            t0 = time.perf_counter()
+            redact(text)
+            best = min(best, time.perf_counter() - t0)
+        return best
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        small, large = timed(make(4_000)), timed(make(16_000))
+    finally:
+        sys.settrace(tracer)
+    assert large < 8 * small + 0.05, (small, large)
