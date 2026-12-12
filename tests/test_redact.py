@@ -2633,6 +2633,25 @@ def test_a_value_after_a_url_escape_is_taken_and_the_escape_stays(esc, kind, val
     assert redact("line" + esc + value) == "line" + esc + _placeholder(kind, value)
 
 
+# A literal "%" is no escape before these heads ("s" and "e" then "w"/"y" are never "%XX"), so a key after it is
+# taken (the guard's review of #686, claude-config#232: the "%" in their left classes had lost these).
+@pytest.mark.parametrize(
+    "lead", ["%", "50%", "line %"], ids=["bare", "after-digits", "after-blank"]
+)
+@pytest.mark.parametrize(
+    "kind,value",
+    [
+        ("digitalocean", "sk-do-" + "a" * 20),
+        ("litellm", "sk-" + "Aa" * 10),
+        ("blob", "ey" + "a" * 98),
+        ("blob", "ew" + "a" * 98),
+    ],
+    ids=["digitalocean", "litellm", "blob-ey", "blob-ew"],
+)
+def test_a_key_after_a_literal_percent_is_taken(lead, kind, value):
+    assert redact(lead + value) == lead + _placeholder(kind, value)
+
+
 def test_a_vault_needle_after_a_url_escape_is_found():
     import re
 

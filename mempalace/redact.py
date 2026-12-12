@@ -176,9 +176,12 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # ("sk-ecdsa-sha2-nistp256@openssh.com", "sk-ssh-ed25519@openssh.com") are names, not
     # keys. Kinds above win at a tie.
     # Each kind is looked for with its complement class, so each scan has one way to match.
+    # A literal "%" is a boundary for the sk- and e[wy] heads here: "%s", "%ew" and "%ey" are never a
+    # "%XX" escape, so no key starts inside one. Kinds whose head can be a hex digit (canvas, token, hex)
+    # keep "%" in their left exclusion class, so an escape's digits are never taken as a key's first character.
     # A DigitalOcean GenAI / model-access key: "sk-do-" and a token. Its own kind, ahead of litellm, so
     # it is named for what it is and a body of letters in one case (which litellm leaves) is caught too.
-    "digitalocean": r"(?:(?<![A-Za-z0-9_%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-do-[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
+    "digitalocean": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-do-[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
     # A Canvas LMS access token: a numeric id (shard or global id: 1 to 20 decimal digits, enough for a
     # 64-bit id; the range itself is not checked), "~", exactly 64 alphanumerics, in any mix of letters
     # and digits (2026-12-11: one was pasted into a session). It also starts after a JSON escape (\n,
@@ -187,7 +190,7 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # quoted value is taken. Accepted false positive: an id-~-64-hex shape in a path (a checksum) looks
     # the same and is taken. The same text is the claude-config guard's VENDOR["canvas"] (a drift test).
     "canvas": r"(?:(?<![A-Za-z0-9~%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))[0-9]{1,20}~[A-Za-z0-9]{64}(?![A-Za-z0-9])",
-    "litellm": r"(?:(?<![A-Za-z0-9_%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-"
+    "litellm": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-"
     r"(?!(?:ecdsa-sha2-nistp256|ssh-ed25519)(?:-cert-v01)?@openssh\.com(?![A-Za-z0-9_.-]))"
     r"(?:(?=[a-z0-9_-]{0,1000}[A-Z])(?=[A-Z0-9_-]{0,1000}[a-z])"
     r"|(?=[a-z0-9_-]{0,1000}[A-Z])(?=[A-Za-z_-]{0,1000}[0-9])"
@@ -211,7 +214,7 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # item, password and all (2026-11-07). Compact JSON encodes to "eyJ", pretty JSON to "ewo",
     # "ew0" or "eyA". It must start a run (or follow a raw JSONL escape), so a long path holding
     # "…news/…" is not taken from its middle. A short one ("eyJ" + a cursor) is left alone.
-    "blob": r"(?:(?<![A-Za-z0-9+%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))e[wy][A-Za-z0-9+/]{98,}={0,2}",
+    "blob": r"(?:(?<![A-Za-z0-9+])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))e[wy][A-Za-z0-9+/]{98,}={0,2}",
     # A TOTP or HOTP provisioning URI: its secret= is the second factor's seed.
     "otpauth": r"otpauth://[A-Za-z]{4}/[^\s\"'\\<>]+",
     # A bcrypt password hash. 2026-11-24: Caddy basic_auth lines and an app's admin user row reached 14
