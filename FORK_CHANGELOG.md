@@ -69,7 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **a DigitalOcean, LiteLLM or base64-blob key right after a literal "%" is redacted again** (`HEAD` — pending resolution)
+- **a DigitalOcean, LiteLLM or base64-blob key right after a literal "%" is redacted again** ([`081a46c`](https://github.com/techempower-org/mempalace/commit/081a46c))
   The URL-escape boundaries added in #686 also excluded a literal `%` before
   these three kinds, so `%sk-do-…`, `%sk-…` and `%ey…` passed in clear. Their
   heads can never sit inside a `%XX` escape, so `%` is a boundary for them
