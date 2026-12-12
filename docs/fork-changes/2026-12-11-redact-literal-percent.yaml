@@ -1,0 +1,16 @@
+seq: 225
+id: redact-literal-percent
+date: '2026-12-11'
+bucket: Fixed
+commit: HEAD
+area: Reliability
+summary: a DigitalOcean, LiteLLM or base64-blob key right after a literal "%" is redacted again
+files:
+  - mempalace/redact.py
+  - tests/test_redact.py
+body: |
+  The URL-escape boundaries added in #686 also excluded a literal `%` before
+  these three kinds, so `%sk-do-…`, `%sk-…` and `%ey…` passed in clear. Their
+  heads can never sit inside a `%XX` escape, so `%` is a boundary for them
+  again; `%XX` escapes and raw `\n`/`\r`/`\t` still are. Canvas, token and hex
+  keys, whose first character can be a hex digit, keep `%` excluded.

@@ -69,6 +69,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **a DigitalOcean, LiteLLM or base64-blob key right after a literal "%" is redacted again** (`HEAD` — pending resolution)
+  The URL-escape boundaries added in #686 also excluded a literal `%` before
+  these three kinds, so `%sk-do-…`, `%sk-…` and `%ey…` passed in clear. Their
+  heads can never sit inside a `%XX` escape, so `%` is a boundary for them
+  again; `%XX` escapes and raw `\n`/`\r`/`\t` still are. Canvas, token and hex
+  keys, whose first character can be a hex digit, keep `%` excluded.
+
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 - **redaction takes private keys in more layouts, and keys after a URL-escaped line break** ([`8add653`](https://github.com/techempower-org/mempalace/commit/8add653))
   A parity run of fake samples against the claude-config secret guard found
   key layouts the guard caught and redaction missed. PEM keys are now taken
