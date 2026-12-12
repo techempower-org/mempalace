@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **the nightly KG delete sweep reads MEMPALACE_POSTGRES_DSN from the dream's --key-file** (`HEAD` — pending resolution)
+- **the nightly KG delete sweep reads MEMPALACE_POSTGRES_DSN from the dream's --key-file** ([`49fa2c9`](https://github.com/techempower-org/mempalace/commit/49fa2c9))
   A unit that moved to --key-file (so no secrets file is an EnvironmentFile=)
   lost the Postgres DSN with it: keys.NAMES held only the two API keys, so
   every night logged kg_delete_sweep "skipped: no MEMPALACE_POSTGRES_DSN"

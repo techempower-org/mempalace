@@ -2,7 +2,7 @@ seq: 226
 id: dream-key-file-postgres-dsn
 date: '2026-12-12'
 bucket: Fixed
-commit: HEAD
+commit: 49fa2c9
 area: Reliability
 summary: the nightly KG delete sweep reads MEMPALACE_POSTGRES_DSN from the dream's --key-file
 body: |
@@ -14,5 +14,5 @@ body: |
   the named 0600 files, only when the environment does not already set it.
 tests: 1 (test_dream_keys.py::test_the_nightly_delete_sweep_gets_its_dsn_from_a_key_file)
 files:
-  - mempalace/dream/keys.py
-  - tests/test_dream_keys.py
+- mempalace/dream/keys.py
+- tests/test_dream_keys.py
