@@ -438,10 +438,8 @@ def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
     """The list's strong entries and its context-only entries for ``items`` under ``key``, sorted."""
     words = dictionary_words()
     fields = secret_fields(items)
-    fixed = {
-        v for v, kind in fields if kind != FREE
-    }  # a seed or number is listed whatever it reads as
-    fields = [(v, kind) for v, kind in fields if v in fixed or not public_default(v, kind)]
+    # only FREE pairs are dropped: a seed or number of the same value is still listed
+    fields = [(v, kind) for v, kind in fields if not public_default(v, kind)]
     always = {v for v, kind in fields if not context_only(v, kind, words)}
     cue = {v for v, kind in fields if context_only(v, kind, words)} - always
     hashes = sorted({vault_hash(key, v) for v in always})
