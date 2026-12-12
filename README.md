@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| the nightly KG delete sweep reads MEMPALACE_POSTGRES_DSN from the dream's --key-file | — | `HEAD` — pending resolution |
 | a DigitalOcean, LiteLLM or base64-blob key right after a literal "%" is redacted again | — | [`081a46c`](https://github.com/techempower-org/mempalace/commit/081a46c) |
 | redaction names Canvas LMS access tokens (an id, "~", 64 alphanumerics) in any mix of letters and digits | — | [`ccabc47`](https://github.com/techempower-org/mempalace/commit/ccabc47) |
 | redaction takes private keys in more layouts, and keys after a URL-escaped line break | — | [`8add653`](https://github.com/techempower-org/mempalace/commit/8add653) |

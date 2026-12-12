@@ -18,6 +18,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-12]
+
+
+### Fixed
+
+
+- **the nightly KG delete sweep reads MEMPALACE_POSTGRES_DSN from the dream's --key-file** (`HEAD` — pending resolution)
+  A unit that moved to --key-file (so no secrets file is an EnvironmentFile=)
+  lost the Postgres DSN with it: keys.NAMES held only the two API keys, so
+  every night logged kg_delete_sweep "skipped: no MEMPALACE_POSTGRES_DSN"
+  and the queued orphan Drawer vertices were never removed. The DSN holds
+  the database password, so it is read the same way as the keys: only from
+  the named 0600 files, only when the environment does not already set it.
+
+  *Tests:* 1 (test_dream_keys.py::test_the_nightly_delete_sweep_gets_its_dsn_from_a_key_file)
+  *Files:* `mempalace/dream/keys.py`, `tests/test_dream_keys.py`
+
+
 ## [2026-12-11]
 
 
