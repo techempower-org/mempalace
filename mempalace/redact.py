@@ -201,7 +201,12 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # characters, was pasted into plan-chat and printed into a lead's transcript). The body may hold
     # "+", "/" and "=", which end every other run here, so it is its own kind. It starts a token, or
     # follows a raw JSONL escape or a URL escape, as the sk- kinds do.
-    "pat": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))pat_[A-Za-z0-9+/=_-]{40,1000}",
+    # Unbounded: the whole body is taken however long it is (one class, so still linear). Upper and
+    # lower case are required, so a snake_case name ("pat_token_validation_check") is left.
+    # The body's units are the encoded kind's (_ENC_UNIT), so a JSON "\/" or a URL "%2F" does not end it.
+    "pat": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))pat_"
+    r"(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd])*[A-Z])(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd])*[a-z])"
+    r"(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd]){20,}",
     # Bot, user, app-level, refresh and rotated tokens: xoxb-, xoxp-, xapp-, xoxe-, xoxe.xoxp-.
     "slack": r"(?:xox[abposre](?:\.xox[abposre])?|xapp)-[0-9]+-[A-Za-z0-9-]{20,}",
     "aws": r"(?:AKIA|ASIA)[0-9A-Z]{16}",
@@ -342,54 +347,101 @@ def _shape_pass() -> Pass:
 # Every #619 shape needs a run of 17+ characters of the secret alphabet (quoted 17+, token 20+, hex 32+):
 # one single-class scan decides whether the combined pass can match at all. Text with no such run (most
 # prose, and adversarial runs of short keys) skips it (test_adversarial_runs_of_keys_scan_in_linear_time).
-_SHAPE_HINT = re.compile(r"[A-Za-z0-9_+/=-]{17}")
+# A JSON "\/" or URL "%2F"/"%2B"/"%3D" counts as one character of the run, so an escaped key is not
+# skipped here because its escapes break the run into pieces shorter than 17.
+_SHAPE_HINT = re.compile(r"(?:[A-Za-z0-9_+/=-]|\\/|%2[BbFf]|%3[Dd]){17}")
 
 
 # A base64 secret with no vendor prefix (2026-12-12). The token kind's alphabet stops at "+" and "/",
 # so a bare base64 key was cut into pieces there and every piece under 20 characters was stored as it
 # was: 637 of 1600 probes leaked a run of 8+, the longest 72. This kind takes the WHOLE run of the
-# base64 alphabet (both variants: "+/" and "-_", "=" padding), 24 to 4000 characters, holding "+", "/"
-# or "=" (a run without them is the token kind's), upper case, lower case and a digit. It starts a run
-# (or follows a raw JSONL or URL escape), so it is never taken from the middle of one.
-#
-# Paths, URLs and dates are runs of this alphabet too, so the regex only proposes and
-# ``_looks_encoded`` decides: at least 15% upper case, 15% lower case, 5% digits, and a change of case
-# between adjacent letters at least once per 8 characters. Random base64 averages 41% / 41% / 16% and
-# about one case change per 3 characters; a path ("-home-jp-Projects-x/2ca17ab7-9efe-…", "src/main/
-# java/…/PlayerScreen2") has almost no upper case and few case changes. A rejected run is left as it
-# was for the other shape kinds, so nothing they caught before is lost.
+# base64 alphabet (both variants: "+/" and "-_", "=" padding), 20 characters or more, holding at least
+# one "+", "/" or "=". A run without any of them is the token kind's, which already takes it whole.
+# A "/" may be spelled "\/" (JSON) and "+", "/", "=" as "%2B", "%2F", "%3D" (URL): they are part of
+# the run, so an escaped key is not cut into pieces either. It starts a run (or follows a raw JSONL or
+# URL escape), so it is never taken from the middle of one. Unbounded, and still linear: a run can
+# start only where the previous character is outside the alphabet, and no unit is ambiguous.
+_ENC_UNIT = r"(?:[A-Za-z0-9_+/=-]|\\/|%2[BbFf]|%3[Dd])"
 _ENCODED = re.compile(
     r"(?:(?<![A-Za-z0-9_+/=\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
-    r"(?=[A-Za-z0-9_+/=-]{0,4000}[+/=])"
-    r"[A-Za-z0-9_+/=-]{24,4000}(?![A-Za-z0-9_+/=-])"
+    r"(?=[A-Za-z0-9_-]*(?:[+/=]|\\/|%2[BbFf]|%3[Dd]))"
+    rf"{_ENC_UNIT}{{20,}}(?!{_ENC_UNIT})"
+)
+_ENC_ESCAPES = (
+    ("\\/", "/"),
+    ("%2B", "+"),
+    ("%2b", "+"),
+    ("%2F", "/"),
+    ("%2f", "/"),
+    ("%3D", "="),
+    ("%3d", "="),
 )
 
 
 def _looks_encoded(s: str) -> bool:
+    """Whether a proposed run is a key rather than a path, a URL or a date.
+
+    A run holding "+", or ending in "=" padding, and both cases is taken: paths, URLs and dates do not
+    hold them in a 20+ run of this alphabet with mixed case. An "=" inside the run is an assignment
+    ("SECRET_FILE=/run/…", "key=REDACTED-…", "line%3D<token>"), not padding, so it is no marker: such a
+    run is judged by its "/" alone, or left to the other kinds. A run whose only marker is "/" has the
+    shape of a path, so it
+    must also be at least 15% upper case and 15% lower case, and the class (upper, lower, digit) must
+    change between adjacent characters at least once per 4 characters. Random base64 averages 41% /
+    41% upper / lower and about two class changes per 3 characters; a path ("-home-jp-Projects-x/
+    2ca17ab7-9efe-…", "src/main/java/…/PlayerScreen2") has almost no upper case, and slash-joined words
+    ("Claude/OpenAI/Gemini") change class at word starts only. The price is measured in the tests.
+    """
+    for esc, ch in _ENC_ESCAPES:
+        s = s.replace(esc, ch)
     n = len(s)
     upper = sum(1 for c in s if "A" <= c <= "Z")
     lower = sum(1 for c in s if "a" <= c <= "z")
-    digit = sum(1 for c in s if "0" <= c <= "9")
-    if upper * 100 < 15 * n or lower * 100 < 15 * n or digit * 100 < 5 * n:
+    if not upper or not lower:
         return False
-    changes = sum(
-        1
-        for a, b in zip(s, s[1:])
-        if a.isascii()
-        and b.isascii()
-        and a.isalpha()
-        and b.isalpha()
-        and a.isupper() != b.isupper()
-    )
-    return changes * 8 >= n
+    if "+" in s or s.endswith("="):
+        return True
+    if "/" not in s:
+        return False
+    if upper * 100 < 15 * n or lower * 100 < 15 * n:
+        return False
+    return _class_changes(s) * 4 >= n
+
+
+def _char_class(c: str) -> int:
+    if "A" <= c <= "Z":
+        return 1
+    if "a" <= c <= "z":
+        return 2
+    if "0" <= c <= "9":
+        return 3
+    return 0
+
+
+def _class_changes(s: str) -> int:
+    """Adjacent pairs of letters or digits whose class differs (a separator pair counts as neither)."""
+    return sum(1 for a, b in zip(s, s[1:]) if 0 != _char_class(a) != _char_class(b) != 0)
+
+
+# The first "=" (or "%3D") that is not trailing padding: the end of an assignment's name.
+_ENC_ASSIGN = re.compile(r"(?:=|%3[Dd])(?!(?:=|%3[Dd])*$)")
+
+
+def _is_encoded(s: str) -> bool:
+    return len(s) >= 20 and len(set(s)) >= _SHAPE_MIN_DISTINCT and _looks_encoded(s)
 
 
 def _redact_encoded(text: str) -> str:
     def replace(m: re.Match) -> str:
         s = m.group(0)
-        if len(set(s)) < _SHAPE_MIN_DISTINCT or not _looks_encoded(s):
-            return s
-        return _placeholder("encoded", s)
+        # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
+        # run's mix, so the value is judged alone first, and only it is replaced; the name stays.
+        eq = _ENC_ASSIGN.search(s)
+        if eq and _is_encoded(s[eq.end() :]):
+            return s[: eq.end()] + _placeholder("encoded", s[eq.end() :])
+        if _is_encoded(s):
+            return _placeholder("encoded", s)
+        return s
 
     return _ENCODED.sub(replace, text)
 

@@ -2831,6 +2831,116 @@ def test_base64_secrets_leak_no_run_of_eight():
     assert leaks == [], f"{len(leaks)} of 1600 leaked, longest {max(leaks)}"
 
 
+_ENC_CONTEXTS = {
+    "prose": lambda t: f"here is {t} ok",
+    "jsonl": lambda t: json.dumps({"c": f"k:\n{t}"})[1:-1],
+    "quoted": lambda t: f'"{t}"',
+    "assign": lambda t: f"token={t}",
+    "json-escaped-slash": lambda t: json.dumps({"c": t})[1:-1].replace("/", "\\/"),
+    "url-query": lambda t: (
+        "https://x.example/cb?code=" + __import__("urllib.parse").parse.quote(t, safe="") + "&s=1"
+    ),
+    "after-colon": lambda t: f"host:{t}",
+    "sentence-end": lambda t: f"it was {t}.",
+}
+
+
+def _key_has_marker(body):
+    return "+" in body or "/" in body or body.endswith("=")
+
+
+@pytest.mark.parametrize("nbytes", [15, 16, 18, 24, 32, 33, 48, 66, 96])
+@pytest.mark.parametrize("variant", ["std", "std-nopad", "url", "url-nopad"])
+@pytest.mark.parametrize("prefix", ["pat_", ""], ids=["pat", "bare"])
+def test_base64_keys_by_length_context_and_variant(nbytes, variant, prefix):
+    """Every pat_ key, and every bare key holding "+", "/", "=" padding or a digit, leaks no run of 8+.
+
+    Not pinned here, and measured instead: a bare key with NONE of those characters is the token
+    kind's, which needs a digit, so the ~(54/64)^n of such keys with no digit stay as they were before
+    this change (3.4% at 20 characters, 0.4% at 32, under 0.1% from 44); and a "/"-only key fails the
+    path gate by chance about 1 in 10,000 (2 of 21,600 measured). Both are below.
+    """
+    import base64
+
+    enc = base64.urlsafe_b64encode if variant.startswith("url") else base64.b64encode
+    rnd = _random.Random(nbytes * 31 + len(variant) * 7 + len(prefix))
+    checked = 0
+    for _ in range(60):
+        body = enc(rnd.randbytes(nbytes)).decode()
+        if variant.endswith("nopad"):
+            body = body.rstrip("=")
+        if not prefix and not _key_has_marker(body) and not any(c.isdigit() for c in body):
+            continue  # the token kind's digit rule, measured in the docstring
+        for name, wrap in _ENC_CONTEXTS.items():
+            text = wrap(prefix + body)
+            n = _longest_surviving_run(body, redact(text))
+            assert n == 0, f"{name}: a run of {n} survived from {text!r}"
+            checked += 1
+    assert checked >= 8 * 20
+
+
+def test_residual_rates_for_bare_keys_are_what_the_docstring_says():
+    import base64
+
+    rnd = _random.Random(2026)
+    gate_misses = 0
+    for _ in range(2000):
+        body = base64.b64encode(rnd.randbytes(18)).decode()  # 24 characters, the short end
+        if _key_has_marker(body) and _longest_surviving_run(body, redact(f"k {body} k")):
+            gate_misses += 1
+    assert (
+        gate_misses <= 4
+    )  # measured 2 in 21,600 across lengths; 4 of 2000 here would be a regression
+
+
+def test_a_json_escaped_slash_and_url_escapes_do_not_cut_a_key():
+    body = "Ab3dEf9hJkLmNoPq/rStUv2xYz+aB4dEfGh/jK"
+    assert _longest_surviving_run(body, redact(body.replace("/", "\\/"))) == 0
+    q = body.replace("/", "%2F").replace("+", "%2B") + "%3D"
+    out = redact("https://x.example/cb?code=" + q + "&s=1")
+    assert _longest_surviving_run(body, out) == 0
+    assert out.startswith("https://x.example/cb?code=[redacted encoded sha256:") and out.endswith(
+        "]&s=1"
+    )
+
+
+def test_a_key_longer_than_any_old_bound_is_taken_whole():
+    import base64
+
+    body = base64.b64encode(_random.Random(9).randbytes(4500)).decode()  # 6000 characters
+    for tok in (body, "pat_" + body):
+        out = redact(f"x {tok} y")
+        assert _longest_surviving_run(body, out) == 0
+        assert out.count("[redacted ") == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A/" * 60_000,
+        "Ab1+" * 30_000,
+        "\\/" * 60_000,
+        "%2F" * 40_000,
+        ("x" * 19 + "/") * 6_000,
+        "pat_" * 30_000,
+    ],
+    ids=["slash-runs", "plus-runs", "escaped-slashes", "url-escapes", "near-misses", "pat-heads"],
+)
+def test_encoded_and_pat_scan_in_linear_time(text):
+    import sys
+    import time
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        t0 = time.perf_counter()
+        redact(text)
+        elapsed = time.perf_counter() - t0
+    finally:
+        sys.settrace(tracer)
+    assert elapsed < 2.0, elapsed
+
+
 def test_a_pat_token_gets_its_own_kind_and_redaction_is_idempotent():
     import base64
 
@@ -2870,6 +2980,9 @@ def test_a_bare_base64_key_with_slashes_is_one_placeholder():
         "x=1+2=3 and C++/Java/Python3 and a/b/c/d/e/f/g/h/i/j/k/l",
         "srv/fleet/transcripts/Katana/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
         "drawer_palace_nemotron_references_d6daffa975cc887fcae92963/sessions/2026-12-12",
+        "SECRET_FILE=/run/secrets/calcom and key=REDACTED-xxxxxxxxxxxxxxxxxxxx",
+        "compare Claude/OpenAI/Gemini on it",
+        "def pat_token_validation_check_name(): pass",
     ],
 )
 def test_encoded_kind_keeps_paths_urls_and_dates(plain):
