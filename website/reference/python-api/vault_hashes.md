@@ -109,6 +109,14 @@ def short_letters(value: str) -> bool
 Letters only (any script) and at most _SHORT_LETTERS_MAX of them: a name, a place or a brand reads this way
 whether or not a dictionary lists it.
 
+### `public_default`
+
+```python
+def public_default(value: str, kind: str) -> bool
+```
+
+A login password or hidden field (FREE) that is a well-known factory or placeholder password.
+
 ### `context_only`
 
 ```python
