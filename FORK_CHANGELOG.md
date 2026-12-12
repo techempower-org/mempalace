@@ -69,7 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **redaction takes private keys in more layouts, and keys after a URL-escaped line break** (`HEAD` — pending resolution)
+- **redaction takes private keys in more layouts, and keys after a URL-escaped line break** ([`8add653`](https://github.com/techempower-org/mempalace/commit/8add653))
   A parity run of fake samples against the claude-config secret guard found
   key layouts the guard caught and redaction missed. PEM keys are now taken
   when the body is glued to the header, flattened onto one line with blanks

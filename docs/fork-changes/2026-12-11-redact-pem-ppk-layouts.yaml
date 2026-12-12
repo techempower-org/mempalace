@@ -2,13 +2,9 @@ seq: 223
 id: redact-pem-ppk-layouts
 date: '2026-12-11'
 bucket: Fixed
-commit: HEAD
-fork_pr: 686
+commit: 8add653
 area: Privacy
 summary: redaction takes private keys in more layouts, and keys after a URL-escaped line break
-files:
-  - mempalace/redact.py
-  - tests/test_redact.py
 body: |
   A parity run of fake samples against the claude-config secret guard found
   key layouts the guard caught and redaction missed. PEM keys are now taken
@@ -23,3 +19,7 @@ body: |
   escape before a token now counts as a boundary, as a JSON escape already
   did, and no match starts inside an escape, so a DigitalOcean key or a
   base64 blob after %0A is caught and a git sha after one stays whole.
+fork_pr: 686
+files:
+- mempalace/redact.py
+- tests/test_redact.py
