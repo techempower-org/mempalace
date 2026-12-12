@@ -1990,6 +1990,7 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
 @pytest.mark.parametrize(
     "tail",
     [
+        "\n" * 5000 + "!",
         " \n" * 5000 + "!",
         "\t \n" * 5000 + "!",
         " \\n" * 5000 + "!",
@@ -2004,6 +2005,7 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
         "%20" * 3000 + "!",
     ],
     ids=[
+        "bare-line-breaks",
         "blank-lines",
         "tab-blank-lines",
         "escaped-blank-lines",
