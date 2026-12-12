@@ -17,8 +17,8 @@ seed, every hidden custom field and every text field under a secret label, a car
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
-login password or hidden field that is an ordinary word (``context_only``) is written ``c &lt;hex>``, matched only
-after a credential cue.
+login password or hidden field that is an ordinary word or a short run of letters only, such as a name
+(``context_only``), is written ``c &lt;hex>``, matched only after a credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -100,13 +100,22 @@ def ordinary_word(value: str, words: frozenset) -> bool
 A word of the system English dictionaries (case-insensitive). No shape rule: a random one-case string is a
 real secret (a random 12-letter one holds ~56 bits) and stays matched everywhere.
 
+### `short_letters`
+
+```python
+def short_letters(value: str) -> bool
+```
+
+Letters only (any script) and at most _SHORT_LETTERS_MAX of them: a name, a place or a brand reads this way
+whether or not a dictionary lists it.
+
 ### `context_only`
 
 ```python
 def context_only(value: str, kind: str, words: frozenset) -> bool
 ```
 
-Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary word.
+Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary word or short letters only.
 
 ### `build`
 

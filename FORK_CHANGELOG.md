@@ -51,6 +51,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 
+- **a password or hidden field of ten or fewer letters only (a name) is listed context-only** (`HEAD` — pending resolution)
+  After the list took password history and labelled fields, one vault value,
+  a 9-letter name that no dictionary lists, matched 116 synced notes. A login
+  password, history entry, hidden field or labelled value made of letters only,
+  ten or fewer of them, is now written `c <hex>` like a dictionary word: it is
+  redacted only right after a credential cue (`password=`, `--token `,
+  `ssid: `, URL userinfo). Eleven letters or more, or any digit or punctuation,
+  stays matched everywhere. TOTP seeds, card and identity numbers are never
+  demoted.
+
+  *Files:* `mempalace/redact.py`, `mempalace/vault_hashes.py`, `tests/test_redact_vault_hashes.py`
+
+
 - **the vault hash list also covers password history, secret-labelled text fields and secrets in notes** ([`c69855a`](https://github.com/techempower-org/mempalace/commit/c69855a))
   Confirmed leaks held values outside the list: rotated passwords, text
   fields named like `api_key` or `security_code`, and tokens in notes.
