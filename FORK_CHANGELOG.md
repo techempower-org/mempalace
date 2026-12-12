@@ -69,6 +69,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **redaction takes private keys in more layouts, and keys after a URL-escaped line break** (`HEAD` — pending resolution)
+  A parity run of fake samples against the claude-config secret guard found
+  key layouts the guard caught and redaction missed. PEM keys are now taken
+  when the body is glued to the header, flattened onto one line with blanks
+  (a short last run counts when END or Private-MAC closes it, on the same
+  line or the next, so a short word right there goes with the key),
+  wrapped at a short width (only when its END line closes it), quoted with
+  "> ", followed by prose, or broken by a lone CR; prose right after a
+  header is left alone. PuTTY keys are taken when quoted or when the first
+  line sits on the Private-Lines line. A URL-escaped key (%0A breaks, %2D
+  dashes, %20 or %09 blanks, %2B/%2F/%3D in the body) is taken too. Any URL
+  escape before a token now counts as a boundary, as a JSON escape already
+  did, and no match starts inside an escape, so a DigitalOcean key or a
+  base64 blob after %0A is caught and a git sha after one stays whole.
+
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 - **drawer deletes in the AGE graph run as plain SQL under an edge-table lock, never a Cypher DETACH DELETE, and edges a cached-plan writer leaves behind are collected** ([`72afe78`](https://github.com/techempower-org/mempalace/commit/72afe78))
   On AGE PG16 1.6.0 a Cypher DELETE can open a table by a garbage label
   name (apache/age#2588, unfixed on the PG16 branch); the nightly delete
