@@ -109,13 +109,23 @@ def short_letters(value: str) -> bool
 Letters only (any script) and at most _SHORT_LETTERS_MAX of them: a name, a place or a brand reads this way
 whether or not a dictionary lists it.
 
+### `jwt_header`
+
+```python
+def jwt_header(value: str) -> bool
+```
+
+A base64url JSON object naming only a JWT's algorithm, type, key id or content type: a token's public
+first part, never its secret.
+
 ### `public_default`
 
 ```python
 def public_default(value: str, kind: str) -> bool
 ```
 
-A login password or hidden field (FREE) that is a well-known factory or placeholder password.
+A login password or hidden field (FREE) that is a well-known factory or placeholder password, or any
+value that is a documentation example or a JWT header.
 
 ### `context_only`
 

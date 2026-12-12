@@ -51,18 +51,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 
-- **short letters-only passwords are listed context-only; factory and placeholder passwords are not listed** (`HEAD` — pending resolution)
+- **short letters-only passwords listed context-only; factory passwords, doc examples, JWT headers left off** (`HEAD` — pending resolution)
   After the list took password history and labelled fields, the memory-secrets
   check found vault values in 291 synced notes. Most were not secrets. The
   largest, a Wi-Fi network name of nine lower-case letters kept in a hidden
-  field, was in 183 files; four more were public defaults ("password" in
-  fourteen logins, two digit runs, Elastic's quick-start password).
+  field, was in 183 files; six more were public strings ("password" in
+  fourteen logins, two digit runs, Elastic's quick-start password, a TOTP
+  library's example seed, the HS256 JWT header).
 
   A login password, history entry, hidden field or labelled value made of
   letters only, ten or fewer of them, is now written `c <hex>` like a
   dictionary word: it is redacted only right after a credential cue. A value
   that is a well-known factory or placeholder password is not listed at all,
-  since `password=password` is how a placeholder reads. TOTP seeds, card and
+  since `password=password` is how a placeholder reads; nor is a documented
+  example seed or a JWT header (base64 JSON naming `alg` and nothing beyond
+  `alg`/`typ`/`kid`/`cty`), whatever field holds it. Other TOTP seeds, card and
   identity numbers are never demoted or left off.
 
   *Files:* `mempalace/redact.py`, `mempalace/vault_hashes.py`, `tests/test_redact_vault_hashes.py`
