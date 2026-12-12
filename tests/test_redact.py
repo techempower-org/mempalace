@@ -2644,8 +2644,9 @@ def test_a_value_after_a_url_escape_is_taken_and_the_escape_stays(esc, kind, val
         ("digitalocean", "sk-do-" + "a" * 20),
         ("litellm", "sk-" + "Aa" * 10),
         ("blob", "ey" + "a" * 98),
+        ("blob", "ew" + "a" * 98),
     ],
-    ids=["digitalocean", "litellm", "blob"],
+    ids=["digitalocean", "litellm", "blob-ey", "blob-ew"],
 )
 def test_a_key_after_a_literal_percent_is_taken(lead, kind, value):
     assert redact(lead + value) == lead + _placeholder(kind, value)

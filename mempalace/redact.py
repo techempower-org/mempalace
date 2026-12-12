@@ -178,7 +178,7 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # Each kind is looked for with its complement class, so each scan has one way to match.
     # A literal "%" is a boundary for the sk- and e[wy] heads here: "%s", "%ew" and "%ey" are never a
     # "%XX" escape, so no key starts inside one. Kinds whose head can be a hex digit (canvas, token, hex)
-    # keep "%" out of their left class so an escape's digits are never taken as a key's first character.
+    # keep "%" in their left exclusion class, so an escape's digits are never taken as a key's first character.
     # A DigitalOcean GenAI / model-access key: "sk-do-" and a token. Its own kind, ahead of litellm, so
     # it is named for what it is and a body of letters in one case (which litellm leaves) is caught too.
     "digitalocean": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-do-[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
