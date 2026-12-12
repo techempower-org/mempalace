@@ -63,3 +63,21 @@ def test_the_cli_reads_key_files_before_the_run(tmp_path, monkeypatch):
     except SystemExit:
         pass
     assert seen["key"] == k
+
+
+def test_the_nightly_delete_sweep_gets_its_dsn_from_a_key_file(tmp_path, monkeypatch):
+    # 12-12: the 11-17 unit dropped EnvironmentFile= for --key-file, and NAMES held only the two API keys,
+    # so every night logged kg_delete_sweep "skipped: no MEMPALACE_POSTGRES_DSN" and drained nothing.
+    from mempalace import kg_delete_queue, kg_writethrough
+
+    dsn = "postgresql://fake:%s@127.0.0.1:1/none" % secrets.token_hex(6)
+    f = _write(tmp_path / "daemon.env", "PALACE_API_KEY=x\nMEMPALACE_POSTGRES_DSN=%s\n" % dsn)
+    env = {}
+    assert "MEMPALACE_POSTGRES_DSN" in keys.load([f], environ=env)
+    assert env["MEMPALACE_POSTGRES_DSN"] == dsn
+
+    monkeypatch.setenv("MEMPALACE_KG_DELETETHROUGH", "1")
+    probed = []
+    monkeypatch.setattr(kg_writethrough, "age_graph_exists", lambda d: probed.append(d) or False)
+    assert kg_delete_queue.sweep_from_env(env) == {"skipped": "no AGE graph"}
+    assert probed == [dsn]
