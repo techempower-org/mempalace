@@ -3022,3 +3022,165 @@ def test_encoded_and_pat_time_grows_linearly(make):
     finally:
         sys.settrace(tracer)
     assert large < 8 * small + 0.05, (small, large)
+
+
+# 2026-12-13, CHECK palace-secret-drawers: a run with inner "=" signs ("<17>=<5>=<27>@mail.gmail.com>",
+# "<8>=<15>=<26>@…") was cut by the token kind, which took only the tail after the last "="; the head
+# (value bytes, not a name) stayed in clear and, ending in "=", read as padded base64 on the next
+# redact(). Fake values only, built here.
+_ANY_PH = __import__("re").compile(r"\[redacted [a-z]+(?: sha256:[0-9a-f]{8})?\]")
+
+
+def _rand_seg(rnd, n, alphabet=_string.ascii_letters + _string.digits):
+    while True:
+        s = "".join(rnd.choice(alphabet) for _ in range(n))
+        if (
+            any(c.isupper() for c in s)
+            and any(c.islower() for c in s)
+            and any(c.isdigit() for c in s)
+        ):
+            return s
+
+
+@pytest.mark.parametrize("lens", [(17, 5, 27), (8, 15, 26), (12, 3, 30)])
+def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
+    rnd = _random.Random(sum(lens))
+    run = "=".join(_rand_seg(rnd, n) for n in lens)
+    for wrap in ("<{}@mail.gmail.com>", "id: {} ok", '"{}"'):
+        text = wrap.format(run)
+        out = redact(text)
+        assert out == wrap.format(_ph("encoded", run)), text  # no byte of the run survives
+        assert redact(out) == out
+
+
+@pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
+@pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
+def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, eq):
+    rnd = _random.Random(len(name) + len(eq))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    out = redact(f"k {name}{eq}{value} k")
+    assert out == f"k {name}{eq}{_ph('encoded', value)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
+def test_a_name_that_would_read_as_padding_goes_with_its_value(eq):
+    """xreview r1 of #691: "abcdefghijklmnopqRst=" left alone is padded base64 to the next redact(), so
+    keeping it broke idempotence; it goes with the value instead."""
+    name = "abcdefghijklmnopqRst"
+    rnd = _random.Random(len(eq))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    run = f"{name}{eq}{value}"
+    out = redact(f"k {run} k")
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "tail", ["[redacted nonsense", "[redacted token sha256:12345678] k"], ids=["malformed", "valid"]
+)
+@pytest.mark.parametrize("eq", ["=", "%3D"])
+def test_a_literal_placeholder_after_a_run_does_not_keep_it(tail, eq):
+    """xreview r2 of #691: what follows a run is the writer's text, so a "[redacted " typed after it must
+    not decide that the run is a kept name."""
+    run = f"abcdefghijklmnopqRst{eq}"
+    assert redact(f"k {run}{tail}") == f"k {_ph('encoded', run)}{tail}"
+    assert redact(f"k {run}{tail}", skip_hex=True) == f"k {_ph('encoded', run)}{tail}"
+
+
+@pytest.mark.parametrize("name", ["token", "apiKey"])
+def test_a_credential_name_is_the_assignment_kinds_and_stays_idempotent(name):
+    rnd = _random.Random(len(name))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    out = redact(f"{name}={value} done")
+    assert out == f"{name}=[redacted assignment] done"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
+def test_a_head_that_is_no_name_goes_with_an_encoded_tail(eq):
+    """xreview r1 of #691: the "name=<encoded value>" shortcut kept any head, so a 19-character random
+    head stayed in clear and, with its "=", was taken on the next call."""
+    head = "aB3cD4eF5gH6jK7mN8p"
+    tail = "qR9sT0uV1wX2yZ3aC4dE5fG6hJ7="
+    out = redact(f"k {head}{eq}{tail} k")
+    assert out == f"k {_ph('encoded', head + eq + tail)} k"
+    assert redact(out) == out
+
+
+def test_a_run_the_later_pass_cuts_in_several_pieces_is_one_placeholder():
+    rnd = _random.Random(31)
+    run = "=".join([_rand_seg(rnd, 17), _rand_seg(rnd, 25), _rand_seg(rnd, 25)])
+    out = redact(f"k {run} k")
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
+def test_skip_hex_leaves_a_hex_value_and_still_takes_a_cut_token():
+    rnd = _random.Random(32)
+    head = _rand_seg(rnd, 17)
+    hexrun = f"{head}={'0123456789abcdef' * 3}"
+    assert redact(f"k {hexrun} k", skip_hex=True) == f"k {hexrun} k"
+    run = f"{head}={_rand_seg(rnd, 5)}={_rand_seg(rnd, 27)}"
+    out = redact(f"k {run} k", skip_hex=True)
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out, skip_hex=True) == out
+
+
+def test_a_stored_head_left_before_a_placeholder_goes_and_a_short_name_stays():
+    """Drawers written before this fix hold "<head>=<5>=[redacted token …]": that 20+ unit head ends in
+    "=" and is taken as padded base64 on the next redact() (as before), once; a short name stays."""
+    rnd = _random.Random(33)
+    head = _rand_seg(rnd, 17) + "=" + _rand_seg(rnd, 5) + "="
+    tok = _ph("token", "x" * 27)
+    out = redact(f"<{head}{tok}@mail.gmail.com>")
+    assert out == f"<{_ph('encoded', head)}{tok}@mail.gmail.com>"
+    assert redact(out) == out
+    kept = f"k SESSION_ID={tok} k"
+    assert redact(kept) == kept
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="residual, Flow 8a08d5b9: a head under 20 units left before a placeholder (a stored pre-fix "
+    "drawer, or a vendor pass that took the tail first) is below every shape's floor, and without "
+    "provenance no rule tells it from a name (xreview r2 of #691); the same on main",
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "k aB3cD4eF5gH6jK7mN8=[redacted token sha256:12345678] k",
+        "k aB3cD4eF5gH6jK7mN8=ghp_" + "A1" * 18 + " k",
+    ],
+    ids=["stored", "vendor-tail"],
+)
+def test_a_short_head_before_a_taken_value_is_a_known_residual(text):
+    assert "aB3cD4eF5gH6jK7mN8" not in redact(text)
+
+
+def test_runs_with_inner_equals_are_idempotent_and_leak_no_value_byte():
+    """Seeded A=B[=C[=D]] runs (each part mixed case with a digit) in prose. Once any part is taken,
+    what is left besides placeholders is exactly the context, plus the first part and its "=" only when
+    that part has a name's shape. Among such taken runs, a random first part kept that way is pinned
+    at 3% or less (the conditional rate in this sample, not _is_name's rate on any one length)."""
+    from mempalace.redact import _is_name
+
+    rnd = _random.Random(1213)
+    taken = heads_kept = 0
+    for _ in range(2000):
+        segs = [_rand_seg(rnd, rnd.randint(3, 30)) for _ in range(rnd.randint(2, 4))]
+        run = "=".join(segs)
+        text = f"k {run} k"
+        out = redact(text)
+        assert redact(out) == out, run
+        if out == text:
+            continue
+        taken += 1
+        left = _ANY_PH.sub("", out)
+        if left == f"k {segs[0]}= k":
+            assert _is_name(segs[0]), (run, out)
+            heads_kept += 1
+        else:
+            assert left == "k  k", (run, out)
+    assert taken > 1000
+    assert heads_kept * 100 <= taken * 3, (heads_kept, taken)
