@@ -215,8 +215,17 @@ def _jwt_header(s: str) -> bool:
 
 
 def _public_value(s: str) -> bool:
-    """Whether a note token is public by its encoding: a public key that checks, or a JWT header (see above)."""
-    return _nkey_public(s) or _age_recipient(s) or _jwt_header(s)
+    """Whether a note token is a public key encoding that checks (see the block above)."""
+    return _nkey_public(s) or _age_recipient(s)
+
+
+def _jwt_header_at(notes: str, start: int, end: int) -> bool:
+    """Whether notes[start:end] is a constant JWT header in the place of one: the first segment of a dotted token
+    (a "." right after it, nothing token-like right before it). Only there: the same string standing alone could be
+    someone's password, and then it stays listed (xreview r2 on #696)."""
+    if not _jwt_header(notes[start:end]) or notes[end : end + 1] != ".":
+        return False
+    return start == 0 or not (notes[start - 1].isalnum() or notes[start - 1] in "_-.")
 
 
 def _declared_public(fields: Any) -> frozenset:
@@ -302,6 +311,8 @@ def _note_secrets(notes: str, words: frozenset = frozenset()) -> Tuple[List[str]
     for rx in _HASH_TOKENS:
         for m in rx.finditer(notes):
             cand = m.group(0)
+            if _jwt_header_at(notes, m.start(), m.end()):
+                continue
             for s in {cand, cand.rstrip(_HASH_TRAIL)}:
                 if token_shaped(s, words) and not _public_value(s):
                     tokens.append(s)

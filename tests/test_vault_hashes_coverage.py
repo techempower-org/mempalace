@@ -510,7 +510,7 @@ def test_a_jwt_in_a_note_lists_the_token_and_payload_but_not_the_header(template
     "header", [{"alg": "RS256", "typ": "JWT"}, {"typ": "JWT", "alg": "ES256"}, {"alg": "HS512"}]
 )
 def test_a_constant_header_is_public(header):
-    assert VH._public_value(_b64url(header))
+    assert VH._jwt_header(_b64url(header))
 
 
 SECRET_PART = "kq" + "8Zt" + "3vWm" + "9Lp"  # built at run time
@@ -536,7 +536,7 @@ SECRET_PART = "kq" + "8Zt" + "3vWm" + "9Lp"  # built at run time
     ],
 )
 def test_nothing_but_a_constant_header_is_public(segment):
-    assert not VH._public_value(segment)
+    assert not VH._jwt_header(segment)
 
 
 @pytest.mark.parametrize(
@@ -550,6 +550,32 @@ def test_a_value_shaped_like_a_header_is_still_listed_from_a_note(segment):
     words = frozenset({"harbor", "maple"})  # a nonempty dictionary, as the build uses
     assert VH.token_shaped(segment, words)
     assert segment in _kinds([{"name": "n", "type": 2, "notes": f"note {segment}\n"}])
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Service credential, copied below:\n{v}\n",  # r2: the constant standing alone as a password
+        "{v}",
+        "pw {v}.",  # a sentence's full stop is not a JWT's dot
+    ],
+)
+def test_the_header_string_standing_alone_is_still_listed(template):
+    # a nonempty dictionary, as the build uses
+    words = frozenset({"service", "credential", "copied", "below"})
+    assert VH.token_shaped(JWT_HEADER, words)
+    listed = _kinds([{"name": "n", "type": 2, "notes": template.format(v=JWT_HEADER)}])
+    assert JWT_HEADER in listed
+
+
+def test_the_header_string_as_a_password_or_labelled_value_is_listed():
+    items = [
+        {"name": "a", "type": 1, "login": {"password": JWT_HEADER}},
+        {"name": "b", "type": 2, "notes": f"password: {JWT_HEADER}\n"},
+        {"name": "c", "type": 2, "fields": [{"name": "secret", "type": 1, "value": JWT_HEADER}]},
+    ]
+    for it in items:
+        assert JWT_HEADER in _kinds([it]), it["name"]
 
 
 def test_public_key_checks_scan_in_linear_time():
