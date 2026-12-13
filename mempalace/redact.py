@@ -498,38 +498,25 @@ def _name_of(s: str, eq: int) -> str:
     return s[: eq - (3 if s[eq - 3 : eq] in ("%3D", "%3d") else 1)]
 
 
-def _strip_eq_tail(s: str) -> str:
-    """``s`` without its trailing "=" and "%3D" (one pass from the end: linear on a run of them)."""
-    end = len(s)
-    while end:
-        if s[end - 1] == "=":
-            end -= 1
-        elif end >= 3 and s[end - 3 : end] in ("%3D", "%3d"):
-            end -= 3
-        else:
-            break
-    return s[:end]
+def _keeps_name(s: str, eq: int) -> bool:
+    """Whether the left side ``s[:eq]`` of an assignment may stay in clear when its value is taken.
+
+    Only a name's shape stays, and only when what stays ("name=", "name%3D"), met alone on the next
+    redact(), is not itself taken as padded base64: a name like "abcdefghijklmnopqRst" goes with its
+    value, so redaction is idempotent (xreview r1 of #691). Judged from the text alone, never from
+    what follows it: a literal "[redacted " typed after a run must not keep it (xreview r2)."""
+    return _is_name(_name_of(s, eq)) and not _is_encoded(s[:eq])
 
 
 def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         s = m.group(0)
-        # A run ending in "=" right before a placeholder is the left side of an assignment whose value
-        # was taken (by this pass, the token kind, or a writer before #691), not padded base64: judged
-        # without that "=", so a kept name is never taken on the next redact() (idempotent), and a head
-        # that is no name ("<17 random>=<5>=[redacted token …]") is value bytes and goes.
-        if m.string.startswith("[redacted ", m.end()):
-            head = _strip_eq_tail(s)
-            if head != s:
-                if _is_name(head) or len(set(head)) < _SHAPE_MIN_DISTINCT:
-                    return s
-                return _placeholder("encoded", head) + s[len(head) :]
         # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
         # run's mix, so the value is judged alone first, and only it is replaced; the name stays when
         # it has a name's shape, else it is value bytes too and the whole run goes (xreview r1 of #691).
         eq = _assignment_end(s)
         if eq > 0 and _is_encoded(s[eq:]):
-            if _is_name(_name_of(s, eq)):
+            if _keeps_name(s, eq):
                 return s[:eq] + _placeholder("encoded", s[eq:])
             return _placeholder("encoded", s)
         if _is_encoded(s):
@@ -543,7 +530,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
         if eq > 0:
             spans = _shape_spans(s, skip_hex)
             if spans:
-                start = eq if _is_name(_name_of(s, eq)) else 0
+                start = eq if _keeps_name(s, eq) else 0
                 if spans != [(start, len(s))]:
                     return s[:start] + _placeholder("encoded", s[start:])
         return s

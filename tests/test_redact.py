@@ -3053,15 +3053,39 @@ def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
         assert redact(out) == out
 
 
-@pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth", "abcdefghijklmnopqRst"])
+@pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
 @pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
 def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, eq):
-    # the second name is xreview r1's: a valid name that, left ending in "=", once read as padding
     rnd = _random.Random(len(name) + len(eq))
     value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
     out = redact(f"k {name}{eq}{value} k")
     assert out == f"k {name}{eq}{_ph('encoded', value)} k"
     assert redact(out) == out
+
+
+@pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
+def test_a_name_that_would_read_as_padding_goes_with_its_value(eq):
+    """xreview r1 of #691: "abcdefghijklmnopqRst=" left alone is padded base64 to the next redact(), so
+    keeping it broke idempotence; it goes with the value instead."""
+    name = "abcdefghijklmnopqRst"
+    rnd = _random.Random(len(eq))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    run = f"{name}{eq}{value}"
+    out = redact(f"k {run} k")
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "tail", ["[redacted nonsense", "[redacted token sha256:12345678] k"], ids=["malformed", "valid"]
+)
+@pytest.mark.parametrize("eq", ["=", "%3D"])
+def test_a_literal_placeholder_after_a_run_does_not_keep_it(tail, eq):
+    """xreview r2 of #691: what follows a run is the writer's text, so a "[redacted " typed after it must
+    not decide that the run is a kept name."""
+    run = f"abcdefghijklmnopqRst{eq}"
+    assert redact(f"k {run}{tail}") == f"k {_ph('encoded', run)}{tail}"
+    assert redact(f"k {run}{tail}", skip_hex=True) == f"k {_ph('encoded', run)}{tail}"
 
 
 @pytest.mark.parametrize("name", ["token", "apiKey"])
@@ -3103,17 +3127,35 @@ def test_skip_hex_leaves_a_hex_value_and_still_takes_a_cut_token():
     assert redact(out, skip_hex=True) == out
 
 
-def test_a_stored_head_left_before_a_placeholder_goes_and_a_name_stays():
-    """Drawers written before this fix hold "<head>=<5>=[redacted token …]": the head is value bytes and
-    is taken on the next redact(); a name before a placeholder stays, so either is idempotent."""
+def test_a_stored_head_left_before_a_placeholder_goes_and_a_short_name_stays():
+    """Drawers written before this fix hold "<head>=<5>=[redacted token …]": that 20+ unit head ends in
+    "=" and is taken as padded base64 on the next redact() (as before), once; a short name stays."""
     rnd = _random.Random(33)
-    head = _rand_seg(rnd, 17) + "=" + _rand_seg(rnd, 5)
+    head = _rand_seg(rnd, 17) + "=" + _rand_seg(rnd, 5) + "="
     tok = _ph("token", "x" * 27)
-    out = redact(f"<{head}={tok}@mail.gmail.com>")
-    assert out == f"<{_ph('encoded', head)}={tok}@mail.gmail.com>"
+    out = redact(f"<{head}{tok}@mail.gmail.com>")
+    assert out == f"<{_ph('encoded', head)}{tok}@mail.gmail.com>"
     assert redact(out) == out
-    kept = f"k abcdefghijklmnopqRst={tok} k"
+    kept = f"k SESSION_ID={tok} k"
     assert redact(kept) == kept
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="residual, Flow 8a08d5b9: a head under 20 units left before a placeholder (a stored pre-fix "
+    "drawer, or a vendor pass that took the tail first) is below every shape's floor, and without "
+    "provenance no rule tells it from a name (xreview r2 of #691); the same on main",
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "k aB3cD4eF5gH6jK7mN8=[redacted token sha256:12345678] k",
+        "k aB3cD4eF5gH6jK7mN8=ghp_" + "A1" * 18 + " k",
+    ],
+    ids=["stored", "vendor-tail"],
+)
+def test_a_short_head_before_a_taken_value_is_a_known_residual(text):
+    assert "aB3cD4eF5gH6jK7mN8" not in redact(text)
 
 
 def test_runs_with_inner_equals_are_idempotent_and_leak_no_value_byte():
