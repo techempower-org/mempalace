@@ -3217,25 +3217,57 @@ def test_a_webhook_id_in_json_stays_parseable():
     assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
 
 
-_WH_NUMBERS = ["4" + "8213907561", "12345678" + ".5", "-" + "12345678", "12345678" + "e+10", "12345678" + ".5e-3",
-               "1" + "e9", "0." + "12345678"]
+# 8+ digits or an exponent: the whole JSON number token is replaced (xreview r2/r3 on #692). The last one is the
+# reviewer's: a 64-hex id that happens to be all 1s, one "e" and 2s parses as a number with an exponent.
+_WH_REPLACED_NUMBERS = ["4" + "8213907561", "12345678" + ".5", "-" + "12345678", "12345678" + "e+10",
+                        "12345678" + ".5e-3", "1" * 31 + "e" + "2" * 32,
+                        "1234" + "e123"]  # under 8 digits, so only the exponent rule replaces it
+# Left whole: a shorter plain number, and values the id run never starts on (under 8 id characters, or "0." first).
+_WH_KEPT_NUMBERS = ["-" + "1234567", "1" + "e9", "0." + "12345678"]
+
+
+def _wh_json(number, compact):
+    return '{"webhook_ids"' + (":" if compact else ": ") + number + (',"n":1}' if compact else ', "n": 1}')
 
 
 @pytest.mark.parametrize("compact", [False, True])
-@pytest.mark.parametrize("number", _WH_NUMBERS)
-def test_a_bare_json_number_after_a_webhook_key_is_left_whole(compact, number):
-    # xreview r1 #3 / r2 on #692: a bare number is never an HA webhook id; quoting part of it broke the JSON
-    text = '{"webhook_ids"' + (":" if compact else ": ") + number + (',"n":1}' if compact else ', "n": 1}')
-    out = redact(text)
-    assert out == text
-    assert json.loads(out)["webhook_ids"] == json.loads(number)
+@pytest.mark.parametrize("number", _WH_REPLACED_NUMBERS)
+def test_a_long_or_exponent_json_number_after_a_webhook_key_is_replaced_whole(compact, number):
+    out = redact(_wh_json(number, compact))
+    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 1}
+    assert redact(out) == out
 
 
-@pytest.mark.parametrize("number", _WH_NUMBERS)
-def test_a_bare_number_in_escaped_json_is_left_whole(number):
-    text = json.dumps({"log": '{"webhook_id": ' + number + "}"})
-    out = redact(text)
-    assert json.loads(json.loads(out)["log"])["webhook_id"] == json.loads(number)
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("number", _WH_KEPT_NUMBERS)
+def test_a_short_plain_json_number_after_a_webhook_key_is_left_whole(compact, number):
+    text = _wh_json(number, compact)
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("number", _WH_REPLACED_NUMBERS)
+def test_a_long_or_exponent_number_in_escaped_json_is_replaced_whole(number):
+    out = redact(json.dumps({"log": '{"webhook_id": ' + number + "}"}))
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN}
+
+
+def test_the_reviewers_exponent_shaped_hex_id_is_gone_unquoted_too():
+    hex_id = "1" * 31 + "e" + "2" * 32
+    for text in ("webhook_id: " + hex_id, "webhook id " + hex_id + " is not registered"):
+        out = redact(text)
+        assert hex_id not in out and "1" * 31 not in out and "2" * 32 not in out
+
+
+@pytest.mark.parametrize("second", ["8765" + "4321", "abcd" + "1234ef", "8765" + "4321e+3"])
+def test_a_list_after_a_decimal_first_id_is_replaced_whole(second):
+    first = "12345678" + ".5"
+    out = redact("webhook ids: " + first + ", " + second + " done")
+    assert out == "webhook ids: " + _ASSIGN + " done"
+
+
+def test_a_json_number_list_item_after_the_key_ends_at_the_next_key():
+    out = redact('{"webhook_ids": ' + "12345678" + '.5, "n": 3}')
+    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 3}
 
 
 def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():

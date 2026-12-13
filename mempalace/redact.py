@@ -1574,25 +1574,54 @@ _WEBHOOK_ID = re.compile(
 
 # A whole JSON number token, ending where no number or word character continues it.
 _JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?![A-Za-z0-9_.+-])")
+_WEBHOOK_RUN_AT = re.compile(_WEBHOOK_RUN)
+_WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
+
+
+def _id_like_number(text: str, i: int):
+    """The JSON number token at i when it could carry an id (8+ digits or an exponent), else None."""
+    n = _JSON_NUMBER.match(text, i)
+    if n is None:
+        return None
+    token = n.group(0)
+    return n if sum(c.isdigit() for c in token) >= 8 or any(c in "eE" for c in token) else None
 
 
 def _redact_webhook_ids(text: str) -> str:
     if "webhook" not in text.lower():
         return text
 
-    def replace(m: re.Match) -> str:
-        head = m.group(0)[: m.start("v") - m.start()]
-        if not m.group("q2") and _JSON_NUMBER.match(m.string, m.start("v")):
-            # xreview r2 on #692: a bare JSON number (12345678.5, -12345678, 12345678e+10) is left whole. Quoting
-            # only the run the id pattern saw broke the token's tail; HA never writes a webhook id as a number.
-            return m.group(0)
-        if m.group("q1") and not m.group("q2"):
+    out, pos = [], 0
+    while (m := _WEBHOOK_ID.search(text, pos)) is not None:
+        q1, q2 = m.group("q1"), m.group("q2")
+        end = m.end()
+        number = None if q2 else _JSON_NUMBER.match(text, m.start("v"))
+        if number is not None:
+            # xreview r2/r3 on #692: an unquoted value that is a JSON number is taken as one whole token, because the
+            # id run stops at "." or "+" and quoting only that run broke the token's tail. A token with 8+ digits or
+            # an exponent is replaced whole (a hex id like 111…e222… parses as a number with an exponent); a
+            # shorter plain number that is the entire value stays as it is.
+            if _id_like_number(text, number.start()) is None and number.end() >= end:
+                out.append(text[pos:end])
+                pos = end
+                continue
+            end = max(end, number.end())
+            # the regex's own comma list stopped where the number's tail began, so a list goes on from here
+            while (sep := _WEBHOOK_LIST_SEP.match(text, end)) is not None:
+                item = _id_like_number(text, sep.end()) or _WEBHOOK_RUN_AT.match(text, sep.end())
+                if item is None:
+                    break
+                end = item.end()
+        if q1 and not q2:
             # a quoted key with a bare value ({"webhook_ids": 12345678}): the placeholder goes in the key's own quotes,
             # so JSON (or escaped JSON) stays parseable instead of gaining a bare word
-            return head + m.group("q1") + ASSIGNMENT_PLACEHOLDER + m.group("q1")
-        return head + ASSIGNMENT_PLACEHOLDER
-
-    return _WEBHOOK_ID.sub(replace, text)
+            value = q1 + ASSIGNMENT_PLACEHOLDER + q1
+        else:
+            value = ASSIGNMENT_PLACEHOLDER
+        out.append(text[pos : m.start("v")] + value)
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 # A one-time code beside the words that say what it is, either way round: "G-482913 is your Google
