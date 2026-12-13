@@ -331,107 +331,154 @@ def test_a_long_note_scans_in_linear_time():
     assert time.monotonic() - t0 < 2.0
 
 
-# 2026-12-13: a switch-config backup's port names, raven's nkey public keys and age recipients were listed as
-# note tokens, so every drawer that printed them was redacted, though nothing secret was printed. Only a value
-# whose own form proves it public is left out, never one judged by the words around it (xreview r1 of #693).
-# Fake values built here.
-PORTS = ("GigabitEthernet1/0/12", "Ten-GigabitEthernet1/0/25", "M-GigabitEthernet0/0/0")
+# 2026-12-13: public values in notes (an HP switch backup's port names, a signer's fingerprint, nkey public keys, age
+# recipients) were listed, so every drawer that printed them was redacted, though nothing secret was printed. A note
+# token is left out only when it is a public key encoding that checks, or when the item's owner declares it public
+# in a "palace-public" text field; never by the words around it (xreview r1) or a syntax a person could choose (r2).
+# Fakes built here; the two published examples are public by design.
+NATS_DOCS_USER = (
+    "UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4"  # NATS docs example user key
+)
+AGE_README_RCPT = (
+    "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"  # age README example
+)
+PORT = "Ten-GigabitEthernet1/0/25"
+FPR = hashlib.sha1(b"vault-hashes coverage fingerprint").hexdigest().upper()  # 40 hex
 
 
-def _nkey(prefix_byte, key=None, corrupt=False):
-    raw = bytes([prefix_byte]) + (key or hashlib.sha256(b"nkey %d" % prefix_byte).digest())
+def _b32(raw):
+    return base64.b32encode(raw).decode().rstrip("=")
+
+
+def _nkey_public(role, key=None, corrupt=False):
+    raw = bytes([role]) + (key or hashlib.sha256(b"nkey %d" % role).digest())
     crc = VH._crc16_xmodem(raw) ^ (1 if corrupt else 0)
-    return base64.b32encode(raw + crc.to_bytes(2, "little")).decode().rstrip("=")
+    return _b32(raw + crc.to_bytes(2, "little"))
 
 
-def _bech32(hrp, data5):
-    gen = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+def _nkey_seed(role):
+    # the real seed format: two prefix bytes (seed, role), 32 seed bytes, CRC16: 58 characters "S<role>..."
+    raw = (
+        bytes([(18 << 3) | (role >> 5), (role & 31) << 3])
+        + hashlib.sha256(b"seed %d" % role).digest()
+    )
+    return _b32(raw + VH._crc16_xmodem(raw).to_bytes(2, "little"))
 
-    def polymod(values):
-        chk = 1
-        for v in values:
-            top = chk >> 25
-            chk = (chk & 0x1FFFFFF) << 5 ^ v
-            for i in range(5):
-                chk ^= gen[i] if (top >> i) & 1 else 0
-        return chk
 
+def _bech32(hrp, data5, upper=False):
     exp = [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp]
-    mod = polymod(exp + data5 + [0] * 6) ^ 1
-    return (
+    mod = VH._bech32_polymod(exp + data5 + [0] * 6) ^ 1
+    s = (
         hrp
         + "1"
         + "".join(VH._BECH32[d] for d in data5 + [(mod >> 5 * (5 - i)) & 31 for i in range(6)])
     )
+    return s.upper() if upper else s
 
 
-def _age_recipient(seed=b"age", corrupt=False):
-    bits = int.from_bytes(hashlib.sha256(seed).digest(), "big")
-    data = [
-        (bits >> (5 * (51 - i))) & 31 for i in range(52)
-    ]  # 256 bits as 52 five-bit groups (padded)
-    r = _bech32("age", data)
-    return r[:-1] + ("q" if r[-1] != "q" else "p") if corrupt else r
+def _five_bit(data: bytes, pad_bits=0):
+    bits = (int.from_bytes(data, "big") << 4) | pad_bits  # 256 bits padded on the RIGHT to 260
+    return [(bits >> (5 * (51 - i))) & 31 for i in range(52)]
 
 
-NKEY_USER = _nkey(20 << 3)  # "U..."
-NKEY_ACCOUNT = _nkey(0)  # "A..."
-NKEY_SEED = _nkey(18 << 3)  # "S...": a seed is secret
-NKEY_BAD_CRC = _nkey(20 << 3, corrupt=True)
-AGE_RCPT = _age_recipient()
-AGE_BAD = _age_recipient(corrupt=True)
-FPR = (
-    hashlib.sha1(b"vault-hashes coverage fingerprint").hexdigest().upper()
-)  # a fingerprint's shape
-# built here, not a literal: an interface word, then no slot numbers, so not a port name
-PORT_LOOKALIKE = "GigabitEthernet1x0Q" + hashlib.sha256(b"port lookalike").hexdigest()[:9]
+RCPT = _bech32("age", _five_bit(hashlib.sha256(b"rcpt").digest()))
+RCPT_BAD_PADDING = _bech32(
+    "age", _five_bit(hashlib.sha256(b"rcpt").digest(), pad_bits=1)
+)  # checksum is valid
+RCPT_BAD_CHECKSUM = RCPT[:-1] + ("q" if RCPT[-1] != "q" else "p")
+AGE_SECRET = _bech32("age-secret-key-", _five_bit(hashlib.sha256(b"sk").digest()), upper=True)
 
 
-def test_the_values_here_are_token_shaped_so_only_the_rule_keeps_them_out():
-    for v in (*PORTS, NKEY_USER, NKEY_ACCOUNT, AGE_RCPT):
-        assert VH.token_shaped(v, WORDS), v
-    assert len(NKEY_USER) == 56 and NKEY_USER[0] == "U" and NKEY_SEED[0] == "S"
-    assert len(AGE_RCPT) == 62 and AGE_RCPT.startswith("age1")
+def test_crc16_xmodem_known_answer():
+    assert VH._crc16_xmodem(b"123456789") == 0x31C3
 
 
-@pytest.mark.parametrize("value", [*PORTS, NKEY_USER, NKEY_ACCOUNT, AGE_RCPT])
+def test_published_public_keys_are_recognised():
+    assert VH._public_value(NATS_DOCS_USER)
+    assert VH._public_value(AGE_README_RCPT)
+
+
 @pytest.mark.parametrize(
-    "template", ["{v}", "interface {v}", "public key: {v}", "password: x\n{v}\n"]
+    "role", [13 << 3, 2 << 3, 14 << 3, 0, 20 << 3, 23 << 3], ids=list("NCOAUX")
 )
-def test_a_value_that_proves_itself_public_is_not_listed(value, template):
-    notes = template.format(v=value)
-    assert value not in _kinds([{"name": "n", "type": 2, "notes": notes}])
+def test_every_public_nkey_role_is_recognised_and_a_seed_of_it_is_not(role):
+    pub = _nkey_public(role)
+    assert len(pub) == 56 and VH._public_value(pub)
+    seed = _nkey_seed(role)
+    assert len(seed) == 58 and seed.startswith("S") and not VH._public_value(seed)
+    assert not VH._public_value(_nkey_public(role, corrupt=True))
+
+
+def test_an_age_recipient_must_be_canonical():
+    assert VH._public_value(RCPT)
+    assert not VH._public_value(RCPT_BAD_PADDING)  # checksum valid, padding bits not zero
+    assert not VH._public_value(RCPT_BAD_CHECKSUM)
+    assert AGE_SECRET.startswith("AGE-SECRET-KEY-1") and not VH._public_value(AGE_SECRET)
+
+
+@pytest.mark.parametrize("value", [NATS_DOCS_USER, _nkey_public(20 << 3), RCPT, AGE_README_RCPT])
+@pytest.mark.parametrize("template", ["{v}", "public key: {v}", "password: x\n{v}\n"])
+def test_a_public_key_encoding_in_a_note_is_not_listed(value, template):
+    assert VH.token_shaped(value, WORDS), value  # so the rule is what decides
+    assert value not in _kinds([{"name": "n", "type": 2, "notes": template.format(v=value)}])
 
 
 @pytest.mark.parametrize(
     "value",
-    [NKEY_SEED, NKEY_BAD_CRC, AGE_BAD, FPR, HEX_TOKEN, B64_TOKEN, PORT_LOOKALIKE],
-    ids=[
-        "nkey-seed",
-        "nkey-bad-crc",
-        "age-bad-checksum",
-        "hex-fingerprint",
-        "hex",
-        "b64",
-        "port-lookalike",
-    ],
+    [PORT, FPR, _nkey_seed(20 << 3), RCPT_BAD_PADDING, HEX_TOKEN, B64_TOKEN],
+    ids=["port-name", "hex-fingerprint", "nkey-seed", "age-noncanonical", "hex", "b64"],
 )
-@pytest.mark.parametrize(
-    "template",
-    ["fingerprint: {v}", "public key {v}", "interface {v}", "pubkey={v}", "{v}"],
-)
-def test_a_value_that_does_not_prove_itself_public_is_listed_whatever_its_label(value, template):
-    """xreview r1 of #693: a cue word ("fingerprint", "public key", "interface") proves nothing about the value."""
-    if not VH.token_shaped(value, WORDS):
-        pytest.skip("not token-shaped: the rule is not what decides")
+@pytest.mark.parametrize("template", ["fingerprint: {v}", "interface {v}", "public key {v}", "{v}"])
+def test_anything_else_in_a_note_is_listed_whatever_its_label(value, template):
+    """r1: words around a token prove nothing; r2: a port name is a syntax a person could choose as a password."""
+    assert VH.token_shaped(value, WORDS), value
     items = [{"name": "n", "type": 2, "notes": template.format(v=value)}]
     assert _kinds(items).get(value) == VH.FIXED
 
 
-def test_public_value_checks_scan_in_linear_time():
+def _declared(values, ftype=0, name="palace-public"):
+    return {"name": name, "type": ftype, "value": values}
+
+
+def test_values_the_owner_declares_public_are_not_listed_from_the_notes():
+    notes = f"interface {PORT}\nfingerprint {FPR}\nkey {HEX_TOKEN}\n"
+    item = {"name": "n", "type": 2, "notes": notes, "fields": [_declared(f"{PORT}, {FPR}")]}
+    kinds = _kinds([item])
+    assert PORT not in kinds and FPR not in kinds
+    assert kinds.get(HEX_TOKEN) == VH.FIXED  # an undeclared token in the same note is still listed
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        _declared(FPR, ftype=1),
+        _declared(FPR, name="public"),
+        _declared(FPR, name="palace-public-x"),
+    ],
+    ids=["hidden-field", "other-name", "longer-name"],
+)
+def test_only_a_plain_text_field_named_palace_public_declares(field):
+    item = {"name": "n", "type": 2, "notes": f"fingerprint {FPR}", "fields": [field]}
+    assert _kinds([item]).get(FPR) == VH.FIXED
+
+
+def test_a_declaration_covers_only_note_tokens_of_its_own_item():
+    mine = {
+        "name": "a",
+        "type": 1,
+        "login": {"password": FPR},
+        "notes": f"fingerprint {FPR}",
+        "fields": [_declared(FPR)],
+    }
+    other = {"name": "b", "type": 2, "notes": f"key {FPR}"}
+    assert FPR in _kinds([mine])  # its password is still listed
+    assert _kinds([other]).get(FPR) == VH.FIXED  # another item's note is not covered
+
+
+def test_public_key_checks_scan_in_linear_time():
     import time
 
-    notes = "\n".join(f"interface {PORTS[0]} {NKEY_USER} {AGE_RCPT} {FPR}" for _ in range(3000))
+    notes = "\n".join(f"{NATS_DOCS_USER} {RCPT} {FPR} {PORT}" for _ in range(3000))
     t0 = time.monotonic()
-    VH.secret_fields([{"name": "n", "type": 2, "notes": notes}])
+    VH.secret_fields([{"name": "n", "type": 2, "notes": notes, "fields": [_declared(PORT)]}])
     assert time.monotonic() - t0 < 5.0
