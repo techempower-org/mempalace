@@ -13,11 +13,13 @@ def clear_validated_embedder_identity(palace_path: Optional[str] = None) -> None
     """
     if palace_path is None:
         _VALIDATED_IDENTITY.clear()
+        _RECORDED_VERDICT.clear()
         return
     palace_key = str(palace_path)
     stale = [key for key in _VALIDATED_IDENTITY if key and key[0] == palace_key]
     for key in stale:
         _VALIDATED_IDENTITY.discard(key)
+        _RECORDED_VERDICT.discard(key)
 
 
 def _collection_has_rows(collection, palace_path, collection_name) -> Optional[bool]:
@@ -157,14 +159,10 @@ def _enforce_embedder_identity(
     model_name = current.model_name
     key = (str(palace_path), str(collection_name), model_name)
     if key in _VALIDATED_IDENTITY and not repeat_unknown_warning:
-        # A verdict holds for the palace it was made on. A palace deleted and made again at the same path in this
-        # process (a long-lived daemon; pytest reusing a passed test's tmp dir) has no sidecar yet: re-check, so
-        # its first write records the model (Flow 1c0ffeea). One stat, on backends that keep identity in a file.
-        sidecar = getattr(collection, "_embedder_sidecar_path", None)
-        sidecar_path = sidecar() if callable(sidecar) else None
-        if not sidecar_path or os.path.isfile(sidecar_path):
+        if not _verdict_is_stale(collection, key, palace_path, collection_name, create=create):
             return
         _VALIDATED_IDENTITY.discard(key)
+        _RECORDED_VERDICT.discard(key)
 
     try:
         stored = collection.get_stored_embedder_identity()
@@ -172,6 +170,7 @@ def _enforce_embedder_identity(
         logger.debug("embedder-identity read failed for %s", collection_name, exc_info=True)
         return
     unrecorded = False
+    recorded = stored is not None
     if core_embedder and stored is not None and getattr(stored, "model_name", ""):
         normalized = _normalize_legacy_identity(collection, stored, create=create)
         # A read open compares with the normalized name but does not write it;
@@ -195,6 +194,7 @@ def _enforce_embedder_identity(
             if create:
                 try:
                     collection.set_embedder_identity(current)
+                    recorded = True
                 except EmbedderIdentityRecordError:
                     raise
                 except Exception:
@@ -216,6 +216,30 @@ def _enforce_embedder_identity(
 
     if not unrecorded:
         _VALIDATED_IDENTITY.add(key)
+        if recorded:
+            _RECORDED_VERDICT.add(key)
+        else:
+            _RECORDED_VERDICT.discard(key)
+
+
+def _verdict_is_stale(collection, key, palace_path, collection_name, *, create) -> bool:
+    """Whether a cached verdict no longer describes the collection this open reached (Flow 1c0ffeea).
+
+    A verdict holds for the store it was made on. A palace deleted and made again at the same path in one
+    process (a long-lived daemon; pytest reusing a passed test's tmp dir) reaches the same key with nothing
+    recorded, and its first write must record the model. A verdict made on a recorded identity is stale only
+    when this collection now reads back none (one metadata read, per collection, through the backend's own
+    API). A verdict on a populated legacy collection with no identity (warned, never recorded) is stale only
+    on a write open that finds the collection empty. A probe that fails proves nothing: the verdict stands.
+    """
+    try:
+        if key in _RECORDED_VERDICT:
+            return collection.get_stored_embedder_identity() is None
+        if create:
+            return _collection_has_rows(collection, palace_path, collection_name) is False
+    except Exception:
+        logger.debug("embedder-identity recheck failed for %s", collection_name, exc_info=True)
+    return False
 
 
 # The closets collection name is fixed (not user-configurable) — it is the
@@ -447,7 +471,11 @@ def get_collection(
         # (drawers and closets alike) — see _maybe_attach_writethrough.
         _maybe_attach_writethrough(collection, config.postgres_dsn)
     if not _skip_identity_check:
-        _enforce_embedder_identity(collection, palace_path, collection_name, create=create)
+        # A read-only open never writes, identity included: it stays out of the cache like any read open
+        # of an unrecorded collection, so the next write open records it.
+        _enforce_embedder_identity(
+            collection, palace_path, collection_name, create=create and not read_only
+        )
     return collection
 
 

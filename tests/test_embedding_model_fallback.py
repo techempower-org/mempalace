@@ -1239,9 +1239,19 @@ def test_a_palace_made_again_at_the_same_path_records_its_embedder(unknown_model
 
     from mempalace.miner import mine
 
+    from mempalace.palace import _RECORDED_VERDICT, _VALIDATED_IDENTITY
+
     project, palace, _config = unknown_model_palace
     mine(str(project), str(palace))
-    assert _recorded_identity(palace)["mempalace_drawers"]["model_name"] == "minilm"
+    first = _recorded_identity(palace)
+    assert set(first) == {"mempalace_drawers", "mempalace_closets"}, first
+    cached = {k for k in _VALIDATED_IDENTITY if k[0] == str(palace)}
+    assert (
+        cached and cached <= _RECORDED_VERDICT
+    )  # the stale verdicts this test is about are in place
     shutil.rmtree(palace)
     mine(str(project), str(palace))
-    assert _recorded_identity(palace)["mempalace_drawers"]["model_name"] == "minilm"
+    # Both collections share the one sidecar: the drawers entry written first must not hide the closets miss.
+    identity = _recorded_identity(palace)
+    assert set(identity) == {"mempalace_drawers", "mempalace_closets"}, identity
+    assert {v["model_name"] for v in identity.values()} == {"minilm"}

@@ -279,8 +279,10 @@ def clear_identity_cache():
     from mempalace import palace
 
     palace._VALIDATED_IDENTITY.clear()
+    palace._RECORDED_VERDICT.clear()
     yield
     palace._VALIDATED_IDENTITY.clear()
+    palace._RECORDED_VERDICT.clear()
 
 
 def _seed_sqlite_with_identity(tmp_path, model):
@@ -662,3 +664,141 @@ def test_a_failed_sidecar_write_leaves_the_previous_sidecar_intact(tmp_path, mon
     else:
         assert path.read_text() == before
     assert _sidecar_dir_entries(path) == ["mempalace_embedder.json"]
+
+
+# ---------------------------------------------------------------------------
+# A cached verdict and a palace made again at the same path (Flow 1c0ffeea)
+# ---------------------------------------------------------------------------
+
+
+class _MetadataIdentityCollection:
+    """A collection that keeps its identity in its own metadata (no sidecar file, no private hooks)."""
+
+    def __init__(self, stored=None, rows=0, fail_read=False):
+        self.stored, self.rows, self.fail_read = stored, rows, fail_read
+        self.reads = self.writes = 0
+
+    def effective_embedder_identity(self):
+        return None
+
+    def get_stored_embedder_identity(self):
+        self.reads += 1
+        if self.fail_read:
+            raise OSError("metadata unreadable")
+        return self.stored
+
+    def set_embedder_identity(self, identity):
+        self.writes += 1
+        self.stored = identity
+
+    def count(self):
+        return self.rows
+
+
+@pytest.fixture
+def minilm(monkeypatch):
+    monkeypatch.setattr("mempalace.embedding.current_model_name", lambda model=None: "minilm")
+
+
+def _enforce(P, coll, tmp_path, name="mempalace_drawers", create=True):
+    P._enforce_embedder_identity(coll, str(tmp_path), name, create=create)
+
+
+def test_a_recreated_store_is_recorded_despite_a_cached_verdict(
+    tmp_path, minilm, clear_identity_cache
+):
+    from mempalace import palace as P
+
+    old = _MetadataIdentityCollection()
+    _enforce(P, old, tmp_path)
+    assert old.writes == 1 and old.stored.model_name == "minilm"
+    fresh = _MetadataIdentityCollection()  # same path, same collection name, nothing recorded
+    _enforce(P, fresh, tmp_path)
+    assert fresh.writes == 1 and fresh.stored.model_name == "minilm"
+
+
+def test_each_collection_is_rechecked_on_its_own(tmp_path, minilm, clear_identity_cache):
+    from mempalace import palace as P
+
+    for name in ("mempalace_drawers", "mempalace_closets"):
+        _enforce(P, _MetadataIdentityCollection(), tmp_path, name)
+    drawers, closets = _MetadataIdentityCollection(), _MetadataIdentityCollection()
+    _enforce(P, drawers, tmp_path, "mempalace_drawers")
+    _enforce(P, closets, tmp_path, "mempalace_closets")
+    assert drawers.writes == 1 and closets.writes == 1
+
+
+def test_an_unchanged_recorded_store_keeps_the_fast_path(tmp_path, minilm, clear_identity_cache):
+    from mempalace import palace as P
+
+    coll = _MetadataIdentityCollection()
+    _enforce(P, coll, tmp_path)
+    coll.rows = 5
+    for _ in range(3):
+        _enforce(P, coll, tmp_path)
+    assert coll.writes == 1
+    assert coll.reads == 1 + 3  # one read per cache hit, no row count, no rewrite
+
+
+def test_a_failed_recheck_keeps_the_verdict(tmp_path, minilm, clear_identity_cache):
+    from mempalace import palace as P
+
+    coll = _MetadataIdentityCollection()
+    _enforce(P, coll, tmp_path)
+    coll.fail_read = True
+    _enforce(P, coll, tmp_path)  # no raise, no write: the probe proves nothing
+    assert coll.writes == 1
+    key = (str(tmp_path), "mempalace_drawers", "minilm")
+    assert key in P._VALIDATED_IDENTITY and key in P._RECORDED_VERDICT
+
+
+def test_a_legacy_unrecorded_collection_warns_once(tmp_path, minilm, clear_identity_cache):
+    from mempalace import palace as P
+
+    coll = _MetadataIdentityCollection(rows=3)
+    with pytest.warns(EmbedderIdentityUnknownWarning):
+        _enforce(P, coll, tmp_path, create=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _enforce(P, coll, tmp_path, create=False)
+        _enforce(P, coll, tmp_path, create=True)
+    assert coll.writes == 0  # never labelled with the current model
+
+
+def test_a_legacy_verdict_on_a_store_made_again_empty_records_on_write(
+    tmp_path, minilm, clear_identity_cache
+):
+    from mempalace import palace as P
+
+    with pytest.warns(EmbedderIdentityUnknownWarning):
+        _enforce(P, _MetadataIdentityCollection(rows=3), tmp_path, create=False)
+    fresh = _MetadataIdentityCollection()
+    _enforce(P, fresh, tmp_path, create=False)
+    assert fresh.writes == 0  # a read open records nothing
+    _enforce(P, fresh, tmp_path, create=True)
+    assert fresh.writes == 1 and fresh.stored.model_name == "minilm"
+
+
+def test_a_read_only_open_never_records_identity(
+    tmp_path, monkeypatch, minilm, clear_identity_cache
+):
+    """A backend that accepts a read-only open with create=True still gets no identity write from it."""
+    from mempalace import palace as P
+
+    stores = {}
+
+    class _Backend:
+        name = "fake"
+        capabilities = frozenset()
+
+        def get_collection(self, *, palace, collection_name, create, options=None):
+            return stores.setdefault(collection_name, _MetadataIdentityCollection())
+
+    monkeypatch.setattr(P, "get_backend_for_palace", lambda *a, **k: _Backend())
+    ro = P.get_collection(
+        str(tmp_path), collection_name="mempalace_drawers", create=True, read_only=True
+    )
+    assert ro.writes == 0
+    rw = P.get_collection(str(tmp_path), collection_name="mempalace_drawers", create=True)
+    # the read-only open stayed out of the cache, so this write open records the identity
+    assert rw.writes == 1 and rw.stored.model_name == "minilm"
