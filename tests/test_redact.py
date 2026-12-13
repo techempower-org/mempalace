@@ -3298,11 +3298,64 @@ def test_one_unclosed_value_does_not_spend_the_scan_budget_of_later_values():
         assert json.loads(got) == {"webhook_id": _ASSIGN, "n": 3}
 
 
-def test_an_unbalanced_value_goes_to_its_line_end():
-    out = redact('webhook_ids: {"a": [1, "abcd' + '1234"\nnext line')
+def test_a_value_that_does_not_close_goes_through_where_reading_stopped():
+    # r8 rule: through the stop point plus the rest of that line
+    out = redact('webhook_ids: {"a": [1, "abcd' + '1234"\nnext line')          # still open at the text's end
+    assert out == "webhook_ids: " + _ASSIGN
+    out = redact('webhook_ids: {"a": "abcd' + '1234"]\nnext line')            # a bracket that does not match
     assert out == "webhook_ids: " + _ASSIGN + "\nnext line"
-    out = redact('webhook_id: "abc' + "def1234\nnext line")
+    out = redact('webhook_id: "abc' + "def1234\nnext line")                   # a raw newline inside the string
     assert out == 'webhook_id: "' + _ASSIGN + "\nnext line"
+
+
+@pytest.mark.parametrize("text,kept", [
+    ('webhook_ids: {"a": "abcd' + '1234"]\nnext line', "\nnext line"),    # stops at the bracket, then a decoded \n
+    ('webhook_ids: {"a": [1, "abcd' + '1234"', ""),                       # stops at the outer string's end
+])
+def test_an_unclosed_value_in_escaped_json_stops_inside_the_outer_string(text, kept):
+    out = redact(json.dumps({"log": text, "n": 3}))
+    got = json.loads(out)
+    assert got["n"] == 3 and "abcd1234" not in out
+    assert got["log"] == "webhook_ids: " + _ASSIGN + kept
+
+
+def test_a_truncated_pretty_print_loses_every_line_of_the_value():
+    # an accidental print cut off by `head` mid-object (xreview r7's case): EOF while open
+    text = 'webhook_ids: {\n  "b": "abcd' + '1234",\n  "c": "efgh' + '5678",'
+    assert redact(text) == "webhook_ids: " + _ASSIGN
+
+
+def test_a_multiline_value_past_the_cap_goes_through_the_cap_line():
+    from mempalace.redact import _WEBHOOK_SCAN_MAX
+
+    row = '  "a": "abcd' + '1234",\n'
+    rows = _WEBHOOK_SCAN_MAX // len(row) + 50
+    out = redact("webhook_ids: {\n" + row * rows + "}\nafter: ok")
+    head, _, rest = out.partition("\n")
+    assert head == "webhook_ids: " + _ASSIGN
+    left = rest.split("\n")
+    # nothing of the value before the cap survives, and the line holding the cap is gone whole
+    assert len(left) < rows - _WEBHOOK_SCAN_MAX // len(row) + 5
+    assert all(line in (row.rstrip("\n"), "}", "after: ok") for line in left)
+
+
+def _u_escape_quotes(outer: str, inner_fragment: str) -> str:
+    """Write the escaped quotes of one fragment of an escaped-JSON string as \\u0022 instead of \\\" (same JSON)."""
+    escaped = json.dumps(inner_fragment)[1:-1]
+    assert outer.count(escaped) == 1
+    return outer.replace(escaped, escaped.replace('\\"', "\\u0022"))
+
+
+@pytest.mark.parametrize("fragment", ['"x]"', '"}\\\\"', '"a\\tb]"'])
+def test_u0022_and_other_outer_escapes_are_decoded_before_reading(fragment):
+    # xreview r7 on #692: """ is a quote in the outer string, so "x]" is a string, not a closing bracket
+    inner = '{"webhook_ids": [' + fragment + ', "abcd' + '1234"], "n": 3}'
+    assert json.loads(inner)["n"] == 3
+    outer = _u_escape_quotes(json.dumps({"log": inner}), fragment)
+    assert json.loads(outer) == {"log": inner}
+    out = redact(outer)
+    assert json.loads(json.loads(out)["log"]) == {"webhook_ids": _ASSIGN, "n": 3}
+    assert "abcd1234" not in out
 
 
 @pytest.mark.parametrize("first", ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32,
