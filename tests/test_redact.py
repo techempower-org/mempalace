@@ -3217,23 +3217,32 @@ def test_a_webhook_id_in_json_stays_parseable():
     assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
 
 
+_WH_NUMBERS = ["4" + "8213907561", "12345678" + ".5", "-" + "12345678", "12345678" + "e+10", "12345678" + ".5e-3",
+               "1" + "e9", "0." + "12345678"]
+
+
 @pytest.mark.parametrize("compact", [False, True])
-def test_a_bare_number_after_a_quoted_webhook_key_stays_valid_json(compact):
-    # xreview r1 #3: an unquoted value after a quoted key must not become a bare word
-    number = int("4" + "8213" + "907561")
-    seps = (",", ":") if compact else (", ", ": ")
-    out = redact(json.dumps({"webhook_ids": number, "n": 1}, separators=seps))
-    assert str(number) not in out
-    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 1}
-    assert redact(out) == out
+@pytest.mark.parametrize("number", _WH_NUMBERS)
+def test_a_bare_json_number_after_a_webhook_key_is_left_whole(compact, number):
+    # xreview r1 #3 / r2 on #692: a bare number is never an HA webhook id; quoting part of it broke the JSON
+    text = '{"webhook_ids"' + (":" if compact else ": ") + number + (',"n":1}' if compact else ', "n": 1}')
+    out = redact(text)
+    assert out == text
+    assert json.loads(out)["webhook_ids"] == json.loads(number)
 
 
-def test_a_bare_number_in_escaped_json_stays_valid_json():
-    number = int("4" + "8213" + "907561")
-    inner = json.dumps({"webhook_id": number})
-    out = redact(json.dumps({"log": inner}))
-    assert str(number) not in out
-    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN}
+@pytest.mark.parametrize("number", _WH_NUMBERS)
+def test_a_bare_number_in_escaped_json_is_left_whole(number):
+    text = json.dumps({"log": '{"webhook_id": ' + number + "}"})
+    out = redact(text)
+    assert json.loads(json.loads(out)["log"])["webhook_id"] == json.loads(number)
+
+
+def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
+    # not JSON (YAML-ish), but the placeholder must not leave a bare word behind it
+    out = redact('"webhook_id": ' + _WH_HA)
+    assert _WH_HA not in out
+    assert out == '"webhook_id": "' + _ASSIGN + '"'
 
 
 @pytest.mark.parametrize(
