@@ -834,3 +834,39 @@ def test_a_read_only_open_never_records_identity(
     rw = P.get_collection(str(tmp_path), collection_name="mempalace_drawers", create=True)
     # the read-only open stayed out of the cache, so this write open records the identity
     assert rw.writes == 1 and rw.stored.model_name == "minilm"
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_a_legacy_verdict_does_not_pass_a_replacement_recording_another_model(
+    tmp_path, minilm, clear_identity_cache, create
+):
+    from mempalace import palace as P
+
+    with pytest.warns(EmbedderIdentityUnknownWarning):
+        _enforce(P, _MetadataIdentityCollection(rows=3), tmp_path, create=False)
+    other = _MetadataIdentityCollection(
+        rows=3, stored=EmbedderIdentity(model_name="embeddinggemma", dimension=0)
+    )
+    with pytest.raises(EmbedderIdentityMismatchError):
+        _enforce(P, other, tmp_path, create=create)
+    assert other.reads == 1 and other.writes == 0
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_a_legacy_server_verdict_does_not_pass_a_replacement_with_another_dimension(
+    tmp_path, clear_identity_cache, create
+):
+    from mempalace import palace as P
+
+    served = EmbedderIdentity(model_name="served-embed", dimension=768)
+
+    class _Served(_MetadataIdentityCollection):
+        def effective_embedder_identity(self):
+            return served
+
+    with pytest.warns(EmbedderIdentityUnknownWarning):
+        _enforce(P, _Served(rows=3), tmp_path, create=False)
+    narrower = _Served(rows=3, stored=EmbedderIdentity(model_name="served-embed", dimension=384))
+    with pytest.raises(DimensionMismatchError):
+        _enforce(P, narrower, tmp_path, create=create)
+    assert narrower.reads == 1 and narrower.writes == 0

@@ -118,13 +118,12 @@ def _emit_current_daemon_url(emit) -> None:
     )
 
 
-# (palace_id, collection_name, model_name) tuples already validated this
-# process, so the identity check (one metadata read) runs at most once per
-# collection per run — keeps the hot get_collection path cheap.
+# (palace_id, collection_name, model_name) tuples already validated this process. A hit still reads the
+# collection's identity once per open (the read an uncached open makes) and checks it, so a store made again
+# or replaced at the same path is recorded or refused (Flow 1c0ffeea); what a hit saves is the row check and
+# the repeated warning for a populated legacy collection that still records no identity.
 _VALIDATED_IDENTITY: set = set()
-# The subset of those verdicts made on a recorded identity: a cache hit on one re-reads the collection's
-# identity and runs the whole check on that read, so a store made again at the same path is recorded or
-# refused like a fresh one (Flow 1c0ffeea).
+# The subset of those verdicts made on a recorded identity: one that now reads back none is checked again.
 _RECORDED_VERDICT: set = set()
 
 _FRAGMENT_DIR = Path(__file__).resolve().parent

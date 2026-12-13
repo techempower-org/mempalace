@@ -163,25 +163,26 @@ def _enforce_embedder_identity(
     key = (str(palace_path), str(collection_name), model_name)
     # A verdict holds for the store it was made on. A palace deleted and made again (or restored) at the same
     # path in one process (a long-lived daemon; pytest reusing a passed test's tmp dir) reaches the same key
-    # (Flow 1c0ffeea). A verdict made on a recorded identity therefore re-reads this collection's identity and
-    # runs the whole check on that one read (the read an uncached open makes): a store that now records none
-    # gets the model recorded, one that records another model is refused. A failed read proves nothing: the
-    # verdict stands. A verdict on a populated legacy collection with no identity (warned, never recorded) skips
-    # the read; it is re-checked only on a write open that finds the collection empty.
+    # (Flow 1c0ffeea). So a cache hit still reads this collection's identity, once (the read an uncached open
+    # makes), and runs the whole check on that read: a store that now records another model or dimension is
+    # refused, one that records none is recorded when empty. What the cache still saves is the row check and
+    # the warning for a populated legacy collection that recorded nothing then and records nothing now. A
+    # failed read proves nothing: the verdict stands.
     prefetched: object = _UNREAD
     if key in _VALIDATED_IDENTITY and not repeat_unknown_warning:
-        if key in _RECORDED_VERDICT:
-            try:
-                prefetched = collection.get_stored_embedder_identity()
-            except Exception:
-                logger.debug(
-                    "embedder-identity recheck failed for %s", collection_name, exc_info=True
-                )
-                return
-        elif not (
-            create and _collection_has_rows(collection, palace_path, collection_name) is False
-        ):
+        try:
+            prefetched = collection.get_stored_embedder_identity()
+        except Exception:
+            logger.debug("embedder-identity recheck failed for %s", collection_name, exc_info=True)
             return
+        if (
+            prefetched is None
+            and key not in _RECORDED_VERDICT
+            and not (
+                create and _collection_has_rows(collection, palace_path, collection_name) is False
+            )
+        ):
+            return  # the same unrecorded legacy collection: already warned this process
         _VALIDATED_IDENTITY.discard(key)
         _RECORDED_VERDICT.discard(key)
 
