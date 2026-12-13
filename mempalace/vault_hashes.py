@@ -96,6 +96,99 @@ _TOKEN_SEP = re.compile(r"[-_.~+=/]+")
 _DOTTED_PART_MIN = 10  # a JWT's parts are long; a version's, a hostname's or a file name's are not
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _SLUG_WORD_MIN = 4
+# Public values a note carries next to its secrets (2026-12-13): listed, they matched in every drawer that printed
+# them, though nothing secret was printed (an HP switch backup's port names, a signer's fingerprint, nkey public keys,
+# age recipients). The words around a token never decide (xreview r1 of #693: "fingerprint: <secret>" is a secret),
+# and neither does a syntax a person could choose as a password (r2: a port name). A note token is left out only:
+# - when it is a public key encoding that checks: a NATS nkey public key (56 base32 characters: a public role prefix
+#   N C O A U X, 32 key bytes, a CRC16 that checks; a seed or private key is longer and starts "S" or "P") or an age
+#   recipient ("age1", bech32 data that decodes to exactly 32 bytes, zero padding, a checksum that checks; a secret
+#   key is "AGE-SECRET-KEY-1..."). This proves the string's encoded role, not that nobody uses it as a password: an
+#   accepted limit, since such a string is published by design;
+# - or when the item's owner declares it public: a plain text custom field named "palace-public" listing values
+#   (whitespace or comma separated) leaves exactly those out of that item's note tokens, and nothing else (a password
+#   or hidden field equal to one is still listed). For port names, fingerprints and any public value with no
+#   checkable encoding.
+_NKEY = re.compile(r"[NCOAUX][A-Z2-7]{55}")
+_NKEY_PUBLIC_PREFIX = {13 << 3, 2 << 3, 14 << 3, 0, 20 << 3, 23 << 3}  # N C O A U X
+_AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_DECLARED_FIELD = "palace-public"
+
+
+def _crc16_xmodem(data: bytes) -> int:
+    crc = 0
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) if crc & 0x8000 else crc << 1
+            crc &= 0xFFFF
+    return crc
+
+
+def _nkey_public(s: str) -> bool:
+    if not _NKEY.fullmatch(s):
+        return False
+    import base64
+
+    try:
+        raw = base64.b32decode(s + "=" * (-len(s) % 8))
+    except ValueError:
+        return False
+    if len(raw) != 35 or raw[0] not in _NKEY_PUBLIC_PREFIX:
+        return False
+    return _crc16_xmodem(raw[:-2]) == int.from_bytes(raw[-2:], "little")
+
+
+def _bech32_polymod(values: List[int]) -> int:
+    gen = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+    chk = 1
+    for v in values:
+        top = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (top >> i) & 1 else 0
+    return chk
+
+
+def _age_recipient(s: str) -> bool:
+    """A canonical age recipient: bech32 (checksum 1), payload of exactly 32 bytes, padding bits zero."""
+    if not _AGE_RECIPIENT.fullmatch(s):
+        return False
+    hrp, data = "age", [_BECH32.index(c) for c in s[4:]]
+    if _bech32_polymod([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + data) != 1:
+        return False
+    acc = bits = 0
+    out = 0
+    for v in data[:-6]:  # strict 5-to-8-bit conversion, padding disabled
+        acc = (acc << 5) | v
+        bits += 5
+        while bits >= 8:
+            bits -= 8
+            out += 1
+            acc &= (1 << bits) - 1 if bits else 0
+    return out == 32 and bits < 5 and acc == 0
+
+
+def _public_value(s: str) -> bool:
+    """Whether a note token is a public key encoding that checks (see the block above)."""
+    return _nkey_public(s) or _age_recipient(s)
+
+
+def _declared_public(fields: Any) -> frozenset:
+    """Values the item's owner lists as public in a plain text field named "palace-public"."""
+    out = set()
+    for f in fields if isinstance(fields, list) else []:
+        if (
+            isinstance(f, dict)
+            and type(f.get("type")) is int
+            and f["type"] == _TEXT_FIELD_TYPE
+            and isinstance(f.get("name"), str)
+            and f["name"].strip().lower() == _DECLARED_FIELD
+            and isinstance(f.get("value"), str)
+        ):
+            out.update(v for v in re.split(r"[\s,]+", f["value"]) if v)
+    return frozenset(out)
 
 
 def _unwrap(value: str) -> List[str]:
@@ -166,7 +259,7 @@ def _note_secrets(notes: str, words: frozenset = frozenset()) -> Tuple[List[str]
         for m in rx.finditer(notes):
             cand = m.group(0)
             for s in {cand, cand.rstrip(_HASH_TRAIL)}:
-                if token_shaped(s, words):
+                if token_shaped(s, words) and not _public_value(s):
                     tokens.append(s)
     return labelled, tokens
 
@@ -227,10 +320,12 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
             if words is None:
                 words = dictionary_words()
             labelled, tokens = _note_secrets(notes, words)
+            declared = _declared_public(fields)
             for v in labelled:
                 add(v)
             for v in tokens:
-                add(v, FIXED)
+                if v not in declared:
+                    add(v, FIXED)
         card = it.get("card") or {}
         if isinstance(card, dict):
             add(card.get("number"), FIXED)
