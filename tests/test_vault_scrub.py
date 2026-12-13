@@ -137,8 +137,88 @@ def test_a_symlink_is_not_followed(tmp_path):
     link = tmp_path / "link.jsonl"
     link.symlink_to(real)
     (r,) = S.run([str(link)], apply=True).files
-    assert r.status == "skipped: not a regular file"
+    assert r.status == "skipped: a symbolic link on the path"
     assert real.read_text(encoding="utf-8") == text
+
+
+def test_a_symlinked_directory_on_the_path_is_refused(tmp_path):
+    # r1: lstat of the last component alone would follow a linked parent
+    (tmp_path / "real").mkdir()
+    f = tmp_path / "real" / "s.jsonl"
+    text = _transcript(f, ROWS)
+    (tmp_path / "linked").symlink_to(tmp_path / "real")
+    (r,) = S.run([str(tmp_path / "linked" / "s.jsonl")], apply=True).files
+    assert r.status == "skipped: a symbolic link on the path"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_file_open_in_another_process_is_left_alone(tmp_path):
+    import subprocess
+    import sys
+
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time; f = open(sys.argv[1], 'a'); print('ok', flush=True); time.sleep(30)",
+            str(f),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "ok"
+        (r,) = S.run([str(f)], apply=True).files
+    finally:
+        holder.kill()
+        holder.wait()
+    assert r.status == "skipped: open in another process"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_an_append_during_the_swap_is_kept_and_scrubbed(tmp_path, monkeypatch):
+    # r1: a write landing on the original after the last check and before the rename must not be lost
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+    real_replace = os.replace
+    late = json.dumps({"type": "user", "message": {"content": f"late {PLAIN}"}}) + "\n"
+
+    def append_then_replace(src, dst, **kw):
+        with open(f, "a", encoding="utf-8") as fh:  # the original inode, still at the path
+            fh.write(late)
+        return real_replace(src, dst, **kw)
+
+    monkeypatch.setattr(S.os, "replace", append_then_replace)
+    (r,) = S.run([str(f)], apply=True).files
+    assert r.status == "scrubbed" and r.late == len(late.encode())
+    out = f.read_text(encoding="utf-8")
+    assert out.splitlines()[-1] == json.dumps(
+        {"type": "user", "message": {"content": f"late {GONE}"}}
+    )
+    assert PLAIN not in out
+
+
+def test_the_mode_is_kept_whatever_the_umask(tmp_path):
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+    os.chmod(f, 0o660)
+    old = os.umask(0o077)
+    try:
+        S.run([str(f)], apply=True)
+    finally:
+        os.umask(old)
+    assert oct(os.stat(f).st_mode & 0o777) == "0o660"
+
+
+def test_a_path_holding_a_value_is_not_printed(tmp_path, capsys):
+    d = tmp_path / f"proj-{PLAIN}"
+    d.mkdir()
+    _transcript(d / "s.jsonl", ROWS)
+    assert S.main([str(tmp_path), "--list"]) == 0
+    out = capsys.readouterr().out
+    assert PLAIN not in out and GONE in out
 
 
 def test_a_line_that_would_stop_parsing_is_left_alone(tmp_path, monkeypatch):
@@ -148,7 +228,8 @@ def test_a_line_that_would_stop_parsing_is_left_alone(tmp_path, monkeypatch):
         S, "PLACEHOLDER", '[redacted "vault" listed]'
     )  # a placeholder with a quote breaks JSON
     (r,) = S.run([str(f)], apply=True).files
-    assert r.unsafe == 2 and r.lines == 0 and r.status == "clean"
+    # r1: values that stay are reported, never as clean
+    assert r.unsafe == 2 and r.lines == 0 and r.status == "unsafe" and r.has_spans
     assert PLAIN in f.read_text(encoding="utf-8")
 
 
