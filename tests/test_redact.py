@@ -3217,14 +3217,14 @@ def test_a_webhook_id_in_json_stays_parseable():
     assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
 
 
-# Rule A (an assignment) takes the WHOLE value, with no length or digit test (xreview r2-r5 on #692 found a tail for
-# every value classifier). Each reviewer counterexample is here: r2 decimals and exponents, r3 the 64-hex id shaped
-# 111…e222…, r4 a later list item 11111111e+2222…, r5 a non-id item that stopped the scan and short numbers.
+# Rule A (an assignment), narrowed by the lead after nine review rounds: a quoted value to its closing quote, an
+# unquoted scalar to the next delimiter. The reviewers' scalar counterexamples (r2 decimals and exponents, r3 the
+# 64-hex id shaped 111…e222…, r5 short numbers) stay; nested and escaped-JSON values are follow-up design work.
 _WH_TAIL = "1" * 8 + "e+" + "2" * 24
 _WH_VALUES = [
     "4" + "8213907561", "12345678" + ".5", "-" + "12345678", "12345678" + "e+10", "12345678" + ".5e-3",
     "1" * 31 + "e" + "2" * 32,                      # r3
-    "1" + "e9", "1.2345" + "6789", "-" + "1234567", "0." + "12345678", "4217",   # r5: never reached the classifier
+    "1" + "e9", "1.2345" + "6789", "-" + "1234567", "0." + "12345678", "4217",   # r5
     "true", "null",                                 # not ids, still gone: over-redaction is fine here
 ]
 
@@ -3235,140 +3235,50 @@ def _wh_json(value, compact):
 
 @pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("value", _WH_VALUES)
-def test_any_bare_json_value_after_a_webhook_key_is_replaced_whole(compact, value):
+def test_any_bare_json_scalar_after_a_webhook_key_is_replaced_whole(compact, value):
     out = redact(_wh_json(value, compact))
     assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 1}
     assert redact(out) == out
 
 
 @pytest.mark.parametrize("value", _WH_VALUES)
-def test_any_bare_value_in_escaped_json_is_replaced_whole(value):
+def test_any_bare_scalar_in_escaped_json_is_replaced_whole(value):
     out = redact(json.dumps({"log": '{"webhook_id": ' + value + ', "n": 2}'}))
     assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN, "n": 2}
 
 
-@pytest.mark.parametrize("value", [
-    "[" + "12345678, " + _WH_TAIL + "]",                         # r4 inside a JSON list
-    '["' + _WH_HA + '", "' + _WH_FRAG + '"]',                    # quoted items in a list
-    "[" + "abcd, " + _WH_TAIL + "]",                             # r5: a non-id item first
-])
-def test_a_json_list_after_a_webhook_key_is_replaced_whole(value):
-    out = redact('{"webhook_ids": ' + value + ', "n": 3}')
-    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 3}
-    assert _WH_TAIL[8:] not in out and _WH_HA not in out and _WH_FRAG not in out
+def test_a_quoted_value_in_escaped_json_is_replaced_to_its_escaped_quote():
+    out = redact(json.dumps({"log": '{"webhook_id": "' + _WH_HA + '", "n": 2}'}))
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN, "n": 2}
+    assert _WH_HA not in out
 
 
-_WH_NESTED = [   # xreview r6 on #692: the first closing bracket is not the matching one; an escaped quote is not a close
-    ('{"webhook_ids":{"a":{},"b":"abcd' + '1234"},"n":3}', "abcd1234"),
-    ('{"webhook_id":"abc\\"def' + '1234","n":3}', "def1234"),
-    ('{"webhook_ids": [[1, 2], ["abcd' + '1234"]], "n": 3}', "abcd1234"),
-    ('{"webhook_ids": {"x": "}]\\"", "b": "abcd' + '1234"}, "n": 3}', "abcd1234"),   # brackets and \" in a string
-    ('{"webhook_ids":\n  {\n    "b": "abcd' + '1234"\n  },\n  "n": 3}', "abcd1234"),   # pretty-printed
-]
-
-
-@pytest.mark.parametrize("text,secret", _WH_NESTED)
-def test_a_nested_or_escaped_value_is_replaced_to_its_real_end(text, secret):
-    out = redact(text)
-    assert secret not in out and secret[-4:] not in out
-    assert json.loads(out) == {"webhook_ids" if "webhook_ids" in text else "webhook_id": _ASSIGN, "n": 3}
-    assert redact(out) == out
-
-
-@pytest.mark.parametrize("text,secret", _WH_NESTED)
-def test_a_nested_or_escaped_value_in_escaped_json_is_replaced_to_its_real_end(text, secret):
-    out = redact(json.dumps({"log": text}))
-    inner = json.loads(json.loads(out)["log"])
-    assert inner == {"webhook_ids" if "webhook_ids" in text else "webhook_id": _ASSIGN, "n": 3}
-    assert secret not in out
-
-
-def test_a_value_on_a_later_line_is_taken_and_an_empty_yaml_value_is_not():
-    out = redact('{"webhook_id":\n  "abcd' + '1234",\n  "n": 3}')
+def test_a_quoted_value_is_gone_to_its_closing_quote_past_an_escaped_one():
+    out = redact('{"webhook_id":"abc\\"def' + '1234","n":3}')      # xreview r6 item 2
     assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 3}
-    assert redact("webhook_id:\nnext_key: abcd" + "1234") == "webhook_id:\nnext_key: abcd" + "1234"
+    assert redact('webhook_id="' + "abcd1234" + '.5e+9" next') == 'webhook_id="' + _ASSIGN + '" next'
+    assert redact("webhook_id='" + _WH_TAIL + "' next") == "webhook_id='" + _ASSIGN + "' next"
 
 
-def test_one_unclosed_value_does_not_spend_the_scan_budget_of_later_values():
-    # the per-value cap: an early unclosed bracket in a long log reads 8 KB, not the 1 MB budget, so a later JSON
-    # line still gets its value read to the closing quote (without the cap it would go to its line end and eat "n")
-    line = '{"webhook_id": "abcd' + '1234", "n": 3}'
-    out = redact("webhook_ids: [" + "x" * 1_200_000 + "\n" + (line + "\n") * 3)
-    for got in out.split("\n")[1:4]:
-        assert json.loads(got) == {"webhook_id": _ASSIGN, "n": 3}
-
-
-def test_a_value_that_does_not_close_goes_through_where_reading_stopped():
-    # r8 rule: through the stop point plus the rest of that line
-    out = redact('webhook_ids: {"a": [1, "abcd' + '1234"\nnext line')          # still open at the text's end
-    assert out == "webhook_ids: " + _ASSIGN
-    out = redact('webhook_ids: {"a": "abcd' + '1234"]\nnext line')            # a bracket that does not match
-    assert out == "webhook_ids: " + _ASSIGN + "\nnext line"
-    out = redact('webhook_id: "abc' + "def1234\nnext line")                   # a raw newline inside the string
+def test_an_unclosed_quote_goes_to_its_line_end():
+    out = redact('webhook_id: "abc' + "def1234\nnext line")
     assert out == 'webhook_id: "' + _ASSIGN + "\nnext line"
-
-
-@pytest.mark.parametrize("text,kept", [
-    ('webhook_ids: {"a": "abcd' + '1234"]\nnext line', "\nnext line"),    # stops at the bracket, then a decoded \n
-    ('webhook_ids: {"a": [1, "abcd' + '1234"', ""),                       # stops at the outer string's end
-])
-def test_an_unclosed_value_in_escaped_json_stops_inside_the_outer_string(text, kept):
-    out = redact(json.dumps({"log": text, "n": 3}))
-    got = json.loads(out)
-    assert got["n"] == 3 and "abcd1234" not in out
-    assert got["log"] == "webhook_ids: " + _ASSIGN + kept
-
-
-def test_a_truncated_pretty_print_loses_every_line_of_the_value():
-    # an accidental print cut off by `head` mid-object (xreview r7's case): EOF while open
-    text = 'webhook_ids: {\n  "b": "abcd' + '1234",\n  "c": "efgh' + '5678",'
-    assert redact(text) == "webhook_ids: " + _ASSIGN
-
-
-def test_a_multiline_value_past_the_cap_goes_through_the_cap_line():
-    from mempalace.redact import _WEBHOOK_SCAN_MAX
-
-    row = '  "a": "abcd' + '1234",\n'
-    rows = _WEBHOOK_SCAN_MAX // len(row) + 50
-    out = redact("webhook_ids: {\n" + row * rows + "}\nafter: ok")
-    head, _, rest = out.partition("\n")
-    assert head == "webhook_ids: " + _ASSIGN
-    left = rest.split("\n")
-    # nothing of the value before the cap survives, and the line holding the cap is gone whole
-    assert len(left) < rows - _WEBHOOK_SCAN_MAX // len(row) + 5
-    assert all(line in (row.rstrip("\n"), "}", "after: ok") for line in left)
-
-
-def _u_escape_quotes(outer: str, inner_fragment: str) -> str:
-    """Write the escaped quotes of one fragment of an escaped-JSON string as \\u0022 instead of \\\" (same JSON)."""
-    escaped = json.dumps(inner_fragment)[1:-1]
-    assert outer.count(escaped) == 1
-    return outer.replace(escaped, escaped.replace('\\"', "\\u0022"))
-
-
-@pytest.mark.parametrize("fragment", ['"x]"', '"}\\\\"', '"a\\tb]"'])
-def test_u0022_and_other_outer_escapes_are_decoded_before_reading(fragment):
-    # xreview r7 on #692: """ is a quote in the outer string, so "x]" is a string, not a closing bracket
-    inner = '{"webhook_ids": [' + fragment + ', "abcd' + '1234"], "n": 3}'
-    assert json.loads(inner)["n"] == 3
-    outer = _u_escape_quotes(json.dumps({"log": inner}), fragment)
-    assert json.loads(outer) == {"log": inner}
-    out = redact(outer)
-    assert json.loads(json.loads(out)["log"]) == {"webhook_ids": _ASSIGN, "n": 3}
-    assert "abcd1234" not in out
 
 
 @pytest.mark.parametrize("first", ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32,
                                    "abcd"])                       # r5: a non-id item first
 @pytest.mark.parametrize("later", [_WH_TAIL, "abcd" + "1234.5e+9", "deadbeef" + "+cafe12"])   # r4
-def test_an_unquoted_assigned_list_is_gone_to_the_line_end(first, later):
-    out = redact("webhook ids: " + first + ", " + later + " done\nnext line")
-    assert out == "webhook ids: " + _ASSIGN + "\nnext line"
+def test_an_unquoted_assigned_list_takes_every_digit_bearing_item(first, later):
+    out = redact("webhook ids: " + first + ", " + later + " done")
+    assert out == "webhook ids: " + _ASSIGN + " done"
 
 
-def test_a_quoted_value_is_gone_to_its_closing_quote():
-    assert redact('webhook_id="' + "abcd1234" + '.5e+9" next') == 'webhook_id="' + _ASSIGN + '" next'
-    assert redact("webhook_id='" + _WH_TAIL + "' next") == "webhook_id='" + _ASSIGN + "' next"
+@pytest.mark.parametrize("value", ['["abcd' + '1234"]', '{"a": "abcd' + '1234"}', '[[1], ["x"]]'])
+def test_a_list_or_object_value_is_left_to_the_other_rules_and_json_stays_valid(value):
+    # the documented limit: rule A does not read a value that opens "[" or "{" (branch feat/redact-webhook-json-scan)
+    text = '{"webhook_ids": ' + value + ', "n": 3}'
+    out = redact(text)
+    assert json.loads(out)["n"] == 3
 
 
 def test_the_r3_id_is_gone_unquoted_and_in_prose():
@@ -3400,11 +3310,12 @@ def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
         '"webhook_id"' + " " * 10_000 + "!",
         "local" + " " * 10_000 + "webhook" + " " * 10_000 + "!",
         "webhook id " * 20_000,
-        "webhook_id: [" * 20_000,                     # r7: every value opens and none closes
+        "webhook_id: [" * 20_000,                     # a value that opens a list is not read
         '"webhook_id": "' * 20_000,                   # every quoted value runs into the next key
-        "webhook_id: {" + '"\\' * 50_000,             # one scan over a long run of escapes
+        "webhook_id: {" + '"\\' * 50_000,
+        '"webhook_id": "' + "\\x" * 50_000,           # a quoted body of escapes
         ('{"webhook_id": ' + "[" * 4_000 + "\n") * 40,   # deep nesting, each line unbalanced
-        "webhook_id: [\n" * 5_000,   # the scan budget: each value may read 8 KB across lines; together 1 MB at most
+        "webhook_id: [\n" * 5_000,
     ],
 )
 def test_adversarial_webhook_separators_scan_in_linear_time(text):

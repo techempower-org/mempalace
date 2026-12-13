@@ -66,23 +66,17 @@ inside a named group, so it must not use numbered group references, must scope
 any inline flag (``(?i:…)``, not ``(?i)``), and must not name a group
 starting ``_mpr``; one that breaks these fails closed.
 
-A webhook id beside its label (``webhook_id: …``, ``"webhook_ids": …``, ``webhook id(s) …``) is replaced
-with its whole assigned value, or in prose with the next token(s) holding a digit (#692). The limits:
+A webhook id beside its label is replaced (#692). Its limits:
 
-- A quoted value, or one opening ``[``/``{``, is read the way JSON reads it: matching brackets, strings with
-  their escapes, one level of JSON string escapes decoded when the value sits inside a JSON string
-  (``\\"``, ``\\u0022``, ``\\n`` …). A value inside a string inside a string (two levels) is read as one.
-  An unquoted label counts as inside a JSON string when the first quote after it is escaped.
-- The reading stops after 8 KB for one value and 1 MB for all values of one write. A value that does not close
-  before that, or before the text ends, a bracket that does not match, or a raw newline inside its string, is
-  replaced through the point where reading stopped plus the rest of that line. The lines after that line pass
-  through, so a multi-line value longer than 8 KB keeps its tail.
-- Inside a JSON string, the rest of the line after an unclosed value is looked for only 8 KB further, so
-  one very long line (past about 16 KB from the label) keeps its tail.
-- An unquoted label inside a JSON string whose quotes are written ``\\u0022`` instead of ``\\"`` is read as
-  plain text, so its value is cut at the wrong place.
-- A label written with ``\\u0022`` escapes around it is not recognised. A YAML ``!secret <name>`` value is
-  left; it names a vault entry.
+- An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
+  unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
+  values that hold a digit. A value that opens a list or an object (``[`` or ``{``), or starts on the next
+  line, is not read by this rule; the long-id shapes above may still catch the ids in it. Nested and
+  escaped-JSON values are design work on branch ``feat/redact-webhook-json-scan``.
+- Inside a JSON string (the quote written ``\\"``), a quoted value ends at its first escaped quote.
+- In prose (the label, then blanks): the next token, and any comma-separated tokens after it, that hold a
+  digit. ``webhook id(s) are not registered`` passes.
+- A YAML ``!secret <name>`` value is left; it names a vault entry.
 """
 
 from __future__ import annotations
@@ -1574,13 +1568,13 @@ def _redact_bare_key_values(text: str) -> str:
 # A webhook id beside the words that name it (2026-12-13: Home Assistant's "Device(s) with webhook id(s) <id>"
 # error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
 # hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
-# The rule is blunt on purpose (xreview r2-r5 on #692 found a new tail case for every value classifier; over-redaction
-# is fine in a redactor):
-# (A) An assignment: the label (quoted or not), then ":" or "=". The whole value goes, up to its terminator: the
-#     closing quote of a quoted value; for an unquoted one, the matching "]" or "}" when it opens a list or object,
-#     else the first "}", "]", newline, or comma followed by a quote (the next key). A quoted key gets the
-#     placeholder in its own quotes, so JSON and escaped JSON stay valid. No length or digit test. The one value left
-#     is a YAML "!secret <name>" reference, which names a vault entry and holds no id.
+# Two rules (#692, narrowed by the lead after nine review rounds; values nested in lists, objects or escaped JSON are
+# design work on branch feat/redact-webhook-json-scan, Flow d9e1df03):
+# (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
+#     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
+#     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
+#     holds a digit. A quoted key with an unquoted value gets the placeholder in its own quotes, so JSON stays valid.
+#     A value that opens "[" or "{" is not read here; a YAML "!secret <name>" reference is left.
 # (B) Prose: the label, then blanks only. The next blank-delimited token goes if it holds a digit, and so does each
 #     further token after one that ends in "," (HA lists several ids that way); "webhook id(s) are not registered"
 #     passes through.
@@ -1590,149 +1584,33 @@ _WEBHOOK_LABEL = re.compile(
     # quadratically, 6 s on "webhook id" + 10,000 spaces + "!")
     r"(?P<q1>\\?[\"'])?(?:(?P<asg>[ \t]*[=:][ \t]*)|[ \t]+)(?P<q2>\\?[\"'])?"
 )
-_WEBHOOK_UNQUOTED_END = re.compile(r"[}\]\n]|,[ \t]*\\?[\"']")
+# A quoted value's body: no alternative can match the same text two ways, so the scan is linear. Inside a JSON string
+# (the quote written \"), the body ends at the next \" or at a bare " (the outer string's end).
+_WEBHOOK_QUOTED_BODY = {
+    '"': re.compile(r'(?:[^"\\\n]|\\[^\n])*'),
+    "'": re.compile(r"(?:[^'\\\n]|\\[^\n])*"),
+    '\\"': re.compile(r'(?:[^"\\\n]|\\[^"\n])*'),
+    "\\'": re.compile(r"(?:[^'\\\n]|\\[^'\n])*"),
+}
+_WEBHOOK_SCALAR = re.compile(r"[^\s,;\"'\\\[\]{}]+")
+_WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
 _WEBHOOK_TOKEN = re.compile(r"[^ \t\r\n]+")
 _WEBHOOK_BLANKS = re.compile(r"[ \t]+")
 
 
-# One value's scan reads at most this far, and one text's scans together at most the budget, so a text full of
-# unclosed brackets after webhook labels stays linear. A value that does not close within them is replaced through
-# the point where the reading stopped plus the rest of that line (see _webhook_value_end).
-_WEBHOOK_SCAN_MAX = 8192
-_WEBHOOK_SCAN_BUDGET = 1 << 20
-# One level of JSON string escapes, decoded when the value sits in escaped JSON (xreview r7 on #692: """ is a
-# quote there, and "\/", "\b", "\f", "\n", "\r", "\t" are one character each).
-_JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-_HEX4 = re.compile(r"[0-9A-Fa-f]{4}")
-
-
-def _webhook_char(text: str, k: int, n: int, escaped: bool) -> tuple[str | None, int]:
-    """The character at k as the value's reader sees it, and where the next one starts. Escaped: one outer JSON escape
-    decodes to one character; None at n, at a bare '"' (the outer string's end) or at a broken escape."""
-    if k >= n:
-        return None, k
-    c = text[k]
-    if not escaped:
-        return c, k + 1
-    if c == '"':
-        return None, k
-    if c != "\\":
-        return c, k + 1
-    if k + 1 >= n:
-        return None, k
-    e = text[k + 1]
-    if e == "u":
-        h = _HEX4.match(text, k + 2, n)
-        return (chr(int(h.group(0), 16)), k + 6) if h is not None else (None, k)
-    return _JSON_ESCAPES.get(e, e), k + 2
-
-
-def _webhook_scan(text: str, i: int, escaped: bool, quote: str | None, limit: int) -> tuple[int | None, int]:
-    """Read a value from i the way JSON does (xreview r6 on #692: the first closing bracket is not the matching one,
-    and an escaped quote is not a closing one). `quote` is the open string's quote for a quoted value, or None for a
-    value that opens with "[" or "{". Returns (end, stop). end is the closing quote's start for a quoted value, or
-    just past the matching bracket. It is None when the value does not close cleanly; then stop is where the reading
-    stopped: the limit, the text's end, a bracket that does not match, a raw newline inside a string, or the outer
-    string's end in escaped JSON."""
-    stack: list[str] = []
-    j, n = i, min(len(text), limit)
-    while True:
-        start = j
-        c, j = _webhook_char(text, j, n, escaped)
-        if c is None:
-            return None, j
-        if quote is not None:
-            if c == "\\":          # an escape inside a string: the next character is literal
-                c, j = _webhook_char(text, j, n, escaped)
-                if c is None:
-                    return None, j
-            elif c == "\n":
-                return None, start     # a string does not run over a line
-            elif c == quote:
-                if not stack:
-                    return start, j    # a quoted value ends at its closing quote
-                quote = None
-            continue
-        if c in "\"'":
-            quote = c
-        elif c in "[{":
-            stack.append("]" if c == "[" else "}")
-        elif c in "]}":
-            if not stack or stack.pop() != c:
-                return None, j
-            if not stack:
-                return j, j
-
-
-# A value on a later line ("webhook_ids":\n  {...}): blank to the line end, then blank lines, and in escaped JSON the
-# two-character escapes \n \r \t too. Only a value that opens a quote or a bracket is taken from there.
-_WEBHOOK_BLANK_LINES = re.compile(r"[ \t\r]*\n[ \t\r\n]*")
-_WEBHOOK_BLANK_LINES_ESCAPED = re.compile(r"(?:[ \t\r]|\\[rt])*(?:\n|\\n)(?:[ \t\r\n]|\\[nrt])*")
-_WEBHOOK_QUOTE_AT = re.compile(r"\\?[\"']")
-
-
-def _webhook_later_line_value(text: str, i: int, escaped: bool) -> tuple[int, str | None] | None:
-    """(value start, its quote or None) when the value after an assignment begins on a later line, else None."""
-    blank = (_WEBHOOK_BLANK_LINES_ESCAPED if escaped else _WEBHOOK_BLANK_LINES).match(text, i)
-    if blank is None:
-        return None
-    j = blank.end()
-    quote = _WEBHOOK_QUOTE_AT.match(text, j)
-    if quote is not None:
-        return quote.end(), quote.group(0)
-    if j < len(text) and text[j] in "[{":
-        return j, None
-    return None
-
-
-def _webhook_line_end(text: str, i: int, escaped: bool = False) -> int:
-    """The end of the line that position i is on, trailing blanks left out. Escaped: the line ends at a decoded newline
-    or the outer string's end, read for at most _WEBHOOK_SCAN_MAX characters."""
-    if escaped:
-        k, n = i, min(len(text), i + _WEBHOOK_SCAN_MAX)
-        while True:
-            c, nxt = _webhook_char(text, k, n, True)
-            if c is None or c == "\n":
-                return k
-            k = nxt
-    end = text.find("\n", i)
-    end = len(text) if end < 0 else end
-    while end > i and text[end - 1] in " \t\r":
-        end -= 1
-    return end
-
-
-def _webhook_in_json_string(text: str, i: int) -> bool:
-    """An unquoted label's value sits inside a JSON string (a log line in a JSONL transcript) when the first '"' after
-    it, within the cap, is escaped: an odd run of backslashes before it."""
-    k = text.find('"', i, i + _WEBHOOK_SCAN_MAX)
-    if k < 0:
-        return False
-    b = k
-    while b > i and text[b - 1] == "\\":
-        b -= 1
-    return (k - b) % 2 == 1
-
-
-def _webhook_value_end(text: str, i: int, q1: str | None, q2: str | None, budget: list[int]) -> int:
-    """End of an assigned value starting at i (rule A); == i when there is nothing to redact. A quoted value, or one
-    that opens a list or object, is read by _webhook_scan. One that does not close cleanly is replaced through the
-    point where the reading stopped plus the rest of that line (xreview r7: a value longer than the cap used to go
-    to its first line's end, and its later lines leaked)."""
-    if q2 or (i < len(text) and text[i] in "[{"):
-        escaped = bool((q2 or q1 or "").startswith("\\")) or (not q1 and not q2 and _webhook_in_json_string(text, i))
-        if budget[0] <= 0:
-            return _webhook_line_end(text, i, escaped)
-        limit = i + min(_WEBHOOK_SCAN_MAX, budget[0])
-        end, stop = _webhook_scan(text, i, escaped, q2[-1] if q2 else None, limit)
-        budget[0] -= max(1, stop - i)
-        return end if end is not None else max(stop, _webhook_line_end(text, stop, escaped))
+def _webhook_scalar_end(text: str, i: int) -> int:
+    """End of an unquoted assigned value at i (rule A); == i when there is none to redact."""
     if text.startswith("!secret", i):
         return i
-    m = _WEBHOOK_UNQUOTED_END.search(text, i)
-    end = len(text) if m is None else m.start()
-    while end > i and text[end - 1] in " \t\r":
-        end -= 1
+    m = _WEBHOOK_SCALAR.match(text, i)
+    if m is None:
+        return i
+    end = m.end()
+    while (sep := _WEBHOOK_LIST_SEP.match(text, end)) is not None:
+        nxt = _WEBHOOK_SCALAR.match(text, sep.end())
+        if nxt is None or not any(c.isdigit() for c in nxt.group(0)):
+            break
+        end = nxt.end()
     return end
 
 
@@ -1753,15 +1631,13 @@ def _webhook_prose_end(text: str, i: int) -> int:
 def _redact_webhook_ids(text: str) -> str:
     if "webhook" not in text.lower():
         return text
-    out, pos, budget = [], 0, [_WEBHOOK_SCAN_BUDGET]
+    out, pos = [], 0
     while (m := _WEBHOOK_LABEL.search(text, pos)) is not None:
         q1, q2, i = m.group("q1"), m.group("q2"), m.end()
-        if m.group("asg") is not None and not q2:
-            later = _webhook_later_line_value(text, i, bool((q1 or "").startswith("\\")))
-            if later is not None:
-                i, q2 = later    # the blank lines before the value stay in the output
-        if m.group("asg") is not None or q2:
-            end = _webhook_value_end(text, i, q1, q2, budget)
+        if q2:
+            end = _WEBHOOK_QUOTED_BODY[q2].match(text, i).end()
+        elif m.group("asg") is not None:
+            end = _webhook_scalar_end(text, i)
         else:
             end = _webhook_prose_end(text, i)
         if end <= i:
