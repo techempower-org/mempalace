@@ -329,3 +329,66 @@ def test_a_long_note_scans_in_linear_time():
     t0 = time.monotonic()
     VH.secret_fields([{"name": "n", "type": 2, "notes": notes}])
     assert time.monotonic() - t0 < 2.0
+
+
+# 2026-12-13: a switch-config backup's port names and a signer item's key fingerprint were listed as note tokens,
+# so every drawer that printed them was redacted though nothing secret was printed. Fake values built here.
+FPR = (
+    hashlib.sha1(b"vault-hashes coverage fingerprint").hexdigest().upper()
+)  # 40 hex, a fingerprint's shape
+PORTS = ("GigabitEthernet1/0/12", "Ten-GigabitEthernet1/0/25", "Bridge-Aggregation1x7Q2")
+
+
+def test_the_public_values_here_would_otherwise_be_listed():
+    # the rule is what keeps them out: each is token-shaped on its own
+    for v in (FPR, *PORTS):
+        assert VH.token_shaped(v, WORDS), v
+
+
+@pytest.mark.parametrize("port", PORTS)
+def test_a_port_name_on_an_interface_line_is_not_listed(port):
+    notes = f"#\ninterface {port}\n port link-type trunk\n#\n interface {port}  \n"
+    assert port not in _kinds([{"name": "n", "type": 2, "notes": notes}])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "fingerprint {t}",
+        "Fingerprint: {t}",
+        "release signer, ed25519 private key backup (fingerprint {t}) in the attachment",
+        "fpr={t}",
+        "pubkey: '{t}'",
+        "public key {t}",
+        "PUBLIC-KEY:{t}",
+    ],
+)
+def test_a_token_after_a_public_key_cue_is_not_listed(line):
+    notes = "ONE encrypted backup of the release key\n" + line.format(t=FPR)
+    assert FPR not in _kinds([{"name": "n", "type": 2, "notes": notes}])
+
+
+@pytest.mark.parametrize(
+    "notes",
+    [
+        "password cipher {t}",  # a cipher line in the same note stays listed
+        "interface {t} description uplink",  # more than a name on an interface line
+        "fingerprint reader password: {t}",  # the cue word, but not right before the token
+        "fingerprint\n{t}",  # the cue on the line above is no cue
+        "snmp-agent community read cipher {t}",
+        "key below\n{t}\n",
+    ],
+)
+def test_a_secret_elsewhere_in_such_a_note_is_still_listed(notes):
+    for t in (HEX_TOKEN, B64_TOKEN, FPR):
+        items = [{"name": "n", "type": 2, "notes": notes.format(t=t)}]
+        assert _kinds(items).get(t) == VH.FIXED, (notes, t)
+
+
+def test_public_cues_scan_in_linear_time_on_one_long_line():
+    import time
+
+    line = " ".join(f"fpr {FPR} interface {PORTS[0]}" for _ in range(4000))
+    t0 = time.monotonic()
+    VH.secret_fields([{"name": "n", "type": 2, "notes": line}])
+    assert time.monotonic() - t0 < 2.0

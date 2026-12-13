@@ -30,6 +30,7 @@ in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere
 
 from __future__ import annotations
 
+import bisect
 import glob
 import json
 import math
@@ -96,6 +97,18 @@ _TOKEN_SEP = re.compile(r"[-_.~+=/]+")
 _DOTTED_PART_MIN = 10  # a JWT's parts are long; a version's, a hostname's or a file name's are not
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _SLUG_WORD_MIN = 4
+# Public values a note carries next to its secrets (2026-12-13): listed, they matched in every drawer that printed
+# them, though nothing secret was printed. A token is not listed when it is the name on a switch-config
+# "interface <name>" line (a port: GigabitEthernet1/0/12), or when the text right before it on its line ends in a
+# public-key cue ("fingerprint", "fpr", "pubkey", "public key", then optionally ":" or "=", "(" or a quote): a
+# fingerprint names a key and is published to verify it. Narrow on purpose: a cipher or password line in the same
+# note is listed as before, and a secret after any other word is still a secret.
+_IFACE_PREFIX = re.compile(r"[ \t]*interface[ \t]+")
+_PUBLIC_CUE = re.compile(
+    r"(?:^|[^A-Za-z])(?:fingerprints?|fpr|pubkey|public[ \t_-]key)[ \t]*[:=]?[ \t]*[(\"'`]?$",
+    re.I,
+)
+_CUE_SPAN = 40  # characters before a token read for a cue: bounded, so a long line stays linear
 
 
 def _unwrap(value: str) -> List[str]:
@@ -162,13 +175,31 @@ def _note_secrets(notes: str, words: frozenset = frozenset()) -> Tuple[List[str]
         if secret_label(m.group("name").strip(_NOTE_LABEL_LEAD)):
             labelled.extend(_unwrap(m.group("value")))
     tokens = []
+    breaks = [m.start() for m in re.finditer("\n", notes)]
     for rx in _HASH_TOKENS:
         for m in rx.finditer(notes):
             cand = m.group(0)
             for s in {cand, cand.rstrip(_HASH_TRAIL)}:
-                if token_shaped(s, words):
+                if token_shaped(s, words) and not _public_note_token(
+                    notes, breaks, m.start(), m.start() + len(s)
+                ):
                     tokens.append(s)
     return labelled, tokens
+
+
+def _public_note_token(notes: str, breaks: List[int], start: int, end: int) -> bool:
+    """Whether the token at notes[start:end] is a public value by its place on its line (see _PUBLIC_CUE)."""
+    i = bisect.bisect_left(breaks, start)
+    line_start = breaks[i - 1] + 1 if i else 0
+    line_end = breaks[i] if i < len(breaks) else len(notes)
+    before = notes[max(line_start, start - _CUE_SPAN) : start]
+    if (
+        start - line_start <= _CUE_SPAN
+        and _IFACE_PREFIX.fullmatch(notes[line_start:start])
+        and not notes[end:line_end].strip()
+    ):
+        return True
+    return bool(_PUBLIC_CUE.search(before))
 
 
 EXIT_FAILED = 4
