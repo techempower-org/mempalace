@@ -1561,8 +1561,13 @@ def _redact_bare_key_values(text: str) -> str:
 # ("webhook id(s) are not registered") has no digit in its next word, and a YAML "!secret <name>" reference starts
 # with "!", so both pass through.
 _WEBHOOK_RUN = r"(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
+# One separator that cannot split a run of blanks two ways (xreview r1 on #692: "[ \t]*[=:]?[ \t]*" backtracked
+# quadratically, 6 s on "webhook id" + 10,000 spaces + "!"). The label must end at a real boundary, so
+# "webhook_id_suffix123…" and "webhook identity…" are not labels.
+_WEBHOOK_SEP = r"(?:[ \t]*[=:][ \t]*|[ \t]+)"
 _WEBHOOK_ID = re.compile(
-    r"(?<![A-Za-z0-9_])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?:\\?[\"'])?[ \t]*[=:]?[ \t]*(?:\\?[\"'])?"
+    r"(?<![A-Za-z0-9_])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?![A-Za-z0-9_])"
+    r"(?P<q1>\\?[\"'])?" + _WEBHOOK_SEP + r"(?P<q2>\\?[\"'])?"
     r"(?P<v>" + _WEBHOOK_RUN + r"(?:,[ \t]*" + _WEBHOOK_RUN + r")*)"
 )
 
@@ -1572,7 +1577,12 @@ def _redact_webhook_ids(text: str) -> str:
         return text
 
     def replace(m: re.Match) -> str:
-        return m.group(0)[: m.start("v") - m.start()] + ASSIGNMENT_PLACEHOLDER
+        head = m.group(0)[: m.start("v") - m.start()]
+        if m.group("q1") and not m.group("q2"):
+            # a quoted key with a bare value ({"webhook_ids": 12345678}): the placeholder goes in the key's own quotes,
+            # so JSON (or escaped JSON) stays parseable instead of gaining a bare word
+            return head + m.group("q1") + ASSIGNMENT_PLACEHOLDER + m.group("q1")
+        return head + ASSIGNMENT_PLACEHOLDER
 
     return _WEBHOOK_ID.sub(replace, text)
 

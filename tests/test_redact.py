@@ -3217,6 +3217,53 @@ def test_a_webhook_id_in_json_stays_parseable():
     assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
 
 
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_bare_number_after_a_quoted_webhook_key_stays_valid_json(compact):
+    # xreview r1 #3: an unquoted value after a quoted key must not become a bare word
+    number = int("4" + "8213" + "907561")
+    seps = (",", ":") if compact else (", ", ": ")
+    out = redact(json.dumps({"webhook_ids": number, "n": 1}, separators=seps))
+    assert str(number) not in out
+    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 1}
+    assert redact(out) == out
+
+
+def test_a_bare_number_in_escaped_json_stays_valid_json():
+    number = int("4" + "8213" + "907561")
+    inner = json.dumps({"webhook_id": number})
+    out = redact(json.dumps({"log": inner}))
+    assert str(number) not in out
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "webhook id" + " " * 10_000 + "!",
+        "webhook_id" + " " * 10_000 + ":" + " " * 10_000 + "!",
+        '"webhook_id"' + " " * 10_000 + "!",
+        "local" + " " * 10_000 + "webhook" + " " * 10_000 + "!",
+        "webhook id " * 20_000,
+    ],
+)
+def test_adversarial_webhook_separators_scan_in_linear_time(text):
+    """xreview r1 #1 on #692: the old "[ \\t]*[=:]?[ \\t]*" took 6 s on the first input; untraced, as the key test."""
+    import sys
+    import time
+
+    from mempalace.redact import _redact_webhook_ids
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        start = time.perf_counter()
+        _redact_webhook_ids(text)
+        elapsed = time.perf_counter() - start
+    finally:
+        sys.settrace(tracer)
+    assert elapsed < 2.0
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -3226,6 +3273,9 @@ def test_a_webhook_id_in_json_stays_parseable():
         "Received remote request for local webhook <id>",  # already a placeholder
         "the webhook fired at 11:08 for glenn-precision",  # "webhook" alone is not a label
         "mywebhook_id: " + _WH_FRAG,  # the name must stand alone
+        "webhook_id_suffix" + "123456",  # no right boundary after the label (xreview r1 #2)
+        "webhook identity" + "ABC12345",  # "webhook id" then more word is not the label
+        "webhook-ids2" + "024abcd",
     ],
 )
 def test_text_the_webhook_rule_must_leave(text):
