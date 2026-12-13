@@ -3265,6 +3265,27 @@ def test_a_list_after_a_decimal_first_id_is_replaced_whole(second):
     assert out == "webhook ids: " + _ASSIGN + " done"
 
 
+_WH_TAIL = "1" * 8 + "e+" + "2" * 24   # xreview r4 on #692: a later list item whose tail a separate regex missed
+
+
+@pytest.mark.parametrize("first", ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32])
+@pytest.mark.parametrize("later", [_WH_TAIL, "abcd" + "1234.5e+9", "deadbeef" + "+cafe12"])
+def test_every_list_item_is_taken_whole_like_the_first(first, later):
+    out = redact("webhook ids: " + first + ", " + later + " done")
+    assert out == "webhook ids: " + _ASSIGN + " done"
+
+
+def test_a_later_items_tail_in_json_is_gone_and_json_stays_valid():
+    out = redact('{"webhook_ids": ' + "12345678" + ", " + _WH_TAIL + ', "n": 3}')
+    assert "2" * 24 not in out
+    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 3}
+
+
+def test_a_quoted_value_with_a_number_tail_is_gone_to_the_quote():
+    out = redact('webhook_id="' + "abcd1234" + '.5e+9" next')
+    assert out == 'webhook_id="' + _ASSIGN + '" next'
+
+
 def test_a_json_number_list_item_after_the_key_ends_at_the_next_key():
     out = redact('{"webhook_ids": ' + "12345678" + '.5, "n": 3}')
     assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 3}

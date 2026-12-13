@@ -1574,17 +1574,29 @@ _WEBHOOK_ID = re.compile(
 
 # A whole JSON number token, ending where no number or word character continues it.
 _JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?![A-Za-z0-9_.+-])")
-_WEBHOOK_RUN_AT = re.compile(_WEBHOOK_RUN)
+# One value item after a webhook-id label: a maximal run of id and number characters, so a number's tail (".5",
+# "e+2222…") belongs to its item (xreview r2–r4 on #692: each separate regex for "the rest" left a tail somewhere).
+_WEBHOOK_ITEM = re.compile(r"[A-Za-z0-9_.+-]+")
 _WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
 
 
-def _id_like_number(text: str, i: int):
-    """The JSON number token at i when it could carry an id (8+ digits or an exponent), else None."""
-    n = _JSON_NUMBER.match(text, i)
-    if n is None:
+def _webhook_item(text: str, i: int, unquoted: bool):
+    """Classify the item at i: (end, "id") when it may carry an id, (end, "short") for a short plain JSON number in an
+    unquoted value, else None. One function for every item of a list, the first and each later one alike."""
+    m = _WEBHOOK_ITEM.match(text, i)
+    if m is None:
         return None
-    token = n.group(0)
-    return n if sum(c.isdigit() for c in token) >= 8 or any(c in "eE" for c in token) else None
+    token = m.group(0)
+    number = _JSON_NUMBER.fullmatch(token)
+    if number is not None and unquoted:
+        digits = sum(c.isdigit() for c in token)
+        exponent = any(c in "eE" for c in token)
+        return (m.end(), "id") if digits >= 8 or exponent else (m.end(), "short")
+    if len(token) >= 8 and any(c.isdigit() for c in token):
+        return m.end(), "id"
+    if number is not None and any(c in "eE" for c in token):
+        return m.end(), "id"
+    return None
 
 
 def _redact_webhook_ids(text: str) -> str:
@@ -1594,24 +1606,22 @@ def _redact_webhook_ids(text: str) -> str:
     out, pos = [], 0
     while (m := _WEBHOOK_ID.search(text, pos)) is not None:
         q1, q2 = m.group("q1"), m.group("q2")
-        end = m.end()
-        number = None if q2 else _JSON_NUMBER.match(text, m.start("v"))
-        if number is not None:
-            # xreview r2/r3 on #692: an unquoted value that is a JSON number is taken as one whole token, because the
-            # id run stops at "." or "+" and quoting only that run broke the token's tail. A token with 8+ digits or
-            # an exponent is replaced whole (a hex id like 111…e222… parses as a number with an exponent); a
-            # shorter plain number that is the entire value stays as it is.
-            if _id_like_number(text, number.start()) is None and number.end() >= end:
-                out.append(text[pos:end])
-                pos = end
-                continue
-            end = max(end, number.end())
-            # the regex's own comma list stopped where the number's tail began, so a list goes on from here
-            while (sep := _WEBHOOK_LIST_SEP.match(text, end)) is not None:
-                item = _id_like_number(text, sep.end()) or _WEBHOOK_RUN_AT.match(text, sep.end())
-                if item is None:
-                    break
-                end = item.end()
+        unquoted = not q2
+        first = _webhook_item(text, m.start("v"), unquoted)
+        # the label pattern needs an 8-character id run at the value's start, so the first item always classifies
+        end, kind = first if first is not None else (m.end(), "id")
+        more = False
+        while (sep := _WEBHOOK_LIST_SEP.match(text, end)) is not None:
+            item = _webhook_item(text, sep.end(), unquoted)
+            if item is None:
+                break
+            end, more = item[0], True
+        end = max(end, m.end())
+        if kind == "short" and not more:
+            # a shorter plain JSON number that is the entire value ({"webhook_ids": -1234567}) is not an id
+            out.append(text[pos:end])
+            pos = end
+            continue
         if q1 and not q2:
             # a quoted key with a bare value ({"webhook_ids": 12345678}): the placeholder goes in the key's own quotes,
             # so JSON (or escaped JSON) stays parseable instead of gaining a bare word
