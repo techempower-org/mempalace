@@ -70,6 +70,18 @@ inside a named group, so it must not use numbered group references, must scope
 any inline flag (``(?i:…)``, not ``(?i)``), and must not name a group
 starting ``_mpr``; one that breaks these fails closed.
 
+A webhook id beside its label is replaced (#692). Its limits:
+
+- An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
+  unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
+  values that hold a digit. A value that opens a list or an object (``[`` or ``&#123;``), or starts on the next
+  line, is not read by this rule; the long-id shapes above may still catch the ids in it. Nested and
+  escaped-JSON values are design work on branch ``feat/redact-webhook-json-scan``.
+- Inside a JSON string (the quote written ``\"``), a quoted value ends at its first escaped quote.
+- In prose (the label, then blanks): the next token, and any comma-separated tokens after it, that hold a
+  digit. ``webhook id(s) are not registered`` passes.
+- A YAML ``!secret &lt;name>`` value is left; it names a vault entry.
+
 ## Classes
 
 ### `class SecretPatternsUnavailable(RuntimeError)`

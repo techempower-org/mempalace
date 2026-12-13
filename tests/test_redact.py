@@ -3184,3 +3184,225 @@ def test_runs_with_inner_equals_are_idempotent_and_leak_no_value_byte():
             assert left == "k  k", (run, out)
     assert taken > 1000
     assert heads_kept * 100 <= taken * 3, (heads_kept, taken)
+
+
+# --- webhook ids beside their name (2026-12-13: an HA error's id, cut to a 22-hex fragment, reached a transcript) ---
+_WH_FRAG = "5e1d" + "0c9a7b3f" + "26d4e8a1c0"  # 22 hex: the cut-off shape the hex rule left whole
+_WH_FULL = "9c1f" + "4e2a7b3d" * 7 + "0a1b2c3d"[:4]  # 64 hex
+_WH_HA = (
+    "Rk3x" + "-q9_Tz2" + "mWb8YpL4" + "sN0vJ6hD" + "cA1eG5uF7iK"
+)  # 43 urlsafe, an HA automation id's shape
+
+
+@pytest.mark.parametrize(
+    "text,secrets",
+    [
+        ("Error for call_service at pos 1: Device(s) with webhook id(s) " + _WH_FRAG, [_WH_FRAG]),
+        ("Device(s) with webhook id(s) " + _WH_FULL + " not registered", [_WH_FULL]),
+        (
+            "Device(s) with webhook id(s) " + _WH_FRAG + ", " + _WH_FULL + " are gone",
+            [_WH_FRAG, _WH_FULL],
+        ),
+        ("Received remote request for local webhook " + _WH_HA, [_WH_HA]),
+        ("      webhook_id: " + _WH_HA, [_WH_HA]),
+        ('      webhook_id: "' + _WH_HA + '"', [_WH_HA]),
+        ("WEBHOOK-ID=" + _WH_FRAG, [_WH_FRAG]),
+        ("the webhook ids " + _WH_FRAG + ",  " + _WH_HA, [_WH_FRAG, _WH_HA]),
+    ],
+)
+def test_a_webhook_id_beside_its_name_is_redacted(text, secrets):
+    out = redact(text)
+    assert all(s not in out for s in secrets), out
+    assert _ASSIGN in out
+    assert redact(out) == out
+
+
+def test_a_webhook_id_in_json_stays_parseable():
+    out = redact(json.dumps({"webhook_id": _WH_HA, "n": 1}))
+    assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
+
+
+# Rule A (an assignment), narrowed by the lead after nine review rounds: a quoted value to its closing quote, an
+# unquoted scalar to the next delimiter. The reviewers' scalar counterexamples (r2 decimals and exponents, r3 the
+# 64-hex id shaped 111…e222…, r5 short numbers) stay; nested and escaped-JSON values are follow-up design work.
+_WH_TAIL = "1" * 8 + "e+" + "2" * 24
+_WH_VALUES = [
+    "4" + "8213907561",
+    "12345678" + ".5",
+    "-" + "12345678",
+    "12345678" + "e+10",
+    "12345678" + ".5e-3",
+    "1" * 31 + "e" + "2" * 32,  # r3
+    "1" + "e9",
+    "1.2345" + "6789",
+    "-" + "1234567",
+    "0." + "12345678",
+    "4217",  # r5
+    "true",
+    "null",  # not ids, still gone: over-redaction is fine here
+]
+
+
+def _wh_json(value, compact):
+    return (
+        '{"webhook_ids"'
+        + (":" if compact else ": ")
+        + value
+        + (',"n":1}' if compact else ', "n": 1}')
+    )
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("value", _WH_VALUES)
+def test_any_bare_json_scalar_after_a_webhook_key_is_replaced_whole(compact, value):
+    out = redact(_wh_json(value, compact))
+    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 1}
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("value", _WH_VALUES)
+def test_any_bare_scalar_in_escaped_json_is_replaced_whole(value):
+    out = redact(json.dumps({"log": '{"webhook_id": ' + value + ', "n": 2}'}))
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN, "n": 2}
+
+
+def test_a_quoted_value_in_escaped_json_is_replaced_to_its_escaped_quote():
+    out = redact(json.dumps({"log": '{"webhook_id": "' + _WH_HA + '", "n": 2}'}))
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN, "n": 2}
+    assert _WH_HA not in out
+
+
+def test_a_quoted_value_is_gone_to_its_closing_quote_past_an_escaped_one():
+    out = redact('{"webhook_id":"abc\\"def' + '1234","n":3}')  # xreview r6 item 2
+    assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 3}
+    assert (
+        redact('webhook_id="' + "abcd1234" + '.5e+9" next') == 'webhook_id="' + _ASSIGN + '" next'
+    )
+    assert redact("webhook_id='" + _WH_TAIL + "' next") == "webhook_id='" + _ASSIGN + "' next"
+
+
+def test_an_unclosed_quote_goes_to_its_line_end():
+    out = redact('webhook_id: "abc' + "def1234\nnext line")
+    assert out == 'webhook_id: "' + _ASSIGN + "\nnext line"
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32, "abcd"],
+)  # r5: a non-id item first
+@pytest.mark.parametrize("later", [_WH_TAIL, "abcd" + "1234.5e+9", "deadbeef" + "+cafe12"])  # r4
+def test_an_unquoted_assigned_list_takes_every_digit_bearing_item(first, later):
+    out = redact("webhook ids: " + first + ", " + later + " done")
+    assert out == "webhook ids: " + _ASSIGN + " done"
+
+
+@pytest.mark.parametrize("value", ['["abcd' + '1234"]', '{"a": "abcd' + '1234"}', '[[1], ["x"]]'])
+def test_a_list_or_object_value_is_left_to_the_other_rules_and_json_stays_valid(value):
+    # the documented limit: rule A does not read a value that opens "[" or "{" (branch feat/redact-webhook-json-scan)
+    text = '{"webhook_ids": ' + value + ', "n": 3}'
+    out = redact(text)
+    assert json.loads(out)["n"] == 3
+
+
+def test_the_r3_id_is_gone_unquoted_and_in_prose():
+    hex_id = "1" * 31 + "e" + "2" * 32
+    for text in ("webhook_id: " + hex_id, "webhook id " + hex_id + " is not registered"):
+        out = redact(text)
+        assert "1" * 31 not in out and "2" * 32 not in out
+
+
+def test_prose_takes_the_digit_token_and_a_comma_list_and_leaves_the_sentence():
+    assert redact("webhook id " + "4217 failed") == "webhook id " + _ASSIGN + " failed"
+    assert redact("webhook id " + _WH_FRAG + ".") == "webhook id " + _ASSIGN + "."
+    out = redact("webhook id(s) " + _WH_FRAG + ", " + _WH_TAIL + ", " + _WH_HA + " are gone")
+    assert out == "webhook id(s) " + _ASSIGN + " are gone"
+
+
+def test_a_prose_id_inside_a_json_string_leaves_the_json_valid():
+    # xreview r10 #1: the prose token stopped only at a blank, so it took the closing quote and brace with it
+    for msg in (
+        "webhook id 4217",
+        "webhook id(s) " + _WH_FRAG,
+        "webhook id " + _WH_FRAG + ", " + _WH_TAIL,
+    ):
+        out = redact(json.dumps({"message": msg, "n": 1}, separators=(",", ":")))
+        assert json.loads(out)["n"] == 1
+        assert json.loads(out)["message"].endswith(_ASSIGN)
+
+
+def test_a_quoted_prose_id_with_a_digit_still_goes():
+    assert redact('webhook id "abcd' + '1234" failed') == 'webhook id "' + _ASSIGN + '" failed'
+
+
+@pytest.mark.parametrize("tail", ["!", "?", ")", ";", ",", ".", "...", "). Next"])
+def test_sentence_terminators_after_a_prose_id_stay(tail):
+    # xreview r10 #4
+    assert redact("(see webhook id " + _WH_FRAG + tail) == "(see webhook id " + _ASSIGN + tail
+
+
+def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
+    # not JSON (YAML-ish), but the placeholder must not leave a bare word behind it
+    out = redact('"webhook_id": ' + _WH_HA)
+    assert _WH_HA not in out
+    assert out == '"webhook_id": "' + _ASSIGN + '"'
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "webhook id" + " " * 10_000 + "!",
+        "webhook_id" + " " * 10_000 + ":" + " " * 10_000 + "!",
+        '"webhook_id"' + " " * 10_000 + "!",
+        "local" + " " * 10_000 + "webhook" + " " * 10_000 + "!",
+        "webhook id " * 20_000,
+        "webhook_id: [" * 20_000,  # a value that opens a list is not read
+        '"webhook_id": "' * 20_000,  # every quoted value runs into the next key
+        "webhook_id: {" + '"\\' * 50_000,
+        '"webhook_id": "' + "\\x" * 50_000,  # a quoted body of escapes
+        ('{"webhook_id": ' + "[" * 4_000 + "\n") * 40,  # deep nesting, each line unbalanced
+        "webhook_id: [\n" * 5_000,
+    ],
+)
+def test_adversarial_webhook_separators_scan_in_linear_time(text):
+    """xreview r1 #1 on #692: the old "[ \\t]*[=:]?[ \\t]*" took 6 s on the first input; untraced, as the key test."""
+    import sys
+    import time
+
+    from mempalace.redact import _redact_webhook_ids
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        start = time.perf_counter()
+        _redact_webhook_ids(text)
+        elapsed = time.perf_counter() - start
+    finally:
+        sys.settrace(tracer)
+    assert elapsed < 2.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Device(s) with webhook id(s) are not registered",  # prose: no digit in the next word
+        "webhook_id: !secret realm_scry_webhook_id",  # a YAML reference, not a value
+        "Received remote request for local webhook <id>",  # already a placeholder
+        "the webhook fired at 11:08 for glenn-precision",  # "webhook" alone is not a label
+        "mywebhook_id: " + _WH_FRAG,  # the name must stand alone
+        "webhook_id_suffix" + "123456",  # no right boundary after the label (xreview r1 #2)
+        "webhook identity" + "ABC12345",  # "webhook id" then more word is not the label
+        "webhook-ids2" + "024abcd",
+        'webhook id "disabled"',  # a quoted prose word without a digit (xreview r10 #2)
+        "not-webhook_id: abcd" + "1234",  # "-" before the label (r10 #3)
+        "x.webhook_id=abcd" + "1234",  # "." before the label
+    ],
+)
+def test_text_the_webhook_rule_must_leave(text):
+    from mempalace.redact import _redact_webhook_ids
+
+    assert _redact_webhook_ids(text) == text
+
+
+def test_the_fragment_was_the_gap():
+    """The 22-hex fragment alone (no name beside it) is still passed by every other rule: the name is what tells."""
+    assert redact("x " + _WH_FRAG + " y") == "x " + _WH_FRAG + " y"

@@ -65,6 +65,18 @@ Metadata keys are not scanned, only values. A configured pattern is scanned
 inside a named group, so it must not use numbered group references, must scope
 any inline flag (``(?i:…)``, not ``(?i)``), and must not name a group
 starting ``_mpr``; one that breaks these fails closed.
+
+A webhook id beside its label is replaced (#692). Its limits:
+
+- An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
+  unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
+  values that hold a digit. A value that opens a list or an object (``[`` or ``{``), or starts on the next
+  line, is not read by this rule; the long-id shapes above may still catch the ids in it. Nested and
+  escaped-JSON values are design work on branch ``feat/redact-webhook-json-scan``.
+- Inside a JSON string (the quote written ``\\"``), a quoted value ends at its first escaped quote.
+- In prose (the label, then blanks): the next token, and any comma-separated tokens after it, that hold a
+  digit. ``webhook id(s) are not registered`` passes.
+- A YAML ``!secret <name>`` value is left; it names a vault entry.
 """
 
 from __future__ import annotations
@@ -1542,6 +1554,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     else:
         clean = _redact_assignments(clean, wide=True)
     clean = _redact_bare_key_values(clean)
+    clean = _redact_webhook_ids(clean)
     if not skip_shapes:
         clean = _redact_shapes(clean, skip_hex)
     return text if clean == text else clean
@@ -1573,6 +1586,98 @@ def _redact_bare_key_values(text: str) -> str:
         return m.group(0)[: m.start("v") - m.start()] + ASSIGNMENT_PLACEHOLDER
 
     return _BARE_KEY_VALUE.sub(replace, text)
+
+
+# A webhook id beside the words that name it (2026-12-13: Home Assistant's "Device(s) with webhook id(s) <id>"
+# error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
+# hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
+# Two rules (#692, narrowed by the lead after nine review rounds; values nested in lists, objects or escaped JSON are
+# design work on branch feat/redact-webhook-json-scan, Flow d9e1df03):
+# (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
+#     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
+#     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
+#     holds a digit. A quoted key with an unquoted value gets the placeholder in its own quotes, so JSON stays valid.
+#     A value that opens "[" or "{" is not read here; a YAML "!secret <name>" reference is left.
+# (B) Prose: the label, then blanks only. The next blank-delimited token goes if it holds a digit, and so does each
+#     further token after one that ends in "," (HA lists several ids that way); "webhook id(s) are not registered"
+#     passes through.
+_WEBHOOK_LABEL = re.compile(
+    # the left boundary also refuses "-" and ".", so "not-webhook_id" and "x.webhook_id" are not labels (r10)
+    r"(?<![A-Za-z0-9_.-])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?![A-Za-z0-9_])"
+    # one separator that cannot split a run of blanks two ways (xreview r1 on #692: "[ \t]*[=:]?[ \t]*" backtracked
+    # quadratically, 6 s on "webhook id" + 10,000 spaces + "!")
+    r"(?P<q1>\\?[\"'])?(?:(?P<asg>[ \t]*[=:][ \t]*)|[ \t]+)(?P<q2>\\?[\"'])?"
+)
+# A quoted value's body: no alternative can match the same text two ways, so the scan is linear. Inside a JSON string
+# (the quote written \"), the body ends at the next \" or at a bare " (the outer string's end).
+_WEBHOOK_QUOTED_BODY = {
+    '"': re.compile(r'(?:[^"\\\n]|\\[^\n])*'),
+    "'": re.compile(r"(?:[^'\\\n]|\\[^\n])*"),
+    '\\"': re.compile(r'(?:[^"\\\n]|\\[^"\n])*'),
+    "\\'": re.compile(r"(?:[^'\\\n]|\\[^'\n])*"),
+}
+_WEBHOOK_SCALAR = re.compile(r"[^\s,;\"'\\\[\]{}]+")
+_WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
+# A prose id token: id and base64 characters only, so it stops at a quote, backslash, bracket, brace, comma, semicolon
+# or paren and leaves the structure around it (xreview r10 on #692: {"message":"webhook id 4217"} lost its quote).
+_WEBHOOK_TOKEN = re.compile(r"[A-Za-z0-9_+/=.-]+")
+
+
+def _webhook_scalar_end(text: str, i: int) -> int:
+    """End of an unquoted assigned value at i (rule A); == i when there is none to redact."""
+    if text.startswith("!secret", i):
+        return i
+    m = _WEBHOOK_SCALAR.match(text, i)
+    if m is None:
+        return i
+    end = m.end()
+    while (sep := _WEBHOOK_LIST_SEP.match(text, end)) is not None:
+        nxt = _WEBHOOK_SCALAR.match(text, sep.end())
+        if nxt is None or not any(c.isdigit() for c in nxt.group(0)):
+            break
+        end = nxt.end()
+    return end
+
+
+def _webhook_prose_end(text: str, i: int) -> int:
+    """End of the id token(s) starting at i (rule B); == i when the next token holds no digit."""
+    end, j = i, i
+    while (tok := _WEBHOOK_TOKEN.match(text, j)) is not None and any(
+        c.isdigit() for c in tok.group(0)
+    ):
+        end = tok.end()
+        sep = _WEBHOOK_LIST_SEP.match(text, end)
+        if sep is None:
+            break
+        j = sep.end()
+    while end > i and text[end - 1] == ".":
+        end -= 1  # a full stop after the last id stays; , ; ! ? ) never enter a token
+    return end
+
+
+def _redact_webhook_ids(text: str) -> str:
+    if "webhook" not in text.lower():
+        return text
+    out, pos = [], 0
+    while (m := _WEBHOOK_LABEL.search(text, pos)) is not None:
+        q1, q2, i = m.group("q1"), m.group("q2"), m.end()
+        if q2:
+            end = _WEBHOOK_QUOTED_BODY[q2].match(text, i).end()
+            if m.group("asg") is None and not any(c.isdigit() for c in text[i:end]):
+                end = i  # prose quotes a word: the digit rule holds there too ('webhook id "disabled"', r10)
+        elif m.group("asg") is not None:
+            end = _webhook_scalar_end(text, i)
+        else:
+            end = _webhook_prose_end(text, i)
+        if end <= i:
+            out.append(text[pos:i])
+            pos = i
+            continue
+        value = q1 + ASSIGNMENT_PLACEHOLDER + q1 if (q1 and not q2) else ASSIGNMENT_PLACEHOLDER
+        out.append(text[pos:i] + value)
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 # A one-time code beside the words that say what it is, either way round: "G-482913 is your Google
