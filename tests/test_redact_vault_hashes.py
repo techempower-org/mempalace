@@ -776,3 +776,30 @@ def test_min_length_token_runs_give_the_same_spans_as_plain_runs(_config):
         assert new == old, text
         with_spans += bool(new)
     assert with_spans > 100  # the texts do reach listed values
+
+
+def test_a_context_only_value_seen_uncued_is_still_taken_when_cued(_config, monkeypatch):
+    # The cue decides per occurrence; the miss cache must not remember an uncued sighting as a miss.
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    assert R.redact(f"the {WORDY} were calm") == f"the {WORDY} were calm"
+    assert WORDY not in _hash_pass()._misses
+    out = R.redact(f"password: {WORDY}")
+    assert WORDY not in out and GONE in out
+
+
+def test_a_new_key_loads_a_pass_with_no_cached_misses(_config):
+    _write(_config, values=(SHORT,))
+    assert PLAIN in R.redact(f"the password is {PLAIN}")
+    assert PLAIN in _hash_pass()._misses
+    # A key rotation rewrites both files in place; no manual cache reset.
+    other = bytes(range(1, 33))
+    kp, lp = _config / R.VAULT_HASH_KEY_FILE, _config / R.VAULT_HASHES_FILE
+    kp.write_text(other.hex() + "\n")
+    lp.write_text(
+        R.VAULT_HASHES_HEADER
+        + "\n"
+        + "".join(R.vault_hash(other, v) + "\n" for v in (SHORT, PLAIN))
+    )
+    out = R.redact(f"the password is {PLAIN}")
+    assert PLAIN not in out and GONE in out
+    assert PLAIN not in _hash_pass()._misses
