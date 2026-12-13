@@ -477,6 +477,57 @@ def test_a_declaration_covers_only_note_tokens_of_its_own_item():
     assert _kinds([other]).get(FPR) == VH.FIXED  # another item's note is not covered
 
 
+def _b64url(obj) -> str:
+    import base64
+    import json
+
+    raw = obj if isinstance(obj, bytes) else json.dumps(obj, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+# Built at run time: a fake HS256 token for a fake subject, never a real one.
+JWT_HEADER = _b64url({"alg": "HS256", "typ": "JWT"})
+JWT_PAYLOAD = _b64url({"iss": "fake" + "issuer" + "4f2a", "iat": 1700000000, "exp": 2000000000})
+JWT_SIG = _b64url(bytes(range(7, 39)))
+JWT = f"{JWT_HEADER}.{JWT_PAYLOAD}.{JWT_SIG}"
+
+
+def test_the_hs256_header_is_the_fixed_36_character_segment():
+    assert len(JWT_HEADER) == 36 and JWT_HEADER.startswith("eyJ")
+
+
+@pytest.mark.parametrize("template", ["HA_TOKEN={v}", "token: {v}", "{v}"])
+def test_a_jwt_in_a_note_lists_the_token_and_payload_but_not_the_header(template):
+    listed = _kinds([{"name": "n", "type": 2, "notes": template.format(v=JWT)}])
+    assert JWT_HEADER not in listed
+    assert (
+        JWT_PAYLOAD in listed and JWT_SIG in listed
+    )  # the parts that differ per token stay listed
+
+
+@pytest.mark.parametrize(
+    "header",
+    [{"alg": "RS256", "typ": "JWT", "kid": "k1"}, {"alg": "ES256"}, {"typ": "JWT", "alg": "HS512"}],
+)
+def test_any_registered_header_is_public(header):
+    assert VH._public_value(_b64url(header))
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        JWT_PAYLOAD,  # claims: no alg
+        _b64url({"alg": "HS256", "secret": "x"}),  # a name outside the JOSE header set
+        _b64url({"typ": "JWT"}),  # no alg
+        _b64url([1, 2]),  # not an object
+        _b64url(b'{"alg":"HS256"'),  # not JSON
+        "eyJ" + "A" * 20,  # not base64 of JSON
+    ],
+)
+def test_nothing_else_shaped_like_a_jwt_segment_is_public(segment):
+    assert not VH._public_value(segment)
+
+
 def test_public_key_checks_scan_in_linear_time():
     import time
 

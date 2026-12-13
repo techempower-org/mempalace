@@ -170,9 +170,49 @@ def _age_recipient(s: str) -> bool:
     return out == 32 and bits < 5 and acc == 0
 
 
+# A JWT's first segment is its header: base64url of a small JSON object naming the algorithm, the same in every token
+# signed the same way (the HS256 header is one fixed 36-character string). A note holding a JWT gives the note-token
+# cut that segment as a token of its own (it splits at "."), so without this every HS256 JWT anywhere matched a vault
+# entry (Flow 49bccf86, 2026-12-13: 5 items listed it; 6 drawers "held" one). Public by construction: only a segment
+# that decodes to a JSON object with "alg" and nothing but registered JOSE header names; a payload (claims) or a whole
+# token never qualifies.
+_JWT_SEGMENT = re.compile(r"eyJ[A-Za-z0-9_-]{10,500}")
+_JOSE_HEADER_NAMES = frozenset(
+    {
+        "alg",
+        "typ",
+        "cty",
+        "kid",
+        "jku",
+        "jwk",
+        "x5u",
+        "x5c",
+        "x5t",
+        "x5t#S256",
+        "crit",
+        "enc",
+        "zip",
+    }
+)
+
+
+def _jwt_header(s: str) -> bool:
+    if not _JWT_SEGMENT.fullmatch(s):
+        return False
+    import base64
+    import binascii
+    import json
+
+    try:
+        obj = json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
+    except (binascii.Error, ValueError):
+        return False
+    return isinstance(obj, dict) and "alg" in obj and set(obj) <= _JOSE_HEADER_NAMES
+
+
 def _public_value(s: str) -> bool:
-    """Whether a note token is a public key encoding that checks (see the block above)."""
-    return _nkey_public(s) or _age_recipient(s)
+    """Whether a note token is public by its encoding: a public key that checks, or a JWT header (see above)."""
+    return _nkey_public(s) or _age_recipient(s) or _jwt_header(s)
 
 
 def _declared_public(fields: Any) -> frozenset:
