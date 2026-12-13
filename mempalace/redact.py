@@ -77,6 +77,10 @@ with its whole assigned value, or in prose with the next token(s) holding a digi
   before that, or before the text ends, a bracket that does not match, or a raw newline inside its string, is
   replaced through the point where reading stopped plus the rest of that line. The lines after that line pass
   through, so a multi-line value longer than 8 KB keeps its tail.
+- Inside a JSON string, the rest of the line after an unclosed value is looked for only 8 KB further, so
+  one very long line (past about 16 KB from the label) keeps its tail.
+- An unquoted label inside a JSON string whose quotes are written ``\\u0022`` instead of ``\\"`` is read as
+  plain text, so its value is cut at the wrong place.
 - A label written with ``\\u0022`` escapes around it is not recognised. A YAML ``!secret <name>`` value is
   left; it names a vault entry.
 """
