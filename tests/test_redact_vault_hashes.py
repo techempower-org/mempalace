@@ -686,3 +686,149 @@ def test_an_unhashable_field_type_is_skipped_not_fatal():
         }
     ]
     assert VH.secret_values(items) == []
+
+
+# --- The miss cache (Flow 49bccf86: the daily full-palace scan timed out; 94% of hash candidates repeat) ---
+
+
+def _hash_pass():
+    (hp,) = [p for p, kinds in R.patterns() if kinds == [R.HASH_KIND]]
+    return hp
+
+
+def _counting_hash(monkeypatch):
+    calls = []
+    real = R.vault_hash
+
+    def counted(key, value):
+        calls.append(value)
+        return real(key, value)
+
+    monkeypatch.setattr(R, "vault_hash", counted)
+    return calls
+
+
+def test_a_repeated_unlisted_token_is_hashed_once(_config, monkeypatch):
+    _write(_config)
+    calls = _counting_hash(monkeypatch)
+    for _ in range(3):
+        R.redact("an ordinary sentence with nothing secret inside")
+    assert calls and len(calls) == len(set(calls))
+
+
+def test_a_listed_value_is_never_cached_and_always_redacted(_config, monkeypatch):
+    _write(_config)
+    calls = _counting_hash(monkeypatch)
+    for _ in range(3):
+        out = R.redact(f"the password is {PLAIN} for now")
+        assert PLAIN not in out and GONE in out
+    assert calls.count(PLAIN) == 3
+    assert PLAIN not in _hash_pass()._misses
+
+
+def test_a_rebuilt_list_catches_a_token_cached_as_a_miss(_config):
+    _write(_config, values=(SHORT,))
+    assert PLAIN in R.redact(f"the password is {PLAIN}")
+    assert PLAIN in _hash_pass()._misses
+    # A rebuild rewrites the list in place (no cache reset here): the changed file loads a new pass.
+    lp = _config / R.VAULT_HASHES_FILE
+    lp.write_text(lp.read_text() + R.vault_hash(KEY, PLAIN) + "\n")
+    out = R.redact(f"the password is {PLAIN}")
+    assert PLAIN not in out and GONE in out
+
+
+def test_the_miss_cache_is_bounded(_config, monkeypatch):
+    _write(_config)
+    monkeypatch.setattr(R, "_HASH_MISS_MAX", 3)
+    long_token = "x" * (R._HASH_MISS_TOKEN_MAX + 1)
+    R.redact("alpha1 bravo2 charlie3 delta4 echo55 " + long_token)
+    misses = _hash_pass()._misses
+    assert 0 < len(misses) <= 3
+    assert long_token not in misses
+
+
+def test_min_length_token_runs_give_the_same_spans_as_plain_runs(_config):
+    """_HASH_TOKENS match runs of at least _HASH_MIN characters: the same spans the plain "+" runs gave on any
+    text, since a shorter run can never hold a listed value (Flow 49bccf86)."""
+    import random
+    import re
+
+    _write(_config)
+    hp = _hash_pass()
+    suffix = "{%d,}" % R._HASH_MIN
+    assert all(r.pattern.endswith(suffix) for r in R._HASH_TOKENS)
+    plain = tuple(re.compile(r.pattern[: -len(suffix)] + "+") for r in R._HASH_TOKENS)
+    rng = random.Random(49)
+    alphabet = "ab1_-.!?:=@/\\ \n\"',;()[]{}<>|`" + PLAIN[:4]
+    pieces = [PLAIN, SHORT, N_PLAIN, "\\n", "\\\\", "[redacted vault listed]"]
+    tokens, with_spans = R._HASH_TOKENS, 0
+    for _ in range(400):
+        text = "".join(
+            rng.choice(pieces) if rng.random() < 0.08 else rng.choice(alphabet)
+            for _ in range(rng.randint(0, 120))
+        )
+        new = hp.spans(text)
+        R._HASH_TOKENS = plain
+        try:
+            old = hp.spans(text)
+        finally:
+            R._HASH_TOKENS = tokens
+        assert new == old, text
+        with_spans += bool(new)
+    assert with_spans > 100  # the texts do reach listed values
+
+
+def test_a_context_only_value_seen_uncued_is_still_taken_when_cued(_config, monkeypatch):
+    # The cue decides per occurrence; the miss cache must not remember an uncued sighting as a miss.
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    assert R.redact(f"the {WORDY} were calm") == f"the {WORDY} were calm"
+    assert WORDY not in _hash_pass()._misses
+    out = R.redact(f"password: {WORDY}")
+    assert WORDY not in out and GONE in out
+
+
+def test_a_new_key_loads_a_pass_with_no_cached_misses(_config):
+    _write(_config, values=(SHORT,))
+    assert PLAIN in R.redact(f"the password is {PLAIN}")
+    assert PLAIN in _hash_pass()._misses
+    # A key rotation rewrites both files in place; no manual cache reset.
+    other = bytes(range(1, 33))
+    kp, lp = _config / R.VAULT_HASH_KEY_FILE, _config / R.VAULT_HASHES_FILE
+    kp.write_text(other.hex() + "\n")
+    lp.write_text(
+        R.VAULT_HASHES_HEADER
+        + "\n"
+        + "".join(R.vault_hash(other, v) + "\n" for v in (SHORT, PLAIN))
+    )
+    out = R.redact(f"the password is {PLAIN}")
+    assert PLAIN not in out and GONE in out
+    assert PLAIN not in _hash_pass()._misses
+
+
+def test_the_miss_cache_bound_holds_across_threads(_config, monkeypatch):
+    # Two threads that both see one free slot must not both add: the check, clear and add hold one lock.
+    import threading
+    import time
+
+    _write(_config)
+    hp = _hash_pass()
+    monkeypatch.setattr(R, "_HASH_MISS_MAX", 2)
+    both_checked = threading.Barrier(2, timeout=0.3)
+
+    class _SlowSet(set):
+        def __len__(self):
+            n = super().__len__()
+            try:
+                both_checked.wait()  # unlocked, both threads get here with the same count
+            except threading.BrokenBarrierError:
+                pass  # locked, the second thread is still waiting on the lock: go on alone
+            time.sleep(0.01)
+            return n
+
+    hp._misses = _SlowSet({"filler" + "aaaa"})
+    threads = [threading.Thread(target=hp._tier, args=(f"token{i}" + "zzzz",)) for i in range(2)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert set.__len__(hp._misses) <= 2

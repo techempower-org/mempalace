@@ -630,14 +630,24 @@ VAULT_HASHES_HEADER = "mempalace-vault-hashes v2 hmac-sha256-128"
 HASH_KIND = "vault listed"
 _HASH_MIN, _HASH_MAX = 6, 512
 _HASH_HEX = 32  # 16 bytes
+# The per-instance miss cache of _HashPass: at most this many tokens of at most this many characters. Full, it
+# measured about 17 MB of ASCII tokens and 44 MB of 4-byte characters on CPython 3.12 (approximate, interpreter-
+# specific; the per-call scan buffers are separate).
+_HASH_MISS_MAX, _HASH_MISS_TOKEN_MAX = 1 << 17, 64
 # The suffix is optional, so a run of backslashes is consumed once whatever follows it (linear: a required suffix
 # made the search retry at every backslash of a long run, xreview r1). A lone run blanked is harmless: a backslash
 # already ends a token in every cut.
 _HASH_ESCAPE = re.compile(r"\\+(?:[bfnrt\"/]|u[0-9a-fA-F]{4})?")
-_HASH_TOKENS = (
-    re.compile(r"[^\s\"'`,;()\[\]{}<>|\\]+"),
-    re.compile(r"[^\s\"'`,;()\[\]{}<>|\\=:@/]+"),
-    re.compile(r"[A-Za-z0-9_-]+"),
+# Each is a maximal run of one character class, matched only when at least _HASH_MIN long: the same tokens a
+# "+" run gives, less the short ones no list entry can be (most words; Flow 49bccf86: the per-token loop, not
+# the HMAC, was most of the full-palace scan's time).
+_HASH_TOKENS = tuple(
+    re.compile(cls + "{%d,}" % _HASH_MIN)
+    for cls in (
+        r"[^\s\"'`,;()\[\]{}<>|\\]",
+        r"[^\s\"'`,;()\[\]{}<>|\\=:@/]",
+        r"[A-Za-z0-9_-]",
+    )
 )
 _HASH_TRAIL = ".!?:"
 # A context-only entry ("c <hex>", see vault_hashes.context_only)
@@ -797,13 +807,26 @@ class _HashPass:
 
     def __init__(self, key: bytes, hashes: frozenset, contextual: frozenset = frozenset()):
         self._key, self._hashes, self._contextual = key, hashes, contextual
+        # Tokens already hashed and found in neither list (Flow 49bccf86: two thirds of a palace scan's HMAC calls
+        # repeat a token). Only misses are kept, so the set never holds a listed value; one instance serves one key
+        # and list (a rebuild of either loads a new instance), so a miss stays a miss. Bounded in count and token
+        # length, emptied when full; the pass is shared across threads, so the check, clear and add hold a lock.
+        self._misses: set = set()
+        self._misses_lock = threading.Lock()
 
     def _tier(self, value: str) -> Optional[str]:
+        if value in self._misses:
+            return None
         h = vault_hash(self._key, value)
         if h in self._hashes:
             return "always"
         if h in self._contextual:
             return "cue"
+        if len(value) <= _HASH_MISS_TOKEN_MAX:
+            with self._misses_lock:
+                if len(self._misses) >= _HASH_MISS_MAX:
+                    self._misses.clear()
+                self._misses.add(value)
         return None
 
     @staticmethod
