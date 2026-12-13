@@ -803,3 +803,32 @@ def test_a_new_key_loads_a_pass_with_no_cached_misses(_config):
     out = R.redact(f"the password is {PLAIN}")
     assert PLAIN not in out and GONE in out
     assert PLAIN not in _hash_pass()._misses
+
+
+def test_the_miss_cache_bound_holds_across_threads(_config, monkeypatch):
+    # Two threads that both see one free slot must not both add: the check, clear and add hold one lock.
+    import threading
+    import time
+
+    _write(_config)
+    hp = _hash_pass()
+    monkeypatch.setattr(R, "_HASH_MISS_MAX", 2)
+    both_checked = threading.Barrier(2, timeout=0.3)
+
+    class _SlowSet(set):
+        def __len__(self):
+            n = super().__len__()
+            try:
+                both_checked.wait()  # unlocked, both threads get here with the same count
+            except threading.BrokenBarrierError:
+                pass  # locked, the second thread is still waiting on the lock: go on alone
+            time.sleep(0.01)
+            return n
+
+    hp._misses = _SlowSet({"filler" + "aaaa"})
+    threads = [threading.Thread(target=hp._tier, args=(f"token{i}" + "zzzz",)) for i in range(2)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert set.__len__(hp._misses) <= 2
