@@ -1579,7 +1579,8 @@ def _redact_bare_key_values(text: str) -> str:
 #     further token after one that ends in "," (HA lists several ids that way); "webhook id(s) are not registered"
 #     passes through.
 _WEBHOOK_LABEL = re.compile(
-    r"(?<![A-Za-z0-9_])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?![A-Za-z0-9_])"
+    # the left boundary also refuses "-" and ".", so "not-webhook_id" and "x.webhook_id" are not labels (r10)
+    r"(?<![A-Za-z0-9_.-])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?![A-Za-z0-9_])"
     # one separator that cannot split a run of blanks two ways (xreview r1 on #692: "[ \t]*[=:]?[ \t]*" backtracked
     # quadratically, 6 s on "webhook id" + 10,000 spaces + "!")
     r"(?P<q1>\\?[\"'])?(?:(?P<asg>[ \t]*[=:][ \t]*)|[ \t]+)(?P<q2>\\?[\"'])?"
@@ -1594,8 +1595,9 @@ _WEBHOOK_QUOTED_BODY = {
 }
 _WEBHOOK_SCALAR = re.compile(r"[^\s,;\"'\\\[\]{}]+")
 _WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
-_WEBHOOK_TOKEN = re.compile(r"[^ \t\r\n]+")
-_WEBHOOK_BLANKS = re.compile(r"[ \t]+")
+# A prose id token: id and base64 characters only, so it stops at a quote, backslash, bracket, brace, comma, semicolon
+# or paren and leaves the structure around it (xreview r10 on #692: {"message":"webhook id 4217"} lost its quote).
+_WEBHOOK_TOKEN = re.compile(r"[A-Za-z0-9_+/=.-]+")
 
 
 def _webhook_scalar_end(text: str, i: int) -> int:
@@ -1619,12 +1621,12 @@ def _webhook_prose_end(text: str, i: int) -> int:
     end, j = i, i
     while (tok := _WEBHOOK_TOKEN.match(text, j)) is not None and any(c.isdigit() for c in tok.group(0)):
         end = tok.end()
-        blanks = _WEBHOOK_BLANKS.match(text, end) if tok.group(0).endswith(",") else None
-        if blanks is None:
+        sep = _WEBHOOK_LIST_SEP.match(text, end)
+        if sep is None:
             break
-        j = blanks.end()
-    while end > i and text[end - 1] in ",.;":
-        end -= 1   # sentence punctuation after the last id stays
+        j = sep.end()
+    while end > i and text[end - 1] == ".":
+        end -= 1   # a full stop after the last id stays; , ; ! ? ) never enter a token
     return end
 
 
@@ -1636,6 +1638,8 @@ def _redact_webhook_ids(text: str) -> str:
         q1, q2, i = m.group("q1"), m.group("q2"), m.end()
         if q2:
             end = _WEBHOOK_QUOTED_BODY[q2].match(text, i).end()
+            if m.group("asg") is None and not any(c.isdigit() for c in text[i:end]):
+                end = i   # prose quotes a word: the digit rule holds there too ('webhook id "disabled"', r10)
         elif m.group("asg") is not None:
             end = _webhook_scalar_end(text, i)
         else:

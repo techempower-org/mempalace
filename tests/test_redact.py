@@ -3295,6 +3295,24 @@ def test_prose_takes_the_digit_token_and_a_comma_list_and_leaves_the_sentence():
     assert out == "webhook id(s) " + _ASSIGN + " are gone"
 
 
+def test_a_prose_id_inside_a_json_string_leaves_the_json_valid():
+    # xreview r10 #1: the prose token stopped only at a blank, so it took the closing quote and brace with it
+    for msg in ("webhook id 4217", "webhook id(s) " + _WH_FRAG, "webhook id " + _WH_FRAG + ", " + _WH_TAIL):
+        out = redact(json.dumps({"message": msg, "n": 1}, separators=(",", ":")))
+        assert json.loads(out)["n"] == 1
+        assert json.loads(out)["message"].endswith(_ASSIGN)
+
+
+def test_a_quoted_prose_id_with_a_digit_still_goes():
+    assert redact('webhook id "abcd' + '1234" failed') == 'webhook id "' + _ASSIGN + '" failed'
+
+
+@pytest.mark.parametrize("tail", ["!", "?", ")", ";", ",", ".", "...", "). Next"])
+def test_sentence_terminators_after_a_prose_id_stay(tail):
+    # xreview r10 #4
+    assert redact("(see webhook id " + _WH_FRAG + tail) == "(see webhook id " + _ASSIGN + tail
+
+
 def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
     # not JSON (YAML-ish), but the placeholder must not leave a bare word behind it
     out = redact('"webhook_id": ' + _WH_HA)
@@ -3347,6 +3365,9 @@ def test_adversarial_webhook_separators_scan_in_linear_time(text):
         "webhook_id_suffix" + "123456",  # no right boundary after the label (xreview r1 #2)
         "webhook identity" + "ABC12345",  # "webhook id" then more word is not the label
         "webhook-ids2" + "024abcd",
+        'webhook id "disabled"',  # a quoted prose word without a digit (xreview r10 #2)
+        "not-webhook_id: abcd" + "1234",  # "-" before the label (r10 #3)
+        "x.webhook_id=abcd" + "1234",  # "." before the label
     ],
 )
 def test_text_the_webhook_rule_must_leave(text):
