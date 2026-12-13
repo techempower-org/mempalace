@@ -715,6 +715,38 @@ def test_a_recreated_store_is_recorded_despite_a_cached_verdict(
     fresh = _MetadataIdentityCollection()  # same path, same collection name, nothing recorded
     _enforce(P, fresh, tmp_path)
     assert fresh.writes == 1 and fresh.stored.model_name == "minilm"
+    assert fresh.reads == 1  # one metadata read for the open, as an uncached open makes
+
+
+def test_a_replacement_recording_another_model_is_refused(tmp_path, minilm, clear_identity_cache):
+    from mempalace import palace as P
+
+    _enforce(P, _MetadataIdentityCollection(), tmp_path)
+    other = _MetadataIdentityCollection(
+        stored=EmbedderIdentity(model_name="embeddinggemma", dimension=0)
+    )
+    with pytest.raises(EmbedderIdentityMismatchError):
+        _enforce(P, other, tmp_path)
+    assert other.reads == 1 and other.writes == 0
+
+
+def test_a_server_embedder_replacement_with_another_dimension_is_refused(
+    tmp_path, clear_identity_cache
+):
+    from mempalace import palace as P
+
+    served = EmbedderIdentity(model_name="served-embed", dimension=768)
+
+    class _Served(_MetadataIdentityCollection):
+        def effective_embedder_identity(self):
+            return served
+
+    first = _Served()
+    _enforce(P, first, tmp_path)
+    assert first.stored == served
+    narrower = _Served(stored=EmbedderIdentity(model_name="served-embed", dimension=384))
+    with pytest.raises(DimensionMismatchError):
+        _enforce(P, narrower, tmp_path)
 
 
 def test_each_collection_is_rechecked_on_its_own(tmp_path, minilm, clear_identity_cache):

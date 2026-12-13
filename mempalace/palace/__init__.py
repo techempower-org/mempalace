@@ -122,8 +122,9 @@ def _emit_current_daemon_url(emit) -> None:
 # process, so the identity check (one metadata read) runs at most once per
 # collection per run — keeps the hot get_collection path cheap.
 _VALIDATED_IDENTITY: set = set()
-# The subset of those verdicts made on a recorded identity: a cache hit on one re-reads the identity and
-# re-checks when the collection now has none (a palace made again at the same path, Flow 1c0ffeea).
+# The subset of those verdicts made on a recorded identity: a cache hit on one re-reads the collection's
+# identity and runs the whole check on that read, so a store made again at the same path is recorded or
+# refused like a fresh one (Flow 1c0ffeea).
 _RECORDED_VERDICT: set = set()
 
 _FRAGMENT_DIR = Path(__file__).resolve().parent

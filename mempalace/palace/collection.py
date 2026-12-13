@@ -99,6 +99,9 @@ def _normalize_legacy_identity(collection, stored, *, create):
     return stored
 
 
+_UNREAD = object()  # the identity was not read yet this open
+
+
 def _enforce_embedder_identity(
     collection,
     palace_path,
@@ -158,17 +161,38 @@ def _enforce_embedder_identity(
 
     model_name = current.model_name
     key = (str(palace_path), str(collection_name), model_name)
+    # A verdict holds for the store it was made on. A palace deleted and made again (or restored) at the same
+    # path in one process (a long-lived daemon; pytest reusing a passed test's tmp dir) reaches the same key
+    # (Flow 1c0ffeea). A verdict made on a recorded identity therefore re-reads this collection's identity and
+    # runs the whole check on that one read (the read an uncached open makes): a store that now records none
+    # gets the model recorded, one that records another model is refused. A failed read proves nothing: the
+    # verdict stands. A verdict on a populated legacy collection with no identity (warned, never recorded) skips
+    # the read; it is re-checked only on a write open that finds the collection empty.
+    prefetched: object = _UNREAD
     if key in _VALIDATED_IDENTITY and not repeat_unknown_warning:
-        if not _verdict_is_stale(collection, key, palace_path, collection_name, create=create):
+        if key in _RECORDED_VERDICT:
+            try:
+                prefetched = collection.get_stored_embedder_identity()
+            except Exception:
+                logger.debug(
+                    "embedder-identity recheck failed for %s", collection_name, exc_info=True
+                )
+                return
+        elif not (
+            create and _collection_has_rows(collection, palace_path, collection_name) is False
+        ):
             return
         _VALIDATED_IDENTITY.discard(key)
         _RECORDED_VERDICT.discard(key)
 
-    try:
-        stored = collection.get_stored_embedder_identity()
-    except Exception:
-        logger.debug("embedder-identity read failed for %s", collection_name, exc_info=True)
-        return
+    if prefetched is not _UNREAD:
+        stored = prefetched
+    else:
+        try:
+            stored = collection.get_stored_embedder_identity()
+        except Exception:
+            logger.debug("embedder-identity read failed for %s", collection_name, exc_info=True)
+            return
     unrecorded = False
     recorded = stored is not None
     if core_embedder and stored is not None and getattr(stored, "model_name", ""):
@@ -220,26 +244,6 @@ def _enforce_embedder_identity(
             _RECORDED_VERDICT.add(key)
         else:
             _RECORDED_VERDICT.discard(key)
-
-
-def _verdict_is_stale(collection, key, palace_path, collection_name, *, create) -> bool:
-    """Whether a cached verdict no longer describes the collection this open reached (Flow 1c0ffeea).
-
-    A verdict holds for the store it was made on. A palace deleted and made again at the same path in one
-    process (a long-lived daemon; pytest reusing a passed test's tmp dir) reaches the same key with nothing
-    recorded, and its first write must record the model. A verdict made on a recorded identity is stale only
-    when this collection now reads back none (one metadata read, per collection, through the backend's own
-    API). A verdict on a populated legacy collection with no identity (warned, never recorded) is stale only
-    on a write open that finds the collection empty. A probe that fails proves nothing: the verdict stands.
-    """
-    try:
-        if key in _RECORDED_VERDICT:
-            return collection.get_stored_embedder_identity() is None
-        if create:
-            return _collection_has_rows(collection, palace_path, collection_name) is False
-    except Exception:
-        logger.debug("embedder-identity recheck failed for %s", collection_name, exc_info=True)
-    return False
 
 
 # The closets collection name is fixed (not user-configurable) — it is the
