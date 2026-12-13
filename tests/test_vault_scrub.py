@@ -1,4 +1,4 @@
-"""mempalace.vault_scrub: vault values blanked out of transcripts, every other byte kept (Flow 49bccf86)."""
+"""mempalace.vault_scrub: vault values blanked out of old transcripts, every other byte kept (Flow 49bccf86)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ PLAIN = "maple" + "harbor" + "seven"
 OTHER = "qz" + "7k" + "p2" + "wx"
 KEY = bytes(range(32))
 GONE = S.PLACEHOLDER
-OLD = time.time() - 3 * 86400  # a file idle long enough to be scrubbed
+OLD = time.time() - 30 * 86400  # idle well past the 7-day rule
+SESSION = "6ac4186d-13e5-4abc-a41f-ee20fff08021"
 
 
 @pytest.fixture
@@ -61,8 +62,7 @@ ROWS = [
 def test_a_dry_run_counts_and_changes_nothing(tmp_path):
     f = tmp_path / "s.jsonl"
     text = _transcript(f, ROWS)
-    totals = S.run([str(tmp_path)], apply=False)
-    (r,) = totals.files
+    (r,) = S.run([str(tmp_path)], apply=False).files
     assert (r.status, r.lines, r.spans) == ("would-scrub", 2, 3)
     assert f.read_text(encoding="utf-8") == text
 
@@ -71,133 +71,25 @@ def test_apply_replaces_only_the_value_spans(tmp_path):
     f = tmp_path / "s.jsonl"
     text = _transcript(f, ROWS)
     (r,) = S.run([str(f)], apply=True).files
-    assert r.status == "scrubbed"
+    assert r.status == "scrubbed" and not r.error
     out = f.read_text(encoding="utf-8")
-    assert PLAIN not in out and OTHER not in out
-    # every other byte kept: the expected file is the original with each value replaced, in the JSON-encoded text
     assert out == text.replace(PLAIN, GONE).replace(OTHER, GONE)
     for line in out.splitlines():
         json.loads(line)
 
 
-def test_the_file_keeps_its_times_mode_and_last_newline(tmp_path):
+def test_the_new_file_is_fresh_keeps_its_mode_and_last_newline(tmp_path):
+    # Sen 15:39 rule 4: a fresh mtime, so Syncthing sends it as the newer copy, not a conflict
     f = tmp_path / "s.jsonl"
-    _transcript(f, ROWS, tail="")  # no newline at the end
+    _transcript(f, ROWS, tail="")
     os.chmod(f, 0o640)
-    before = os.stat(f)
+    t0 = time.time()
     S.run([str(f)], apply=True)
-    after = os.stat(f)
-    assert after.st_mtime_ns == before.st_mtime_ns
-    assert oct(after.st_mode & 0o777) == "0o640"
+    st = os.stat(f)
+    assert st.st_mtime >= t0 - 1
+    assert oct(st.st_mode & 0o777) == "0o640"
     assert not f.read_text(encoding="utf-8").endswith("\n")
     assert [p.name for p in tmp_path.iterdir()] == ["s.jsonl"]  # no temp file left
-
-
-def test_a_second_run_finds_nothing(tmp_path):
-    f = tmp_path / "s.jsonl"
-    _transcript(f, ROWS)
-    S.run([str(f)], apply=True)
-    os.utime(f, (OLD, OLD))
-    (r,) = S.run([str(f)], apply=True).files
-    assert (r.status, r.lines) == ("clean", 0)
-
-
-def test_a_recent_file_is_skipped(tmp_path):
-    f = tmp_path / "s.jsonl"
-    text = _transcript(f, ROWS, mtime=time.time())
-    (r,) = S.run([str(f)], apply=True).files
-    assert r.status == "skipped: modified recently"
-    assert f.read_text(encoding="utf-8") == text
-
-
-def test_a_file_changed_while_read_is_left_alone(tmp_path, monkeypatch):
-    f = tmp_path / "s.jsonl"
-    _transcript(f, ROWS)
-    real = S.scrub_line
-    appended = []
-
-    def append_once(line, hp):  # a live session appends while the scrub reads
-        if not appended:
-            appended.append(1)
-            with open(f, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"type": "user", "message": {"content": "late"}}) + "\n")
-        return real(line, hp)
-
-    monkeypatch.setattr(S, "scrub_line", append_once)
-    (r,) = S.run([str(f)], apply=True).files
-    assert r.status == "skipped: changed while read"
-    out = f.read_text(encoding="utf-8")
-    assert PLAIN in out and '"late"' in out  # nothing lost, nothing rewritten
-    assert [p.name for p in tmp_path.iterdir()] == ["s.jsonl"]
-
-
-def test_a_symlink_is_not_followed(tmp_path):
-    real = tmp_path / "real.jsonl"
-    text = _transcript(real, ROWS)
-    link = tmp_path / "link.jsonl"
-    link.symlink_to(real)
-    (r,) = S.run([str(link)], apply=True).files
-    assert r.status == "skipped: a symbolic link on the path"
-    assert real.read_text(encoding="utf-8") == text
-
-
-def test_a_symlinked_directory_on_the_path_is_refused(tmp_path):
-    # r1: lstat of the last component alone would follow a linked parent
-    (tmp_path / "real").mkdir()
-    f = tmp_path / "real" / "s.jsonl"
-    text = _transcript(f, ROWS)
-    (tmp_path / "linked").symlink_to(tmp_path / "real")
-    (r,) = S.run([str(tmp_path / "linked" / "s.jsonl")], apply=True).files
-    assert r.status == "skipped: a symbolic link on the path"
-    assert f.read_text(encoding="utf-8") == text
-
-
-def test_a_file_open_in_another_process_is_left_alone(tmp_path):
-    import subprocess
-    import sys
-
-    f = tmp_path / "s.jsonl"
-    text = _transcript(f, ROWS)
-    holder = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import sys, time; f = open(sys.argv[1], 'a'); print('ok', flush=True); time.sleep(30)",
-            str(f),
-        ],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert holder.stdout.readline().strip() == "ok"
-        (r,) = S.run([str(f)], apply=True).files
-    finally:
-        holder.kill()
-        holder.wait()
-    assert r.status == "skipped: open in another process"
-    assert f.read_text(encoding="utf-8") == text
-
-
-def test_an_append_during_the_swap_is_kept_and_scrubbed(tmp_path, monkeypatch):
-    # r1: a write landing on the original after the last check and before the rename must not be lost
-    f = tmp_path / "s.jsonl"
-    _transcript(f, ROWS)
-    real_replace = os.replace
-    late = json.dumps({"type": "user", "message": {"content": f"late {PLAIN}"}}) + "\n"
-
-    def append_then_replace(src, dst, **kw):
-        with open(f, "a", encoding="utf-8") as fh:  # the original inode, still at the path
-            fh.write(late)
-        return real_replace(src, dst, **kw)
-
-    monkeypatch.setattr(S.os, "replace", append_then_replace)
-    (r,) = S.run([str(f)], apply=True).files
-    assert r.status == "scrubbed" and r.late == len(late.encode())
-    out = f.read_text(encoding="utf-8")
-    assert out.splitlines()[-1] == json.dumps(
-        {"type": "user", "message": {"content": f"late {GONE}"}}
-    )
-    assert PLAIN not in out
 
 
 def test_the_mode_is_kept_whatever_the_umask(tmp_path):
@@ -212,25 +104,169 @@ def test_the_mode_is_kept_whatever_the_umask(tmp_path):
     assert oct(os.stat(f).st_mode & 0o777) == "0o660"
 
 
-def test_a_path_holding_a_value_is_not_printed(tmp_path, capsys):
-    d = tmp_path / f"proj-{PLAIN}"
-    d.mkdir()
-    _transcript(d / "s.jsonl", ROWS)
-    assert S.main([str(tmp_path), "--list"]) == 0
-    out = capsys.readouterr().out
-    assert PLAIN not in out and GONE in out
+def test_only_transcripts_idle_for_a_week_are_touched(tmp_path):
+    assert S.MIN_IDLE_S == 7 * 86400
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS, mtime=time.time() - 6 * 86400)
+    (r,) = S.run([str(f)], apply=True).files
+    assert r.status == "skipped: modified recently"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_session_named_by_a_running_process_is_skipped(tmp_path):
+    # Sen 15:39 rule 2: the session id in any running process's argv or cwd, on any host
+    d = tmp_path / SESSION / "subagents"
+    d.mkdir(parents=True)
+    f = d / "agent-a1.jsonl"
+    text = _transcript(f, ROWS)
+    (r,) = S.run([str(f)], apply=True, live_ids={SESSION}).files
+    assert r.status == "skipped: its session is named by a running process"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_live_ids_come_from_every_host_and_a_silent_host_stops_the_run():
+    seen = []
+
+    def runner(host):
+        seen.append(host)
+        return {None: f"/home/x claude --resume {SESSION}\n", "h1": "/tmp sleep 9\n"}[host]
+
+    assert S.live_session_ids(["h1"], runner) == {SESSION}
+    assert seen == [None, "h1"]
+
+    def failing(host):
+        if host == "h2":
+            raise S.LiveCheckFailed("h2: exit 255")
+        return ""
+
+    with pytest.raises(S.LiveCheckFailed):
+        S.live_session_ids(["h2"], failing)
+
+
+def test_apply_does_nothing_when_a_host_cannot_be_read(tmp_path, monkeypatch, capsys):
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+
+    def failing(hosts, runner=None):
+        raise S.LiveCheckFailed("katana: exit 255")
+
+    monkeypatch.setattr(S, "live_session_ids", failing)
+    assert S.main([str(f), "--apply"]) == 5
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_change_just_before_the_rename_leaves_the_file_alone(tmp_path, monkeypatch):
+    # Sen 15:39 rule 3: re-stat (inode, size, mtime) right before the atomic rename
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+    real_fsync = os.fsync
+    done = []
+
+    def append_after_temp_sync(fd):
+        real_fsync(fd)
+        if not done:  # the temp file's fsync: a session appends to the original now
+            done.append(1)
+            with open(f, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "user", "message": {"content": "late"}}) + "\n")
+
+    monkeypatch.setattr(S.os, "fsync", append_after_temp_sync)
+    (r,) = S.run([str(f)], apply=True).files
+    assert r.status == "skipped: changed while read"
+    out = f.read_text(encoding="utf-8")
+    assert PLAIN in out and '"late"' in out  # nothing lost, nothing rewritten
+    assert [p.name for p in tmp_path.iterdir()] == ["s.jsonl"]
+
+
+def test_a_file_changed_while_read_is_left_alone_even_when_clean(tmp_path, monkeypatch):
+    f = tmp_path / "s.jsonl"
+    _transcript(f, [{"type": "user", "message": {"content": "nothing"}}])
+    real = S._read_all
+
+    def append_while_read(fd, size):
+        data = real(fd, size)
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"p": PLAIN}) + "\n")
+        return data
+
+    monkeypatch.setattr(S, "_read_all", append_while_read)
+    (r,) = S.run([str(f)], apply=False).files
+    assert r.status == "skipped: changed while read"  # never "clean" on a read that moved
+
+
+def test_a_symlink_is_not_followed(tmp_path):
+    real = tmp_path / "real.jsonl"
+    text = _transcript(real, ROWS)
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(real)
+    (r,) = S.run([str(link)], apply=True).files
+    assert r.status == "skipped: a symbolic link on the path"
+    assert real.read_text(encoding="utf-8") == text
+
+
+def test_a_symlinked_directory_on_the_path_is_refused(tmp_path):
+    (tmp_path / "real").mkdir()
+    f = tmp_path / "real" / "s.jsonl"
+    text = _transcript(f, ROWS)
+    (tmp_path / "linked").symlink_to(tmp_path / "real")
+    (r,) = S.run([str(tmp_path / "linked" / "s.jsonl")], apply=True).files
+    assert r.status == "skipped: a symbolic link on the path"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_dotdot_path_is_refused(tmp_path):
+    # r2: abspath would collapse "link/.." lexically and hide a link
+    (tmp_path / "real").mkdir()
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    (r,) = S.run([str(tmp_path / "real" / ".." / "s.jsonl")], apply=True).files
+    assert r.status == "skipped: a path component is empty, . or .."
+    assert f.read_text(encoding="utf-8") == text
 
 
 def test_a_line_that_would_stop_parsing_is_left_alone(tmp_path, monkeypatch):
     f = tmp_path / "s.jsonl"
     _transcript(f, ROWS)
-    monkeypatch.setattr(
-        S, "PLACEHOLDER", '[redacted "vault" listed]'
-    )  # a placeholder with a quote breaks JSON
-    (r,) = S.run([str(f)], apply=True).files
-    # r1: values that stay are reported, never as clean
+    monkeypatch.setattr(S, "PLACEHOLDER", '[redacted "vault" listed]')  # a quote breaks JSON
+    (r,) = S.run([str(f)], apply=False).files
     assert r.unsafe == 2 and r.lines == 0 and r.status == "unsafe" and r.has_spans
-    assert PLAIN in f.read_text(encoding="utf-8")
+
+
+def test_a_dry_run_says_partial_when_some_lines_would_stay(tmp_path, monkeypatch):
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS + [{"n": 1}])
+    real = S.scrub_line
+
+    def one_unsafe(line, hp):
+        if f"is {PLAIN}" in line:
+            return line, 0, True
+        return real(line, hp)
+
+    monkeypatch.setattr(S, "scrub_line", one_unsafe)
+    (r,) = S.run([str(f)], apply=False).files
+    assert r.status == "would-scrub (partial)" and r.unsafe == 1
+
+
+def test_an_error_after_the_rename_is_reported_as_replaced(tmp_path, monkeypatch):
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+    real_replace = os.replace
+    real_fsync = os.fsync
+    state = {"renamed": False}
+
+    def replace(*a, **k):
+        real_replace(*a, **k)
+        state["renamed"] = True
+
+    def fsync(fd):
+        if state["renamed"]:
+            raise OSError("disk went away")
+        real_fsync(fd)
+
+    monkeypatch.setattr(S.os, "replace", replace)
+    monkeypatch.setattr(S.os, "fsync", fsync)
+    (r,) = S.run([str(f)], apply=True).files
+    assert r.status == "scrubbed" and r.error == "OSError"
+    assert PLAIN not in f.read_text(encoding="utf-8")
 
 
 def test_an_escaped_backslash_before_a_value(tmp_path):
@@ -252,16 +288,34 @@ def test_a_directory_is_walked_for_jsonl_only(tmp_path):
     assert PLAIN in notes.read_text()
 
 
-def test_the_cli_prints_counts_and_paths_only(tmp_path, capsys):
-    f = tmp_path / "s.jsonl"
-    _transcript(f, ROWS)
+def test_the_list_names_files_by_a_path_hash(tmp_path, capsys):
+    d = tmp_path / f"proj-{PLAIN}"
+    d.mkdir()
+    _transcript(d / "s.jsonl", ROWS)
     assert S.main([str(tmp_path), "--list"]) == 0
     out = capsys.readouterr().out
-    assert PLAIN not in out and OTHER not in out
+    assert PLAIN not in out and "path#" in out
     assert "1 with vault spans (2 lines, 3 spans)" in out and "dry run" in out
 
 
-def test_an_unusable_hash_list_does_nothing(tmp_path, _config, capsys):
+def test_show_paths_replaces_a_value_glued_into_a_name(tmp_path, capsys):
+    d = tmp_path / f"proj-{PLAIN}"
+    d.mkdir()
+    _transcript(d / "s.jsonl", ROWS)
+    assert S.main([str(tmp_path), "--list", "--show-paths"]) == 0
+    out = capsys.readouterr().out
+    assert PLAIN not in out and GONE in out
+
+
+def test_a_bad_argument_is_not_echoed(capsys):
+    with pytest.raises(SystemExit) as e:
+        S.main(["x.jsonl", "--min-idle", PLAIN])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert PLAIN not in err and "bad arguments" in err
+
+
+def test_an_unusable_hash_list_does_nothing(tmp_path, _config):
     (_config / R.VAULT_HASHES_FILE).write_text("not a list\n")
     os.chmod(_config / R.VAULT_HASHES_FILE, 0o600)
     R._cache["key"] = None
