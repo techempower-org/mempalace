@@ -1619,14 +1619,16 @@ def _webhook_scalar_end(text: str, i: int) -> int:
 def _webhook_prose_end(text: str, i: int) -> int:
     """End of the id token(s) starting at i (rule B); == i when the next token holds no digit."""
     end, j = i, i
-    while (tok := _WEBHOOK_TOKEN.match(text, j)) is not None and any(c.isdigit() for c in tok.group(0)):
+    while (tok := _WEBHOOK_TOKEN.match(text, j)) is not None and any(
+        c.isdigit() for c in tok.group(0)
+    ):
         end = tok.end()
         sep = _WEBHOOK_LIST_SEP.match(text, end)
         if sep is None:
             break
         j = sep.end()
     while end > i and text[end - 1] == ".":
-        end -= 1   # a full stop after the last id stays; , ; ! ? ) never enter a token
+        end -= 1  # a full stop after the last id stays; , ; ! ? ) never enter a token
     return end
 
 
@@ -1639,7 +1641,7 @@ def _redact_webhook_ids(text: str) -> str:
         if q2:
             end = _WEBHOOK_QUOTED_BODY[q2].match(text, i).end()
             if m.group("asg") is None and not any(c.isdigit() for c in text[i:end]):
-                end = i   # prose quotes a word: the digit rule holds there too ('webhook id "disabled"', r10)
+                end = i  # prose quotes a word: the digit rule holds there too ('webhook id "disabled"', r10)
         elif m.group("asg") is not None:
             end = _webhook_scalar_end(text, i)
         else:
