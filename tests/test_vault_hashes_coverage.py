@@ -454,8 +454,10 @@ def test_values_the_owner_declares_public_are_not_listed_from_the_notes():
         _declared(FPR, ftype=1),
         _declared(FPR, name="public"),
         _declared(FPR, name="palace-public-x"),
+        _declared(FPR, ftype=False),  # equal to 0 in Python, but not a field type (xreview r3)
+        _declared(FPR, ftype=0.0),
     ],
-    ids=["hidden-field", "other-name", "longer-name"],
+    ids=["hidden-field", "other-name", "longer-name", "type-false", "type-float"],
 )
 def test_only_a_plain_text_field_named_palace_public_declares(field):
     item = {"name": "n", "type": 2, "notes": f"fingerprint {FPR}", "fields": [field]}

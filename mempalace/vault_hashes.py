@@ -181,7 +181,8 @@ def _declared_public(fields: Any) -> frozenset:
     for f in fields if isinstance(fields, list) else []:
         if (
             isinstance(f, dict)
-            and f.get("type") == _TEXT_FIELD_TYPE
+            and type(f.get("type")) is int
+            and f["type"] == _TEXT_FIELD_TYPE
             and isinstance(f.get("name"), str)
             and f["name"].strip().lower() == _DECLARED_FIELD
             and isinstance(f.get("value"), str)
