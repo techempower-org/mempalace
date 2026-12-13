@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,7 @@ from mempalace import vault_scrub as S
 # Built at run time: no credential-shaped literal in this file.
 PLAIN = "maple" + "harbor" + "seven"
 OTHER = "qz" + "7k" + "p2" + "wx"
+NUM = "48" + "29" + "13"  # a listed number
 KEY = bytes(range(32))
 GONE = S.PLACEHOLDER
 OLD = time.time() - 30 * 86400  # idle well past the 7-day rule
@@ -35,7 +37,9 @@ def _config(tmp_path_factory, monkeypatch):
     kp, lp = cfg / R.VAULT_HASH_KEY_FILE, cfg / R.VAULT_HASHES_FILE
     kp.write_text(KEY.hex() + "\n")
     lp.write_text(
-        R.VAULT_HASHES_HEADER + "\n" + "".join(R.vault_hash(KEY, v) + "\n" for v in (PLAIN, OTHER))
+        R.VAULT_HASHES_HEADER
+        + "\n"
+        + "".join(R.vault_hash(KEY, v) + "\n" for v in (PLAIN, OTHER, NUM))
     )
     os.chmod(kp, 0o600)
     os.chmod(lp, 0o600)
@@ -124,23 +128,35 @@ def test_a_session_named_by_a_running_process_is_skipped(tmp_path):
     assert f.read_text(encoding="utf-8") == text
 
 
-def test_live_ids_come_from_every_host_and_a_silent_host_stops_the_run():
+def _scan(ids=(), read=5, denied=0):
+    return json.dumps({"ids": list(ids), "read": read, "denied": denied})
+
+
+def test_live_ids_come_from_every_host():
     seen = []
 
     def runner(host):
         seen.append(host)
-        return {None: f"/home/x claude --resume {SESSION}\n", "h1": "/tmp sleep 9\n"}[host]
+        return {None: _scan([SESSION]), "h1": _scan()}[host]
 
     assert S.live_session_ids(["h1"], runner) == {SESSION}
     assert seen == [None, "h1"]
 
-    def failing(host):
-        if host == "h2":
-            raise S.LiveCheckFailed("h2: exit 255")
-        return ""
 
+@pytest.mark.parametrize(
+    "report",
+    [_scan(denied=1), _scan(read=0), "not json", json.dumps({"ids": []})],
+    ids=["a-process-unreadable", "no-process", "garbage", "incomplete"],
+)
+def test_a_host_not_fully_read_stops_the_check(report):
+    # r3: unreadable processes or an empty /proc must not pass as "no live session"
     with pytest.raises(S.LiveCheckFailed):
-        S.live_session_ids(["h2"], failing)
+        S.live_session_ids(["h1"], lambda host: _scan() if host is None else report)
+
+
+def test_the_scanner_reads_this_host():
+    got = json.loads(S._run_scan(None))
+    assert got["read"] > 0 and got["denied"] == 0
 
 
 def test_apply_does_nothing_when_a_host_cannot_be_read(tmp_path, monkeypatch, capsys):
@@ -153,6 +169,33 @@ def test_apply_does_nothing_when_a_host_cannot_be_read(tmp_path, monkeypatch, ca
     monkeypatch.setattr(S, "live_session_ids", failing)
     assert S.main([str(f), "--apply"]) == 5
     assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_failing_host_is_never_named(tmp_path, monkeypatch, capsys):
+    # r3: --hosts values are arguments too; an error names a host by its position only
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+
+    def runner(host):
+        if host is None:
+            return _scan()
+        raise OSError("exit 255")
+
+    monkeypatch.setattr(S, "_run_scan", runner)
+    assert S.main([str(f), "--apply", "--hosts", PLAIN]) == 5
+    err = capsys.readouterr().err
+    assert PLAIN not in err and "host 2 of 2" in err
+
+
+def test_a_session_found_live_right_before_the_rename_is_left_alone(tmp_path):
+    d = tmp_path / SESSION
+    d.mkdir()
+    f = d / "s.jsonl"
+    text = _transcript(f, ROWS)
+    (r,) = S.run([str(f)], apply=True, live_ids=set(), live_check=lambda: {SESSION}).files
+    assert r.status == "skipped: its session is named by a running process"
+    assert f.read_text(encoding="utf-8") == text
+    assert [p.name for p in d.iterdir()] == ["s.jsonl"]
 
 
 def test_a_change_just_before_the_rename_leaves_the_file_alone(tmp_path, monkeypatch):
@@ -191,6 +234,77 @@ def test_a_file_changed_while_read_is_left_alone_even_when_clean(tmp_path, monke
     monkeypatch.setattr(S, "_read_all", append_while_read)
     (r,) = S.run([str(f)], apply=False).files
     assert r.status == "skipped: changed while read"  # never "clean" on a read that moved
+
+
+def test_a_path_replaced_during_the_read_is_not_reported(tmp_path, monkeypatch):
+    # r3: the descriptor can stay unchanged while the path now names another file
+    f = tmp_path / "s.jsonl"
+    _transcript(f, [{"type": "user", "message": {"content": "nothing"}}])
+    real = S._read_all
+
+    def swap_while_read(fd, size):
+        data = real(fd, size)
+        other = tmp_path / "other.jsonl"
+        _transcript(other, ROWS)
+        os.replace(other, f)
+        return data
+
+    monkeypatch.setattr(S, "_read_all", swap_while_read)
+    (r,) = S.run([str(f)], apply=False).files
+    assert r.status == "skipped: changed while read"
+
+
+def test_a_swapped_temp_file_is_never_renamed_over_the_transcript(tmp_path, monkeypatch):
+    # r3: the temp name must still be the file just written
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    real_fsync = os.fsync
+    done = []
+
+    def swap_temp(fd):
+        real_fsync(fd)
+        if not done:
+            done.append(1)
+            (tmp,) = [p for p in tmp_path.iterdir() if p.name.startswith(".s.jsonl.scrub-")]
+            tmp.unlink()
+            tmp.write_text("something else\n")
+
+    monkeypatch.setattr(S.os, "fsync", swap_temp)
+    (r,) = S.run([str(f)], apply=True).files
+    assert r.status == "skipped: the temp file was replaced"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_file_outside_a_private_directory_is_skipped(tmp_path):
+    import shutil
+    import tempfile
+
+    d = tempfile.mkdtemp(prefix="vault-scrub-test-", dir="/tmp")
+    try:
+        os.chmod(d, 0o755)  # /tmp itself is shared; nothing private on the way
+        f = Path(d) / "s.jsonl"
+        text = _transcript(f, ROWS)
+        (r,) = S.run([str(f)], apply=True).files
+        assert r.status == "skipped: not inside a private directory"
+        assert f.read_text(encoding="utf-8") == text
+    finally:
+        shutil.rmtree(d)
+
+
+def test_a_unicode_separator_inside_a_string_is_not_a_record_break(tmp_path):
+    # r3: str.splitlines splits at U+2028; a JSONL record ends at LF only
+    f = tmp_path / "s.jsonl"
+    rec = '{"a": "x\u2028y", "n": ' + NUM + ', "p": "' + PLAIN + '"}'
+    rec = rec.replace("\\u2028", "\u2028")
+    f.write_text(rec + "\n", encoding="utf-8")
+    os.utime(f, (OLD, OLD))
+    (r,) = S.run([str(f)], apply=True).files
+    out = f.read_text(encoding="utf-8")
+    assert out.count("\n") == 1 and "\u2028" in out
+    json.loads(out)  # still one valid record
+    assert (
+        r.unsafe == 1 and r.status == "unsafe"
+    )  # the bare number cannot take the placeholder: left alone
 
 
 def test_a_symlink_is_not_followed(tmp_path):
@@ -265,7 +379,30 @@ def test_an_error_after_the_rename_is_reported_as_replaced(tmp_path, monkeypatch
     monkeypatch.setattr(S.os, "replace", replace)
     monkeypatch.setattr(S.os, "fsync", fsync)
     (r,) = S.run([str(f)], apply=True).files
-    assert r.status == "scrubbed" and r.error == "OSError"
+    assert r.status == "scrubbed" and r.error == "directory sync: OSError"
+    assert PLAIN not in f.read_text(encoding="utf-8")
+
+
+def test_a_close_error_after_the_rename_is_reported_as_replaced(tmp_path, monkeypatch):
+    # r3: a failure after the rename is never a skip
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+    real_replace, real_close = os.replace, os.close
+    state = {"renamed": False}
+
+    def replace(*a, **k):
+        real_replace(*a, **k)
+        state["renamed"] = True
+
+    def close(fd):
+        real_close(fd)
+        if state["renamed"]:
+            raise OSError("close failed")
+
+    monkeypatch.setattr(S.os, "replace", replace)
+    monkeypatch.setattr(S.os, "close", close)
+    (r,) = S.run([str(f)], apply=True).files
+    assert r.status == "scrubbed" and "close" in r.error
     assert PLAIN not in f.read_text(encoding="utf-8")
 
 

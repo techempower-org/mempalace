@@ -5,34 +5,44 @@ check redacts what older drawers still hold. The source transcripts (``~/.claude
 values and sync to every host. This tool replaces exactly the spans the writer's own vault-hash pass finds with the
 writer's own placeholder, ``[redacted vault listed]``, and changes nothing else:
 
-- each line is judged on its own; a line whose replacement would stop it parsing as JSON (when it parsed before) is
-  left as it was and counted, and the file reported ``partial`` (some spans left) or ``unsafe`` (none replaced);
+- each JSONL record (split at LF only: U+2028 and other Unicode separators are legal inside JSON strings) is judged
+  on its own; a record whose replacement would stop it parsing as JSON (when it parsed before) is left as it was and
+  counted, and the file reported ``partial`` (some spans left) or ``unsafe`` (none replaced);
 - the placeholder holds no quote, backslash or control character, so a value inside a JSON string stays a string.
 
 Which transcripts (Sen 15:39, option B): old ones only, by these rules:
 
 1. last modified more than ``--min-idle`` seconds ago (7 days by default);
 2. no running process on any syncing host names the session: a session id (any UUID in the path) found in a
-   process's argv or working directory on this host or on a ``--hosts`` host (read over ssh) skips the file; a host
-   that cannot be read stops ``--apply`` altogether;
-3. a regular file owned by this uid, reached through no symbolic link: the path is walked one directory at a time
-   from ``/`` with no-follow opens (``..`` and ``.`` refused), and every later step uses that directory descriptor.
+   process's argv or working directory, on this host or on a ``--hosts`` host (read over ssh), skips the file. The
+   read fails closed: a host where any process's argv could not be read, or no process at all, stops ``--apply``
+   (a working directory the kernel hides, as it does for processes that changed privilege, is counted, not failed).
+   It runs once before the run and again right before each file is replaced;
+3. a regular file owned by this uid inside a private directory: the path is walked from ``/`` one directory at a
+   time with no-follow opens (``..``, ``.`` and empty components refused), and some directory on the way must be
+   owned by this uid with no group or other access (``~/.claude/projects`` is 0700), so no other user can reach the
+   file or the temp file beside it; every later step uses that directory descriptor.
 
-How a file is replaced: its text is read through a no-follow descriptor and the read is checked (the bytes read equal
-the size, and the file's inode, size and mtime have not moved); the scrubbed text goes to a temp file created
-exclusively in the same directory, its mode set with ``fchmod``, synced; then the original is stat'ed again and the
-temp file renamed over it only if the original's inode, size and mtime are unchanged; the directory is synced. The
-new file keeps a fresh mtime (Sen 15:39, rule 4), so Syncthing sends it as the newer copy rather than making a conflict
-copy; run on one host (familiar) only.
+How a file is replaced: it is read through a no-follow descriptor, and the result stands only if the bytes read
+equal the size and both the descriptor and the path still show the same inode, size and mtime (for every outcome,
+``clean`` included). The scrubbed text goes to a temp file created exclusively in the same directory, its mode set
+with ``fchmod``, synced. Right before the rename: the live sessions are read again, the original path must still show
+the same inode, size and mtime, and the temp name must still be the file just written; then the rename, and a sync of
+the directory. The new file keeps a fresh mtime (Sen 15:39, rule 4), so Syncthing sends it as the newer copy rather
+than making a conflict copy; run on one host (familiar) only. An error after the rename (a sync or a close) is
+reported with the file as replaced, never as a skip.
 
-**Residual race, accepted (Sen 15:39, rule 5):** nothing on this host or another can be made to wait. A session
-resumed in the moment between the last stat and the rename, appending to the original, loses that append (it lands
-on the replaced inode). The rules above (7 days idle, no process naming the session) make that window a session
-resumed within microseconds of a check that found it idle for a week and named by no process.
+**Residual race, accepted (Sen 15:39, rule 5):** nothing can be made to wait. A session resumed after the last live
+check of a file (a check that found it idle for a week and named by no process) and writing to it before or after
+the rename loses that write: before the rename it changes the original (the re-stat catches a change up to the last
+stat, not after it); after the rename a descriptor it opened on the original writes to an unlinked inode. Claude Code
+appends by opening, writing and closing, so the exposure is a resume and a write inside the seconds between that
+file's live check and its rename.
 
 Output: counts; ``--list`` adds one line per file with vault spans, naming it by a short hash of its path (``--show-
 paths`` prints the escaped path instead, with any vault value the matcher finds in it replaced: a value the matcher
-does not find would be printed). Arguments are never echoed. Dry run by default: ``--apply`` writes.
+does not find would be printed). Arguments are never echoed (a host is named by its position). Dry run by default:
+``--apply`` writes.
 
 Usage: ``python -m mempalace.vault_scrub [--apply] [--min-idle S] [--hosts h1,h2] [--list] [--show-paths] PATH...``
 (a directory is walked for ``*.jsonl``).
@@ -51,7 +61,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, List, Optional, Set, Tuple
+from typing import Callable, Iterable, List, Optional, Set, Tuple
 
 from . import redact as R
 
@@ -60,12 +70,46 @@ MIN_IDLE_S = 7 * 86400
 # The other hosts of the claude-config Syncthing folder (familiar runs the scrub).
 SYNC_HOSTS = ("katana", "serialhub", "gpu0", "gpu1")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-# Every process's working directory and argv, NUL-free, one process per line (read by this host and over ssh).
-_PROC_SCAN = 'for p in /proc/[0-9]*; do readlink "$p/cwd" 2>/dev/null; tr "\\0" " " < "$p/cmdline" 2>/dev/null; echo; done'
+
+# The process scanner, run by python3 on this host and on each other host (ssh, source on stdin). Every process's
+# argv, and the working directory of this user's: the session ids in them, how many processes were read, how many
+# argv could not be read (fails the check), and how many of this user's working directories could not be (counted,
+# not failed: on familiar 2026-12-13 those were only processes that changed privilege, such as ping, sshd-session,
+# ssh-agent, whose /proc/<pid>/cwd the kernel hides from their own user; a Claude Code process is an ordinary one).
+# A process that vanished is not counted.
+SCAN_SOURCE = r"""
+import json, os, re
+U = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+ids, read, denied, cwd_hidden, uid = set(), 0, 0, 0, os.getuid()
+try:
+    pids = [p for p in os.listdir("/proc") if p.isdigit()]
+except OSError:
+    pids, denied = [], 1
+for p in pids:
+    try:
+        owner = os.stat("/proc/" + p).st_uid
+        with open("/proc/" + p + "/cmdline", "rb") as f:
+            text = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    except OSError:
+        denied += 1
+        continue
+    if owner == uid:
+        try:
+            text += " " + os.readlink("/proc/" + p + "/cwd")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError:
+            cwd_hidden += 1
+    read += 1
+    ids.update(U.findall(text))
+print(json.dumps({"ids": sorted(ids), "read": read, "denied": denied, "cwd_hidden": cwd_hidden}))
+"""
 
 
 class LiveCheckFailed(Exception):
-    """A host's processes could not be read: --apply does nothing."""
+    """A host's processes could not all be read: --apply does nothing (the message never names the host)."""
 
 
 @dataclass
@@ -97,8 +141,8 @@ def hash_pass() -> "R._HashPass":
 
 
 def scrub_line(line: str, hp) -> Tuple[str, int, bool]:
-    """(line with every vault span replaced, spans replaced, unsafe). An unsafe line is returned unchanged: it parsed
-    as JSON before and would not after."""
+    """(record with every vault span replaced, spans replaced, unsafe). An unsafe record is returned unchanged: it
+    parsed as JSON before and would not after."""
     body = line[:-1] if line.endswith("\n") else line
     spans = hp.spans(body)
     if not spans:
@@ -123,10 +167,20 @@ def scrub_line(line: str, hp) -> Tuple[str, int, bool]:
     return new + line[len(body) :], len(spans), False
 
 
+def records(text: str) -> List[str]:
+    """JSONL records, each with its LF: split at LF only (str.splitlines would split inside a JSON string at U+2028,
+    U+0085, \\x1c ...)."""
+    parts = text.split("\n")
+    out = [p + "\n" for p in parts[:-1]]
+    if parts[-1]:
+        out.append(parts[-1])
+    return out
+
+
 def scrub_text(text: str, hp) -> Tuple[str, int, int, int]:
-    """(new text, lines changed, spans replaced, unsafe lines)."""
+    """(new text, records changed, spans replaced, unsafe records)."""
     new, changed, spans, unsafe = [], 0, 0, 0
-    for line in text.splitlines(keepends=True):
+    for line in records(text):
         nl, n, bad = scrub_line(line, hp)
         new.append(nl)
         changed += n > 0
@@ -138,61 +192,71 @@ def scrub_text(text: str, hp) -> Tuple[str, int, int, int]:
 # ---- which sessions are live ----
 
 
-def _ids_in(text: str) -> Set[str]:
-    return set(_UUID.findall(text))
-
-
-def live_session_ids(hosts: Iterable[str], runner=None) -> Set[str]:
-    """Every session id (UUID) in a running process's argv or cwd, on this host and on each of ``hosts`` (ssh).
-    Raises LiveCheckFailed when a host cannot be read."""
-    runner = runner or _run_scan
-    ids = _ids_in(runner(None))
-    for h in hosts:
-        ids |= _ids_in(runner(h))
-    return ids
-
-
 def _run_scan(host: Optional[str]) -> str:
     cmd = (
-        ["sh", "-c", _PROC_SCAN]
+        [sys.executable, "-"]
         if host is None
-        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, _PROC_SCAN]
+        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-"]
     )
-    try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60, errors="replace")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise LiveCheckFailed(f"{host or 'this host'}: {type(exc).__name__}") from None
-    if out.returncode != 0 or not out.stdout:
-        raise LiveCheckFailed(f"{host or 'this host'}: exit {out.returncode}")
+    out = subprocess.run(
+        cmd, input=SCAN_SOURCE, capture_output=True, text=True, timeout=60, errors="replace"
+    )
+    if out.returncode != 0:
+        raise OSError(f"exit {out.returncode}")
     return out.stdout
 
 
+def live_session_ids(hosts: Iterable[str], runner: Optional[Callable] = None) -> Set[str]:
+    """Every session id in a running process's argv or cwd, on this host and on each of ``hosts``. Raises
+    LiveCheckFailed (naming a host by its position only) when a host cannot be read, any process on it could not be
+    read, or it shows no process at all."""
+    runner = runner or _run_scan
+    targets = [None, *hosts]
+    ids: Set[str] = set()
+    for i, host in enumerate(targets, 1):
+        where = f"host {i} of {len(targets)}"
+        try:
+            got = json.loads(runner(host))
+            read, denied, found = int(got["read"]), int(got["denied"]), got["ids"]
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
+            raise LiveCheckFailed(f"{where}: {type(exc).__name__}") from None
+        if denied or not read:
+            raise LiveCheckFailed(f"{where}: {denied} process(es) unreadable, {read} read")
+        ids.update(i for i in found if isinstance(i, str) and _UUID.fullmatch(i))
+    return ids
+
+
 def session_ids_of(path: Path) -> Set[str]:
-    return _ids_in(str(path))
+    return set(_UUID.findall(str(path)))
 
 
 # ---- the walk and the replacement ----
 
 
-def _open_parent(path: Path) -> Tuple[int, str]:
-    """(descriptor on the file's directory, file name), walking from / one component at a time with no-follow opens.
-    Raises ValueError for a component that is empty, . or .., or a link on the way."""
+def _open_parent(path: Path) -> Tuple[int, str, bool]:
+    """(descriptor on the file's directory, file name, private), walking from / one component at a time with no-follow
+    opens; private: some directory on the way is this user's with no group or other access. Raises ValueError for a
+    component that is empty, . or .., or a link on the way."""
     raw = str(path)
     if not os.path.isabs(raw):
         raw = os.path.join(os.getcwd(), raw)  # never abspath: it would collapse ".." lexically
     parts = raw.split("/")[1:]
     if not parts or any(c in ("", ".", "..") for c in parts):
         raise ValueError("a path component is empty, . or ..")
+    uid, private = os.getuid(), False
     dfd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
         for c in parts[:-1]:
             nfd = os.open(c, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
             os.close(dfd)
             dfd = nfd
+            st = os.fstat(dfd)
+            if st.st_uid == uid and not st.st_mode & 0o077:
+                private = True
     except OSError:
         os.close(dfd)
         raise ValueError("a symbolic link on the path") from None
-    return dfd, parts[-1]
+    return dfd, parts[-1], private
 
 
 def _sig(st: os.stat_result) -> Tuple[int, int, int, int]:
@@ -210,6 +274,16 @@ def _read_all(fd: int, size: int) -> bytes:
     return b"".join(chunks)
 
 
+def _close(fd: int, errors: List[str]) -> None:
+    try:
+        os.close(fd)
+    except OSError as exc:
+        errors.append(f"close: {type(exc).__name__}")
+
+
+_COMMITTED = ("scrubbed", "partial")
+
+
 def scrub_file(
     path: Path,
     hp,
@@ -217,27 +291,43 @@ def scrub_file(
     min_idle_s: float,
     live_ids: Set[str] = frozenset(),
     now: Optional[float] = None,
+    live_check: Optional[Callable[[], Set[str]]] = None,
 ) -> FileResult:
     p = str(path)
     if session_ids_of(path) & live_ids:
         return FileResult(p, "skipped: its session is named by a running process")
     try:
-        dfd, name = _open_parent(path)
+        dfd, name, private = _open_parent(path)
     except ValueError as exc:
         return FileResult(p, f"skipped: {exc}")
     except OSError as exc:
         return FileResult(p, f"skipped: {type(exc).__name__}")
+    errors: List[str] = []
+    res = FileResult(p, "skipped: not inside a private directory")
     try:
-        return _scrub_in(dfd, name, p, hp, apply, min_idle_s, now)
-    except (OSError, ValueError) as exc:
-        return FileResult(p, f"skipped: {type(exc).__name__}")
+        if private:
+            res = _scrub_in(dfd, name, path, hp, apply, min_idle_s, now, live_check, errors)
+    except (OSError, ValueError, LiveCheckFailed) as exc:
+        if res.status not in _COMMITTED:
+            res = FileResult(p, f"skipped: {type(exc).__name__}")
+        else:
+            errors.append(type(exc).__name__)
     finally:
-        os.close(dfd)
+        _close(dfd, errors)
+    if res.status in _COMMITTED and errors and not res.error:
+        res.error = "; ".join(errors)
+    return res
 
 
-def _scrub_in(
-    dfd: int, name: str, p: str, hp, apply: bool, min_idle_s: float, now: Optional[float]
-) -> FileResult:
+def _same_path(dfd: int, name: str, st: os.stat_result) -> bool:
+    try:
+        return _sig(os.stat(name, dir_fd=dfd, follow_symlinks=False)) == _sig(st)
+    except OSError:
+        return False
+
+
+def _scrub_in(dfd, name, path, hp, apply, min_idle_s, now, live_check, errors) -> FileResult:
+    p = str(path)
     try:
         st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
     except OSError as exc:
@@ -256,8 +346,12 @@ def _scrub_in(
         if _sig(os.fstat(fd)) != _sig(st):
             return FileResult(p, "skipped: changed while read")
         raw = _read_all(fd, st.st_size)
-        # every result, clean ones too, stands on a whole, unchanged read
-        if len(raw) != st.st_size or _sig(os.fstat(fd)) != _sig(st):
+        # every outcome stands on a whole read of an unchanged file, at the descriptor and at the path
+        if (
+            len(raw) != st.st_size
+            or _sig(os.fstat(fd)) != _sig(st)
+            or not _same_path(dfd, name, st)
+        ):
             return FileResult(p, "skipped: changed while read")
         new, changed, spans, unsafe = scrub_text(raw.decode("utf-8"), hp)
         res = FileResult(p, "clean", changed, spans, unsafe)
@@ -267,12 +361,12 @@ def _scrub_in(
         if not apply:
             res.status = "would-scrub (partial)" if unsafe else "would-scrub"
             return res
-        return _replace(dfd, name, st, new.encode("utf-8"), res)
+        return _replace(dfd, name, path, st, new.encode("utf-8"), res, live_check, errors)
     finally:
-        os.close(fd)
+        _close(fd, errors)
 
 
-def _replace(dfd: int, name: str, st: os.stat_result, data: bytes, res: FileResult) -> FileResult:
+def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, errors) -> FileResult:
     tmp = f".{name}.scrub-{os.getpid()}"
     tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
     committed = False
@@ -282,22 +376,29 @@ def _replace(dfd: int, name: str, st: os.stat_result, data: bytes, res: FileResu
         while view:
             view = view[os.write(tfd, view) :]
         os.fsync(tfd)
-        # the last look before the rename (Sen 15:39, rule 3): anything moved, the file is left as it is
-        if _sig(os.stat(name, dir_fd=dfd, follow_symlinks=False)) != _sig(st):
+        # right before the rename (Sen 15:39, rules 2 and 3): live sessions read again; the original unchanged; the
+        # temp name still the file just written
+        if live_check is not None and session_ids_of(path) & live_check():
+            res.status = "skipped: its session is named by a running process"
+            return res
+        if not _same_path(dfd, name, st):
             res.status = "skipped: changed while read"
+            return res
+        tst = os.stat(tmp, dir_fd=dfd, follow_symlinks=False)
+        fst = os.fstat(tfd)
+        if (tst.st_dev, tst.st_ino) != (fst.st_dev, fst.st_ino):
+            res.status = "skipped: the temp file was replaced"
             return res
         os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         committed = True
         res.status = "partial" if res.unsafe else "scrubbed"
-        os.fsync(dfd)
-        return res
-    except OSError as exc:
-        if not committed:
-            raise
-        res.error = type(exc).__name__  # replaced, but not known to be durable
+        try:
+            os.fsync(dfd)
+        except OSError as exc:
+            errors.append(f"directory sync: {type(exc).__name__}")
         return res
     finally:
-        os.close(tfd)
+        _close(tfd, errors if committed else [])
         if not committed:
             try:
                 os.unlink(tmp, dir_fd=dfd)
@@ -323,11 +424,14 @@ def run(
     min_idle_s: float = MIN_IDLE_S,
     hp=None,
     live_ids: Set[str] = frozenset(),
+    live_check: Optional[Callable[[], Set[str]]] = None,
 ) -> Totals:
     hp = hp if hp is not None else hash_pass()
     totals = Totals()
     for path in iter_paths(paths):
-        totals.files.append(scrub_file(path, hp, apply, min_idle_s, live_ids))
+        totals.files.append(
+            scrub_file(path, hp, apply, min_idle_s, live_ids, live_check=live_check)
+        )
     return totals
 
 
@@ -390,16 +494,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return 4
     live: Set[str] = set()
+    live_check = None
     if args.apply:
         hosts = [h for h in args.hosts.split(",") if h]
+
+        def live_check() -> Set[str]:
+            return live_session_ids(hosts)
+
         try:
-            live = live_session_ids(hosts)
+            live = live_check()
         except LiveCheckFailed as exc:
             print(
                 f"vault_scrub: cannot read running processes ({exc}); nothing done", file=sys.stderr
             )
             return 5
-    totals = run(args.paths, args.apply, args.min_idle, hp, live)
+    totals = run(args.paths, args.apply, args.min_idle, hp, live, live_check)
     hit = [f for f in totals.files if f.has_spans]
     if args.list:
         for f in hit:
