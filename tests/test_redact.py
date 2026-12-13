@@ -3217,78 +3217,72 @@ def test_a_webhook_id_in_json_stays_parseable():
     assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
 
 
-# 8+ digits or an exponent: the whole JSON number token is replaced (xreview r2/r3 on #692). The last one is the
-# reviewer's: a 64-hex id that happens to be all 1s, one "e" and 2s parses as a number with an exponent.
-_WH_REPLACED_NUMBERS = ["4" + "8213907561", "12345678" + ".5", "-" + "12345678", "12345678" + "e+10",
-                        "12345678" + ".5e-3", "1" * 31 + "e" + "2" * 32,
-                        "1234" + "e123"]  # under 8 digits, so only the exponent rule replaces it
-# Left whole: a shorter plain number, and values the id run never starts on (under 8 id characters, or "0." first).
-_WH_KEPT_NUMBERS = ["-" + "1234567", "1" + "e9", "0." + "12345678"]
+# Rule A (an assignment) takes the WHOLE value, with no length or digit test (xreview r2-r5 on #692 found a tail for
+# every value classifier). Each reviewer counterexample is here: r2 decimals and exponents, r3 the 64-hex id shaped
+# 111…e222…, r4 a later list item 11111111e+2222…, r5 a non-id item that stopped the scan and short numbers.
+_WH_TAIL = "1" * 8 + "e+" + "2" * 24
+_WH_VALUES = [
+    "4" + "8213907561", "12345678" + ".5", "-" + "12345678", "12345678" + "e+10", "12345678" + ".5e-3",
+    "1" * 31 + "e" + "2" * 32,                      # r3
+    "1" + "e9", "1.2345" + "6789", "-" + "1234567", "0." + "12345678", "4217",   # r5: never reached the classifier
+    "true", "null",                                 # not ids, still gone: over-redaction is fine here
+]
 
 
-def _wh_json(number, compact):
-    return '{"webhook_ids"' + (":" if compact else ": ") + number + (',"n":1}' if compact else ', "n": 1}')
+def _wh_json(value, compact):
+    return '{"webhook_ids"' + (":" if compact else ": ") + value + (',"n":1}' if compact else ', "n": 1}')
 
 
 @pytest.mark.parametrize("compact", [False, True])
-@pytest.mark.parametrize("number", _WH_REPLACED_NUMBERS)
-def test_a_long_or_exponent_json_number_after_a_webhook_key_is_replaced_whole(compact, number):
-    out = redact(_wh_json(number, compact))
+@pytest.mark.parametrize("value", _WH_VALUES)
+def test_any_bare_json_value_after_a_webhook_key_is_replaced_whole(compact, value):
+    out = redact(_wh_json(value, compact))
     assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 1}
     assert redact(out) == out
 
 
-@pytest.mark.parametrize("compact", [False, True])
-@pytest.mark.parametrize("number", _WH_KEPT_NUMBERS)
-def test_a_short_plain_json_number_after_a_webhook_key_is_left_whole(compact, number):
-    text = _wh_json(number, compact)
-    assert redact(text) == text
+@pytest.mark.parametrize("value", _WH_VALUES)
+def test_any_bare_value_in_escaped_json_is_replaced_whole(value):
+    out = redact(json.dumps({"log": '{"webhook_id": ' + value + ', "n": 2}'}))
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN, "n": 2}
 
 
-@pytest.mark.parametrize("number", _WH_REPLACED_NUMBERS)
-def test_a_long_or_exponent_number_in_escaped_json_is_replaced_whole(number):
-    out = redact(json.dumps({"log": '{"webhook_id": ' + number + "}"}))
-    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN}
+@pytest.mark.parametrize("value", [
+    "[" + "12345678, " + _WH_TAIL + "]",                         # r4 inside a JSON list
+    '["' + _WH_HA + '", "' + _WH_FRAG + '"]',                    # quoted items in a list
+    "[" + "abcd, " + _WH_TAIL + "]",                             # r5: a non-id item first
+])
+def test_a_json_list_after_a_webhook_key_is_replaced_whole(value):
+    out = redact('{"webhook_ids": ' + value + ', "n": 3}')
+    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 3}
+    assert _WH_TAIL[8:] not in out and _WH_HA not in out and _WH_FRAG not in out
 
 
-def test_the_reviewers_exponent_shaped_hex_id_is_gone_unquoted_too():
+@pytest.mark.parametrize("first", ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32,
+                                   "abcd"])                       # r5: a non-id item first
+@pytest.mark.parametrize("later", [_WH_TAIL, "abcd" + "1234.5e+9", "deadbeef" + "+cafe12"])   # r4
+def test_an_unquoted_assigned_list_is_gone_to_the_line_end(first, later):
+    out = redact("webhook ids: " + first + ", " + later + " done\nnext line")
+    assert out == "webhook ids: " + _ASSIGN + "\nnext line"
+
+
+def test_a_quoted_value_is_gone_to_its_closing_quote():
+    assert redact('webhook_id="' + "abcd1234" + '.5e+9" next') == 'webhook_id="' + _ASSIGN + '" next'
+    assert redact("webhook_id='" + _WH_TAIL + "' next") == "webhook_id='" + _ASSIGN + "' next"
+
+
+def test_the_r3_id_is_gone_unquoted_and_in_prose():
     hex_id = "1" * 31 + "e" + "2" * 32
     for text in ("webhook_id: " + hex_id, "webhook id " + hex_id + " is not registered"):
         out = redact(text)
-        assert hex_id not in out and "1" * 31 not in out and "2" * 32 not in out
+        assert "1" * 31 not in out and "2" * 32 not in out
 
 
-@pytest.mark.parametrize("second", ["8765" + "4321", "abcd" + "1234ef", "8765" + "4321e+3"])
-def test_a_list_after_a_decimal_first_id_is_replaced_whole(second):
-    first = "12345678" + ".5"
-    out = redact("webhook ids: " + first + ", " + second + " done")
-    assert out == "webhook ids: " + _ASSIGN + " done"
-
-
-_WH_TAIL = "1" * 8 + "e+" + "2" * 24   # xreview r4 on #692: a later list item whose tail a separate regex missed
-
-
-@pytest.mark.parametrize("first", ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32])
-@pytest.mark.parametrize("later", [_WH_TAIL, "abcd" + "1234.5e+9", "deadbeef" + "+cafe12"])
-def test_every_list_item_is_taken_whole_like_the_first(first, later):
-    out = redact("webhook ids: " + first + ", " + later + " done")
-    assert out == "webhook ids: " + _ASSIGN + " done"
-
-
-def test_a_later_items_tail_in_json_is_gone_and_json_stays_valid():
-    out = redact('{"webhook_ids": ' + "12345678" + ", " + _WH_TAIL + ', "n": 3}')
-    assert "2" * 24 not in out
-    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 3}
-
-
-def test_a_quoted_value_with_a_number_tail_is_gone_to_the_quote():
-    out = redact('webhook_id="' + "abcd1234" + '.5e+9" next')
-    assert out == 'webhook_id="' + _ASSIGN + '" next'
-
-
-def test_a_json_number_list_item_after_the_key_ends_at_the_next_key():
-    out = redact('{"webhook_ids": ' + "12345678" + '.5, "n": 3}')
-    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 3}
+def test_prose_takes_the_digit_token_and_a_comma_list_and_leaves_the_sentence():
+    assert redact("webhook id " + "4217 failed") == "webhook id " + _ASSIGN + " failed"
+    assert redact("webhook id " + _WH_FRAG + ".") == "webhook id " + _ASSIGN + "."
+    out = redact("webhook id(s) " + _WH_FRAG + ", " + _WH_TAIL + ", " + _WH_HA + " are gone")
+    assert out == "webhook id(s) " + _ASSIGN + " are gone"
 
 
 def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
@@ -3331,7 +3325,6 @@ def test_adversarial_webhook_separators_scan_in_linear_time(text):
     [
         "Device(s) with webhook id(s) are not registered",  # prose: no digit in the next word
         "webhook_id: !secret realm_scry_webhook_id",  # a YAML reference, not a value
-        "webhook id 4217",  # shorter than 8
         "Received remote request for local webhook <id>",  # already a placeholder
         "the webhook fired at 11:08 for glenn-precision",  # "webhook" alone is not a label
         "mywebhook_id: " + _WH_FRAG,  # the name must stand alone

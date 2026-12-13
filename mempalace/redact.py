@@ -1556,79 +1556,75 @@ def _redact_bare_key_values(text: str) -> str:
 # A webhook id beside the words that name it (2026-12-13: Home Assistant's "Device(s) with webhook id(s) <id>"
 # error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
 # hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
-# After "webhook id", "webhook ids", "webhook id(s)", "webhook_id", "webhook-id" or "local webhook" (quoted, with
-# or without "=" / ":"), every comma-separated run of 8+ from [A-Za-z0-9_-] that holds a digit is replaced. Prose
-# ("webhook id(s) are not registered") has no digit in its next word, and a YAML "!secret <name>" reference starts
-# with "!", so both pass through.
-_WEBHOOK_RUN = r"(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
-# One separator that cannot split a run of blanks two ways (xreview r1 on #692: "[ \t]*[=:]?[ \t]*" backtracked
-# quadratically, 6 s on "webhook id" + 10,000 spaces + "!"). The label must end at a real boundary, so
-# "webhook_id_suffix123…" and "webhook identity…" are not labels.
-_WEBHOOK_SEP = r"(?:[ \t]*[=:][ \t]*|[ \t]+)"
-_WEBHOOK_ID = re.compile(
+# The rule is blunt on purpose (xreview r2-r5 on #692 found a new tail case for every value classifier; over-redaction
+# is fine in a redactor):
+# (A) An assignment: the label (quoted or not), then ":" or "=". The whole value goes, up to its terminator: the
+#     closing quote of a quoted value; for an unquoted one, the matching "]" or "}" when it opens a list or object,
+#     else the first "}", "]", newline, or comma followed by a quote (the next key). A quoted key gets the
+#     placeholder in its own quotes, so JSON and escaped JSON stay valid. No length or digit test. The one value left
+#     is a YAML "!secret <name>" reference, which names a vault entry and holds no id.
+# (B) Prose: the label, then blanks only. The next blank-delimited token goes if it holds a digit, and so does each
+#     further token after one that ends in "," (HA lists several ids that way); "webhook id(s) are not registered"
+#     passes through.
+_WEBHOOK_LABEL = re.compile(
     r"(?<![A-Za-z0-9_])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?![A-Za-z0-9_])"
-    r"(?P<q1>\\?[\"'])?" + _WEBHOOK_SEP + r"(?P<q2>\\?[\"'])?"
-    r"(?P<v>" + _WEBHOOK_RUN + r"(?:,[ \t]*" + _WEBHOOK_RUN + r")*)"
+    # one separator that cannot split a run of blanks two ways (xreview r1 on #692: "[ \t]*[=:]?[ \t]*" backtracked
+    # quadratically, 6 s on "webhook id" + 10,000 spaces + "!")
+    r"(?P<q1>\\?[\"'])?(?:(?P<asg>[ \t]*[=:][ \t]*)|[ \t]+)(?P<q2>\\?[\"'])?"
 )
+_WEBHOOK_UNQUOTED_END = re.compile(r"[}\]\n]|,[ \t]*\\?[\"']")
+_WEBHOOK_TOKEN = re.compile(r"[^ \t\r\n]+")
+_WEBHOOK_BLANKS = re.compile(r"[ \t]+")
 
 
-# A whole JSON number token, ending where no number or word character continues it.
-_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?![A-Za-z0-9_.+-])")
-# One value item after a webhook-id label: a maximal run of id and number characters, so a number's tail (".5",
-# "e+2222…") belongs to its item (xreview r2–r4 on #692: each separate regex for "the rest" left a tail somewhere).
-_WEBHOOK_ITEM = re.compile(r"[A-Za-z0-9_.+-]+")
-_WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
+def _webhook_value_end(text: str, i: int, q2: str | None) -> int:
+    """End of an assigned value starting at i (rule A); == i when there is nothing to redact."""
+    if q2:
+        close = text.find(q2, i)
+        if close < 0:
+            line_end = text.find("\n", i)
+            return len(text) if line_end < 0 else line_end
+        return close
+    if text.startswith("!secret", i):
+        return i
+    if i < len(text) and text[i] in "[{":
+        close = text.find("]" if text[i] == "[" else "}", i)
+        if close >= 0:
+            return close + 1
+    m = _WEBHOOK_UNQUOTED_END.search(text, i)
+    end = len(text) if m is None else m.start()
+    while end > i and text[end - 1] in " \t\r":
+        end -= 1
+    return end
 
 
-def _webhook_item(text: str, i: int, unquoted: bool):
-    """Classify the item at i: (end, "id") when it may carry an id, (end, "short") for a short plain JSON number in an
-    unquoted value, else None. One function for every item of a list, the first and each later one alike."""
-    m = _WEBHOOK_ITEM.match(text, i)
-    if m is None:
-        return None
-    token = m.group(0)
-    number = _JSON_NUMBER.fullmatch(token)
-    if number is not None and unquoted:
-        digits = sum(c.isdigit() for c in token)
-        exponent = any(c in "eE" for c in token)
-        return (m.end(), "id") if digits >= 8 or exponent else (m.end(), "short")
-    if len(token) >= 8 and any(c.isdigit() for c in token):
-        return m.end(), "id"
-    if number is not None and any(c in "eE" for c in token):
-        return m.end(), "id"
-    return None
+def _webhook_prose_end(text: str, i: int) -> int:
+    """End of the id token(s) starting at i (rule B); == i when the next token holds no digit."""
+    end, j = i, i
+    while (tok := _WEBHOOK_TOKEN.match(text, j)) is not None and any(c.isdigit() for c in tok.group(0)):
+        end = tok.end()
+        blanks = _WEBHOOK_BLANKS.match(text, end) if tok.group(0).endswith(",") else None
+        if blanks is None:
+            break
+        j = blanks.end()
+    while end > i and text[end - 1] in ",.;":
+        end -= 1   # sentence punctuation after the last id stays
+    return end
 
 
 def _redact_webhook_ids(text: str) -> str:
     if "webhook" not in text.lower():
         return text
-
     out, pos = [], 0
-    while (m := _WEBHOOK_ID.search(text, pos)) is not None:
-        q1, q2 = m.group("q1"), m.group("q2")
-        unquoted = not q2
-        first = _webhook_item(text, m.start("v"), unquoted)
-        # the label pattern needs an 8-character id run at the value's start, so the first item always classifies
-        end, kind = first if first is not None else (m.end(), "id")
-        more = False
-        while (sep := _WEBHOOK_LIST_SEP.match(text, end)) is not None:
-            item = _webhook_item(text, sep.end(), unquoted)
-            if item is None:
-                break
-            end, more = item[0], True
-        end = max(end, m.end())
-        if kind == "short" and not more:
-            # a shorter plain JSON number that is the entire value ({"webhook_ids": -1234567}) is not an id
-            out.append(text[pos:end])
-            pos = end
+    while (m := _WEBHOOK_LABEL.search(text, pos)) is not None:
+        q1, q2, i = m.group("q1"), m.group("q2"), m.end()
+        end = _webhook_value_end(text, i, q2) if (m.group("asg") is not None or q2) else _webhook_prose_end(text, i)
+        if end <= i:
+            out.append(text[pos:i])
+            pos = i
             continue
-        if q1 and not q2:
-            # a quoted key with a bare value ({"webhook_ids": 12345678}): the placeholder goes in the key's own quotes,
-            # so JSON (or escaped JSON) stays parseable instead of gaining a bare word
-            value = q1 + ASSIGNMENT_PLACEHOLDER + q1
-        else:
-            value = ASSIGNMENT_PLACEHOLDER
-        out.append(text[pos : m.start("v")] + value)
+        value = q1 + ASSIGNMENT_PLACEHOLDER + q1 if (q1 and not q2) else ASSIGNMENT_PLACEHOLDER
+        out.append(text[pos:i] + value)
         pos = end
     out.append(text[pos:])
     return "".join(out)
