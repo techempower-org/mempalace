@@ -3258,6 +3258,53 @@ def test_a_json_list_after_a_webhook_key_is_replaced_whole(value):
     assert _WH_TAIL[8:] not in out and _WH_HA not in out and _WH_FRAG not in out
 
 
+_WH_NESTED = [   # xreview r6 on #692: the first closing bracket is not the matching one; an escaped quote is not a close
+    ('{"webhook_ids":{"a":{},"b":"abcd' + '1234"},"n":3}', "abcd1234"),
+    ('{"webhook_id":"abc\\"def' + '1234","n":3}', "def1234"),
+    ('{"webhook_ids": [[1, 2], ["abcd' + '1234"]], "n": 3}', "abcd1234"),
+    ('{"webhook_ids": {"x": "}]\\"", "b": "abcd' + '1234"}, "n": 3}', "abcd1234"),   # brackets and \" in a string
+    ('{"webhook_ids":\n  {\n    "b": "abcd' + '1234"\n  },\n  "n": 3}', "abcd1234"),   # pretty-printed
+]
+
+
+@pytest.mark.parametrize("text,secret", _WH_NESTED)
+def test_a_nested_or_escaped_value_is_replaced_to_its_real_end(text, secret):
+    out = redact(text)
+    assert secret not in out and secret[-4:] not in out
+    assert json.loads(out) == {"webhook_ids" if "webhook_ids" in text else "webhook_id": _ASSIGN, "n": 3}
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("text,secret", _WH_NESTED)
+def test_a_nested_or_escaped_value_in_escaped_json_is_replaced_to_its_real_end(text, secret):
+    out = redact(json.dumps({"log": text}))
+    inner = json.loads(json.loads(out)["log"])
+    assert inner == {"webhook_ids" if "webhook_ids" in text else "webhook_id": _ASSIGN, "n": 3}
+    assert secret not in out
+
+
+def test_a_value_on_a_later_line_is_taken_and_an_empty_yaml_value_is_not():
+    out = redact('{"webhook_id":\n  "abcd' + '1234",\n  "n": 3}')
+    assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 3}
+    assert redact("webhook_id:\nnext_key: abcd" + "1234") == "webhook_id:\nnext_key: abcd" + "1234"
+
+
+def test_one_unclosed_value_does_not_spend_the_scan_budget_of_later_values():
+    # the per-value cap: an early unclosed bracket in a long log reads 8 KB, not the 1 MB budget, so a later JSON
+    # line still gets its value read to the closing quote (without the cap it would go to its line end and eat "n")
+    line = '{"webhook_id": "abcd' + '1234", "n": 3}'
+    out = redact("webhook_ids: [" + "x" * 1_200_000 + "\n" + (line + "\n") * 3)
+    for got in out.split("\n")[1:4]:
+        assert json.loads(got) == {"webhook_id": _ASSIGN, "n": 3}
+
+
+def test_an_unbalanced_value_goes_to_its_line_end():
+    out = redact('webhook_ids: {"a": [1, "abcd' + '1234"\nnext line')
+    assert out == "webhook_ids: " + _ASSIGN + "\nnext line"
+    out = redact('webhook_id: "abc' + "def1234\nnext line")
+    assert out == 'webhook_id: "' + _ASSIGN + "\nnext line"
+
+
 @pytest.mark.parametrize("first", ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32,
                                    "abcd"])                       # r5: a non-id item first
 @pytest.mark.parametrize("later", [_WH_TAIL, "abcd" + "1234.5e+9", "deadbeef" + "+cafe12"])   # r4
@@ -3300,6 +3347,11 @@ def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
         '"webhook_id"' + " " * 10_000 + "!",
         "local" + " " * 10_000 + "webhook" + " " * 10_000 + "!",
         "webhook id " * 20_000,
+        "webhook_id: [" * 20_000,                     # r7: every value opens and none closes
+        '"webhook_id": "' * 20_000,                   # every quoted value runs into the next key
+        "webhook_id: {" + '"\\' * 50_000,             # one scan over a long run of escapes
+        ('{"webhook_id": ' + "[" * 4_000 + "\n") * 40,   # deep nesting, each line unbalanced
+        "webhook_id: [\n" * 5_000,   # the scan budget: each value may read 8 KB across lines; together 1 MB at most
     ],
 )
 def test_adversarial_webhook_separators_scan_in_linear_time(text):

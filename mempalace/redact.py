@@ -1577,20 +1577,103 @@ _WEBHOOK_TOKEN = re.compile(r"[^ \t\r\n]+")
 _WEBHOOK_BLANKS = re.compile(r"[ \t]+")
 
 
-def _webhook_value_end(text: str, i: int, q2: str | None) -> int:
-    """End of an assigned value starting at i (rule A); == i when there is nothing to redact."""
-    if q2:
-        close = text.find(q2, i)
-        if close < 0:
-            line_end = text.find("\n", i)
-            return len(text) if line_end < 0 else line_end
-        return close
+# One value's scan reads at most this far, and one text's scans together at most the budget, so a text full of
+# unclosed brackets after webhook labels stays linear; past either, a value goes to its line end.
+_WEBHOOK_SCAN_MAX = 8192
+_WEBHOOK_SCAN_BUDGET = 1 << 20
+
+
+def _webhook_scan(text: str, i: int, escaped: bool, quote: str | None, limit: int) -> tuple[int | None, int]:
+    """Read a value from i the way JSON does (xreview r6 on #692: the first closing bracket is not the matching one,
+    and an escaped quote is not a closing one). `quote` is the open string's quote for a quoted value, or None for a
+    value that opens with "[" or "{". Returns (end, scanned_to): end is the closing quote's start for a quoted value,
+    or just past the matching bracket; None when the value does not close cleanly before limit. Escaped: the text is
+    JSON inside a JSON string, so each outer escape decodes to one inner character first, and a bare '"' would end
+    the outer string, which is unbalanced."""
+    stack: list[str] = []
+    j, n = i, min(len(text), limit)
+
+    def inner(k: int) -> tuple[str | None, int]:
+        """The inner character at k and where the next one starts; None at the end or an outer string's end."""
+        if k >= n:
+            return None, k
+        c = text[k]
+        if not escaped:
+            return c, k + 1
+        if c == '"':
+            return None, k
+        if c == "\\":
+            return (text[k + 1], k + 2) if k + 1 < n else (None, k)
+        return c, k + 1
+
+    while True:
+        start = j
+        c, j = inner(j)
+        if c is None:
+            return None, j
+        if quote is not None:
+            if c == "\\":          # an escape inside a string: the next character is literal
+                c, j = inner(j)
+                if c is None:
+                    return None, j
+            elif c == quote:
+                if not stack:
+                    return start, j    # a quoted value ends at its closing quote
+                quote = None
+            continue
+        if c in "\"'":
+            quote = c
+        elif c in "[{":
+            stack.append("]" if c == "[" else "}")
+        elif c in "]}":
+            if not stack or stack.pop() != c:
+                return None, j
+            if not stack:
+                return j, j
+
+
+# A value on a later line ("webhook_ids":\n  {...}): blank to the line end, then blank lines, and in escaped JSON the
+# two-character escapes \n \r \t too. Only a value that opens a quote or a bracket is taken from there.
+_WEBHOOK_BLANK_LINES = re.compile(r"[ \t\r]*\n[ \t\r\n]*")
+_WEBHOOK_BLANK_LINES_ESCAPED = re.compile(r"(?:[ \t\r]|\\[rt])*(?:\n|\\n)(?:[ \t\r\n]|\\[nrt])*")
+_WEBHOOK_QUOTE_AT = re.compile(r"\\?[\"']")
+
+
+def _webhook_later_line_value(text: str, i: int, escaped: bool) -> tuple[int, str | None] | None:
+    """(value start, its quote or None) when the value after an assignment begins on a later line, else None."""
+    blank = (_WEBHOOK_BLANK_LINES_ESCAPED if escaped else _WEBHOOK_BLANK_LINES).match(text, i)
+    if blank is None:
+        return None
+    j = blank.end()
+    quote = _WEBHOOK_QUOTE_AT.match(text, j)
+    if quote is not None:
+        return quote.end(), quote.group(0)
+    if j < len(text) and text[j] in "[{":
+        return j, None
+    return None
+
+
+def _webhook_line_end(text: str, i: int) -> int:
+    end = text.find("\n", i)
+    end = len(text) if end < 0 else end
+    while end > i and text[end - 1] in " \t\r":
+        end -= 1
+    return end
+
+
+def _webhook_value_end(text: str, i: int, q1: str | None, q2: str | None, budget: list[int]) -> int:
+    """End of an assigned value starting at i (rule A); == i when there is nothing to redact. A quoted value, or one
+    that opens a list or object, is read by _webhook_scan; one that does not close cleanly goes to its line end."""
+    if q2 or (i < len(text) and text[i] in "[{"):
+        if budget[0] <= 0:
+            return _webhook_line_end(text, i)
+        escaped = bool((q2 or q1 or "").startswith("\\"))
+        limit = i + min(_WEBHOOK_SCAN_MAX, budget[0])
+        end, scanned_to = _webhook_scan(text, i, escaped, q2[-1] if q2 else None, limit)
+        budget[0] -= max(1, scanned_to - i)
+        return _webhook_line_end(text, i) if end is None else end
     if text.startswith("!secret", i):
         return i
-    if i < len(text) and text[i] in "[{":
-        close = text.find("]" if text[i] == "[" else "}", i)
-        if close >= 0:
-            return close + 1
     m = _WEBHOOK_UNQUOTED_END.search(text, i)
     end = len(text) if m is None else m.start()
     while end > i and text[end - 1] in " \t\r":
@@ -1615,10 +1698,17 @@ def _webhook_prose_end(text: str, i: int) -> int:
 def _redact_webhook_ids(text: str) -> str:
     if "webhook" not in text.lower():
         return text
-    out, pos = [], 0
+    out, pos, budget = [], 0, [_WEBHOOK_SCAN_BUDGET]
     while (m := _WEBHOOK_LABEL.search(text, pos)) is not None:
         q1, q2, i = m.group("q1"), m.group("q2"), m.end()
-        end = _webhook_value_end(text, i, q2) if (m.group("asg") is not None or q2) else _webhook_prose_end(text, i)
+        if m.group("asg") is not None and not q2:
+            later = _webhook_later_line_value(text, i, bool((q1 or "").startswith("\\")))
+            if later is not None:
+                i, q2 = later    # the blank lines before the value stay in the output
+        if m.group("asg") is not None or q2:
+            end = _webhook_value_end(text, i, q1, q2, budget)
+        else:
+            end = _webhook_prose_end(text, i)
         if end <= i:
             out.append(text[pos:i])
             pos = i
