@@ -3022,3 +3022,66 @@ def test_encoded_and_pat_time_grows_linearly(make):
     finally:
         sys.settrace(tracer)
     assert large < 8 * small + 0.05, (small, large)
+
+
+# 2026-12-13, CHECK palace-secret-drawers: a run with inner "=" signs ("<17>=<5>=<27>@mail.gmail.com>",
+# "<8>=<15>=<26>@…") was cut by the token kind, which took only the tail after the last "="; the head
+# (value bytes, not a name) stayed in clear and, ending in "=", read as padded base64 on the next
+# redact(). Fake values only, built here.
+def _rand_seg(rnd, n, alphabet=_string.ascii_letters + _string.digits):
+    while True:
+        s = "".join(rnd.choice(alphabet) for _ in range(n))
+        if (
+            any(c.isupper() for c in s)
+            and any(c.islower() for c in s)
+            and any(c.isdigit() for c in s)
+        ):
+            return s
+
+
+@pytest.mark.parametrize("lens", [(17, 5, 27), (8, 15, 26), (12, 3, 30)])
+def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
+    rnd = _random.Random(sum(lens))
+    run = "=".join(_rand_seg(rnd, n) for n in lens)
+    for wrap in ("<{}@mail.gmail.com>", "id: {} ok", '"{}"'):
+        text = wrap.format(run)
+        out = redact(text)
+        assert out == wrap.format(_ph("encoded", run)), text  # no byte of the run survives
+        assert redact(out) == out
+
+
+@pytest.mark.parametrize("name", ["token", "SESSION_ID", "apiKey", "x-goog-auth"])
+def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name):
+    rnd = _random.Random(len(name))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    out = redact(f"{name}={value} done")
+    # a credential name ("token", "apiKey") is the assignment kind's, which takes the value unhashed
+    assert out in (f"{name}={_ph('encoded', value)} done", f"{name}=[redacted assignment] done")
+    assert redact(out) == out
+
+
+def test_runs_with_inner_equals_are_idempotent_and_leak_no_segment():
+    """Once any part of such a run is taken, no value segment survives; the left side survives only
+    when it has the shape of a name (by chance for a random head: the rate is pinned below)."""
+    from mempalace.redact import _is_name
+
+    rnd = _random.Random(1213)
+    taken = heads_kept = 0
+    for _ in range(2000):
+        segs = [_rand_seg(rnd, rnd.randint(3, 30)) for _ in range(rnd.randint(2, 4))]
+        run = "=".join(segs)
+        out = redact(f"k {run} k")
+        assert redact(out) == out, run
+        if out == f"k {run} k":
+            continue
+        taken += 1
+        if _is_name(segs[0]) and out.startswith(f"k {segs[0]}="):
+            heads_kept += 1
+            rest = segs[1:]
+        else:
+            rest = segs
+        for seg in rest:
+            if len(seg) >= 4:
+                assert seg not in out, (run, out)
+    assert taken > 1000
+    assert heads_kept * 100 <= taken * 3, (heads_kept, taken)  # measured 1.5% at 8 characters

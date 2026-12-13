@@ -450,7 +450,45 @@ def _is_encoded(s: str) -> bool:
     return len(s) >= 20 and len(set(s)) >= _SHAPE_MIN_DISTINCT and _looks_encoded(s)
 
 
-def _redact_encoded(text: str) -> str:
+def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
+    """The spans of ``s`` the vendor/token/hex pass would replace, run on ``s`` alone."""
+    combined, kinds = _shape_pass()
+    spans = []
+    for m in combined.finditer(s):
+        if m.group("_mprkeep") is not None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+            continue
+        kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+        if not (skip_hex and kind == "hex"):
+            spans.append(m.span())
+    return spans
+
+
+# One part of an identifier between "_", "." or "-": a word ("token", "sha256"), UPPER ("SESSION",
+# "ID2") or camelCase whose every capital starts a hump of 2+ lower case ("s3Bucket", "oauth2Token");
+# digits only at the end of a word. Each piece starts on a class the one before cannot take, so a
+# failing match cannot backtrack. Measured on random alphanumerics, with _is_name's mix test: 1.5% of
+# 8-character heads pass as a name, 0.06% of 12, 0.015% of 17.
+_NAME_PART = re.compile(r"[A-Za-z][a-z]*[0-9]*(?:[A-Z][a-z]{2,}[0-9]*)*|[A-Z]+[0-9]*")
+_NAME_SEP = re.compile(r"[_.-]")
+
+
+def _is_name(s: str) -> bool:
+    """An assignment's left side ("token", "SECRET_FILE", "apiKey", "x-goog-auth"), as opposed to
+    random text that merely precedes an "=" ("88osxydhKY", "CAHk2abc"): an identifier starts with a
+    letter and has no "+" or "/", and it is not mixed at the rate random base64 is (both cases 15%+,
+    a class change per 4 characters). When in doubt the whole run is taken: a name lost to a
+    placeholder costs readability, a value byte kept in clear is a leak."""
+    if not s[:1].isalpha():
+        return False
+    if not all(not p or _NAME_PART.fullmatch(p) for p in _NAME_SEP.split(s)):
+        return False
+    n = len(s)
+    upper = sum(1 for c in s if "A" <= c <= "Z")
+    lower = sum(1 for c in s if "a" <= c <= "z")
+    return not (upper * 100 >= 15 * n and lower * 100 >= 15 * n and _class_changes(s) * 4 >= n)
+
+
+def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         s = m.group(0)
         # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
@@ -460,6 +498,19 @@ def _redact_encoded(text: str) -> str:
             return s[:eq] + _placeholder("encoded", s[eq:])
         if _is_encoded(s):
             return _placeholder("encoded", s)
+        # A run with an inner "=" that the later pass would cut a piece from (2026-12-13): it took
+        # only the tail after the last "=", so "<17 random>=<5>=<27 random>" kept 24 characters of
+        # the value in clear, and that kept head, ending in "=", read as padded base64 on the next
+        # redact() (not idempotent; CHECK palace-secret-drawers failed on it). Take the whole value
+        # span: after the name when the left side is a name, else the whole run. A value the later
+        # pass takes whole ("line%3D<hex>") is left to it, so its kind stays.
+        if eq > 0:
+            spans = _shape_spans(s, skip_hex)
+            if spans:
+                name = s[: eq - (3 if s[eq - 3 : eq] in ("%3D", "%3d") else 1)]
+                start = eq if name and _is_name(name) else 0
+                if spans != [(start, len(s))]:
+                    return s[:start] + _placeholder("encoded", s[start:])
         return s
 
     return _ENCODED.sub(replace, text)
@@ -468,7 +519,7 @@ def _redact_encoded(text: str) -> str:
 def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     if not _SHAPE_HINT.search(text):
         return text
-    text = _redact_encoded(text)
+    text = _redact_encoded(text, skip_hex)
     combined, kinds = _shape_pass()
 
     def replace(m: re.Match) -> str:
