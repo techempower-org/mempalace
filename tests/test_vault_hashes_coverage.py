@@ -503,29 +503,53 @@ def test_a_jwt_in_a_note_lists_the_token_and_payload_but_not_the_header(template
     assert (
         JWT_PAYLOAD in listed and JWT_SIG in listed
     )  # the parts that differ per token stay listed
+    assert JWT in listed  # and the whole token
 
 
 @pytest.mark.parametrize(
-    "header",
-    [{"alg": "RS256", "typ": "JWT", "kid": "k1"}, {"alg": "ES256"}, {"typ": "JWT", "alg": "HS512"}],
+    "header", [{"alg": "RS256", "typ": "JWT"}, {"typ": "JWT", "alg": "ES256"}, {"alg": "HS512"}]
 )
-def test_any_registered_header_is_public(header):
+def test_a_constant_header_is_public(header):
     assert VH._public_value(_b64url(header))
+
+
+SECRET_PART = "kq" + "8Zt" + "3vWm" + "9Lp"  # built at run time
 
 
 @pytest.mark.parametrize(
     "segment",
     [
         JWT_PAYLOAD,  # claims: no alg
-        _b64url({"alg": "HS256", "secret": "x"}),  # a name outside the JOSE header set
-        _b64url({"typ": "JWT"}),  # no alg
-        _b64url([1, 2]),  # not an object
-        _b64url(b'{"alg":"HS256"'),  # not JSON
-        "eyJ" + "A" * 20,  # not base64 of JSON
+        _b64url(
+            {"alg": "HS256", "kid": SECRET_PART}
+        ),  # r1: a header member can carry a chosen value
+        _b64url({"alg": "HS256", "typ": "JWT", "kid": SECRET_PART}),
+        _b64url({"alg": "HS256", "jwk": {"kty": "oct", "k": SECRET_PART}}),  # an embedded key
+        _b64url({"alg": {"secret": SECRET_PART}}),  # alg that is not a name
+        _b64url({"alg": "HS256", "typ": "JWT", "iss": SECRET_PART}),  # a payload that names alg
+        _b64url({"alg": SECRET_PART + "256"}),  # an alg outside the registered names
+        _b64url({"alg": "HS256", "secret": "x"}),
+        _b64url({"typ": "JWT"}),
+        _b64url([1, 2]),
+        _b64url(b'{"alg":"HS256"'),
+        "eyJ" + "A" * 20,
     ],
 )
-def test_nothing_else_shaped_like_a_jwt_segment_is_public(segment):
+def test_nothing_but_a_constant_header_is_public(segment):
     assert not VH._public_value(segment)
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        _b64url({"alg": "HS256", "kid": SECRET_PART}),
+        _b64url({"alg": "HS256", "typ": "JWT", "iss": SECRET_PART}),
+    ],
+)
+def test_a_value_shaped_like_a_header_is_still_listed_from_a_note(segment):
+    words = frozenset({"harbor", "maple"})  # a nonempty dictionary, as the build uses
+    assert VH.token_shaped(segment, words)
+    assert segment in _kinds([{"name": "n", "type": 2, "notes": f"note {segment}\n"}])
 
 
 def test_public_key_checks_scan_in_linear_time():

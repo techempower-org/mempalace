@@ -170,44 +170,48 @@ def _age_recipient(s: str) -> bool:
     return out == 32 and bits < 5 and acc == 0
 
 
-# A JWT's first segment is its header: base64url of a small JSON object naming the algorithm, the same in every token
-# signed the same way (the HS256 header is one fixed 36-character string). A note holding a JWT gives the note-token
-# cut that segment as a token of its own (it splits at "."), so without this every HS256 JWT anywhere matched a vault
-# entry (Flow 49bccf86, 2026-12-13: 5 items listed it; 6 drawers "held" one). Public by construction: only a segment
-# that decodes to a JSON object with "alg" and nothing but registered JOSE header names; a payload (claims) or a whole
-# token never qualifies.
-_JWT_SEGMENT = re.compile(r"eyJ[A-Za-z0-9_-]{10,500}")
-_JOSE_HEADER_NAMES = frozenset(
-    {
-        "alg",
-        "typ",
-        "cty",
-        "kid",
-        "jku",
-        "jwk",
-        "x5u",
-        "x5c",
-        "x5t",
-        "x5t#S256",
-        "crit",
-        "enc",
-        "zip",
-    }
+# A JWT's first segment is its header. The commonest headers carry no free value at all: {"alg": X, "typ": "JWT"}
+# with X one of the registered algorithm names is one fixed string per algorithm (the HS256 one is 36 characters),
+# the same in every token signed that way. A note holding a JWT gives the note-token cut that segment as a token of
+# its own (it splits at "."), so without this every HS256 JWT anywhere matched a vault entry (Flow 49bccf86,
+# 2026-12-13: 5 items listed it; 6 drawers "held" one). Public only as one of these exact constants (compact JSON,
+# either key order, base64url without padding): never by its shape, since a header with any other member (a "kid",
+# an embedded "jwk") or a payload naming "alg" can carry a value someone chose (xreview r1 on #696).
+_JWT_ALGS = (
+    "HS256",
+    "HS384",
+    "HS512",
+    "RS256",
+    "RS384",
+    "RS512",
+    "ES256",
+    "ES384",
+    "ES512",
+    "PS256",
+    "PS384",
+    "PS512",
+    "EdDSA",
+    "ES256K",
+)
+
+
+def _b64url_json(obj) -> str:
+    import base64
+    import json
+
+    raw = json.dumps(obj, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+_PUBLIC_JWT_HEADERS = frozenset(
+    _b64url_json(h)
+    for alg in _JWT_ALGS
+    for h in ({"alg": alg, "typ": "JWT"}, {"typ": "JWT", "alg": alg}, {"alg": alg})
 )
 
 
 def _jwt_header(s: str) -> bool:
-    if not _JWT_SEGMENT.fullmatch(s):
-        return False
-    import base64
-    import binascii
-    import json
-
-    try:
-        obj = json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
-    except (binascii.Error, ValueError):
-        return False
-    return isinstance(obj, dict) and "alg" in obj and set(obj) <= _JOSE_HEADER_NAMES
+    return s in _PUBLIC_JWT_HEADERS
 
 
 def _public_value(s: str) -> bool:
