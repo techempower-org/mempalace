@@ -1228,3 +1228,20 @@ def test_cli_mine_and_search_on_a_dead_endpoint_print_one_line(
     out, err = capfd.readouterr()
     assert "mempalace: Embedding API request to http://127.0.0.1:" in err
     assert "Traceback" not in out + err
+
+
+@pytest.mark.parametrize("unknown_model_palace", ["minilm"], indirect=True)
+def test_a_palace_made_again_at_the_same_path_records_its_embedder(unknown_model_palace):
+    """Flow 1c0ffeea: the per-process "already validated" verdict outlived the palace it was made on, so a palace
+    deleted and mined again at the same path (a long-lived daemon; pytest reusing a passed test's tmp dir) got
+    no mempalace_embedder.json and later opens could not tell which model filed it."""
+    import shutil
+
+    from mempalace.miner import mine
+
+    project, palace, _config = unknown_model_palace
+    mine(str(project), str(palace))
+    assert _recorded_identity(palace)["mempalace_drawers"]["model_name"] == "minilm"
+    shutil.rmtree(palace)
+    mine(str(project), str(palace))
+    assert _recorded_identity(palace)["mempalace_drawers"]["model_name"] == "minilm"

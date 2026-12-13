@@ -157,7 +157,14 @@ def _enforce_embedder_identity(
     model_name = current.model_name
     key = (str(palace_path), str(collection_name), model_name)
     if key in _VALIDATED_IDENTITY and not repeat_unknown_warning:
-        return
+        # A verdict holds for the palace it was made on. A palace deleted and made again at the same path in this
+        # process (a long-lived daemon; pytest reusing a passed test's tmp dir) has no sidecar yet: re-check, so
+        # its first write records the model (Flow 1c0ffeea). One stat, on backends that keep identity in a file.
+        sidecar = getattr(collection, "_embedder_sidecar_path", None)
+        sidecar_path = sidecar() if callable(sidecar) else None
+        if not sidecar_path or os.path.isfile(sidecar_path):
+            return
+        _VALIDATED_IDENTITY.discard(key)
 
     try:
         stored = collection.get_stored_embedder_identity()
