@@ -3184,3 +3184,56 @@ def test_runs_with_inner_equals_are_idempotent_and_leak_no_value_byte():
             assert left == "k  k", (run, out)
     assert taken > 1000
     assert heads_kept * 100 <= taken * 3, (heads_kept, taken)
+
+
+# --- webhook ids beside their name (2026-12-13: an HA error's id, cut to a 22-hex fragment, reached a transcript) ---
+_WH_FRAG = "5e1d" + "0c9a7b3f" + "26d4e8a1c0"  # 22 hex: the cut-off shape the hex rule left whole
+_WH_FULL = "9c1f" + "4e2a7b3d" * 7 + "0a1b2c3d"[:4]  # 64 hex
+_WH_HA = "Rk3x" + "-q9_Tz2" + "mWb8YpL4" + "sN0vJ6hD" + "cA1eG5uF7iK"  # 43 urlsafe, an HA automation id's shape
+
+
+@pytest.mark.parametrize(
+    "text,secrets",
+    [
+        ("Error for call_service at pos 1: Device(s) with webhook id(s) " + _WH_FRAG, [_WH_FRAG]),
+        ("Device(s) with webhook id(s) " + _WH_FULL + " not registered", [_WH_FULL]),
+        ("Device(s) with webhook id(s) " + _WH_FRAG + ", " + _WH_FULL + " are gone", [_WH_FRAG, _WH_FULL]),
+        ("Received remote request for local webhook " + _WH_HA, [_WH_HA]),
+        ("      webhook_id: " + _WH_HA, [_WH_HA]),
+        ('      webhook_id: "' + _WH_HA + '"', [_WH_HA]),
+        ("WEBHOOK-ID=" + _WH_FRAG, [_WH_FRAG]),
+        ("the webhook ids " + _WH_FRAG + ",  " + _WH_HA, [_WH_FRAG, _WH_HA]),
+    ],
+)
+def test_a_webhook_id_beside_its_name_is_redacted(text, secrets):
+    out = redact(text)
+    assert all(s not in out for s in secrets), out
+    assert _ASSIGN in out
+    assert redact(out) == out
+
+
+def test_a_webhook_id_in_json_stays_parseable():
+    out = redact(json.dumps({"webhook_id": _WH_HA, "n": 1}))
+    assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Device(s) with webhook id(s) are not registered",  # prose: no digit in the next word
+        "webhook_id: !secret realm_scry_webhook_id",  # a YAML reference, not a value
+        "webhook id 4217",  # shorter than 8
+        "Received remote request for local webhook <id>",  # already a placeholder
+        "the webhook fired at 11:08 for glenn-precision",  # "webhook" alone is not a label
+        "mywebhook_id: " + _WH_FRAG,  # the name must stand alone
+    ],
+)
+def test_text_the_webhook_rule_must_leave(text):
+    from mempalace.redact import _redact_webhook_ids
+
+    assert _redact_webhook_ids(text) == text
+
+
+def test_the_fragment_was_the_gap():
+    """The 22-hex fragment alone (no name beside it) is still passed by every other rule: the name is what tells."""
+    assert redact("x " + _WH_FRAG + " y") == "x " + _WH_FRAG + " y"

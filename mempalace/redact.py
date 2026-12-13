@@ -1519,6 +1519,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     else:
         clean = _redact_assignments(clean, wide=True)
     clean = _redact_bare_key_values(clean)
+    clean = _redact_webhook_ids(clean)
     if not skip_shapes:
         clean = _redact_shapes(clean, skip_hex)
     return text if clean == text else clean
@@ -1550,6 +1551,30 @@ def _redact_bare_key_values(text: str) -> str:
         return m.group(0)[: m.start("v") - m.start()] + ASSIGNMENT_PLACEHOLDER
 
     return _BARE_KEY_VALUE.sub(replace, text)
+
+
+# A webhook id beside the words that name it (2026-12-13: Home Assistant's "Device(s) with webhook id(s) <id>"
+# error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
+# hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
+# After "webhook id", "webhook ids", "webhook id(s)", "webhook_id", "webhook-id" or "local webhook" (quoted, with
+# or without "=" / ":"), every comma-separated run of 8+ from [A-Za-z0-9_-] that holds a digit is replaced. Prose
+# ("webhook id(s) are not registered") has no digit in its next word, and a YAML "!secret <name>" reference starts
+# with "!", so both pass through.
+_WEBHOOK_RUN = r"(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
+_WEBHOOK_ID = re.compile(
+    r"(?<![A-Za-z0-9_])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?:\\?[\"'])?[ \t]*[=:]?[ \t]*(?:\\?[\"'])?"
+    r"(?P<v>" + _WEBHOOK_RUN + r"(?:,[ \t]*" + _WEBHOOK_RUN + r")*)"
+)
+
+
+def _redact_webhook_ids(text: str) -> str:
+    if "webhook" not in text.lower():
+        return text
+
+    def replace(m: re.Match) -> str:
+        return m.group(0)[: m.start("v") - m.start()] + ASSIGNMENT_PLACEHOLDER
+
+    return _WEBHOOK_ID.sub(replace, text)
 
 
 # A one-time code beside the words that say what it is, either way round: "G-482913 is your Google
