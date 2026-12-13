@@ -686,3 +686,93 @@ def test_an_unhashable_field_type_is_skipped_not_fatal():
         }
     ]
     assert VH.secret_values(items) == []
+
+
+# --- The miss cache (Flow 49bccf86: the daily full-palace scan timed out; 94% of hash candidates repeat) ---
+
+
+def _hash_pass():
+    (hp,) = [p for p, kinds in R.patterns() if kinds == [R.HASH_KIND]]
+    return hp
+
+
+def _counting_hash(monkeypatch):
+    calls = []
+    real = R.vault_hash
+
+    def counted(key, value):
+        calls.append(value)
+        return real(key, value)
+
+    monkeypatch.setattr(R, "vault_hash", counted)
+    return calls
+
+
+def test_a_repeated_unlisted_token_is_hashed_once(_config, monkeypatch):
+    _write(_config)
+    calls = _counting_hash(monkeypatch)
+    for _ in range(3):
+        R.redact("an ordinary sentence with nothing secret inside")
+    assert calls and len(calls) == len(set(calls))
+
+
+def test_a_listed_value_is_never_cached_and_always_redacted(_config, monkeypatch):
+    _write(_config)
+    calls = _counting_hash(monkeypatch)
+    for _ in range(3):
+        out = R.redact(f"the password is {PLAIN} for now")
+        assert PLAIN not in out and GONE in out
+    assert calls.count(PLAIN) == 3
+    assert PLAIN not in _hash_pass()._misses
+
+
+def test_a_rebuilt_list_catches_a_token_cached_as_a_miss(_config):
+    _write(_config, values=(SHORT,))
+    assert PLAIN in R.redact(f"the password is {PLAIN}")
+    assert PLAIN in _hash_pass()._misses
+    # A rebuild rewrites the list in place (no cache reset here): the changed file loads a new pass.
+    lp = _config / R.VAULT_HASHES_FILE
+    lp.write_text(lp.read_text() + R.vault_hash(KEY, PLAIN) + "\n")
+    out = R.redact(f"the password is {PLAIN}")
+    assert PLAIN not in out and GONE in out
+
+
+def test_the_miss_cache_is_bounded(_config, monkeypatch):
+    _write(_config)
+    monkeypatch.setattr(R, "_HASH_MISS_MAX", 3)
+    long_token = "x" * (R._HASH_MISS_TOKEN_MAX + 1)
+    R.redact("alpha1 bravo2 charlie3 delta4 echo55 " + long_token)
+    misses = _hash_pass()._misses
+    assert 0 < len(misses) <= 3
+    assert long_token not in misses
+
+
+def test_min_length_token_runs_give_the_same_spans_as_plain_runs(_config):
+    """_HASH_TOKENS match runs of at least _HASH_MIN characters: the same spans the plain "+" runs gave on any
+    text, since a shorter run can never hold a listed value (Flow 49bccf86)."""
+    import random
+    import re
+
+    _write(_config)
+    hp = _hash_pass()
+    suffix = "{%d,}" % R._HASH_MIN
+    assert all(r.pattern.endswith(suffix) for r in R._HASH_TOKENS)
+    plain = tuple(re.compile(r.pattern[: -len(suffix)] + "+") for r in R._HASH_TOKENS)
+    rng = random.Random(49)
+    alphabet = "ab1_-.!?:=@/\\ \n\"',;()[]{}<>|`" + PLAIN[:4]
+    pieces = [PLAIN, SHORT, N_PLAIN, "\\n", "\\\\", "[redacted vault listed]"]
+    tokens, with_spans = R._HASH_TOKENS, 0
+    for _ in range(400):
+        text = "".join(
+            rng.choice(pieces) if rng.random() < 0.08 else rng.choice(alphabet)
+            for _ in range(rng.randint(0, 120))
+        )
+        new = hp.spans(text)
+        R._HASH_TOKENS = plain
+        try:
+            old = hp.spans(text)
+        finally:
+            R._HASH_TOKENS = tokens
+        assert new == old, text
+        with_spans += bool(new)
+    assert with_spans > 100  # the texts do reach listed values
