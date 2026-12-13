@@ -30,7 +30,6 @@ in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere
 
 from __future__ import annotations
 
-import bisect
 import glob
 import json
 import math
@@ -98,17 +97,71 @@ _DOTTED_PART_MIN = 10  # a JWT's parts are long; a version's, a hostname's or a 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _SLUG_WORD_MIN = 4
 # Public values a note carries next to its secrets (2026-12-13): listed, they matched in every drawer that printed
-# them, though nothing secret was printed. A token is not listed when it is the name on a switch-config
-# "interface <name>" line (a port: GigabitEthernet1/0/12), or when the text right before it on its line ends in a
-# public-key cue ("fingerprint", "fpr", "pubkey", "public key", then optionally ":" or "=", "(" or a quote): a
-# fingerprint names a key and is published to verify it. Narrow on purpose: a cipher or password line in the same
-# note is listed as before, and a secret after any other word is still a secret.
-_IFACE_PREFIX = re.compile(r"[ \t]*interface[ \t]+")
-_PUBLIC_CUE = re.compile(
-    r"(?:^|[^A-Za-z])(?:fingerprints?|fpr|pubkey|public[ \t_-]key)[ \t]*[:=]?[ \t]*[(\"'`]?$",
-    re.I,
+# them, though nothing secret was printed. A token is not listed only when the VALUE itself proves it public, never
+# because of the words around it (xreview r1 of #693: "fingerprint: <secret>" is still a secret):
+# - a switch port name: a fixed interface word and slot numbers (GigabitEthernet1/0/12), which no key resembles;
+# - a NATS nkey PUBLIC key: base32 of a public role prefix, 32 key bytes and a CRC16 that checks (a seed is "S...");
+# - an age recipient: "age1" and bech32 data whose checksum checks (a secret key is "AGE-SECRET-KEY-1...").
+# A bare hex fingerprint proves nothing by its shape (old API tokens look the same), so it stays listed: keep a
+# public fingerprint in a text field with a plain label, which the builder never lists.
+_PORT_NAME = re.compile(
+    r"(?:(?:Ten|Twenty-Five|Forty|Hundred|M)-)?(?:Gigabit|Fast)?Ethernet\d{1,3}(?:/\d{1,3}){1,3}(?:\.\d{1,4})?"
+    r"|(?:Bridge|Route)-Aggregation\d{1,4}|Vlan-interface\d{1,4}"
 )
-_CUE_SPAN = 40  # characters before a token read for a cue: bounded, so a long line stays linear
+_NKEY = re.compile(r"[NCOAUX][A-Z2-7]{55}")
+_NKEY_PUBLIC_PREFIX = {13 << 3, 2 << 3, 14 << 3, 0, 20 << 3, 23 << 3}  # N C O A U X
+_AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _crc16_xmodem(data: bytes) -> int:
+    crc = 0
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) if crc & 0x8000 else crc << 1
+            crc &= 0xFFFF
+    return crc
+
+
+def _nkey_public(s: str) -> bool:
+    if not _NKEY.fullmatch(s):
+        return False
+    import base64
+
+    try:
+        raw = base64.b32decode(s + "=" * (-len(s) % 8))
+    except ValueError:
+        return False
+    if len(raw) != 35 or raw[0] not in _NKEY_PUBLIC_PREFIX:
+        return False
+    return _crc16_xmodem(raw[:-2]) == int.from_bytes(raw[-2:], "little")
+
+
+def _bech32_checks(hrp: str, data: str) -> bool:
+    gen = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+    values = (
+        [ord(c) >> 5 for c in hrp]
+        + [0]
+        + [ord(c) & 31 for c in hrp]
+        + [_BECH32.index(c) for c in data]
+    )
+    chk = 1
+    for v in values:
+        top = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (top >> i) & 1 else 0
+    return chk == 1
+
+
+def _public_value(s: str) -> bool:
+    """Whether a note token proves by its own form that it is public (see _PORT_NAME, _nkey_public, age)."""
+    if _PORT_NAME.fullmatch(s):
+        return True
+    if _nkey_public(s):
+        return True
+    return bool(_AGE_RECIPIENT.fullmatch(s)) and _bech32_checks("age", s[4:])
 
 
 def _unwrap(value: str) -> List[str]:
@@ -175,31 +228,13 @@ def _note_secrets(notes: str, words: frozenset = frozenset()) -> Tuple[List[str]
         if secret_label(m.group("name").strip(_NOTE_LABEL_LEAD)):
             labelled.extend(_unwrap(m.group("value")))
     tokens = []
-    breaks = [m.start() for m in re.finditer("\n", notes)]
     for rx in _HASH_TOKENS:
         for m in rx.finditer(notes):
             cand = m.group(0)
             for s in {cand, cand.rstrip(_HASH_TRAIL)}:
-                if token_shaped(s, words) and not _public_note_token(
-                    notes, breaks, m.start(), m.start() + len(s)
-                ):
+                if token_shaped(s, words) and not _public_value(s):
                     tokens.append(s)
     return labelled, tokens
-
-
-def _public_note_token(notes: str, breaks: List[int], start: int, end: int) -> bool:
-    """Whether the token at notes[start:end] is a public value by its place on its line (see _PUBLIC_CUE)."""
-    i = bisect.bisect_left(breaks, start)
-    line_start = breaks[i - 1] + 1 if i else 0
-    line_end = breaks[i] if i < len(breaks) else len(notes)
-    before = notes[max(line_start, start - _CUE_SPAN) : start]
-    if (
-        start - line_start <= _CUE_SPAN
-        and _IFACE_PREFIX.fullmatch(notes[line_start:start])
-        and not notes[end:line_end].strip()
-    ):
-        return True
-    return bool(_PUBLIC_CUE.search(before))
 
 
 EXIT_FAILED = 4

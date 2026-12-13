@@ -331,64 +331,107 @@ def test_a_long_note_scans_in_linear_time():
     assert time.monotonic() - t0 < 2.0
 
 
-# 2026-12-13: a switch-config backup's port names and a signer item's key fingerprint were listed as note tokens,
-# so every drawer that printed them was redacted though nothing secret was printed. Fake values built here.
+# 2026-12-13: a switch-config backup's port names, raven's nkey public keys and age recipients were listed as
+# note tokens, so every drawer that printed them was redacted, though nothing secret was printed. Only a value
+# whose own form proves it public is left out, never one judged by the words around it (xreview r1 of #693).
+# Fake values built here.
+PORTS = ("GigabitEthernet1/0/12", "Ten-GigabitEthernet1/0/25", "M-GigabitEthernet0/0/0")
+
+
+def _nkey(prefix_byte, key=None, corrupt=False):
+    raw = bytes([prefix_byte]) + (key or hashlib.sha256(b"nkey %d" % prefix_byte).digest())
+    crc = VH._crc16_xmodem(raw) ^ (1 if corrupt else 0)
+    return base64.b32encode(raw + crc.to_bytes(2, "little")).decode().rstrip("=")
+
+
+def _bech32(hrp, data5):
+    gen = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+
+    def polymod(values):
+        chk = 1
+        for v in values:
+            top = chk >> 25
+            chk = (chk & 0x1FFFFFF) << 5 ^ v
+            for i in range(5):
+                chk ^= gen[i] if (top >> i) & 1 else 0
+        return chk
+
+    exp = [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp]
+    mod = polymod(exp + data5 + [0] * 6) ^ 1
+    return (
+        hrp
+        + "1"
+        + "".join(VH._BECH32[d] for d in data5 + [(mod >> 5 * (5 - i)) & 31 for i in range(6)])
+    )
+
+
+def _age_recipient(seed=b"age", corrupt=False):
+    bits = int.from_bytes(hashlib.sha256(seed).digest(), "big")
+    data = [
+        (bits >> (5 * (51 - i))) & 31 for i in range(52)
+    ]  # 256 bits as 52 five-bit groups (padded)
+    r = _bech32("age", data)
+    return r[:-1] + ("q" if r[-1] != "q" else "p") if corrupt else r
+
+
+NKEY_USER = _nkey(20 << 3)  # "U..."
+NKEY_ACCOUNT = _nkey(0)  # "A..."
+NKEY_SEED = _nkey(18 << 3)  # "S...": a seed is secret
+NKEY_BAD_CRC = _nkey(20 << 3, corrupt=True)
+AGE_RCPT = _age_recipient()
+AGE_BAD = _age_recipient(corrupt=True)
 FPR = (
     hashlib.sha1(b"vault-hashes coverage fingerprint").hexdigest().upper()
-)  # 40 hex, a fingerprint's shape
-PORTS = ("GigabitEthernet1/0/12", "Ten-GigabitEthernet1/0/25", "Bridge-Aggregation1x7Q2")
+)  # a fingerprint's shape
+# built here, not a literal: an interface word, then no slot numbers, so not a port name
+PORT_LOOKALIKE = "GigabitEthernet1x0Q" + hashlib.sha256(b"port lookalike").hexdigest()[:9]
 
 
-def test_the_public_values_here_would_otherwise_be_listed():
-    # the rule is what keeps them out: each is token-shaped on its own
-    for v in (FPR, *PORTS):
+def test_the_values_here_are_token_shaped_so_only_the_rule_keeps_them_out():
+    for v in (*PORTS, NKEY_USER, NKEY_ACCOUNT, AGE_RCPT):
         assert VH.token_shaped(v, WORDS), v
+    assert len(NKEY_USER) == 56 and NKEY_USER[0] == "U" and NKEY_SEED[0] == "S"
+    assert len(AGE_RCPT) == 62 and AGE_RCPT.startswith("age1")
 
 
-@pytest.mark.parametrize("port", PORTS)
-def test_a_port_name_on_an_interface_line_is_not_listed(port):
-    notes = f"#\ninterface {port}\n port link-type trunk\n#\n interface {port}  \n"
-    assert port not in _kinds([{"name": "n", "type": 2, "notes": notes}])
+@pytest.mark.parametrize("value", [*PORTS, NKEY_USER, NKEY_ACCOUNT, AGE_RCPT])
+@pytest.mark.parametrize(
+    "template", ["{v}", "interface {v}", "public key: {v}", "password: x\n{v}\n"]
+)
+def test_a_value_that_proves_itself_public_is_not_listed(value, template):
+    notes = template.format(v=value)
+    assert value not in _kinds([{"name": "n", "type": 2, "notes": notes}])
 
 
 @pytest.mark.parametrize(
-    "line",
-    [
-        "fingerprint {t}",
-        "Fingerprint: {t}",
-        "release signer, ed25519 private key backup (fingerprint {t}) in the attachment",
-        "fpr={t}",
-        "pubkey: '{t}'",
-        "public key {t}",
-        "PUBLIC-KEY:{t}",
+    "value",
+    [NKEY_SEED, NKEY_BAD_CRC, AGE_BAD, FPR, HEX_TOKEN, B64_TOKEN, PORT_LOOKALIKE],
+    ids=[
+        "nkey-seed",
+        "nkey-bad-crc",
+        "age-bad-checksum",
+        "hex-fingerprint",
+        "hex",
+        "b64",
+        "port-lookalike",
     ],
 )
-def test_a_token_after_a_public_key_cue_is_not_listed(line):
-    notes = "ONE encrypted backup of the release key\n" + line.format(t=FPR)
-    assert FPR not in _kinds([{"name": "n", "type": 2, "notes": notes}])
-
-
 @pytest.mark.parametrize(
-    "notes",
-    [
-        "password cipher {t}",  # a cipher line in the same note stays listed
-        "interface {t} description uplink",  # more than a name on an interface line
-        "fingerprint reader password: {t}",  # the cue word, but not right before the token
-        "fingerprint\n{t}",  # the cue on the line above is no cue
-        "snmp-agent community read cipher {t}",
-        "key below\n{t}\n",
-    ],
+    "template",
+    ["fingerprint: {v}", "public key {v}", "interface {v}", "pubkey={v}", "{v}"],
 )
-def test_a_secret_elsewhere_in_such_a_note_is_still_listed(notes):
-    for t in (HEX_TOKEN, B64_TOKEN, FPR):
-        items = [{"name": "n", "type": 2, "notes": notes.format(t=t)}]
-        assert _kinds(items).get(t) == VH.FIXED, (notes, t)
+def test_a_value_that_does_not_prove_itself_public_is_listed_whatever_its_label(value, template):
+    """xreview r1 of #693: a cue word ("fingerprint", "public key", "interface") proves nothing about the value."""
+    if not VH.token_shaped(value, WORDS):
+        pytest.skip("not token-shaped: the rule is not what decides")
+    items = [{"name": "n", "type": 2, "notes": template.format(v=value)}]
+    assert _kinds(items).get(value) == VH.FIXED
 
 
-def test_public_cues_scan_in_linear_time_on_one_long_line():
+def test_public_value_checks_scan_in_linear_time():
     import time
 
-    line = " ".join(f"fpr {FPR} interface {PORTS[0]}" for _ in range(4000))
+    notes = "\n".join(f"interface {PORTS[0]} {NKEY_USER} {AGE_RCPT} {FPR}" for _ in range(3000))
     t0 = time.monotonic()
-    VH.secret_fields([{"name": "n", "type": 2, "notes": line}])
-    assert time.monotonic() - t0 < 2.0
+    VH.secret_fields([{"name": "n", "type": 2, "notes": notes}])
+    assert time.monotonic() - t0 < 5.0
