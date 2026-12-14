@@ -129,6 +129,9 @@ class FileResult:
 @dataclass
 class Totals:
     files: List[FileResult] = field(default_factory=list)
+    stopped: str = (
+        ""  # why the run stopped early (a live check failed); files before it are as reported
+    )
 
     def count(self, status: str) -> int:
         return sum(1 for f in self.files if f.status == status)
@@ -299,6 +302,8 @@ def scrub_file(
     live_check: Optional[Callable[[], Set[str]]] = None,
 ) -> FileResult:
     p = str(path)
+    if apply and live_check is None:
+        raise ValueError("apply needs live_check: the running-session check cannot be skipped")
     if session_ids_of(path) & live_ids:
         return FileResult(p, "skipped: its session is named by a running process")
     try:
@@ -312,7 +317,7 @@ def scrub_file(
     try:
         if private:
             res = _scrub_in(dfd, name, path, hp, apply, min_idle_s, now, live_check, errors)
-    except (OSError, ValueError, LiveCheckFailed) as exc:
+    except (OSError, ValueError) as exc:
         if res.status not in _COMMITTED:
             res = FileResult(p, f"skipped: {type(exc).__name__}")
         else:
@@ -383,7 +388,7 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
         os.fsync(tfd)
         # right before the rename (Sen 15:39, rules 2 and 3): live sessions read again; the original unchanged; the
         # temp name still the file just written
-        if live_check is not None and session_ids_of(path) & live_check():
+        if session_ids_of(path) & live_check():
             res.status = "skipped: its session is named by a running process"
             return res
         if not _same_path(dfd, name, st):
@@ -444,15 +449,20 @@ def run(
     if apply and live_check is None:
         raise ValueError("apply needs live_check: the running-session check cannot be skipped")
     hp = hp if hp is not None else hash_pass()
-    live_ids = live_check() if apply else set()
     totals = Totals()
-    for path, err in iter_paths(paths):
-        if err:
-            totals.files.append(FileResult(str(path), f"skipped: {err}"))
-            continue
-        totals.files.append(
-            scrub_file(path, hp, apply, min_idle_s, live_ids, live_check=live_check)
-        )
+    try:
+        live_ids = live_check() if apply else set()
+        for path, err in iter_paths(paths):
+            if err:
+                totals.files.append(FileResult(str(path), f"skipped: {err}"))
+                continue
+            totals.files.append(
+                scrub_file(path, hp, apply, min_idle_s, live_ids, live_check=live_check)
+            )
+    except (
+        LiveCheckFailed
+    ) as exc:  # the rule: a host that cannot be read stops --apply, there and then
+        totals.stopped = f"cannot read running processes ({exc})"
     return totals
 
 
@@ -521,9 +531,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         totals = run(args.paths, args.apply, args.min_idle, hp, live_check if args.apply else None)
-    except LiveCheckFailed as exc:
-        print(f"vault_scrub: cannot read running processes ({exc}); nothing done", file=sys.stderr)
-        return 5
     except Exception as exc:  # noqa: BLE001 -- never a traceback: it could carry a path
         print(
             f"vault_scrub: stopped ({type(exc).__name__}); see the files' state with a dry run",
@@ -546,6 +553,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     for why in sorted({f.status for f in skipped}):
         print(f"  {why}: {sum(1 for f in skipped if f.status == why)}")
+    if totals.stopped:
+        done = sum(1 for f in totals.files if f.status in _COMMITTED)
+        print(
+            f"vault_scrub: stopped: {totals.stopped}; {done} file(s) replaced before it, "
+            f"{'nothing done' if not done else 'the rest untouched'}",
+            file=sys.stderr,
+        )
+        return 5
     return 0
 
 

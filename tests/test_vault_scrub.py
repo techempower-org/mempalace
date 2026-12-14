@@ -241,6 +241,54 @@ def test_apply_without_a_live_check_is_refused(tmp_path):
     assert f.read_text(encoding="utf-8") == text
 
 
+def test_the_file_level_api_refuses_to_write_without_a_live_check(tmp_path):
+    # r5: scrub_file is public too; it must not reach the rename without the process checks
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    with pytest.raises(ValueError):
+        S.scrub_file(f, S.hash_pass(), True, S.MIN_IDLE_S)
+    assert f.read_text(encoding="utf-8") == text
+    assert [p.name for p in tmp_path.iterdir()] == ["s.jsonl"]
+
+
+def test_a_live_check_failing_mid_run_stops_the_run(tmp_path):
+    # r5: a host that cannot be read stops --apply there and then; the next file is not touched
+    first, second = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    _transcript(first, ROWS)
+    text2 = _transcript(second, ROWS)
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 3:  # start, a.jsonl's re-check, then b.jsonl's re-check fails
+            raise S.LiveCheckFailed("host 2 of 5: 1 process(es) unreadable, 9 read")
+        return set()
+
+    totals = S.run([str(tmp_path)], apply=True, live_check=check)
+    assert [os.path.basename(r.path) for r in totals.files] == ["a.jsonl"]
+    assert totals.files[0].status == "scrubbed" and PLAIN not in first.read_text(encoding="utf-8")
+    assert totals.stopped.startswith("cannot read running processes")
+    assert second.read_text(encoding="utf-8") == text2  # untouched
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.jsonl", "b.jsonl"]
+
+
+def test_the_report_after_a_mid_run_stop_counts_what_was_replaced(tmp_path, monkeypatch, capsys):
+    _transcript(tmp_path / "a.jsonl", ROWS)
+    _transcript(tmp_path / "b.jsonl", ROWS)
+    calls = []
+
+    def flaky(hosts, runner=None):
+        calls.append(1)
+        if len(calls) == 3:
+            raise S.LiveCheckFailed("host 2 of 5: OSError")
+        return set()
+
+    monkeypatch.setattr(S, "live_session_ids", flaky)
+    assert S.main([str(tmp_path), "--apply"]) == 5
+    err = capsys.readouterr().err
+    assert "1 file(s) replaced before it" in err and "nothing done" not in err
+
+
 def test_a_discovery_error_never_prints_the_path(tmp_path, capsys):
     # r4: an argument too long to stat, holding a value, is reported by class only
     long_name = str(tmp_path / (PLAIN + "x" * 5000))
