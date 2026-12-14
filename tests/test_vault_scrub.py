@@ -129,8 +129,8 @@ def test_a_session_named_by_a_running_process_is_skipped(tmp_path):
     assert f.read_text(encoding="utf-8") == text
 
 
-def _scan(ids=(), read=5, denied=0):
-    return json.dumps({"ids": list(ids), "read": read, "denied": denied})
+def _scan(ids=(), read=5, denied=0, hidden=0):
+    return json.dumps({"ids": list(ids), "read": read, "denied": denied, "cwd_hidden": hidden})
 
 
 def test_live_ids_come_from_every_host():
@@ -321,14 +321,31 @@ def test_a_failing_temp_cleanup_does_not_hide_a_failed_live_check(tmp_path, monk
 @pytest.mark.parametrize(
     "bad",
     [
-        json.dumps({"read": 5, "denied": 0, "ids": None}),
-        json.dumps({"read": 5, "denied": 0, "ids": "6ac4186d-13e5-4abc-a41f-ee20fff08021"}),
-        json.dumps({"read": 5, "denied": 0, "ids": ["not-a-uuid"]}),
-        json.dumps({"read": "5", "denied": 0, "ids": []}),
-        json.dumps({"read": 5, "denied": -1, "ids": []}),
-        json.dumps({"read": True, "denied": 0, "ids": []}),
+        json.dumps({"read": 5, "denied": 0, "cwd_hidden": 0, "ids": None}),
+        json.dumps(
+            {"read": 5, "denied": 0, "cwd_hidden": 0, "ids": "6ac4186d-13e5-4abc-a41f-ee20fff08021"}
+        ),
+        json.dumps({"read": 5, "denied": 0, "cwd_hidden": 0, "ids": ["not-a-uuid"]}),
+        json.dumps({"read": "5", "denied": 0, "cwd_hidden": 0, "ids": []}),
+        json.dumps({"read": 5, "denied": -1, "cwd_hidden": 0, "ids": []}),
+        json.dumps({"read": True, "denied": 0, "cwd_hidden": 0, "ids": []}),
+        json.dumps({"read": 5, "denied": 0, "ids": []}),
+        json.dumps({"read": 5, "denied": 0, "cwd_hidden": -1, "ids": []}),
+        json.dumps({"read": 5, "denied": 0, "cwd_hidden": False, "ids": []}),
+        json.dumps({"read": 5, "denied": 0, "cwd_hidden": "2", "ids": []}),
     ],
-    ids=["ids-null", "ids-string", "ids-not-uuid", "read-text", "denied-negative", "read-bool"],
+    ids=[
+        "ids-null",
+        "ids-string",
+        "ids-not-uuid",
+        "read-text",
+        "denied-negative",
+        "read-bool",
+        "hidden-missing",
+        "hidden-negative",
+        "hidden-bool",
+        "hidden-text",
+    ],
 )
 def test_a_malformed_report_is_a_failed_check(bad):
     with pytest.raises(S.LiveCheckFailed):
@@ -346,13 +363,60 @@ def test_a_malformed_report_mid_run_stops_and_reports(tmp_path, monkeypatch, cap
         if (
             len(calls) > 10
         ):  # start (5 hosts) and a.jsonl's re-check (5 hosts) succeed; then garbage
-            return json.dumps({"read": 5, "denied": 0, "ids": None})
+            return json.dumps({"read": 5, "denied": 0, "cwd_hidden": 0, "ids": None})
         return _scan()
 
     monkeypatch.setattr(S, "_run_scan", runner)
     assert S.main([str(tmp_path), "--apply"]) == 5
     err = capsys.readouterr().err
     assert "1 file(s) replaced before it" in err
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("-inf"), float("inf"), -1.0])
+def test_an_idle_threshold_that_is_not_a_finite_number_is_refused(tmp_path, bad):
+    # r7: NaN makes every comparison false and would switch the idle rule off
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS, mtime=time.time())
+    with pytest.raises(ValueError):
+        S.run([str(f)], apply=True, min_idle_s=bad, live_check=NOLIVE)
+    with pytest.raises(ValueError):
+        S.scrub_file(f, S.hash_pass(), True, bad, live_check=NOLIVE)
+    assert f.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("arg", ["nan", "-inf", "-5"])
+def test_the_cli_refuses_a_bad_idle_threshold_quietly(tmp_path, arg, capsys):
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS, mtime=time.time())
+    with pytest.raises(SystemExit) as e:
+        S.main([str(f), "--apply", "--min-idle", arg])
+    assert e.value.code == 2 and "bad arguments" in capsys.readouterr().err
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_temp_that_cannot_be_removed_is_left_empty(tmp_path, monkeypatch):
+    # r7: a refused swap's temp may hold unsafe records with their values; emptied first, it keeps nothing
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS + [{"n": 1}])
+    real_unlink = os.unlink
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 2:
+            raise S.LiveCheckFailed("host 2 of 5: OSError")
+        return set()
+
+    def unlink(path, *a, **k):
+        if str(path).startswith(".s.jsonl.scrub-"):
+            raise PermissionError("cannot remove")
+        return real_unlink(path, *a, **k)
+
+    monkeypatch.setattr(S.os, "unlink", unlink)
+    totals = S.run([str(f)], apply=True, live_check=check)
+    assert totals.stopped
+    (tmp,) = [p for p in tmp_path.iterdir() if p.name.startswith(".s.jsonl.scrub-")]
+    assert tmp.stat().st_size == 0
 
 
 def test_a_discovery_error_never_prints_the_path(tmp_path, capsys):

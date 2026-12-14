@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -220,15 +221,12 @@ def live_session_ids(hosts: Iterable[str], runner: Optional[Callable] = None) ->
         where = f"host {i} of {len(targets)}"
         try:
             got = json.loads(runner(host))
-            read, denied, found = got["read"], got["denied"], got["ids"]
+            read, denied, hidden, found = got["read"], got["denied"], got["cwd_hidden"], got["ids"]
         except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
             raise LiveCheckFailed(f"{where}: {type(exc).__name__}") from None
         # the whole report is checked: anything malformed is a failed check, never an empty set of sessions
         if not (
-            type(read) is int
-            and type(denied) is int
-            and read >= 0
-            and denied >= 0
+            all(type(n) is int and n >= 0 for n in (read, denied, hidden))
             and isinstance(found, list)
             and all(isinstance(i, str) and _UUID.fullmatch(i) for i in found)
         ):
@@ -302,6 +300,18 @@ def _close(fd: int, errors: List[str]) -> None:
 _COMMITTED = ("scrubbed", "partial")
 
 
+def _check_idle(min_idle_s) -> None:
+    """A NaN or infinite threshold would make every comparison false and switch the idle rule off."""
+    if not (isinstance(min_idle_s, (int, float)) and math.isfinite(min_idle_s) and min_idle_s >= 0):
+        raise ValueError("min_idle_s must be a finite, non-negative number of seconds")
+
+
+def _idle_arg(text: str) -> float:
+    v = float(text)
+    _check_idle(v)
+    return v
+
+
 def scrub_file(
     path: Path,
     hp,
@@ -314,6 +324,7 @@ def scrub_file(
     p = str(path)
     if apply and live_check is None:
         raise ValueError("apply needs live_check: the running-session check cannot be skipped")
+    _check_idle(min_idle_s)
     if session_ids_of(path) & live_ids:
         return FileResult(p, "skipped: its session is named by a running process")
     try:
@@ -418,10 +429,16 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
             errors.append(f"directory sync: {type(exc).__name__}")
         return res
     finally:
-        _close(tfd, errors if committed else [])
         if not committed:
             # best effort, never raising: an error here must not replace the one that brought us here (a failed
-            # live check has to stop the run); a temp left behind holds only scrubbed text
+            # live check has to stop the run). The temp is emptied before it is closed and removed, so one that
+            # cannot be removed keeps nothing (it would otherwise hold unsafe records, values and all)
+            try:
+                os.ftruncate(tfd, 0)
+            except OSError:
+                pass
+        _close(tfd, errors if committed else [])
+        if not committed:
             try:
                 os.unlink(tmp, dir_fd=dfd)
             except OSError:
@@ -460,6 +477,7 @@ def run(
     each rename, so no caller can write without the process checks."""
     if apply and live_check is None:
         raise ValueError("apply needs live_check: the running-session check cannot be skipped")
+    _check_idle(min_idle_s)
     hp = hp if hp is not None else hash_pass()
     totals = Totals()
     try:
@@ -514,7 +532,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--apply", action="store_true", help="write (default: a dry run that only counts)"
     )
     ap.add_argument(
-        "--min-idle", type=float, default=MIN_IDLE_S, help="skip files modified more recently (s)"
+        "--min-idle",
+        type=_idle_arg,
+        default=MIN_IDLE_S,
+        help="skip files modified more recently (s)",
     )
     ap.add_argument(
         "--hosts",
