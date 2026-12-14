@@ -632,3 +632,43 @@ def test_search_hands_its_tags_to_closet_hydration(monkeypatch, config, palace_p
     )
     tool_search(query="quokka ledger", tags=["auth"], limit=5)
     assert seen.get("tags") == ["auth"]
+
+
+@pytest.mark.parametrize("strategy", ["vector", "union", "hybrid"])
+def test_search_returns_only_tagged_drawers_even_when_where_drops_the_tags(
+    monkeypatch, config, palace_path, kg, strategy
+):
+    """xreview r2 on #708: a backend that ignores the tags in ``where`` (simulated by dropping them) must still
+    yield only tagged drawers: the vector loop, the lexical union and hydration each check metadata themselves."""
+    from mempalace import searcher
+
+    _patch_mcp_server(monkeypatch, config, kg)
+    from mempalace.mcp_server import tool_add_drawer, tool_search
+
+    real = searcher.build_where_filter
+    monkeypatch.setattr(
+        searcher, "build_where_filter", lambda *a, **k: real(*a, **{**k, "tags": None})
+    )
+    tool_add_drawer(
+        wing="w", room="r", content="wombat cipher ledger alpha", source_file="a.md", tags=["auth"]
+    )
+    tool_add_drawer(
+        wing="w", room="r", content="wombat cipher ledger beta", source_file="b.md", tags=["other"]
+    )
+    tool_add_drawer(
+        wing="w", room="r", content="wombat cipher ledger gamma", source_file="a.md", tags=["other"]
+    )
+    result = tool_search(
+        query="wombat cipher ledger", tags=["auth"], limit=10, candidate_strategy=strategy
+    )
+    texts = [h["text"] for h in result.get("results") or []]
+    assert any("alpha" in t for t in texts), texts
+    assert not any("beta" in t or "gamma" in t for t in texts), f"{strategy}: {texts}"
+    assert not any(h.get("closet_preview") for h in result.get("results") or [])
+
+
+def test_media_route_refuses_a_tag_filter(tmp_path):
+    from mempalace import searcher
+
+    out = searcher.search_memories("q", str(tmp_path), tags=["auth"], include_media=True)
+    assert "error" in out and "tags" in out["error"]
