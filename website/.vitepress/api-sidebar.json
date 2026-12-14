@@ -176,6 +176,10 @@
         "link": "/reference/python-api/instructions_cli"
       },
       {
+        "text": "mempalace.jsonl_checkpoint",
+        "link": "/reference/python-api/jsonl_checkpoint"
+      },
+      {
         "text": "mempalace.kg_canonical_vocab",
         "link": "/reference/python-api/kg_canonical_vocab"
       },

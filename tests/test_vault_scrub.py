@@ -83,6 +83,27 @@ def test_apply_replaces_only_the_value_spans(tmp_path):
         json.loads(line)
 
 
+def test_a_scrubbed_transcript_takes_its_mine_checkpoint_with_it(
+    tmp_path, tmp_path_factory, monkeypatch
+):
+    # the miner's parse checkpoint is a copy of the old text, values included (row a6cabee8)
+    from mempalace import jsonl_checkpoint as jc
+
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path_factory.mktemp("cp")))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+    assert jc.read_claude_code_jsonl(str(f)) is not None
+    cp = Path(jc.checkpoint_path(str(f), False))
+    assert cp.exists()
+    S.run([str(f)], apply=False)
+    assert cp.exists(), "a dry run changes nothing"
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
+    assert r.status == "scrubbed"
+    assert not cp.exists()
+    assert [p.name for p in tmp_path.iterdir()] == ["s.jsonl"]
+
+
 def test_the_new_file_is_fresh_keeps_its_mode_and_last_newline(tmp_path):
     # Sen 15:39 rule 4: a fresh mtime, so Syncthing sends it as the newer copy, not a conflict
     f = tmp_path / "s.jsonl"

@@ -52,6 +52,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.hub_client`](./hub_client) — Small authenticated client for forwarding JSON-RPC to a live Palace hub.
 - [`mempalace.ids`](./ids) — Centralized drawer/triple ID construction with collision-safe delimiter.
 - [`mempalace.instructions_cli`](./instructions_cli) — Instruction text output for MemPalace CLI commands.
+- [`mempalace.jsonl_checkpoint`](./jsonl_checkpoint) — Incremental read of a growing Claude Code ``.jsonl`` transcript.
 - [`mempalace.kg_canonical_vocab`](./kg_canonical_vocab) — Closed-vocabulary predicate mapping spike (issue #72).
 - [`mempalace.kg_canonical_writepass`](./kg_canonical_writepass) — Guarded post-extraction canonical-mapping write pass (issue #72, approach a).
 - [`mempalace.kg_delete_queue`](./kg_delete_queue) — Deferred AGE delete-through (#558, #610).

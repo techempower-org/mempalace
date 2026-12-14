@@ -425,6 +425,14 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
         os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         committed = True
         res.status = "partial" if res.unsafe else "scrubbed"
+        # the miner's parse checkpoint holds the old text (values included): it goes with the old bytes. A new inode
+        # never matches it anyway; this removes the copy now rather than at the file's next mine. Never raises.
+        try:
+            from .jsonl_checkpoint import drop_checkpoint
+
+            drop_checkpoint(str(path))
+        except Exception:
+            pass
         try:
             os.fsync(dfd)
         except OSError as exc:

@@ -1,0 +1,29 @@
+seq: 227
+id: incremental-jsonl-mine
+date: '2026-12-13'
+bucket: Changed
+commit: HEAD
+area: Performance
+summary: a re-mine of a growing Claude Code transcript reads only the bytes appended since the last mine
+body: |
+  Every mine of a live session re-read its whole .jsonl twice (normalize,
+  then authored_at): 30-48 MB/s of reads on familiar for transcripts of
+  479 MB and 279 MB (flow row a6cabee8). The Claude Code parse is now a fold
+  over lines; mempalace/jsonl_checkpoint.py stores its state at the last
+  complete line (one pass for both readers) and the next mine resumes there.
+  The checkpoint is used only for the same inode, a file at least as long,
+  a matching fingerprint of the bytes before the offset, the same parser
+  source and the same verbatim setting; anything else (vault_scrub's
+  rename, a truncate, an in-place rewrite) is a full read. A partial last
+  line is parsed but not checkpointed. Drawers are those of a full mine:
+  proved by mining a fixture whole vs. at a cut and then appended. Files
+  under 4 MiB get no checkpoint; checkpoints are 0600, dropped by
+  vault_scrub with the file's old bytes, and pruned after 30 days unmoved.
+tests: 18 (test_jsonl_checkpoint.py, test_vault_scrub.py::test_a_scrubbed_transcript_takes_its_mine_checkpoint_with_it)
+files:
+- mempalace/jsonl_checkpoint.py
+- mempalace/normalize.py
+- mempalace/convo_miner.py
+- mempalace/vault_scrub.py
+- tests/test_jsonl_checkpoint.py
+- tests/test_vault_scrub.py

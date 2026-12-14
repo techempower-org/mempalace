@@ -11,7 +11,6 @@ Same palace as project mining. Different ingest strategy.
 import errno
 import os
 import sys
-import json
 import hashlib
 import logging
 import stat
@@ -29,6 +28,7 @@ from .ids import (
     make_convo_sentinel_id,
     make_exchange_drawer_id,
 )
+from .jsonl_checkpoint import _TimestampFold, read_claude_code_jsonl
 from .normalize import UnparsedCodexTranscriptError, normalize_conversations
 from .source_identity import identity_metadata, source_directory_identity
 from .entities import entities_metadata
@@ -831,24 +831,14 @@ def _extract_authored_at(filepath):
     path = Path(filepath)
     if path.suffix != ".jsonl":
         return None
-    latest = None
+    fold = _TimestampFold()
     try:
         with path.open(encoding="utf-8", errors="ignore") as fh:
             for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    ts = json.loads(line).get("timestamp")
-                except (ValueError, TypeError, AttributeError):
-                    continue
-                # ISO-8601 timestamps are strings; guard against a non-string
-                # ``timestamp`` so a malformed line can't raise TypeError on compare.
-                if isinstance(ts, str) and (latest is None or ts > latest):
-                    latest = ts
+                fold.feed(line)
     except OSError:
         return None
-    return latest
+    return fold.latest
 
 
 def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstream purge-failure accounting
@@ -1855,6 +1845,7 @@ def _normalize_convo_conversations(
     extract_mode: str,
     dry_run: bool,
     verbatim: bool = False,
+    incremental: Optional[str] = None,
 ) -> Optional[list]:
     """Normalize a transcript file into its individual conversations,
     registering it as filed when there's nothing worth mining. Returns None
@@ -1867,9 +1858,18 @@ def _normalize_convo_conversations(
     bundles every conversation into a single file, and hashing the joined
     bundle means one new conversation added to a re-export changes the
     whole-file hash and hides the conversations that didn't change.
+
+    ``incremental`` is the transcript :func:`read_claude_code_jsonl` already
+    produced for this file (the same string ``normalize_conversations``
+    returns); given, the file is not read again.
     """
     try:
-        conversations = [c for c in normalize_conversations(str(filepath), verbatim=verbatim) if c]
+        if incremental is not None:
+            conversations = [incremental]
+        else:
+            conversations = [
+                c for c in normalize_conversations(str(filepath), verbatim=verbatim) if c
+            ]
     except UnparsedCodexTranscriptError as exc:
         logger.warning("Skipping %s: %s; source remains eligible for retry", filepath, exc)
         return None
@@ -2047,6 +2047,11 @@ def _mine_convos_impl(
 
         progress = {"file": i, "files_total": len(files), "drawers_filed": total_drawers}
         report_phase("normalize", **progress)
+        # A Claude Code .jsonl resumes from its checkpoint and reads only the
+        # bytes appended since the last mine; it yields the normalized
+        # transcript and authored_at in one pass (row a6cabee8). None: any
+        # other file, read in full as before.
+        incremental = read_claude_code_jsonl(source_file, verbatim=cfg_verbatim, save=not dry_run)
         conversations = _normalize_convo_conversations(
             filepath,
             source_file,
@@ -2056,6 +2061,7 @@ def _mine_convos_impl(
             extract_mode,
             dry_run,
             verbatim=cfg_verbatim,
+            incremental=incremental[0] if incremental is not None else None,
         )
         if conversations is None:
             continue
@@ -2144,7 +2150,9 @@ def _mine_convos_impl(
             room,
             agent,
             extract_mode,
-            authored_at=_extract_authored_at(filepath),
+            authored_at=(
+                incremental[1] if incremental is not None else _extract_authored_at(filepath)
+            ),
             content_hash=content_hash,
             source_dir_ino=source_directory_identity(filepath),
             palace_path=palace_path,

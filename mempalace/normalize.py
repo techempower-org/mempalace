@@ -134,10 +134,13 @@ JSONL_STREAM_MAX_BYTES = 4 * 1024 * 1024 * 1024
 TRANSCRIPT_MAX_BYTES = 500 * 1024 * 1024
 
 
-def _open_transcript_file(filepath: str, max_bytes: int):
+def _open_transcript_file(filepath: str, max_bytes: int, binary: bool = False):
     """Open a transcript source with the checks every reader needs: no
     symlinks, regular files only (a FIFO fails instead of hanging), at most
     ``max_bytes``, BOM-tolerant text. Raises IOError("Could not read ...").
+
+    ``binary=True`` returns the same checked file opened ``rb`` (the
+    incremental reader, :mod:`mempalace.jsonl_checkpoint`, seeks by byte).
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if os.path.islink(filepath):
@@ -155,7 +158,10 @@ def _open_transcript_file(filepath: str, max_bytes: int):
             raise IOError("not a regular file")
         if file_stat.st_size > max_bytes:
             raise IOError(f"file too large ({file_stat.st_size // (1024 * 1024)} MB)")
-        f = os.fdopen(fd, "r", encoding="utf-8-sig", errors="replace")
+        if binary:
+            f = os.fdopen(fd, "rb")
+        else:
+            f = os.fdopen(fd, "r", encoding="utf-8-sig", errors="replace")
         fd = -1
         return f
     except OSError as e:
@@ -347,25 +353,58 @@ def _try_claude_code_jsonl(content: str, verbatim: bool = False) -> Optional[str
 def _try_claude_code_jsonl_lines(line_iter, verbatim: bool = False) -> Optional[str]:
     """Claude Code JSONL sessions, from any iterable of lines.
 
-    The original body of _try_claude_code_jsonl, unchanged except that it
-    consumes an iterator rather than a pre-split string. Feeding it an open
-    file avoids holding the whole transcript (and a second split copy).
+    Feeding it an open file avoids holding the whole transcript (and a second
+    split copy). The parse itself is :class:`_ClaudeCodeFold`, a left fold
+    over the lines, so the incremental reader can resume it at a line.
     """
-    lines = (line.strip() for line in line_iter if line.strip())
-    messages = []
-    tool_use_map = {}  # tool_use_id → tool_name
+    fold = _ClaudeCodeFold(verbatim=verbatim)
+    for line in line_iter:
+        fold.feed(line)
+    return fold.result()
 
-    for line in lines:
+
+class _ClaudeCodeFold:
+    """The Claude Code JSONL parse as a left fold over lines.
+
+    The whole state between two lines is ``messages`` (a list of
+    ``(role, text)`` tuples) and ``tool_use_map`` (tool_use_id -> tool name):
+    nothing else carries from one line to the next. That is what lets
+    :mod:`mempalace.jsonl_checkpoint` store the state at a line boundary and
+    resume there with the result a full parse would give. Any new state a
+    parser change adds has to live on this object, or a resumed parse
+    diverges from a full one (the checkpoint is keyed to this file's bytes,
+    so an edit here already invalidates every stored state).
+    """
+
+    __slots__ = ("verbatim", "messages", "tool_use_map")
+
+    def __init__(self, verbatim: bool = False, messages=None, tool_use_map=None):
+        self.verbatim = verbatim
+        self.messages = messages if messages is not None else []
+        self.tool_use_map = tool_use_map if tool_use_map is not None else {}
+
+    def copy(self) -> "_ClaudeCodeFold":
+        # Messages are immutable tuples and the fold only appends or replaces
+        # the last one, so a shallow copy is independent of the original.
+        return _ClaudeCodeFold(self.verbatim, list(self.messages), dict(self.tool_use_map))
+
+    def feed(self, line) -> None:
+        line = line.strip()
+        if not line:
+            return
+        verbatim = self.verbatim
+        messages = self.messages
+        tool_use_map = self.tool_use_map
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            return
         if not isinstance(entry, dict):
-            continue
+            return
         msg_type = entry.get("type", "")
         message = entry.get("message", {})
         if not isinstance(message, dict):
-            continue
+            return
         msg_content = message.get("content", "")
 
         # Build tool_use_map from assistant messages
@@ -406,9 +445,10 @@ def _try_claude_code_jsonl_lines(line_iter, verbatim: bool = False) -> Optional[
                 else:
                     messages.append(("assistant", text))
 
-    if len(messages) >= 2:
-        return _messages_to_transcript(messages)
-    return None
+    def result(self) -> Optional[str]:
+        if len(self.messages) >= 2:
+            return _messages_to_transcript(self.messages)
+        return None
 
 
 def _try_codex_jsonl(content: str) -> Optional[str]:
