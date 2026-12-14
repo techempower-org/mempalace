@@ -444,6 +444,10 @@
         "link": "/reference/python-api/vault_hashes"
       },
       {
+        "text": "mempalace.vault_scrub",
+        "link": "/reference/python-api/vault_scrub"
+      },
+      {
         "text": "mempalace.version",
         "link": "/reference/python-api/version"
       },
