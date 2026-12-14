@@ -3505,7 +3505,7 @@ def test_skip_shapes_skips_the_letters_kind_and_skip_hex_does_not():
 
 @pytest.mark.parametrize("name", ["CILinearToSRGBToneCurve", "Py_BEGIN_ALLOW_THREADS"])
 def test_the_accepted_price_acronym_dense_names_are_taken(name):
-    """The measured cost (0.57% of 12,007 source names): acronym-dense and C API names break case like keys."""
+    """The measured cost (0.57% of 12,014 source names): acronym-dense and C API names break case like keys."""
     assert name not in redact(f"see {name} here")
 
 
@@ -3526,3 +3526,18 @@ def test_the_accepted_price_acronym_dense_names_are_taken(name):
 )
 def test_identifiers_with_no_digit_stay(name):
     assert redact(f"see {name} here") == f"see {name} here"
+
+
+def test_the_measurement_script_cuts_the_corpus_with_the_kinds_own_pattern(tmp_path):
+    """scripts/measure_letters_kind.py's corpus is what the kind can see: an assignment value, a quoted run
+    and an escaped one are all in it (xreview #699 r2)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "measure_letters_kind.py"
+    spec = importlib.util.spec_from_file_location("measure_letters_kind", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    names = ["CILinearToSRGBToneCurve", "XMLHttpRequestUploadTarget", "getUserIdFromSessionToken"]
+    (tmp_path / "a.py").write_text(f"x={names[0]}\ny = '{names[1]}'\nz = \"\\n{names[2]}\"\n")
+    assert mod.names([str(tmp_path)]) == set(names)

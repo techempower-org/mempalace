@@ -6,8 +6,8 @@ real names it takes.
 
 Keys: random base64 (standard and URL-safe, padding stripped) of 15, 18, 24, 32 and 36 bytes, kept only when they
 hold no digit and no "+", "/" or "=" (the population the letters kind exists for) and, like the kind requires, both
-cases and 8+ distinct characters. Names: every distinct run of 20+ ``[A-Za-z_-]`` with both cases, no digit and
-8+ distinct characters in the .py/.go/.ts/.js/.sh/.md/.kt/.java/.rs/.tsx/.yaml files under each SOURCE_DIR
+cases and 8+ distinct characters. Names: every distinct run the kind's own pattern (``redact._LETTERS``: 20+ ``[A-Za-z_-]``, both cases,
+after a space, "=", a quote or an escape) finds, with 8+ distinct characters, in the .py/.go/.ts/.js/.sh/.md/.kt/.java/.rs/.tsx/.yaml files under each SOURCE_DIR
 (skipping .git, node_modules, virtualenvs, build output). Prints rates and counts only, never a run.
 
 The figures in redact.py's comment (2026-12-13) came from this script with --per-length 3000 --seed 7 over the
@@ -20,7 +20,6 @@ import argparse
 import base64
 import os
 import random
-import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -39,7 +38,8 @@ SKIP = {
     ".stversions",
     "vendor",
 }
-RUN = re.compile(r"(?<![A-Za-z0-9_+/=\\%-])[A-Za-z_-]{20,}(?![A-Za-z0-9_+/=\\%-])")
+# the corpus is cut with the kind's own pattern, so it sees exactly the runs the kind can see (xreview #699 r2)
+RUN = R._LETTERS
 
 
 def taken(s: str) -> bool:

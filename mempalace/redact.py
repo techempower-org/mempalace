@@ -561,7 +561,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
 # way about once per 4 characters; a long PascalCase name with a few acronyms or one-letter words
 # ("TestSSHReusesAMasterOnlyFromAnAnchoredPrivateDir": 3 in 47) does not. Measured (2026-12-13, the
 # a249396b harness, scripts/measure_letters_kind.py: 3000 random digitless keys per length against
-# 12,007 distinct such runs from five repos' source): it misses 14% of 20-character keys, 6% of 24,
+# 12,014 distinct such runs from five repos' source): it misses 14% of 20-character keys, 6% of 24,
 # 0.8% of 32, 0.4% of 43 and 0.2% of 48, and takes 0.57% of the source runs (69: most base64 data
 # such as font and protobuf blobs, the rest acronym-dense names such as "CILinearToSRGBToneCurve"
 # and C API names such as "Py_BEGIN_ALLOW_THREADS").
