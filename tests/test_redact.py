@@ -2855,9 +2855,8 @@ def _key_has_marker(body):
 def test_base64_keys_by_length_context_and_variant(nbytes, variant, prefix):
     """Every pat_ key, and every bare key holding "+", "/", "=" padding or a digit, leaks no run of 8+.
 
-    Not pinned here, and measured instead: a bare key with NONE of those characters is the token
-    kind's, which needs a digit, so the ~(54/64)^n of such keys with no digit stay as they were before
-    this change (3.4% at 20 characters, 0.4% at 32, under 0.1% from 44); and a "/"-only key fails the
+    Not pinned here, and measured instead: a bare key with NONE of those characters and no digit is the
+    letters kind's (a249396b; test_a_bare_key_with_no_digit_and_no_marker_is_taken pins its rates); and a "/"-only key fails the
     path gate by chance about 1 in 10,000 (2 of 21,600 measured). Both are below.
     """
     import base64
@@ -3406,3 +3405,139 @@ def test_text_the_webhook_rule_must_leave(text):
 def test_the_fragment_was_the_gap():
     """The 22-hex fragment alone (no name beside it) is still passed by every other rule: the name is what tells."""
     assert redact("x " + _WH_FRAG + " y") == "x " + _WH_FRAG + " y"
+
+
+# Flow a249396b: a bare key with no digit and no "+", "/" or "=" (the residual measured above). Keys are random,
+# built at run time.
+def _digitless_keys(nbytes, count, seed):
+    import base64
+
+    rnd = _random.Random(seed)
+    out = []
+    while len(out) < count:
+        enc = base64.b64encode if rnd.random() < 0.5 else base64.urlsafe_b64encode
+        body = enc(rnd.randbytes(nbytes)).decode().rstrip("=")
+        if any(c.isdigit() for c in body) or _key_has_marker(body):
+            continue
+        if (
+            not (any(c.isupper() for c in body) and any(c.islower() for c in body))
+            or len(set(body)) < 8
+        ):
+            continue
+        out.append(body)
+    return out
+
+
+@pytest.mark.parametrize("nbytes,max_missed", [(24, 30), (36, 12)])
+def test_a_bare_key_with_no_digit_and_no_marker_is_taken(nbytes, max_missed):
+    """Of 2000 random digitless keys, at most 30 of 32 characters (1.5%; measured 0.8% by
+    scripts/measure_letters_kind.py) and 12 of 48 (0.6%; measured 0.2%) stay; a taken key leaves no run of 8+."""
+    missed = 0
+    for body in _digitless_keys(nbytes, 2000, nbytes * 7919):
+        out = redact(f"key {body} end")
+        if body in out:
+            missed += 1
+        else:
+            assert _longest_surviving_run(body, out) == 0, out
+    assert missed <= max_missed
+
+
+_LETTER_KEY = "aBCdEFgHIjKLmNOpQRsTU"  # a fixed digitless key-shaped run the letters kind takes
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda k: f"/tmp/report.{k}.txt",
+        lambda k: f"https://example.{k}.com/",
+        lambda k: f"see {k}.",
+        lambda k: f'"{k}"',
+        lambda k: f"x={k}&y=1",
+    ],
+    ids=["dotted-path", "url-host", "sentence", "quoted", "query"],
+)
+def test_letters_kind_takes_a_key_where_the_token_kind_takes_one(wrap):
+    """Contexts are the token kind's: a key-shaped dotted segment in a path or URL is a key either way (the token
+    kind already takes "report.<key with a digit>.txt"), so the letters kind takes it too, and only the run."""
+    with_digit = _LETTER_KEY[:3] + "3" + _LETTER_KEY[4:]
+    for k in (_LETTER_KEY, with_digit):
+        out = redact(wrap(k))
+        assert k not in out and "[redacted token sha256:" in out, (k, out)
+        assert out.replace(out[out.index("[redacted") : out.index("]") + 1], k) == wrap(k)
+
+
+def test_letters_kind_never_starts_after_a_slash():
+    """A run right after "/" is part of a longer path run: that whole run is the encoded kind's to judge."""
+    out = redact(f"/tmp/{_LETTER_KEY}/x")
+    assert "[redacted token" not in out
+
+
+@pytest.mark.parametrize("nbytes", [18, 24, 36])
+def test_redact_is_idempotent_with_the_letters_kind(nbytes):
+    contexts = [
+        lambda k: f"k {k} k",
+        lambda k: f'"{k}"',
+        lambda k: f"x={k}&y",
+        lambda k: f"path/{k}/z",
+        lambda k: f"\\n{k}\\n",
+        lambda k: f"{k}{k}",
+        lambda k: f"tok ab3dEf9hJkLmNoPq/rStUv2xYz+aB4dEfGh/jK and {k}",
+    ]
+    for body in _digitless_keys(nbytes, 300, nbytes * 31):
+        for c in contexts:
+            once = redact(c(body))
+            assert redact(once) == once, once
+
+
+def test_generated_placeholders_are_not_taken_again():
+    for kind in ("token", "encoded", "hex", "quoted"):
+        ph = f"[redacted {kind} sha256:0a1b2c3d]"
+        assert redact(f"x {ph} y") == f"x {ph} y"
+
+
+def test_skip_shapes_skips_the_letters_kind_and_skip_hex_does_not():
+    """skip_shapes is for metadata values that must stay (the broad shapes off); the letters kind is one of them.
+    skip_hex skips only the hex kind."""
+    text = f"see {_LETTER_KEY} here"
+    assert redact(text, skip_shapes=True) == text
+    assert _LETTER_KEY not in redact(text, skip_hex=True)
+
+
+@pytest.mark.parametrize("name", ["CILinearToSRGBToneCurve", "Py_BEGIN_ALLOW_THREADS"])
+def test_the_accepted_price_acronym_dense_names_are_taken(name):
+    """The measured cost (0.57% of 12,014 source names): acronym-dense and C API names break case like keys."""
+    assert name not in redact(f"see {name} here")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "getUserIdFromSessionToken",
+        "XMLHttpRequestUploadEventTarget",
+        "SecretPatternsUnavailableErrorHandler",
+        "test_a_bare_key_with_no_digit_and_no_marker_is_taken",
+        "-home-jp-Projects-palace-nemotron",
+        "CONSTANT_CASE_NAME_THAT_IS_LONG",
+        "palace-secrets-shard-rotation-notes",
+        "HTTPServerErrorResponseHandler",
+        "parseHTMLDocumentFromString",
+        "TestSSHReusesAMasterOnlyFromAnAnchoredPrivateDir",
+    ],
+)
+def test_identifiers_with_no_digit_stay(name):
+    assert redact(f"see {name} here") == f"see {name} here"
+
+
+def test_the_measurement_script_cuts_the_corpus_with_the_kinds_own_pattern(tmp_path):
+    """scripts/measure_letters_kind.py's corpus is what the kind can see: an assignment value, a quoted run
+    and an escaped one are all in it (xreview #699 r2)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "measure_letters_kind.py"
+    spec = importlib.util.spec_from_file_location("measure_letters_kind", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    names = ["CILinearToSRGBToneCurve", "XMLHttpRequestUploadTarget", "getUserIdFromSessionToken"]
+    (tmp_path / "a.py").write_text(f"x={names[0]}\ny = '{names[1]}'\nz = \"\\n{names[2]}\"\n")
+    assert mod.names([str(tmp_path)]) == set(names)
