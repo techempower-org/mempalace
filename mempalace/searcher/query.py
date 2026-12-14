@@ -502,6 +502,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         drawers_col,
         query,
         stop_words=stop_words,
+        tags=tags,
     )
 
     # Candidate strategy hook: optionally widen the rerank pool's *source*

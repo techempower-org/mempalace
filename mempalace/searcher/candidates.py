@@ -243,8 +243,13 @@ def _enrich_closet_hits(
     drawers_col,
     query: str,
     stop_words: frozenset = frozenset(),
+    tags: list = None,
 ) -> list:
-    """Hydrate closet-boosted hits and memoise each source/group fetch."""
+    """Hydrate closet-boosted hits and memoise each source/group fetch. With ``tags``, a sibling drawer that lacks
+    them is never spliced into a hit's text (xreview r1 on techempower-org/mempalace#708)."""
+    from ..tags import metadata_matches_all_tags, normalise_tags
+
+    want_tags = normalise_tags(tags) if tags else []
     query_terms = set(
         _tokenize(
             query,
@@ -315,6 +320,11 @@ def _enrich_closet_hits(
             continue
 
         docs, metadatas = cached
+        if want_tags:
+            kept = [
+                (d, m) for d, m in zip(docs, metadatas) if metadata_matches_all_tags(m, want_tags)
+            ]
+            docs, metadatas = [d for d, _ in kept], [m for _, m in kept]
 
         if len(docs) <= 1:
             continue
