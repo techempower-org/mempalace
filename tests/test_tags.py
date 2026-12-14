@@ -555,3 +555,59 @@ class TestPostgresCandidatePathsHonourTags:
         ]
         searcher._merge_hybrid_candidates(hits, None, "q", None, None, 5, tags=["auth"])
         assert [h["text"] for h in hits] == ["seed", "graph alpha"]
+
+
+class TestEveryCandidatePathHonoursTags:
+    """xreview r1 on #708: the Python guard must hold even when a backend ignores ``where``, and closet hydration
+    must not splice a sibling drawer that lacks the tags into an eligible hit's text."""
+
+    def test_lexical_guard_holds_when_the_backend_ignores_where(self, monkeypatch):
+        import types
+
+        from mempalace import searcher
+
+        class _Cfg:
+            backend = "chroma"
+
+        monkeypatch.setattr("mempalace.config.MempalaceConfig", lambda: _Cfg())
+
+        def hit(i, meta):
+            return types.SimpleNamespace(id=f"d{i}", document=f"doc{i}", metadata=meta, score=1.0)
+
+        class _IgnoresWhere:
+            def lexical_search(self, **kwargs):
+                return types.SimpleNamespace(
+                    hits=[
+                        hit(1, {"tags": ["auth", "x"], "source_file": "1.md", "chunk_index": 0}),
+                        hit(2, {"tags": ["auth"], "source_file": "2.md", "chunk_index": 0}),
+                        hit(3, {"tags": ["other"], "source_file": "3.md", "chunk_index": 0}),
+                        hit(4, None),
+                        hit(5, {"tags_str": "|x|auth|", "source_file": "5.md", "chunk_index": 0}),
+                    ]
+                )
+
+        hits = []
+        searcher._merge_bm25_union_candidates(
+            hits, _IgnoresWhere(), "q", None, None, 5, tags=["auth", "x"]
+        )
+        assert sorted(h["text"] for h in hits) == ["doc1", "doc5"]
+
+    def test_closet_hydration_skips_siblings_without_the_tags(self):
+        import types
+
+        from mempalace import searcher
+
+        class _Col:
+            def get(self, **kwargs):
+                return types.SimpleNamespace(
+                    documents=["alpha auth notes", "beta secret sibling", "gamma auth tail"],
+                    metadatas=[
+                        {"tags": ["auth"], "source_file": "s.md", "chunk_index": 0},
+                        {"tags": ["other"], "source_file": "s.md", "chunk_index": 1},
+                        {"tags": ["auth"], "source_file": "s.md", "chunk_index": 2},
+                    ],
+                )
+
+        hits = [{"text": "alpha", "matched_via": "closet", "_source_file_full": "s.md"}]
+        searcher._enrich_closet_hits(hits, _Col(), "alpha auth notes", tags=["auth"])
+        assert "beta" not in hits[0]["text"], hits[0]["text"]
