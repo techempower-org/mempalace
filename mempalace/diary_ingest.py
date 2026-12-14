@@ -24,9 +24,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import MempalaceConfig
-# the fork has no fsio: config's writer publishes the same way (temp file, fsync, rename)
-from .config import _atomic_write_json as atomic_write_json
+from .config import MempalaceConfig, _atomic_write_json as atomic_write_json  # no fsio in the fork
 from .miner import _extract_entities_for_metadata
 from .palace import (
     build_closet_lines,
