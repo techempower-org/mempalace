@@ -401,6 +401,42 @@ class TestSearcherBuildWhere:
 
 
 class TestSearcherWithTags:
+    @pytest.mark.parametrize("strategy", ["union", "hybrid"])
+    def test_lexical_candidates_honour_the_tag_filter(
+        self, monkeypatch, config, palace_path, kg, strategy
+    ):
+        # The BM25 union (and hybrid's BM25 step) used to add lexical candidates without the tag filter the vector
+        # query applies. Different source files, so no dedup can hide it (found by the 2026-12-14 upstream sync:
+        # upstream 83cb12ac fixed the dedup that had masked it in the test below).
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace.mcp_server import tool_add_drawer, tool_search
+
+        tool_add_drawer(
+            wing="w",
+            room="r",
+            content="zebrafinch telemetry ledger alpha",
+            source_file="a.md",
+            tags=["auth"],
+        )
+        tool_add_drawer(
+            wing="w",
+            room="r",
+            content="zebrafinch telemetry ledger beta",
+            source_file="b.md",
+            tags=["other"],
+        )
+        result = tool_search(
+            query="zebrafinch telemetry ledger",
+            tags=["auth"],
+            limit=10,
+            candidate_strategy=strategy,
+        )
+        texts = [h["text"] for h in result.get("results") or []]
+        assert any("alpha" in t for t in texts), f"expected the auth-tagged drawer, got {texts}"
+        assert not any("beta" in t for t in texts), (
+            f"{strategy}: a drawer without the tag came back: {texts}"
+        )
+
     def test_search_returns_only_tagged_drawers(self, monkeypatch, config, palace_path, kg):
         _patch_mcp_server(monkeypatch, config, kg)
         from mempalace.mcp_server import tool_add_drawer, tool_search
