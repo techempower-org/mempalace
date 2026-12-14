@@ -35,6 +35,7 @@ def _merge_hybrid_candidates(
     stop_words: frozenset = frozenset(),
     since_dt=None,
     before_dt=None,
+    tags: list = None,
 ) -> None:
     """Three-mode hybrid merger: BM25 + graph (vector-seeded + NER).
 
@@ -89,6 +90,7 @@ def _merge_hybrid_candidates(
         stop_words=stop_words,
         since_dt=since_dt,
         before_dt=before_dt,
+        tags=tags,
     )
 
     # Step 2 + 3: graph expansion requires postgres backend
@@ -154,6 +156,8 @@ def _merge_hybrid_candidates(
 
     import json as _json
 
+    from ..tags import metadata_matches_all_tags, normalise_tags
+
     for drawer_id, drawer_wing, drawer_room, document, metadata in rows:
         # Honor wing/room filters
         if wing and drawer_wing != wing:
@@ -167,6 +171,8 @@ def _merge_hybrid_candidates(
                 metadata = {}
         elif metadata is None:
             metadata = {}
+        if tags and not metadata_matches_all_tags(metadata, normalise_tags(tags)):
+            continue  # graph-surfaced drawers obey the tag filter too
         full_source = (metadata or {}).get("source_file", "") or ""
         entry_key = (full_source, (metadata or {}).get("chunk_index"))
         if entry_key in seen or drawer_id in seen_ids:
@@ -539,6 +545,7 @@ def _apply_candidate_strategy(
     source_file: str = None,
     since_dt=None,
     before_dt=None,
+    tags: list = None,
 ) -> None:
     """Dispatch to the registered merger for ``strategy``.
 
@@ -558,6 +565,7 @@ def _apply_candidate_strategy(
             source_file=source_file,
             since_dt=since_dt,
             before_dt=before_dt,
+            tags=tags,
         )
 
 
@@ -575,6 +583,7 @@ def _finalize_candidate_hits(
     stop_words: frozenset = frozenset(),
     since_dt=None,
     before_dt=None,
+    tags: list = None,
 ) -> tuple:
     try:
         _apply_candidate_strategy(
@@ -589,6 +598,7 @@ def _finalize_candidate_hits(
             source_file=source_file,
             since_dt=since_dt,
             before_dt=before_dt,
+            tags=tags,
         )
     except UnsupportedCapabilityError:
         return [], _search_error_result(

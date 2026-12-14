@@ -525,6 +525,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         stop_words=stop_words,
         since_dt=since_dt,
         before_dt=before_dt,
+        tags=tags,
     )
     if strategy_error:
         return strategy_error

@@ -462,3 +462,96 @@ class TestSearcherWithTags:
             # public shape predates tags); the assertion is that filtering
             # discarded the non-auth drawer.
             assert "two" not in hit["text"], "search returned a drawer that lacks the required tag"
+
+
+class _FakeCursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, *a, **k):
+        pass
+
+    def fetchall(self):
+        return self.rows
+
+
+class _FakeConn(_FakeCursor):
+    def cursor(self):
+        return _FakeCursor(self.rows)
+
+
+def _fake_psycopg(monkeypatch, rows):
+    import sys
+    import types
+
+    mod = types.SimpleNamespace(connect=lambda *a, **k: _FakeConn(rows))
+    monkeypatch.setitem(sys.modules, "psycopg", mod)
+
+
+class TestPostgresCandidatePathsHonourTags:
+    """The two postgres-only candidate sources, without a database: a fake psycopg hands back one drawer with the
+    required tag and one without."""
+
+    def test_postgres_bm25_drops_rows_without_the_tags(self, monkeypatch):
+        from mempalace import searcher
+
+        _fake_psycopg(
+            monkeypatch,
+            [
+                ("d1", "w", "r", "alpha", {"tags": ["auth"], "source_file": "a.md"}, 1.0),
+                ("d2", "w", "r", "beta", {"tags": ["other"], "source_file": "b.md"}, 0.9),
+                ("d3", "w", "r", "gamma", '{"tags_str": "|auth|x|", "source_file": "c.md"}', 0.8),
+            ],
+        )
+        out = searcher._bm25_only_via_postgres("q", "postgresql://x", tags=["auth"])
+        assert [r["text"] for r in out["results"]] == ["alpha", "gamma"]
+        both = searcher._bm25_only_via_postgres("q", "postgresql://x")
+        assert [r["text"] for r in both["results"]] == ["alpha", "beta", "gamma"]
+
+    def test_hybrid_graph_expansion_drops_drawers_without_the_tags(self, monkeypatch):
+        from mempalace import searcher
+
+        class _PostgresConfig:
+            backend = "postgres"
+            postgres_dsn = "postgresql://x"
+
+        monkeypatch.setattr("mempalace.config.MempalaceConfig", lambda: _PostgresConfig())
+        monkeypatch.setattr(searcher, "_merge_bm25_union_candidates", lambda *a, **k: None)
+        monkeypatch.setattr(searcher, "_graph_expand_from_seeds", lambda ids, dsn: ["g1", "g2"])
+        monkeypatch.setattr(searcher, "_ner_from_query", lambda q: [])
+        _fake_psycopg(
+            monkeypatch,
+            [
+                (
+                    "g1",
+                    "w",
+                    "r",
+                    "graph alpha",
+                    {"tags": ["auth"], "source_file": "g1.md", "chunk_index": 0},
+                ),
+                (
+                    "g2",
+                    "w",
+                    "r",
+                    "graph beta",
+                    {"tags": ["other"], "source_file": "g2.md", "chunk_index": 0},
+                ),
+            ],
+        )
+        hits = [
+            {
+                "id": "seed",
+                "distance": 0.1,
+                "text": "seed",
+                "_source_file_full": "s.md",
+                "_chunk_index": 0,
+            }
+        ]
+        searcher._merge_hybrid_candidates(hits, None, "q", None, None, 5, tags=["auth"])
+        assert [h["text"] for h in hits] == ["seed", "graph alpha"]
