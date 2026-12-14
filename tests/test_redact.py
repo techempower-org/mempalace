@@ -3630,6 +3630,8 @@ def test_skip_shapes_leaves_heads():
         ("file src/v2[redacted token sha256:12345678] here", "src/v2"),
         ("see docs/x9Kq2mZ7[redacted token sha256:12345678] here", "docs/x9Kq2mZ7"),
         ("cd lib/Ab3dEf/build[redacted hex sha256:0a1b2c3d]", "lib/Ab3dEf/build"),
+        ("file src/C++/v2[redacted token sha256:12345678] here", "src/C++/v2"),
+        ("see a+b/c+d/Item2[redacted token sha256:12345678]", "a+b/c+d/Item2"),
     ],
     ids=[
         "url-host",
@@ -3641,6 +3643,8 @@ def test_skip_shapes_leaves_heads():
         "rel-path",
         "rel-path-mixed",
         "rel-path-deep",
+        "rel-path-cpp",
+        "rel-path-plus",
     ],
 )
 def test_head_pass_collateral_stays(text, kept):

@@ -1628,8 +1628,9 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 # ("SESSION_ID=", "apiKey", "token-" stay; judged on the run without its trailing "=", ":", "_" or "-": the name the
 # assignment kind keeps in front of "[redacted assignment]" is name-shaped by that kind's own rule). Residuals: a head
 # split by an escape inside it ("x9Kq\\u0041q2mZ7[...]", "x9Kq%41q2mZ7[...]") keeps the part before the escape; a head
-# right after "/" or "." (a URL path segment, a file-name part) stays; a head holding "/" but no "+" is read as a
-# path and stays ("docs/x9Kq2mZ7[...]"); a key-shaped JSON key glued to a placeholder is taken. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
+# right after "/" or "." (a URL path segment, a file-name part) stays; a head holding "/" stays unless it holds a "+"
+# and a mixed piece of 6+ ("docs/x9Kq2mZ7[...]", "src/C++/v2[...]" stay); a key-shaped JSON key glued to a placeholder
+# is taken. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
 _HEAD = re.compile(
     # a whole run: never started after "." or "/" (a host, file name or path goes on before it), so
     # "example.org/<x>[redacted ...]" keeps its host and path (xreview #700 r1); it may start after a JSONL, URL or
@@ -1650,6 +1651,18 @@ def _name_shaped(s: str) -> bool:
     )
 
 
+def _base64_with_slash(h: str) -> bool:
+    def mixed(piece: str) -> bool:
+        return (
+            len(piece) >= 6
+            and any("A" <= c <= "Z" for c in piece)
+            and any("a" <= c <= "z" for c in piece)
+            and any("0" <= c <= "9" for c in piece)
+        )
+
+    return "+" in h and any(mixed(piece) for piece in h.split("/"))
+
+
 def _redact_heads(text: str) -> str:
     if "[redacted " not in text:
         return text
@@ -1662,9 +1675,10 @@ def _redact_heads(text: str) -> str:
             + any("0" <= c <= "9" for c in h)
         )
         stem = h.rstrip("=:_-")
-        # a run holding "/" is taken only with a "+" in it, base64's mark that paths do not carry: without provenance
-        # "src/v2", "docs/x9Kq2mZ7" and "/srv/app/v2/" are paths, kept (xreview #700 r1, r2)
-        if classes < 2 or ("/" in h and "+" not in h) or (stem and _name_shaped(stem)):
+        # a run holding "/" may be a path ("src/v2", "docs/x9Kq2mZ7", "/srv/app/v2/", "src/C++/v2"): it is taken only
+        # when it reads as base64 on two counts, a "+" in it AND a "/"-free piece of 6+ holding upper case, lower case
+        # and digits (xreview #700 r1-r3); anything less is kept, a documented residual
+        if classes < 2 or ("/" in h and not _base64_with_slash(h)) or (stem and _name_shaped(stem)):
             return h
         return _placeholder("head", h)
 
