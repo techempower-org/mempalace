@@ -3627,8 +3627,21 @@ def test_skip_shapes_leaves_heads():
         ("[Docs](https://ex.org/docs/[redacted token sha256:12345678])", "https://ex.org/docs/"),
         ("path /srv/app/v2/[redacted hex sha256:0a1b2c3d]/log", "/srv/app/v2/"),
         ("# Heading[redacted token sha256:12345678]", "# Heading"),
+        ("file src/v2[redacted token sha256:12345678] here", "src/v2"),
+        ("see docs/x9Kq2mZ7[redacted token sha256:12345678] here", "docs/x9Kq2mZ7"),
+        ("cd lib/Ab3dEf/build[redacted hex sha256:0a1b2c3d]", "lib/Ab3dEf/build"),
     ],
-    ids=["url-host", "dotted-file", "code-name", "markdown-link", "path", "markdown-heading"],
+    ids=[
+        "url-host",
+        "dotted-file",
+        "code-name",
+        "markdown-link",
+        "path",
+        "markdown-heading",
+        "rel-path",
+        "rel-path-mixed",
+        "rel-path-deep",
+    ],
 )
 def test_head_pass_collateral_stays(text, kept):
     out = redact(text)

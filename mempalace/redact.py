@@ -1628,8 +1628,8 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 # ("SESSION_ID=", "apiKey", "token-" stay; judged on the run without its trailing "=", ":", "_" or "-": the name the
 # assignment kind keeps in front of "[redacted assignment]" is name-shaped by that kind's own rule). Residuals: a head
 # split by an escape inside it ("x9Kq\\u0041q2mZ7[...]", "x9Kq%41q2mZ7[...]") keeps the part before the escape; a head
-# right after "/" or "." (a URL path segment, a file-name part) stays; a key-shaped JSON key glued to a placeholder
-# is taken. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
+# right after "/" or "." (a URL path segment, a file-name part) stays; a head holding "/" but no "+" is read as a
+# path and stays ("docs/x9Kq2mZ7[...]"); a key-shaped JSON key glued to a placeholder is taken. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
 _HEAD = re.compile(
     # a whole run: never started after "." or "/" (a host, file name or path goes on before it), so
     # "example.org/<x>[redacted ...]" keeps its host and path (xreview #700 r1); it may start after a JSONL, URL or
@@ -1662,8 +1662,9 @@ def _redact_heads(text: str) -> str:
             + any("0" <= c <= "9" for c in h)
         )
         stem = h.rstrip("=:_-")
-        # a run that starts or ends at "/" is a path whose segment the placeholder is ("/srv/app/v2/[redacted ...]")
-        if classes < 2 or h.startswith("/") or h.endswith("/") or (stem and _name_shaped(stem)):
+        # a run holding "/" is taken only with a "+" in it, base64's mark that paths do not carry: without provenance
+        # "src/v2", "docs/x9Kq2mZ7" and "/srv/app/v2/" are paths, kept (xreview #700 r1, r2)
+        if classes < 2 or ("/" in h and "+" not in h) or (stem and _name_shaped(stem)):
             return h
         return _placeholder("head", h)
 
