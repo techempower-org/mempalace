@@ -3590,10 +3590,12 @@ def test_a_head_is_a_whole_run_and_a_space_breaks_it():
     )
 
 
-def test_the_assignment_kinds_kept_name_stays_even_when_it_mixes():
-    for name in ("apiKey", "xApiKey2", "Ab3dEf9h"):
+def test_the_assignment_kinds_kept_name_stays_and_a_value_head_before_it_goes():
+    for name in ("apiKey", "token", "SESSION_ID"):
         text = f"k {name}=[redacted assignment] k"
         assert redact(text) == text
+    out = redact("k x9Kq2mZ7=[redacted assignment] k")
+    assert "x9Kq2mZ7" not in out and "[redacted head sha256:" in out
 
 
 def test_a_head_before_every_placeholder_kind_is_taken():
@@ -3610,3 +3612,63 @@ def test_a_head_before_every_placeholder_kind_is_taken():
 def test_skip_shapes_leaves_heads():
     text = f"k x9Kq2mZ7{_tok_ph()} k"
     assert redact(text, skip_shapes=True) == text
+
+
+# xreview #700 r1: collateral, escapes, boundaries and stability.
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        (
+            "see https://example.org/x9Kq2mZ7[redacted token sha256:12345678] now",
+            "https://example.org/x9Kq2mZ7",
+        ),
+        ("file report.x9Kq2mZ7[redacted token sha256:12345678].txt", "report.x9Kq2mZ7"),
+        ("call foo2Bar[redacted token sha256:12345678]()", "foo2Bar"),
+        ("[Docs](https://ex.org/docs/[redacted token sha256:12345678])", "https://ex.org/docs/"),
+        ("path /srv/app/v2/[redacted hex sha256:0a1b2c3d]/log", "/srv/app/v2/"),
+        ("# Heading[redacted token sha256:12345678]", "# Heading"),
+    ],
+    ids=["url-host", "dotted-file", "code-name", "markdown-link", "path", "markdown-heading"],
+)
+def test_head_pass_collateral_stays(text, kept):
+    out = redact(text)
+    assert kept in out, out
+    assert redact(out) == out
+
+
+def test_a_head_after_a_json_unicode_escape_is_taken():
+    out = redact("\\u0041x9Kq2mZ7[redacted token sha256:12345678]")
+    assert "x9Kq2mZ7" not in out and out.startswith("\\u0041[redacted head sha256:")
+
+
+def test_the_escape_split_residual_is_as_documented():
+    """Documented residual: a head split by an escape inside it keeps the part before the escape, and the part after
+    it is taken."""
+    out = redact("k x9Kq\\u0041q2mZ7[redacted token sha256:12345678] k")
+    assert "q2mZ7" not in out and "x9Kq" in out
+
+
+def test_consecutive_and_head_placeholders_are_stable():
+    ph = "[redacted token sha256:12345678]"
+    for text in (
+        f"k x9Kq2mZ7{ph}{ph} k",
+        f"k {ph}x9Kq2mZ7{ph} k",
+        "k x9Kq2mZ7[redacted head sha256:0a1b2c3d] k",
+    ):
+        once = redact(text)
+        assert "x9Kq2mZ7" not in once, once
+        assert redact(once) == once and redact(redact(once)) == once
+
+
+@pytest.mark.parametrize("n", [19, 20, 21])
+@pytest.mark.parametrize("sep", ["", "=", "-", "+"])
+def test_a_value_run_at_the_length_boundary_never_survives(n, sep):
+    """A mixed value run of 19, 20 or 21 characters (with "=", "-" or "+" inside) glued to a placeholder leaves no run
+    of 8+ of itself, whichever kind takes it."""
+    rnd = _random.Random(n * 7 + len(sep))
+    for _ in range(50):
+        body = _rand_seg(rnd, n - len(sep))
+        run = body[: len(body) // 2] + sep + body[len(body) // 2 :]
+        out = redact(f"k {run}[redacted token sha256:12345678] k")
+        assert _longest_surviving_run(run, out) < 8, (run, out)
+        assert redact(out) == out

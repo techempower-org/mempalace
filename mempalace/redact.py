@@ -1625,11 +1625,18 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 # 9,932 such heads in 7,259 drawers, 685 of them mixed like value bytes (not names, not vendor prefixes) in 419 drawers.
 # Taken here: a whole run of 4-19 from the secret alphabet directly against a placeholder (started like the encoded
 # kind's run, or after a JSONL/URL escape), holding two of upper case, lower case and digits, that is not name-shaped
-# ("SESSION_ID=", "apiKey", "token-" stay; judged on the run without its trailing "=", ":", "_" or "-"), and never the
-# "name=" in front of "[redacted assignment]", which the assignment kind judged and kept. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
+# ("SESSION_ID=", "apiKey", "token-" stay; judged on the run without its trailing "=", ":", "_" or "-": the name the
+# assignment kind keeps in front of "[redacted assignment]" is name-shaped by that kind's own rule). Residuals: a head
+# split by an escape inside it ("x9Kq\\u0041q2mZ7[...]", "x9Kq%41q2mZ7[...]") keeps the part before the escape; a head
+# right after "/" or "." (a URL path segment, a file-name part) stays; a key-shaped JSON key glued to a placeholder
+# is taken. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
 _HEAD = re.compile(
-    r"(?:(?<![A-Za-z0-9_+/=\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
-    r"(?P<h>[A-Za-z0-9_+/=-]{4,19})(?=(?P<ph>" + _PLACEHOLDER + r"))"
+    # a whole run: never started after "." or "/" (a host, file name or path goes on before it), so
+    # "example.org/<x>[redacted ...]" keeps its host and path (xreview #700 r1); it may start after a JSONL, URL or
+    # \\uXXXX escape. Up to 64: the pass runs last, so it sees only what every other kind left (a 20-21 run with an
+    # inner "=" was left by all of them)
+    r"(?:(?<![A-Za-z0-9_+/=\\%.-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4}))"
+    r"(?P<h>[A-Za-z0-9_+/=-]{4,64})(?=(?P<ph>" + _PLACEHOLDER + r"))"
 )
 
 
@@ -1649,15 +1656,14 @@ def _redact_heads(text: str) -> str:
 
     def replace(m: re.Match) -> str:
         h = m.group("h")
-        if m.group("ph") == "[redacted assignment]" and h.endswith("="):
-            return h  # "name=[redacted assignment]": the assignment kind judged that name and kept it on purpose
         classes = (
             any("A" <= c <= "Z" for c in h)
             + any("a" <= c <= "z" for c in h)
             + any("0" <= c <= "9" for c in h)
         )
         stem = h.rstrip("=:_-")
-        if classes < 2 or (stem and _name_shaped(stem)):
+        # a run that starts or ends at "/" is a path whose segment the placeholder is ("/srv/app/v2/[redacted ...]")
+        if classes < 2 or h.startswith("/") or h.endswith("/") or (stem and _name_shaped(stem)):
             return h
         return _placeholder("head", h)
 
