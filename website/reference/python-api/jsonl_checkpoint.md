@@ -57,9 +57,13 @@ so decoding per line gives the stream's text.
 The checkpoint holds transcript text
 ------------------------------------
 * The directory (``~/.mempalace/mine_checkpoints`` or
-  ``$MEMPALACE_MINE_CHECKPOINT_DIR``) must be a real directory, owned by
-  this user, mode 0700, not a symlink; otherwise no checkpoint is read or
-  written (the transcript is still read in one pass). Every file in it is
+  ``$MEMPALACE_MINE_CHECKPOINT_DIR``) is reached from ``/`` one component
+  at a time without following a link, and every ancestor must be owned by
+  root or this user and not group- or other-writable unless sticky (so no
+  other user can rename the store away); the directory itself must be owned
+  by this user, mode 0700. A missing one is created 0700 and fixed with
+  ``fchmod`` on its descriptor, never chmod by path. Otherwise no checkpoint
+  is read or written (the transcript is still read in one pass). Every file in it is
   opened relative to that directory's descriptor, never following a symlink,
   and must be a regular file owned by this user, mode 0600, with one link:
   checkpoints, the key and the lock files alike (a lock is opened
@@ -72,19 +76,24 @@ The checkpoint holds transcript text
   and the file read in full. The MAC detects corruption and any change made
   without the key; a process running as this user can read the key and
   forge a record, so it is no defence against that user.
-* One lock per transcript (``&lt;key>.lock``, ``flock``) is held by the miner
-  from the load to the save and by ``vault_scrub`` from dropping the
-  checkpoint to renaming the scrubbed file in: a miner cannot publish the old
-  text after the scrub. The removal is synced to disk (directory fsync)
+* Two locks, always taken in this order: an ``flock`` on the transcript's
+  own inode (the open descriptor), then one lock file per transcript in the
+  directory (``&lt;key>.lock``). The miner holds both from the load to the save,
+  ``vault_scrub`` from dropping the checkpoint to renaming the scrubbed file
+  in: a miner cannot publish the old text after the scrub, and because the
+  first lock is on the transcript itself, moving the directory away and
+  replacing it does not let the two run together. A save is also refused
+  when the path no longer leads to the directory it holds (moved away), and
+  a scrub stops if the directory moved before its rename. The removal is synced to disk (directory fsync)
   before the rename may happen, so neither a process crash nor a power loss
   leaves the old text beside the scrubbed file; a failed sync counts as a
   failed removal. The save also re-checks, under the lock, that the
   transcript's path still names the inode that was read. Lock files are
   never deleted (they hold no text): deleting one cannot be made race-free.
-  The miner holds this lock only while it reads the transcript, takes no
-  other lock inside it and calls no ``live_check``; ``vault_scrub`` calls its
-  ``live_check`` (a process scan) inside it and takes no other lock, so no
-  lock-order cycle exists.
+  The miner holds these locks only while it reads the transcript, takes no
+  other lock inside them and calls no ``live_check``; ``vault_scrub`` calls
+  its ``live_check`` (a process scan) inside them and takes no other lock,
+  so no lock-order cycle exists.
 * A checkpoint written more than 30 days ago is dropped when it is next
   loaded, and every mine prunes the directory (checkpoints and crashed temps,
   never locks or the key). Unlinking a file is not secure erasure.
@@ -120,7 +129,7 @@ def checkpoint_path(source_file: str, verbatim: bool) -> str
 ### `checkpoint_dropped`
 
 ```python
-def checkpoint_dropped(source_file: str, timeout: Optional[float] = None)
+def checkpoint_dropped(source_file: str, timeout: Optional[float] = None, source_fd: Optional[int] = None)
 ```
 
 For a rewriter of a transcript (``vault_scrub``): hold the

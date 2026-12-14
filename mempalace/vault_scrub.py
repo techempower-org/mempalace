@@ -396,12 +396,24 @@ def _scrub_in(dfd, name, path, hp, apply, min_idle_s, now, live_check, errors) -
         if not apply:
             res.status = "would-scrub (partial)" if unsafe else "would-scrub"
             return res
-        return _replace(dfd, name, path, st, new.encode("utf-8"), res, live_check, errors)
+        return _replace(
+            dfd, name, path, st, new.encode("utf-8"), res, live_check, errors, src_fd=fd
+        )
     finally:
         _close(fd, errors)
 
 
-def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, errors) -> FileResult:
+def _replace(
+    dfd,
+    name,
+    path,
+    st,
+    data: bytes,
+    res: FileResult,
+    live_check,
+    errors,
+    src_fd: Optional[int] = None,
+) -> FileResult:
     tmp = f".{name}.scrub-{os.getpid()}"
     tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
     committed = False
@@ -417,7 +429,7 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
             # the old text afterwards and a crash after the rename leaves no copy. A lock held too long, a removal
             # that fails or a checkpoint directory that is not private leaves the file alone, reported and counted.
             try:
-                held.enter_context(_ckpt.checkpoint_dropped(str(path)))
+                held.enter_context(_ckpt.checkpoint_dropped(str(path), source_fd=src_fd))
             except OSError as exc:
                 res.status = (
                     f"skipped: {exc}"

@@ -34,6 +34,10 @@ def _config(tmp_path_factory, monkeypatch):
     cfg = tmp_path_factory.mktemp("config")
     cfg.chmod(0o700)
     monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(cfg))
+    # the scrub takes the mine-checkpoint lock: a private store, whatever the umask made of $HOME/.mempalace
+    monkeypatch.setenv(
+        "MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path_factory.mktemp("cpstore") / "cp")
+    )
     (cfg / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
     kp, lp = cfg / R.VAULT_HASH_KEY_FILE, cfg / R.VAULT_HASHES_FILE
     kp.write_text(KEY.hex() + "\n")
@@ -166,6 +170,24 @@ def test_a_lock_file_that_is_not_private_stops_the_scrub(tmp_path, mine_cp):
     os.chmod(lock, 0o644)
     totals = S.run([str(f)], apply=True, live_check=NOLIVE)
     assert totals.count("skipped: its mine checkpoint lock is not private") == 1
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_moved_checkpoint_store_does_not_let_a_scrub_run_beside_a_miner(tmp_path, mine_cp):
+    # xreview r3: the store renamed away while a miner holds its locks; the scrub would get a fresh store
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    assert mine_cp.drop_checkpoint(str(f))
+    miner_fd = os.open(f, os.O_RDONLY)
+    try:
+        assert mine_cp._flock_wait(miner_fd, 1.0)
+        with mine_cp._source_lock(str(f), 1.0):
+            store = Path(mine_cp.checkpoint_dir())
+            os.rename(store, store.with_name("moved-away"))
+            totals = S.run([str(f)], apply=True, live_check=NOLIVE)
+    finally:
+        os.close(miner_fd)
+    assert totals.count("skipped: its mine checkpoint is in use") == 1
     assert f.read_text(encoding="utf-8") == text
 
 

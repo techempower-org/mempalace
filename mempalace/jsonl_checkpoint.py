@@ -53,9 +53,13 @@ so decoding per line gives the stream's text.
 The checkpoint holds transcript text
 ------------------------------------
 * The directory (``~/.mempalace/mine_checkpoints`` or
-  ``$MEMPALACE_MINE_CHECKPOINT_DIR``) must be a real directory, owned by
-  this user, mode 0700, not a symlink; otherwise no checkpoint is read or
-  written (the transcript is still read in one pass). Every file in it is
+  ``$MEMPALACE_MINE_CHECKPOINT_DIR``) is reached from ``/`` one component
+  at a time without following a link, and every ancestor must be owned by
+  root or this user and not group- or other-writable unless sticky (so no
+  other user can rename the store away); the directory itself must be owned
+  by this user, mode 0700. A missing one is created 0700 and fixed with
+  ``fchmod`` on its descriptor, never chmod by path. Otherwise no checkpoint
+  is read or written (the transcript is still read in one pass). Every file in it is
   opened relative to that directory's descriptor, never following a symlink,
   and must be a regular file owned by this user, mode 0600, with one link:
   checkpoints, the key and the lock files alike (a lock is opened
@@ -68,19 +72,24 @@ The checkpoint holds transcript text
   and the file read in full. The MAC detects corruption and any change made
   without the key; a process running as this user can read the key and
   forge a record, so it is no defence against that user.
-* One lock per transcript (``<key>.lock``, ``flock``) is held by the miner
-  from the load to the save and by ``vault_scrub`` from dropping the
-  checkpoint to renaming the scrubbed file in: a miner cannot publish the old
-  text after the scrub. The removal is synced to disk (directory fsync)
+* Two locks, always taken in this order: an ``flock`` on the transcript's
+  own inode (the open descriptor), then one lock file per transcript in the
+  directory (``<key>.lock``). The miner holds both from the load to the save,
+  ``vault_scrub`` from dropping the checkpoint to renaming the scrubbed file
+  in: a miner cannot publish the old text after the scrub, and because the
+  first lock is on the transcript itself, moving the directory away and
+  replacing it does not let the two run together. A save is also refused
+  when the path no longer leads to the directory it holds (moved away), and
+  a scrub stops if the directory moved before its rename. The removal is synced to disk (directory fsync)
   before the rename may happen, so neither a process crash nor a power loss
   leaves the old text beside the scrubbed file; a failed sync counts as a
   failed removal. The save also re-checks, under the lock, that the
   transcript's path still names the inode that was read. Lock files are
   never deleted (they hold no text): deleting one cannot be made race-free.
-  The miner holds this lock only while it reads the transcript, takes no
-  other lock inside it and calls no ``live_check``; ``vault_scrub`` calls its
-  ``live_check`` (a process scan) inside it and takes no other lock, so no
-  lock-order cycle exists.
+  The miner holds these locks only while it reads the transcript, takes no
+  other lock inside them and calls no ``live_check``; ``vault_scrub`` calls
+  its ``live_check`` (a process scan) inside them and takes no other lock,
+  so no lock-order cycle exists.
 * A checkpoint written more than 30 days ago is dropped when it is next
   loaded, and every mine prunes the directory (checkpoints and crashed temps,
   never locks or the key). Unlinking a file is not secure erasure.
@@ -193,34 +202,107 @@ def checkpoint_path(source_file: str, verbatim: bool) -> str:
 # ── the private directory and the files in it ─────────────────────────────
 
 
-def _open_private_dir(create: bool = True) -> int:
-    """A descriptor on the checkpoint directory, which must be a real
-    directory owned by this user with mode 0700. Raises
-    :class:`CheckpointDirUnsafe`, or FileNotFoundError when ``create`` is
-    False and it does not exist."""
-    path = checkpoint_dir()
-    if create:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        try:
-            os.mkdir(path, 0o700)
-            os.chmod(path, 0o700)  # whatever the umask
-        except FileExistsError:
-            pass
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _ancestor_ok(st) -> bool:
+    """An ancestor nobody else can rename the store out of: a directory owned
+    by root or this user, not group- or other-writable unless sticky."""
+    return (
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid in (0, os.geteuid())
+        and (not st.st_mode & 0o022 or bool(st.st_mode & stat.S_ISVTX))
+    )
+
+
+def _open_child(fd: int, part: str) -> int:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        return os.open(part, _DIR_FLAGS, dir_fd=fd)
     except FileNotFoundError:
         raise
     except OSError as exc:  # a symlink (ELOOP) or not a directory (ENOTDIR)
         raise CheckpointDirUnsafe("the mine checkpoint directory is not private") from exc
-    st = os.fstat(fd)
-    if (
-        not stat.S_ISDIR(st.st_mode)
-        or st.st_uid != os.geteuid()
-        or stat.S_IMODE(st.st_mode) != 0o700
-    ):
-        os.close(fd)
+
+
+def _open_private_dir(create: bool = True) -> int:
+    """A descriptor on the checkpoint directory, reached from ``/`` one
+    component at a time (``openat``, ``O_NOFOLLOW``): every ancestor must
+    pass :func:`_ancestor_ok`, and the directory itself must be owned by this
+    user with mode 0700. A missing component is created (``mkdir`` 0700, then
+    opened without following links, then ``fchmod`` on that descriptor: no
+    chmod by path). Raises :class:`CheckpointDirUnsafe`, or
+    FileNotFoundError when ``create`` is False and it does not exist."""
+    parts = [part for part in os.path.abspath(checkpoint_dir()).split(os.sep) if part]
+    if not parts:
         raise CheckpointDirUnsafe("the mine checkpoint directory is not private")
+    fd = os.open("/", _DIR_FLAGS)
+    try:
+        for i, part in enumerate(parts):
+            if not _ancestor_ok(os.fstat(fd)):
+                raise CheckpointDirUnsafe("the mine checkpoint directory is not private")
+            created = False
+            try:
+                child = _open_child(fd, part)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                    created = True
+                except FileExistsError:
+                    pass
+                child = _open_child(fd, part)
+            os.close(fd)
+            fd = child
+            if created and i == len(parts) - 1:
+                st = os.fstat(fd)
+                if stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid():
+                    os.fchmod(fd, 0o700)  # whatever the umask
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o700
+        ):
+            raise CheckpointDirUnsafe("the mine checkpoint directory is not private")
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
+
+
+def _store_at_path(dfd: int) -> bool:
+    """Whether the checkpoint path still leads (through a protected ancestry)
+    to the directory ``dfd`` is open on: false once it was moved away."""
+    try:
+        fd = _open_private_dir(create=False)
+    except OSError:
+        return False
+    try:
+        a, b = os.fstat(fd), os.fstat(dfd)
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    finally:
+        os.close(fd)
+
+
+def _flock_wait(fd: int, timeout: float) -> bool:
+    """Take an exclusive flock on ``fd`` within ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+
+def _unlock_quiet(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        logger.warning("mine checkpoint: releasing the transcript lock failed", exc_info=True)
 
 
 def _open_private_file(dfd: int, name: str) -> int:
@@ -392,7 +474,9 @@ def _drop_in(dfd: int, source_file: str) -> None:
 
 
 @contextlib.contextmanager
-def checkpoint_dropped(source_file: str, timeout: Optional[float] = None):
+def checkpoint_dropped(
+    source_file: str, timeout: Optional[float] = None, source_fd: Optional[int] = None
+):
     """For a rewriter of a transcript (``vault_scrub``): hold the
     transcript's lock with its checkpoints already removed. Rewrite the file
     inside the block; no miner can save a checkpoint until it ends.
@@ -402,7 +486,15 @@ def checkpoint_dropped(source_file: str, timeout: Optional[float] = None):
     must then leave the transcript alone and report it."""
     if timeout is None:
         timeout = SCRUB_LOCK_TIMEOUT_S
-    with _source_lock(source_file, timeout) as dfd:
+    with contextlib.ExitStack() as held:
+        if source_fd is not None:
+            # The transcript's own inode is locked first (the miner does the
+            # same, in the same order): this excludes a miner even if the
+            # checkpoint directory was moved and replaced meanwhile.
+            if not _flock_wait(source_fd, timeout):
+                raise CheckpointBusy("its mine checkpoint is in use")
+            held.callback(_unlock_quiet, source_fd)
+        dfd = held.enter_context(_source_lock(source_file, timeout))
         try:
             _drop_in(dfd, source_file)
             # The unlinks reach the disk before the caller's rewrite does: a
@@ -411,6 +503,8 @@ def checkpoint_dropped(source_file: str, timeout: Optional[float] = None):
         except OSError as exc:
             logger.warning("mine checkpoint: removal failed (%s)", type(exc).__name__)
             raise CheckpointDropFailed("its mine checkpoint could not be removed") from exc
+        if not _store_at_path(dfd):
+            raise CheckpointDirUnsafe("the mine checkpoint directory moved")
         yield
 
 
@@ -418,13 +512,20 @@ def drop_checkpoint(source_file: str, timeout: Optional[float] = None) -> bool:
     """Remove every stored state for ``source_file`` under its lock. Returns
     False (and logs a warning) when that failed; never raises."""
     try:
-        with checkpoint_dropped(source_file, timeout):
+        src = os.open(source_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        src = None
+    try:
+        with checkpoint_dropped(source_file, timeout, source_fd=src):
             return True
     except FileNotFoundError:
         return True
     except OSError as exc:
         logger.warning("mine checkpoint: not removed (%s)", exc)
         return False
+    finally:
+        if src is not None:
+            os.close(src)
 
 
 def _prune_in(dfd: int, now: float) -> None:
@@ -615,6 +716,10 @@ def _save(dfd, source_file, verbatim, st, fd, offset, messages, tool_use_map, la
         return False
     if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
         return False
+    if not _store_at_path(dfd):
+        # The directory was moved away: what is written into it could not be
+        # found (or dropped) through the path again.
+        return False
     rec = {
         "format": CHECKPOINT_FORMAT,
         "parser": _parser_id(),
@@ -700,22 +805,27 @@ def read_claude_code_jsonl(
     if Path(source_file).suffix != ".jsonl":
         return None
     now = time.time()
-    with contextlib.ExitStack() as held:
+    try:
+        fh = _normalize._open_transcript_file(
+            source_file, _normalize.JSONL_STREAM_MAX_BYTES, binary=True
+        )
+    except (IOError, OSError):
+        return None
+    with fh, contextlib.ExitStack() as held:
+        dfd = None
         try:
+            # Lock order, as in checkpoint_dropped: the transcript's inode,
+            # then the checkpoint lock.
+            if not _flock_wait(fh.fileno(), MINE_LOCK_TIMEOUT_S):
+                raise CheckpointBusy("its mine checkpoint is in use")
+            held.callback(_unlock_quiet, fh.fileno())
             dfd = held.enter_context(_source_lock(source_file, MINE_LOCK_TIMEOUT_S))
         except OSError as exc:
             logger.warning("mine checkpoint: not used for this read (%s)", exc)
             dfd = None
         if dfd is not None:
             _prune_in(dfd, now)
-        try:
-            fh = _normalize._open_transcript_file(
-                source_file, _normalize.JSONL_STREAM_MAX_BYTES, binary=True
-            )
-        except (IOError, OSError):
-            return None
-        with fh:
-            return _read_locked(fh, dfd, source_file, verbatim, save, now)
+        return _read_locked(fh, dfd, source_file, verbatim, save, now)
 
 
 def _read_locked(fh, dfd, source_file, verbatim, save, now):

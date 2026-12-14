@@ -725,7 +725,7 @@ def _bad_lock(cp_dir, path, how, tmp_path):
         lock.symlink_to(target)
 
 
-@pytest.mark.parametrize("how", ["mode", "fifo", "hardlink", "symlink"])
+@pytest.mark.parametrize("how", ["mode", "hardlink", "symlink"])
 def test_a_lock_file_that_is_not_private_is_refused(tmp_path, cp_dir, how):
     path = tmp_path / "s.jsonl"
     path.write_bytes(b"".join(_session_lines(6)))
@@ -777,3 +777,149 @@ def test_a_failed_sync_of_the_drop_is_a_failed_drop(tmp_path, cp_dir, monkeypatc
         with jc.checkpoint_dropped(str(path)):
             pytest.fail("the rewrite must not run")
     assert jc.drop_checkpoint(str(path)) is False
+
+
+# ── round 4 (xreview r3 on #698): a protected ancestry, no chmod by path, a moved store ──
+
+_LOCK_CHILD = """
+import sys
+from mempalace import jsonl_checkpoint as jc
+try:
+    with jc._source_lock(sys.argv[1], 0.5):
+        sys.exit(3)
+except jc.CheckpointError as exc:
+    sys.exit(0 if "lock is not private" in str(exc) else 4)
+"""
+
+
+def test_a_fifo_named_like_a_lock_is_refused_without_hanging(tmp_path, cp_dir):
+    # in a child with a bounded wait: an opener that blocks on the FIFO fails the test instead of hanging it
+    import subprocess
+    import sys
+
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    _bad_lock(cp_dir, path, "fifo", tmp_path)
+    repo = Path(__file__).resolve().parents[1]
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _LOCK_CHILD, str(path)],
+            cwd=repo,
+            env=dict(os.environ),
+            timeout=30,
+            capture_output=True,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("opening a FIFO named like a lock blocked")
+    assert done.returncode == 0, done.stderr.decode(errors="replace")[-2000:]
+
+
+def _store_under(tmp_path, monkeypatch, parent_mode):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    os.chmod(parent, parent_mode)
+    store = parent / "cp"
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(store))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    return store
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o775, 0o757])
+def test_a_store_under_a_parent_others_can_write_is_refused(tmp_path, monkeypatch, fed, mode):
+    store = _store_under(tmp_path, monkeypatch, mode)
+    path = tmp_path / "s.jsonl"
+    data = b"".join(_session_lines(8))
+    path.write_bytes(data)
+    with pytest.raises(jc.CheckpointDirUnsafe):
+        jc._open_private_dir()
+    assert not store.exists(), "the store must not even be created there"
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert not store.exists()
+    assert jc.drop_checkpoint(str(path)) is False
+
+
+def test_a_store_under_a_sticky_shared_parent_is_used(tmp_path, monkeypatch):
+    store = _store_under(tmp_path, monkeypatch, 0o1777)
+    path = tmp_path / "s.jsonl"
+    data = b"".join(_session_lines(8))
+    path.write_bytes(data)
+    jc.read_claude_code_jsonl(str(path))
+    assert os.path.exists(jc.checkpoint_path(str(path), False))
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
+
+
+def test_a_symlink_among_the_ancestors_is_refused(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path / "link" / "cp"))
+    with pytest.raises(jc.CheckpointDirUnsafe):
+        jc._open_private_dir()
+    assert list(real.iterdir()) == []
+
+
+def test_the_store_is_created_with_fchmod_never_chmod_by_path(tmp_path, cp_dir, monkeypatch):
+    def no_chmod(*a, **k):
+        raise AssertionError("chmod by path")
+
+    monkeypatch.setattr(jc.os, "chmod", no_chmod)
+    old = os.umask(0o277)
+    try:
+        fd = jc._open_private_dir()
+        os.close(fd)
+    finally:
+        os.umask(old)
+    st = cp_dir.lstat()
+    assert stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700
+
+
+def test_a_moved_store_lets_no_scrub_run_beside_a_miner(tmp_path, cp_dir):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.drop_checkpoint(str(path))  # the store exists
+    miner_fd = os.open(path, os.O_RDONLY)
+    scrub_fd = os.open(path, os.O_RDONLY)
+    try:
+        assert jc._flock_wait(miner_fd, 1.0)  # the miner's transcript lock
+        with jc._source_lock(str(path), 1.0):  # and its checkpoint lock
+            os.rename(cp_dir, tmp_path / "moved-away")  # the store is moved away
+            with pytest.raises(jc.CheckpointBusy):  # a scrub on the replacement store
+                with jc.checkpoint_dropped(str(path), timeout=0.1, source_fd=scrub_fd):
+                    pytest.fail("the scrub ran beside the miner")
+    finally:
+        os.close(miner_fd)
+        os.close(scrub_fd)
+
+
+def test_no_checkpoint_is_published_into_a_moved_store(tmp_path, cp_dir, monkeypatch):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.drop_checkpoint(str(path))
+    moved = tmp_path / "moved-away"
+    inner = jc._feed_line
+    state = {"done": False}
+
+    def move_mid_read(fold, tsfold, raw, at_start):
+        if not state["done"]:
+            state["done"] = True
+            os.rename(cp_dir, moved)
+        return inner(fold, tsfold, raw, at_start)
+
+    monkeypatch.setattr(jc, "_feed_line", move_mid_read)
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert [p.name for p in moved.iterdir() if p.name.endswith(".ckpt")] == []
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_rewrite_stops_if_the_store_moved_before_it(tmp_path, cp_dir, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+    real = jc._fsync_dir
+
+    def sync_then_move(dfd):
+        real(dfd)
+        os.rename(cp_dir, tmp_path / "moved-away")
+
+    monkeypatch.setattr(jc, "_fsync_dir", sync_then_move)
+    with pytest.raises(jc.CheckpointDirUnsafe, match="moved"):
+        with jc.checkpoint_dropped(str(path)):
+            pytest.fail("the rewrite ran after the store moved")

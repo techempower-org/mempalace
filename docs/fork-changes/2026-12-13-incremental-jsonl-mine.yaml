@@ -16,18 +16,22 @@ body: |
   before the offset, the same parser source and verbatim setting, and a
   record under 30 days old; an edit that keeps inode and length and misses
   every sampled window is not detected (vault_scrub always renames). The
-  store: a private 0700 directory opened without following links, 0600
+  store: a private 0700 directory reached from / without following links
+  through ancestors owned by root or this user and not writable by others
+  unless sticky (created with mkdir then fchmod on its fd), 0600
   single-link files, O_EXCL temps synced then renamed, an HMAC over each
   record with a local key, a strict schema and a decompressed-size bound.
-  A per-transcript flock is held by the miner from load to save (which
-  re-checks the inode) and by vault_scrub from dropping the checkpoint to
-  its rename, the drop synced to disk (directory fsync) before the rename;
+  Two locks in one order (an flock on the transcript inode, then a lock
+  file in the store) are held by the miner from load to save (which
+  re-checks the inode and that the store was not moved) and by vault_scrub
+  from dropping the checkpoint to its rename, the drop synced to disk
+  (directory fsync) before the rename;
   a drop or sync that fails leaves the transcript unscrubbed and is
   counted. Lock files get the same checks as checkpoints and are never
   deleted. Every mine prunes checkpoints older than 30 days. Drawers are
   those of a full mine: proved by mining a fixture whole vs. at a cut and
   then appended.
-tests: 54 (test_jsonl_checkpoint.py 48, test_vault_scrub.py 6)
+tests: 64 (test_jsonl_checkpoint.py 57, test_vault_scrub.py 7)
 files:
 - mempalace/jsonl_checkpoint.py
 - mempalace/normalize.py
