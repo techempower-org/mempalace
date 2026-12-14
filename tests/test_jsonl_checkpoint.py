@@ -1,0 +1,925 @@
+"""Incremental mine of a growing Claude Code transcript (flow row a6cabee8).
+
+A re-mine resumes the .jsonl parse at the last complete line it read and
+reads only the bytes after it. Every test here holds the resumed result to
+the full read of the same bytes: ``normalize_conversations`` +
+``_extract_authored_at`` for the parse, and a full mine into a fresh palace
+for the drawers (ids and text).
+
+Fixtures are fake sessions built at run time.
+"""
+
+import gzip
+import json
+import os
+import stat
+from pathlib import Path
+
+import chromadb
+import pytest
+
+from mempalace import convo_miner
+from mempalace import jsonl_checkpoint as jc
+from mempalace.convo_miner import _extract_authored_at, mine_convos
+from mempalace.normalize import normalize_conversations
+
+
+def _line(obj) -> bytes:
+    return json.dumps(obj).encode("utf-8")
+
+
+def _ts(i: int) -> str:
+    return f"2026-12-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}Z"
+
+
+def _session_lines(n: int = 24, marker: str = "TOPIC") -> list:
+    """Raw lines (each ending in a line break) of a fake Claude Code session
+    with the shapes a resumed parse has to carry across a cut: a BOM, CRLF and
+    lone-CR line ends, invalid UTF-8 in and outside a string, blank and
+    non-JSON lines, tool_use ids whose results come lines later, and
+    assistant turns that merge across lines."""
+    out = []
+    t = 0
+    for i in range(n):
+        t += 7
+        out.append(
+            _line(
+                {
+                    "type": "user",
+                    "timestamp": _ts(t),
+                    "message": {
+                        "content": f"Question {i} about {marker}: how does the {marker} "
+                        f"part number {i} behave when the session keeps growing?"
+                    },
+                }
+            )
+            + (b"\r\n" if i % 5 == 1 else b"\n")
+        )
+        tool_id = f"toolu_{marker}_{i}"
+        out.append(
+            _line(
+                {
+                    "type": "assistant",
+                    "timestamp": _ts(t + 1),
+                    "message": {
+                        "content": [
+                            {"type": "text", "text": f"Looking at {marker} {i} first."},
+                            {
+                                "type": "tool_use",
+                                "id": tool_id,
+                                "name": "Bash" if i % 2 else "Grep",
+                                "input": {"command": f"ls part{i}", "pattern": f"p{i}"},
+                            },
+                        ]
+                    },
+                }
+            )
+            + b"\n"
+        )
+        if i % 4 == 2:
+            out.append(b"\n")
+            out.append(b"this line is not json at all\n")
+        out.append(
+            _line(
+                {
+                    "type": "user",
+                    "timestamp": _ts(t + 2),
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": tool_id,
+                                "content": "\n".join(f"out {i}.{k}" for k in range(30)),
+                            }
+                        ]
+                    },
+                }
+            )
+            + b"\n"
+        )
+        second = _line(
+            {
+                "type": "assistant",
+                "timestamp": _ts(t + 3),
+                "message": {"content": f"Answer {i}: the {marker} detail settles it here."},
+            }
+        )
+        if i % 6 == 3:
+            # a lone CR: universal newlines split this into two lines
+            third = _line(
+                {
+                    "type": "assistant",
+                    "timestamp": _ts(t + 4),
+                    "message": {"content": f"And a follow-up on {marker} {i}."},
+                }
+            )
+            out.append(second + b"\r" + third + b"\n")
+        else:
+            out.append(second + b"\n")
+        if i % 7 == 4:
+            # invalid UTF-8 inside a string: 'replace' and 'ignore' both parse it
+            out.append(
+                b'{"type":"user","timestamp":"'
+                + _ts(t + 5).encode()
+                + b'","message":{"content":"odd \xff\xfe bytes in '
+                + marker.encode()
+                + b'"}}\n'
+            )
+        if i == 9:
+            # invalid UTF-8 outside a string: only the 'ignore' decode (the
+            # authored_at pass) parses it, and its timestamp is the newest
+            out.append(b'\xff{"type":"noise","timestamp":"2026-12-31T23:59:59Z"}\n')
+    out[0] = b"\xef\xbb\xbf" + out[0]
+    return out
+
+
+def _full(path):
+    convs = normalize_conversations(str(path))
+    return (convs[0] if convs else None), _extract_authored_at(str(path))
+
+
+@pytest.fixture
+def cp_dir(tmp_path, monkeypatch):
+    d = tmp_path / "checkpoints"
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(d))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    return d
+
+
+@pytest.fixture
+def fed(monkeypatch):
+    """Count the raw bytes the incremental reader parses."""
+    counter = {"bytes": 0}
+    inner = jc._feed_line
+
+    def counting(fold, tsfold, raw, at_start):
+        counter["bytes"] += len(raw)
+        return inner(fold, tsfold, raw, at_start)
+
+    monkeypatch.setattr(jc, "_feed_line", counting)
+    return counter
+
+
+def _record(path, verbatim=False):
+    """The stored record (the body after the magic line and the MAC line)."""
+    blob = gzip.decompress(Path(jc.checkpoint_path(str(path), verbatim)).read_bytes())
+    head = len(jc._MAGIC) + 65
+    return json.loads(blob[head:])
+
+
+def _checkpoint_offset(path):
+    return _record(path)["offset"]
+
+
+def test_resume_at_every_line_equals_a_full_read(tmp_path, cp_dir, fed):
+    lines = _session_lines(10)
+    data = b"".join(lines)
+    path = tmp_path / "s.jsonl"
+    cut = 0
+    for k in range(2, len(lines)):
+        cut += len(lines[k - 2])
+        path.write_bytes(data[:cut])
+        jc.drop_checkpoint(str(path))
+        first = jc.read_claude_code_jsonl(str(path))
+        if first is None:
+            continue  # fewer than two messages so far: the full readers decide
+        assert first == _full(path)
+        assert _checkpoint_offset(path) == cut
+        with open(path, "ab") as fh:  # same inode, appended
+            fh.write(data[cut:])
+        fed["bytes"] = 0
+        assert jc.read_claude_code_jsonl(str(path)) == _full(path), f"cut after line {k - 2}"
+        assert fed["bytes"] == len(data) - cut, "the resumed read re-parsed earlier bytes"
+
+
+def test_partial_last_line_is_parsed_but_not_consumed(tmp_path, cp_dir, fed):
+    data = b"".join(_session_lines(8))
+    path = tmp_path / "s.jsonl"
+    # cut inside a line, and inside a multi-byte sequence of the BOM-free middle
+    mid = data.index(b"Answer 5")
+    last_lf = data.rindex(b"\n", 0, mid) + 1
+    path.write_bytes(data[:mid])
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert _checkpoint_offset(path) == last_lf, "a partial line must not be checkpointed"
+    with open(path, "ab") as fh:
+        fh.write(data[mid:])
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data) - last_lf
+
+
+def test_a_partial_line_that_is_complete_json_counts_now_and_once(tmp_path, cp_dir):
+    lines = _session_lines(6)
+    data = b"".join(lines)
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data[:-1])  # the last line without its line feed
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    with open(path, "ab") as fh:
+        fh.write(b"\n")
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+
+
+def _line_start(data: bytes, needle: bytes) -> int:
+    """Offset of the start of the line holding ``needle``."""
+    return data.rindex(b"\n", 0, data.index(needle)) + 1
+
+
+def _prime(path, data, cut):
+    path.write_bytes(data[:cut])
+    assert jc.read_claude_code_jsonl(str(path)) is not None
+    assert os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_file_replaced_by_rename_is_read_in_full(tmp_path, cp_dir, fed):
+    data = b"".join(_session_lines(12))
+    other = b"".join(_session_lines(12, marker="SCRUBBED"))
+    path = tmp_path / "s.jsonl"
+    cut = _line_start(data, b"Question 8")
+    _prime(path, data, cut)
+    # same length prefix, same bytes even, but a new inode (vault_scrub's rename)
+    tmp = tmp_path / ".s.jsonl.new"
+    tmp.write_bytes(data[:cut] + other[cut:])
+    os.replace(tmp, path)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == path.stat().st_size
+
+
+def test_a_truncated_file_is_read_in_full(tmp_path, cp_dir, fed):
+    data = b"".join(_session_lines(12))
+    path = tmp_path / "s.jsonl"
+    _prime(path, data, _line_start(data, b"Question 9"))
+    with open(path, "r+b") as fh:  # same inode, shorter than the offset
+        fh.truncate(data.index(b"Question 4"))
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == path.stat().st_size
+
+
+@pytest.mark.parametrize("where", ["head", "tail", "middle"])
+def test_a_file_rewritten_in_place_is_read_in_full(tmp_path, cp_dir, fed, where):
+    data = b"".join(_session_lines(12))
+    path = tmp_path / "s.jsonl"
+    cut = _line_start(data, b"Question 9")
+    _prime(path, data, cut)
+    # same inode, same length, one sampled window changed, then appended
+    at = {"head": 40, "tail": cut - 30, "middle": cut // 2}[where]
+    changed = bytearray(data)
+    changed[at : at + 6] = b"XXXXXX" if data[at : at + 6] != b"XXXXXX" else b"YYYYYY"
+    with open(path, "r+b") as fh:
+        fh.write(bytes(changed[:cut]))
+        fh.write(bytes(changed[cut:]))
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_a_changed_parser_invalidates_the_checkpoint(tmp_path, cp_dir, fed, monkeypatch):
+    data = b"".join(_session_lines(8))
+    path = tmp_path / "s.jsonl"
+    _prime(path, data, _line_start(data, b"Question 5"))
+    monkeypatch.setattr(jc, "_parser_id_cache", "another-parser")
+    path.write_bytes(data)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_verbatim_has_its_own_checkpoint(tmp_path, cp_dir):
+    data = b"".join(_session_lines(8))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data[: data.index(b"Question 5")])
+    jc.read_claude_code_jsonl(str(path), verbatim=False)
+    assert not os.path.exists(jc.checkpoint_path(str(path), True))
+    with open(path, "ab") as fh:
+        fh.write(data[data.index(b"Question 5") :])
+    got = jc.read_claude_code_jsonl(str(path), verbatim=True)
+    assert got[0] == normalize_conversations(str(path), verbatim=True)[0]
+
+
+def test_checkpoint_is_private_and_dropped_on_request(tmp_path, cp_dir):
+    data = b"".join(_session_lines(6))
+    path = tmp_path / "s.jsonl"
+    _prime(path, data, len(data))
+    cp = jc.checkpoint_path(str(path), False)
+    assert stat.S_IMODE(os.stat(cp).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(cp_dir).st_mode) == 0o700
+    jc.drop_checkpoint(str(path))
+    assert not os.path.exists(cp)
+    jc.drop_checkpoint(str(path))  # absent: no error
+
+
+def test_small_files_get_no_checkpoint(tmp_path, cp_dir, monkeypatch):
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 10**9)
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_other_formats_fall_through_to_the_full_readers(tmp_path, cp_dir):
+    path = tmp_path / "other.jsonl"
+    path.write_text("\n".join(json.dumps({"x": i}) for i in range(50)) + "\n")
+    assert jc.read_claude_code_jsonl(str(path)) is None
+    txt = tmp_path / "s.txt"
+    txt.write_text("> q\nanswer\n\n> q2\nanswer2\n\n> q3\nanswer3\n")
+    assert jc.read_claude_code_jsonl(str(txt)) is None
+
+
+def test_a_corrupt_checkpoint_is_dropped(tmp_path, cp_dir):
+    data = b"".join(_session_lines(6))
+    path = tmp_path / "s.jsonl"
+    _prime(path, data, len(data))
+    cp = jc.checkpoint_path(str(path), False)
+    with open(cp, "wb") as fh:
+        fh.write(b"not gzip")
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+
+
+# ── the drawers ───────────────────────────────────────────────────────────
+
+
+def _drawers(palace_path):
+    col = chromadb.PersistentClient(path=palace_path).get_collection("mempalace_drawers")
+    got = col.get(include=["documents", "metadatas"])
+    return {
+        i: (d, m.get("authored_at"))
+        for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])
+        if m.get("ingest_mode") == "convos"
+    }
+
+
+def _bump(path, t):
+    os.utime(path, (t, t))
+
+
+def test_mine_prefix_then_append_files_the_drawers_of_a_full_mine(
+    tmp_path, cp_dir, fed, monkeypatch
+):
+    data = b"".join(_session_lines(30))
+    cut = _line_start(data, b"Question 17")
+    t0 = 1_900_000_000
+
+    # A: one full mine of the whole transcript
+    full_dir = tmp_path / "a" / "convos"
+    full_dir.mkdir(parents=True)
+    (full_dir / "session.jsonl").write_bytes(data)
+    _bump(full_dir / "session.jsonl", t0 + 100)
+    mine_convos(str(full_dir), str(tmp_path / "a" / "palace"), wing="test")
+    jc.drop_checkpoint(str(full_dir / "session.jsonl"))
+
+    # B: the same path name, mined at the cut, then appended (same inode) and re-mined
+    inc_dir = tmp_path / "b" / "convos"
+    inc_dir.mkdir(parents=True)
+    path = inc_dir / "session.jsonl"
+    path.write_bytes(data[:cut])
+    _bump(path, t0)
+    mine_convos(str(inc_dir), str(tmp_path / "b" / "palace"), wing="test")
+    assert _checkpoint_offset(path) == cut
+    with open(path, "ab") as fh:
+        fh.write(data[cut:])
+    _bump(path, t0 + 100)
+
+    def no_full_read(*a, **k):
+        raise AssertionError("the re-mine read the whole transcript")
+
+    monkeypatch.setattr(convo_miner, "_extract_authored_at", no_full_read)
+    monkeypatch.setattr(convo_miner, "normalize_conversations", no_full_read)
+    fed["bytes"] = 0
+    mine_convos(str(inc_dir), str(tmp_path / "b" / "palace"), wing="test")
+    assert fed["bytes"] == len(data) - cut
+
+    full = _drawers(str(tmp_path / "a" / "palace"))
+    inc = _drawers(str(tmp_path / "b" / "palace"))
+    assert len(full) >= 10
+    # drawer ids hash the source path, which differs between a/ and b/: compare
+    # by the position in the id (source|mode|chunk_index) and the exact text
+    assert sorted(v for v in full.values()) == sorted(v for v in inc.values())
+    assert len(full) == len(inc)
+
+
+def test_mine_resumed_drawer_ids_equal_a_full_mine_of_the_same_path(tmp_path, cp_dir, monkeypatch):
+    data = b"".join(_session_lines(30))
+    cut = _line_start(data, b"Question 21")
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    path = convo_dir / "session.jsonl"
+
+    path.write_bytes(data[:cut])
+    _bump(path, 1_900_000_000)
+    mine_convos(str(convo_dir), str(tmp_path / "inc"), wing="test")
+    with open(path, "ab") as fh:
+        fh.write(data[cut:])
+    _bump(path, 1_900_000_100)
+    mine_convos(str(convo_dir), str(tmp_path / "inc"), wing="test")
+    inc = _drawers(str(tmp_path / "inc"))
+
+    # the same file, same path, mined in full into a fresh palace
+    jc.drop_checkpoint(str(path))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 10**12)
+    mine_convos(str(convo_dir), str(tmp_path / "full"), wing="test")
+    full = _drawers(str(tmp_path / "full"))
+
+    assert len(full) >= 10
+    assert inc == full  # same ids, same text, same authored_at
+
+
+def test_a_checkpoint_untouched_for_30_days_is_pruned(tmp_path, cp_dir):
+    old_path = tmp_path / "old.jsonl"
+    new_path = tmp_path / "new.jsonl"
+    data = b"".join(_session_lines(6))
+    _prime(old_path, data, len(data))
+    old_cp = jc.checkpoint_path(str(old_path), False)
+    stray = cp_dir / "x.json.gz.123.tmp"
+    stray.write_bytes(b"")
+    long_ago = 1_000_000_000
+    os.utime(old_cp, (long_ago, long_ago))
+    os.utime(stray, (long_ago, long_ago))
+    _prime(new_path, data, len(data))  # any write prunes
+    assert not os.path.exists(old_cp)
+    assert not stray.exists()
+    assert os.path.exists(jc.checkpoint_path(str(new_path), False))
+
+
+# ── round 2 (xreview r1 on #698): the store is private, authentic, locked, expiring ──
+
+
+def _forge(path, mutate, *, remac=True, verbatim=False):
+    """Rewrite the stored record through ``mutate(rec)``; re-signed with the
+    directory key when ``remac``, else keeping the old MAC."""
+    import hashlib
+    import hmac
+
+    cp = Path(jc.checkpoint_path(str(path), verbatim))
+    blob = gzip.decompress(cp.read_bytes())
+    head = len(jc._MAGIC) + 65
+    mac, rec = blob[len(jc._MAGIC) : head - 1], json.loads(blob[head:])
+    mutate(rec)
+    body = json.dumps(rec, separators=(",", ":")).encode("ascii")
+    if remac:
+        key = (cp.parent / jc._KEY_NAME).read_bytes()
+        mac = hmac.new(key, body, hashlib.sha256).hexdigest().encode()
+    cp.write_bytes(gzip.compress(jc._MAGIC + mac + b"\n" + body))  # keeps 0600
+
+
+def _two_part(tmp_path, n=10, needle=b"Question 6"):
+    data = b"".join(_session_lines(n))
+    path = tmp_path / "s.jsonl"
+    cut = _line_start(data, needle)
+    _prime(path, data, cut)
+    with open(path, "ab") as fh:
+        fh.write(data[cut:])
+    return path, data, cut
+
+
+def test_a_directory_others_can_read_is_not_used(tmp_path, cp_dir, fed):
+    cp_dir.mkdir(mode=0o755)
+    os.chmod(cp_dir, 0o755)
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert list(cp_dir.iterdir()) == [], "nothing may be written to a directory others can read"
+
+
+def test_a_symlinked_directory_is_not_used(tmp_path, monkeypatch, fed):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(link))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert list(real.iterdir()) == []
+
+
+def test_a_symlinked_checkpoint_is_not_followed(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+    cp = Path(jc.checkpoint_path(str(path), False))
+    elsewhere = tmp_path / "elsewhere.ckpt"
+    os.replace(cp, elsewhere)
+    cp.symlink_to(elsewhere)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data), "a symlinked checkpoint must not be loaded"
+    assert elsewhere.exists(), "the link target is never touched"
+
+
+@pytest.mark.parametrize("how", ["mode", "hardlink"])
+def test_a_checkpoint_not_private_is_not_loaded(tmp_path, cp_dir, fed, how):
+    path, data, cut = _two_part(tmp_path)
+    cp = jc.checkpoint_path(str(path), False)
+    if how == "mode":
+        os.chmod(cp, 0o644)
+    else:
+        os.link(cp, tmp_path / "second-name")
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_a_temp_name_that_exists_is_never_written_through(tmp_path, cp_dir, monkeypatch):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    jc.drop_checkpoint(str(path))  # creates the directory and the lock
+    jc.read_claude_code_jsonl(str(path))  # creates the key
+    jc.drop_checkpoint(str(path))
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"keep me")
+    monkeypatch.setattr(jc.secrets, "token_hex", lambda n: "fixed")
+    os.link(outside, cp_dir / ".fixed.tmp")
+    with open(path, "ab") as fh:
+        fh.write(_line({"type": "user", "message": {"content": "one more"}}) + b"\n")
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert outside.read_bytes() == b"keep me"
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_threads_reading_one_transcript_leave_one_good_checkpoint(tmp_path, cp_dir):
+    import threading
+
+    path, data, cut = _two_part(tmp_path)
+    want = _full(path)
+    got = []
+    threads = [
+        threading.Thread(target=lambda: got.append(jc.read_claude_code_jsonl(str(path))))
+        for _ in range(8)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got == [want] * 8
+    assert _checkpoint_offset(path) == len(data)
+    assert [p.name for p in cp_dir.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_record_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+
+    def invent(rec):
+        rec["messages"][0][1] = "INVENTED"
+        rec["latest"] = "2099-01-01T00:00:00Z"
+
+    _forge(path, invent, remac=False)
+    fed["bytes"] = 0
+    got = jc.read_claude_code_jsonl(str(path))
+    assert got == _full(path)
+    assert "INVENTED" not in got[0]
+    assert fed["bytes"] == len(data)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda r: r["messages"].append([7, "x"]),
+        lambda r: r["messages"].append(["system", "x"]),
+        lambda r: r["messages"].append(["user", 3]),
+        lambda r: r.__setitem__("latest", 5),
+        lambda r: r["tool_use_map"].append([["a"], "Bash"]),
+        lambda r: r.__setitem__("offset", "12"),
+        lambda r: r.__setitem__("saved_at", "now"),
+        lambda r: r.pop("tool_use_map"),
+    ],
+)
+def test_a_signed_record_with_a_bad_schema_is_dropped(tmp_path, cp_dir, fed, mutate):
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, mutate)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_a_record_over_the_size_bound_is_dropped(tmp_path, cp_dir, fed, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+    monkeypatch.setattr(jc, "_decompressed_cap", lambda size: 64)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_no_checkpoint_is_saved_for_an_inode_the_path_no_longer_names(
+    tmp_path, cp_dir, monkeypatch
+):
+    # a miner reading the old file while it is replaced (a scrub's rename) must not publish its text
+    data = b"".join(_session_lines(10))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    inner = jc._feed_line
+    state = {"done": False}
+
+    def replace_mid_read(fold, tsfold, raw, at_start):
+        if not state["done"]:
+            state["done"] = True
+            fresh = tmp_path / ".fresh"
+            fresh.write_bytes(data.replace(b"TOPIC", b"SCRUBD"))
+            os.replace(fresh, path)
+        return inner(fold, tsfold, raw, at_start)
+
+    monkeypatch.setattr(jc, "_feed_line", replace_mid_read)
+    jc.read_claude_code_jsonl(str(path))
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_mine_saves_nothing_while_a_rewriter_holds_the_lock(tmp_path, cp_dir, monkeypatch):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    monkeypatch.setattr(jc, "MINE_LOCK_TIMEOUT_S", 0.1)
+    with jc.checkpoint_dropped(str(path)):
+        assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_failed_drop_is_reported(tmp_path, cp_dir, monkeypatch, caplog):
+    path, data, cut = _two_part(tmp_path)
+
+    def fail(dfd, source_file):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(jc, "_drop_in", fail)
+    with caplog.at_level("WARNING"):
+        assert jc.drop_checkpoint(str(path)) is False
+    assert "removal failed" in caplog.text
+    with pytest.raises(jc.CheckpointDropFailed):
+        with jc.checkpoint_dropped(str(path)):
+            pass
+
+
+def test_an_expired_checkpoint_is_dropped_on_load(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, lambda r: r.__setitem__("saved_at", r["saved_at"] - jc.STALE_AFTER_S - 1))
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data), "an expired checkpoint was loaded"
+
+
+def test_every_mine_prunes_old_checkpoints(tmp_path, cp_dir):
+    data = b"".join(_session_lines(6))
+    other = tmp_path / "other.jsonl"
+    _prime(other, data, len(data))
+    old_cp = jc.checkpoint_path(str(other), False)
+    os.utime(old_cp, (1_000_000_000, 1_000_000_000))
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    (convo_dir / "notes.txt").write_text(
+        "> q\nanswer one\n\n> q2\nanswer two\n\n> q3\nanswer three\n"
+    )
+    mine_convos(str(convo_dir), str(tmp_path / "palace"), wing="test")
+    assert not os.path.exists(old_cp), "a mine that saved nothing must still prune"
+
+
+# ── round 3 (xreview r2 on #698): lock files are kept and validated; drops are synced ──
+
+
+def _lock_path(cp_dir, path):
+    return cp_dir / (jc._stem(str(path)) + jc._LOCK_SUFFIX)
+
+
+def test_prune_never_removes_a_lock_file(tmp_path, cp_dir):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    assert jc.drop_checkpoint(str(path))  # creates the directory and the lock file
+    lock = _lock_path(cp_dir, path)
+    ino = lock.stat().st_ino
+    os.utime(lock, (1_000_000_000, 1_000_000_000))
+    far = 4_000_000_000
+    jc.prune_checkpoints(now=far)
+    jc.prune_checkpoints(now=far)
+    assert lock.exists() and lock.stat().st_ino == ino, "a lock file was pruned"
+
+
+def test_two_pruners_a_miner_and_a_scrubber_never_hold_one_lock_together(tmp_path, cp_dir):
+    # xreview r2's interleaving: an old lock, pruners around a miner that holds it
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    assert jc.drop_checkpoint(str(path))
+    lock = _lock_path(cp_dir, path)
+    os.utime(lock, (1_000_000_000, 1_000_000_000))
+    far = 4_000_000_000
+    jc.prune_checkpoints(now=far)  # pruner A
+    with jc._source_lock(str(path), 1.0):  # the miner
+        jc.prune_checkpoints(now=far)  # pruner B
+        with pytest.raises(jc.CheckpointBusy):  # the scrubber
+            with jc.checkpoint_dropped(str(path), timeout=0.1):
+                pass
+    with jc.checkpoint_dropped(str(path), timeout=0.1):  # free once the miner is done
+        pass
+
+
+def _bad_lock(cp_dir, path, how, tmp_path):
+    assert jc.drop_checkpoint(str(path))
+    lock = _lock_path(cp_dir, path)
+    if how == "mode":
+        os.chmod(lock, 0o644)
+    elif how == "fifo":
+        lock.unlink()
+        os.mkfifo(lock, 0o600)
+    elif how == "hardlink":
+        os.link(lock, tmp_path / "second-name")
+    elif how == "symlink":
+        lock.unlink()
+        target = tmp_path / "target"
+        target.write_bytes(b"")
+        os.chmod(target, 0o600)
+        lock.symlink_to(target)
+
+
+@pytest.mark.parametrize("how", ["mode", "hardlink", "symlink"])
+def test_a_lock_file_that_is_not_private_is_refused(tmp_path, cp_dir, how):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    _bad_lock(cp_dir, path, how, tmp_path)
+    with pytest.raises(jc.CheckpointError, match="lock is not private"):
+        with jc._source_lock(str(path), 0.1):
+            pass
+    # the miner still reads the file (in full, one pass) and stores nothing
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_new_lock_file_is_0600_whatever_the_umask(tmp_path, cp_dir):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    jc.drop_checkpoint(str(path))  # the directory exists first
+    _lock_path(cp_dir, path).unlink()
+    old = os.umask(0o277)
+    try:
+        assert jc.drop_checkpoint(str(path))
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(_lock_path(cp_dir, path).stat().st_mode) == 0o600
+
+
+def test_a_drop_is_synced_before_the_caller_proceeds(tmp_path, cp_dir, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+    events = []
+    real = jc._fsync_dir
+
+    def spy(dfd):
+        events.append("dir-fsync")
+        return real(dfd)
+
+    monkeypatch.setattr(jc, "_fsync_dir", spy)
+    with jc.checkpoint_dropped(str(path)):
+        events.append("inside")
+    assert events == ["dir-fsync", "inside"]
+
+
+def test_a_failed_sync_of_the_drop_is_a_failed_drop(tmp_path, cp_dir, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+
+    def fail(dfd):
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(jc, "_fsync_dir", fail)
+    with pytest.raises(jc.CheckpointDropFailed):
+        with jc.checkpoint_dropped(str(path)):
+            pytest.fail("the rewrite must not run")
+    assert jc.drop_checkpoint(str(path)) is False
+
+
+# ── round 4 (xreview r3 on #698): a protected ancestry, no chmod by path, a moved store ──
+
+_LOCK_CHILD = """
+import sys
+from mempalace import jsonl_checkpoint as jc
+try:
+    with jc._source_lock(sys.argv[1], 0.5):
+        sys.exit(3)
+except jc.CheckpointError as exc:
+    sys.exit(0 if "lock is not private" in str(exc) else 4)
+"""
+
+
+def test_a_fifo_named_like_a_lock_is_refused_without_hanging(tmp_path, cp_dir):
+    # in a child with a bounded wait: an opener that blocks on the FIFO fails the test instead of hanging it
+    import subprocess
+    import sys
+
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    _bad_lock(cp_dir, path, "fifo", tmp_path)
+    repo = Path(__file__).resolve().parents[1]
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _LOCK_CHILD, str(path)],
+            cwd=repo,
+            env=dict(os.environ),
+            timeout=30,
+            capture_output=True,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("opening a FIFO named like a lock blocked")
+    assert done.returncode == 0, done.stderr.decode(errors="replace")[-2000:]
+
+
+def _store_under(tmp_path, monkeypatch, parent_mode):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    os.chmod(parent, parent_mode)
+    store = parent / "cp"
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(store))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    return store
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o775, 0o757])
+def test_a_store_under_a_parent_others_can_write_is_refused(tmp_path, monkeypatch, fed, mode):
+    store = _store_under(tmp_path, monkeypatch, mode)
+    path = tmp_path / "s.jsonl"
+    data = b"".join(_session_lines(8))
+    path.write_bytes(data)
+    with pytest.raises(jc.CheckpointDirUnsafe):
+        jc._open_private_dir()
+    assert not store.exists(), "the store must not even be created there"
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert not store.exists()
+    assert jc.drop_checkpoint(str(path)) is False
+
+
+def test_a_store_under_a_sticky_shared_parent_is_used(tmp_path, monkeypatch):
+    store = _store_under(tmp_path, monkeypatch, 0o1777)
+    path = tmp_path / "s.jsonl"
+    data = b"".join(_session_lines(8))
+    path.write_bytes(data)
+    jc.read_claude_code_jsonl(str(path))
+    assert os.path.exists(jc.checkpoint_path(str(path), False))
+    assert stat.S_IMODE(store.stat().st_mode) == 0o700
+
+
+def test_a_symlink_among_the_ancestors_is_refused(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path / "link" / "cp"))
+    with pytest.raises(jc.CheckpointDirUnsafe):
+        jc._open_private_dir()
+    assert list(real.iterdir()) == []
+
+
+def test_the_store_is_created_with_fchmod_never_chmod_by_path(tmp_path, cp_dir, monkeypatch):
+    def no_chmod(*a, **k):
+        raise AssertionError("chmod by path")
+
+    monkeypatch.setattr(jc.os, "chmod", no_chmod)
+    old = os.umask(0o277)
+    try:
+        fd = jc._open_private_dir()
+        os.close(fd)
+    finally:
+        os.umask(old)
+    st = cp_dir.lstat()
+    assert stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700
+
+
+def test_a_moved_store_lets_no_scrub_run_beside_a_miner(tmp_path, cp_dir):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.drop_checkpoint(str(path))  # the store exists
+    miner_fd = os.open(path, os.O_RDONLY)
+    scrub_fd = os.open(path, os.O_RDONLY)
+    try:
+        assert jc._flock_wait(miner_fd, 1.0)  # the miner's transcript lock
+        with jc._source_lock(str(path), 1.0):  # and its checkpoint lock
+            os.rename(cp_dir, tmp_path / "moved-away")  # the store is moved away
+            with pytest.raises(jc.CheckpointBusy):  # a scrub on the replacement store
+                with jc.checkpoint_dropped(str(path), timeout=0.1, source_fd=scrub_fd):
+                    pytest.fail("the scrub ran beside the miner")
+    finally:
+        os.close(miner_fd)
+        os.close(scrub_fd)
+
+
+def test_no_checkpoint_is_published_into_a_moved_store(tmp_path, cp_dir, monkeypatch):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.drop_checkpoint(str(path))
+    moved = tmp_path / "moved-away"
+    inner = jc._feed_line
+    state = {"done": False}
+
+    def move_mid_read(fold, tsfold, raw, at_start):
+        if not state["done"]:
+            state["done"] = True
+            os.rename(cp_dir, moved)
+        return inner(fold, tsfold, raw, at_start)
+
+    monkeypatch.setattr(jc, "_feed_line", move_mid_read)
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert [p.name for p in moved.iterdir() if p.name.endswith(".ckpt")] == []
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_rewrite_stops_if_the_store_moved_before_it(tmp_path, cp_dir, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+    real = jc._fsync_dir
+
+    def sync_then_move(dfd):
+        real(dfd)
+        os.rename(cp_dir, tmp_path / "moved-away")
+
+    monkeypatch.setattr(jc, "_fsync_dir", sync_then_move)
+    with pytest.raises(jc.CheckpointDirUnsafe, match="moved"):
+        with jc.checkpoint_dropped(str(path)):
+            pytest.fail("the rewrite ran after the store moved")
