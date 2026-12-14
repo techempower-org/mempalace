@@ -69,7 +69,7 @@ PLACEHOLDER = R._placeholder(R.HASH_KIND, "")
 MIN_IDLE_S = 7 * 86400
 # The other hosts of the claude-config Syncthing folder (familiar runs the scrub).
 SYNC_HOSTS = ("katana", "serialhub", "gpu0", "gpu1")
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 # The process scanner, run by python3 on this host and on each other host (ssh, source on stdin). Every process's
 # argv, and the working directory of this user's: the session ids in them, how many processes were read, how many
@@ -79,7 +79,7 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 # A process that vanished is not counted.
 SCAN_SOURCE = r"""
 import json, os, re
-U = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+U = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 ids, read, denied, cwd_hidden, uid = set(), 0, 0, 0, os.getuid()
 try:
     pids = [p for p in os.listdir("/proc") if p.isdigit()]
@@ -103,7 +103,7 @@ for p in pids:
         except OSError:
             cwd_hidden += 1
     read += 1
-    ids.update(U.findall(text))
+    ids.update(i.lower() for i in U.findall(text))
 print(json.dumps({"ids": sorted(ids), "read": read, "denied": denied, "cwd_hidden": cwd_hidden}))
 """
 
@@ -222,12 +222,17 @@ def live_session_ids(hosts: Iterable[str], runner: Optional[Callable] = None) ->
             raise LiveCheckFailed(f"{where}: {type(exc).__name__}") from None
         if denied or not read:
             raise LiveCheckFailed(f"{where}: {denied} process(es) unreadable, {read} read")
-        ids.update(i for i in found if isinstance(i, str) and _UUID.fullmatch(i))
+        ids.update(i.lower() for i in found if isinstance(i, str) and _UUID.fullmatch(i))
     return ids
 
 
 def session_ids_of(path: Path) -> Set[str]:
-    return set(_UUID.findall(str(path)))
+    """Every session id in the path as it will be opened: a relative path is joined to the working directory (never
+    collapsed: ".." is refused later), so a file under a session directory is matched however it was named."""
+    raw = str(path)
+    if not os.path.isabs(raw):
+        raw = os.path.join(os.getcwd(), raw)
+    return {i.lower() for i in _UUID.findall(raw)}
 
 
 # ---- the walk and the replacement ----
@@ -409,13 +414,21 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
 # ---- the run and the report ----
 
 
-def iter_paths(paths: Iterable[str]) -> Iterable[Path]:
+def iter_paths(paths: Iterable[str]) -> Iterable[Tuple[Path, Optional[str]]]:
+    """(path, None) for each file to judge, or (argument, error class) when finding its files failed: the error is
+    reported by class only, so a path holding a value never reaches a message."""
     for raw in paths:
         p = Path(raw)
-        if p.is_dir() and not p.is_symlink():
-            yield from sorted(q for q in p.rglob("*.jsonl"))
-        else:
-            yield p
+        try:
+            if p.is_dir() and not p.is_symlink():
+                found = sorted(q for q in p.rglob("*.jsonl"))
+            else:
+                found = [p]
+        except (OSError, ValueError) as exc:
+            yield p, type(exc).__name__
+            continue
+        for q in found:
+            yield q, None
 
 
 def run(
@@ -423,12 +436,20 @@ def run(
     apply: bool = False,
     min_idle_s: float = MIN_IDLE_S,
     hp=None,
-    live_ids: Set[str] = frozenset(),
     live_check: Optional[Callable[[], Set[str]]] = None,
 ) -> Totals:
+    """Judge (and with ``apply`` replace) every file. ``apply`` needs ``live_check`` (the running sessions on every
+    syncing host, LiveCheckFailed when one cannot be read): it runs before the first file and again right before
+    each rename, so no caller can write without the process checks."""
+    if apply and live_check is None:
+        raise ValueError("apply needs live_check: the running-session check cannot be skipped")
     hp = hp if hp is not None else hash_pass()
+    live_ids = live_check() if apply else set()
     totals = Totals()
-    for path in iter_paths(paths):
+    for path, err in iter_paths(paths):
+        if err:
+            totals.files.append(FileResult(str(path), f"skipped: {err}"))
+            continue
         totals.files.append(
             scrub_file(path, hp, apply, min_idle_s, live_ids, live_check=live_check)
         )
@@ -493,22 +514,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             file=sys.stderr,
         )
         return 4
-    live: Set[str] = set()
-    live_check = None
-    if args.apply:
-        hosts = [h for h in args.hosts.split(",") if h]
+    hosts = [h for h in args.hosts.split(",") if h]
 
-        def live_check() -> Set[str]:
-            return live_session_ids(hosts)
+    def live_check() -> Set[str]:
+        return live_session_ids(hosts)
 
-        try:
-            live = live_check()
-        except LiveCheckFailed as exc:
-            print(
-                f"vault_scrub: cannot read running processes ({exc}); nothing done", file=sys.stderr
-            )
-            return 5
-    totals = run(args.paths, args.apply, args.min_idle, hp, live, live_check)
+    try:
+        totals = run(args.paths, args.apply, args.min_idle, hp, live_check if args.apply else None)
+    except LiveCheckFailed as exc:
+        print(f"vault_scrub: cannot read running processes ({exc}); nothing done", file=sys.stderr)
+        return 5
+    except Exception as exc:  # noqa: BLE001 -- never a traceback: it could carry a path
+        print(
+            f"vault_scrub: stopped ({type(exc).__name__}); see the files' state with a dry run",
+            file=sys.stderr,
+        )
+        return 6
     hit = [f for f in totals.files if f.has_spans]
     if args.list:
         for f in hit:

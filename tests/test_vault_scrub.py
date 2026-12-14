@@ -20,6 +20,7 @@ KEY = bytes(range(32))
 GONE = S.PLACEHOLDER
 OLD = time.time() - 30 * 86400  # idle well past the 7-day rule
 SESSION = "6ac4186d-13e5-4abc-a41f-ee20fff08021"
+NOLIVE = lambda: set()  # noqa: E731 -- no session running anywhere
 
 
 @pytest.fixture
@@ -74,7 +75,7 @@ def test_a_dry_run_counts_and_changes_nothing(tmp_path):
 def test_apply_replaces_only_the_value_spans(tmp_path):
     f = tmp_path / "s.jsonl"
     text = _transcript(f, ROWS)
-    (r,) = S.run([str(f)], apply=True).files
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
     assert r.status == "scrubbed" and not r.error
     out = f.read_text(encoding="utf-8")
     assert out == text.replace(PLAIN, GONE).replace(OTHER, GONE)
@@ -88,7 +89,7 @@ def test_the_new_file_is_fresh_keeps_its_mode_and_last_newline(tmp_path):
     _transcript(f, ROWS, tail="")
     os.chmod(f, 0o640)
     t0 = time.time()
-    S.run([str(f)], apply=True)
+    S.run([str(f)], apply=True, live_check=NOLIVE)
     st = os.stat(f)
     assert st.st_mtime >= t0 - 1
     assert oct(st.st_mode & 0o777) == "0o640"
@@ -102,7 +103,7 @@ def test_the_mode_is_kept_whatever_the_umask(tmp_path):
     os.chmod(f, 0o660)
     old = os.umask(0o077)
     try:
-        S.run([str(f)], apply=True)
+        S.run([str(f)], apply=True, live_check=NOLIVE)
     finally:
         os.umask(old)
     assert oct(os.stat(f).st_mode & 0o777) == "0o660"
@@ -112,7 +113,7 @@ def test_only_transcripts_idle_for_a_week_are_touched(tmp_path):
     assert S.MIN_IDLE_S == 7 * 86400
     f = tmp_path / "s.jsonl"
     text = _transcript(f, ROWS, mtime=time.time() - 6 * 86400)
-    (r,) = S.run([str(f)], apply=True).files
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
     assert r.status == "skipped: modified recently"
     assert f.read_text(encoding="utf-8") == text
 
@@ -123,7 +124,7 @@ def test_a_session_named_by_a_running_process_is_skipped(tmp_path):
     d.mkdir(parents=True)
     f = d / "agent-a1.jsonl"
     text = _transcript(f, ROWS)
-    (r,) = S.run([str(f)], apply=True, live_ids={SESSION}).files
+    (r,) = S.run([str(f)], apply=True, live_check=lambda: {SESSION}).files
     assert r.status == "skipped: its session is named by a running process"
     assert f.read_text(encoding="utf-8") == text
 
@@ -192,10 +193,61 @@ def test_a_session_found_live_right_before_the_rename_is_left_alone(tmp_path):
     d.mkdir()
     f = d / "s.jsonl"
     text = _transcript(f, ROWS)
-    (r,) = S.run([str(f)], apply=True, live_ids=set(), live_check=lambda: {SESSION}).files
+    calls = []
+
+    def check():
+        calls.append(1)
+        return (
+            set() if len(calls) == 1 else {SESSION}
+        )  # idle at the start, resumed before the rename
+
+    (r,) = S.run([str(f)], apply=True, live_check=check).files
     assert r.status == "skipped: its session is named by a running process"
     assert f.read_text(encoding="utf-8") == text
     assert [p.name for p in d.iterdir()] == ["s.jsonl"]
+
+
+def test_a_relative_path_under_a_live_session_is_skipped(tmp_path, monkeypatch):
+    # r4: the session id lives in the working directory, not in the argument "s.jsonl"
+    d = tmp_path / SESSION
+    d.mkdir()
+    f = d / "s.jsonl"
+    text = _transcript(f, ROWS)
+    monkeypatch.chdir(d)
+    (r,) = S.run(["s.jsonl"], apply=True, live_check=lambda: {SESSION}).files
+    assert r.status == "skipped: its session is named by a running process"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_session_ids_match_whatever_their_case(tmp_path):
+    # r4: an upper-case id in argv names the lower-case session directory, and the other way round
+    upper = SESSION.upper()
+    assert S.live_session_ids([], lambda host: _scan([upper])) == {SESSION}
+    d = tmp_path / upper
+    d.mkdir()
+    f = d / "s.jsonl"
+    text = _transcript(f, ROWS)
+    (r,) = S.run([str(f)], apply=True, live_check=lambda: {SESSION}).files
+    assert r.status == "skipped: its session is named by a running process"
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_apply_without_a_live_check_is_refused(tmp_path):
+    # r4: the process checks are not optional for a caller that writes
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    with pytest.raises(ValueError):
+        S.run([str(f)], apply=True)
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_a_discovery_error_never_prints_the_path(tmp_path, capsys):
+    # r4: an argument too long to stat, holding a value, is reported by class only
+    long_name = str(tmp_path / (PLAIN + "x" * 5000))
+    assert S.main([long_name, "--list", "--show-paths"]) == 0
+    out = capsys.readouterr()
+    assert PLAIN not in out.out and PLAIN not in out.err
+    assert "skipped" in out.out
 
 
 def test_a_change_just_before_the_rename_leaves_the_file_alone(tmp_path, monkeypatch):
@@ -213,7 +265,7 @@ def test_a_change_just_before_the_rename_leaves_the_file_alone(tmp_path, monkeyp
                 fh.write(json.dumps({"type": "user", "message": {"content": "late"}}) + "\n")
 
     monkeypatch.setattr(S.os, "fsync", append_after_temp_sync)
-    (r,) = S.run([str(f)], apply=True).files
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
     assert r.status == "skipped: changed while read"
     out = f.read_text(encoding="utf-8")
     assert PLAIN in out and '"late"' in out  # nothing lost, nothing rewritten
@@ -270,7 +322,7 @@ def test_a_swapped_temp_file_is_never_renamed_over_the_transcript(tmp_path, monk
             tmp.write_text("something else\n")
 
     monkeypatch.setattr(S.os, "fsync", swap_temp)
-    (r,) = S.run([str(f)], apply=True).files
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
     assert r.status == "skipped: the temp file was replaced"
     assert f.read_text(encoding="utf-8") == text
 
@@ -284,7 +336,7 @@ def test_a_file_outside_a_private_directory_is_skipped(tmp_path):
         os.chmod(d, 0o755)  # /tmp itself is shared; nothing private on the way
         f = Path(d) / "s.jsonl"
         text = _transcript(f, ROWS)
-        (r,) = S.run([str(f)], apply=True).files
+        (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
         assert r.status == "skipped: not inside a private directory"
         assert f.read_text(encoding="utf-8") == text
     finally:
@@ -298,7 +350,7 @@ def test_a_unicode_separator_inside_a_string_is_not_a_record_break(tmp_path):
     rec = rec.replace("\\u2028", "\u2028")
     f.write_text(rec + "\n", encoding="utf-8")
     os.utime(f, (OLD, OLD))
-    (r,) = S.run([str(f)], apply=True).files
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
     out = f.read_text(encoding="utf-8")
     assert out.count("\n") == 1 and "\u2028" in out
     json.loads(out)  # still one valid record
@@ -312,7 +364,7 @@ def test_a_symlink_is_not_followed(tmp_path):
     text = _transcript(real, ROWS)
     link = tmp_path / "link.jsonl"
     link.symlink_to(real)
-    (r,) = S.run([str(link)], apply=True).files
+    (r,) = S.run([str(link)], apply=True, live_check=NOLIVE).files
     assert r.status == "skipped: a symbolic link on the path"
     assert real.read_text(encoding="utf-8") == text
 
@@ -322,7 +374,7 @@ def test_a_symlinked_directory_on_the_path_is_refused(tmp_path):
     f = tmp_path / "real" / "s.jsonl"
     text = _transcript(f, ROWS)
     (tmp_path / "linked").symlink_to(tmp_path / "real")
-    (r,) = S.run([str(tmp_path / "linked" / "s.jsonl")], apply=True).files
+    (r,) = S.run([str(tmp_path / "linked" / "s.jsonl")], apply=True, live_check=NOLIVE).files
     assert r.status == "skipped: a symbolic link on the path"
     assert f.read_text(encoding="utf-8") == text
 
@@ -332,7 +384,7 @@ def test_a_dotdot_path_is_refused(tmp_path):
     (tmp_path / "real").mkdir()
     f = tmp_path / "s.jsonl"
     text = _transcript(f, ROWS)
-    (r,) = S.run([str(tmp_path / "real" / ".." / "s.jsonl")], apply=True).files
+    (r,) = S.run([str(tmp_path / "real" / ".." / "s.jsonl")], apply=True, live_check=NOLIVE).files
     assert r.status == "skipped: a path component is empty, . or .."
     assert f.read_text(encoding="utf-8") == text
 
@@ -378,7 +430,7 @@ def test_an_error_after_the_rename_is_reported_as_replaced(tmp_path, monkeypatch
 
     monkeypatch.setattr(S.os, "replace", replace)
     monkeypatch.setattr(S.os, "fsync", fsync)
-    (r,) = S.run([str(f)], apply=True).files
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
     assert r.status == "scrubbed" and r.error == "directory sync: OSError"
     assert PLAIN not in f.read_text(encoding="utf-8")
 
@@ -401,7 +453,7 @@ def test_a_close_error_after_the_rename_is_reported_as_replaced(tmp_path, monkey
 
     monkeypatch.setattr(S.os, "replace", replace)
     monkeypatch.setattr(S.os, "close", close)
-    (r,) = S.run([str(f)], apply=True).files
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
     assert r.status == "scrubbed" and "close" in r.error
     assert PLAIN not in f.read_text(encoding="utf-8")
 
@@ -409,7 +461,7 @@ def test_a_close_error_after_the_rename_is_reported_as_replaced(tmp_path, monkey
 def test_an_escaped_backslash_before_a_value(tmp_path):
     f = tmp_path / "s.jsonl"
     _transcript(f, [{"p": f"C:\\{PLAIN}"}, {"p": f"x\\\\{PLAIN}"}])
-    S.run([str(f)], apply=True)
+    S.run([str(f)], apply=True, live_check=NOLIVE)
     out = f.read_text(encoding="utf-8")
     assert PLAIN not in out
     assert [json.loads(line)["p"] for line in out.splitlines()] == [f"C:\\{GONE}", f"x\\\\{GONE}"]
@@ -420,7 +472,7 @@ def test_a_directory_is_walked_for_jsonl_only(tmp_path):
     _transcript(tmp_path / "a" / "s.jsonl", ROWS)
     notes = tmp_path / "a" / "notes.md"
     notes.write_text(f"password {PLAIN}\n")
-    totals = S.run([str(tmp_path)], apply=True)
+    totals = S.run([str(tmp_path)], apply=True, live_check=NOLIVE)
     assert [os.path.basename(r.path) for r in totals.files] == ["s.jsonl"]
     assert PLAIN in notes.read_text()
 
