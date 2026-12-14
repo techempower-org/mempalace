@@ -30,7 +30,9 @@ with ``fchmod``, synced. Right before the rename: the live sessions are read aga
 the same inode, size and mtime, and the temp name must still be the file just written; then the rename, and a sync of
 the directory. The new file keeps a fresh mtime (Sen 15:39, rule 4), so Syncthing sends it as the newer copy rather
 than making a conflict copy; run on one host (familiar) only. An error after the rename (a sync or a close) is
-reported with the file as replaced, never as a skip.
+reported with the file as replaced, never as a skip. A temp left by a refused swap is emptied and removed, best
+effort: if both fail (or the process dies first) it stays in the private directory and can hold unsafe records it
+copied, vault values included.
 
 **Residual race, accepted (Sen 15:39, rule 5):** nothing can be made to wait. A session resumed after the last live
 check of a file (a check that found it idle for a week and named by no process) and writing to it before or after
@@ -431,8 +433,9 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
     finally:
         if not committed:
             # best effort, never raising: an error here must not replace the one that brought us here (a failed
-            # live check has to stop the run). The temp is emptied before it is closed and removed, so one that
-            # cannot be removed keeps nothing (it would otherwise hold unsafe records, values and all)
+            # live check has to stop the run). The temp is emptied, then closed and removed. If emptying AND
+            # removing both fail (or the process dies first), it stays in the private directory and can hold the
+            # unsafe records it copied, vault values included: no stronger promise is made.
             try:
                 os.ftruncate(tfd, 0)
             except OSError:

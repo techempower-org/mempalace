@@ -394,10 +394,16 @@ def test_the_cli_refuses_a_bad_idle_threshold_quietly(tmp_path, arg, capsys):
     assert f.read_text(encoding="utf-8") == text
 
 
-def test_a_temp_that_cannot_be_removed_is_left_empty(tmp_path, monkeypatch):
-    # r7: a refused swap's temp may hold unsafe records with their values; emptied first, it keeps nothing
+# A record no placeholder can fit: the listed number stands bare, so the record is copied as it is (unsafe).
+UNSAFE = {"n": int(NUM), "p": PLAIN}
+
+
+@pytest.mark.parametrize("truncate_fails", [False, True], ids=["emptied", "emptying-fails"])
+def test_a_temp_that_cannot_be_removed(tmp_path, monkeypatch, truncate_fails):
+    # r7/r8: a refused swap's temp holds the scrubbed records and the unsafe ones as they were; emptied first it
+    # keeps nothing; if emptying fails too it keeps them (stated, not hidden); either way the failed check stops
     f = tmp_path / "s.jsonl"
-    _transcript(f, ROWS + [{"n": 1}])
+    _transcript(f, ROWS + [UNSAFE])
     real_unlink = os.unlink
     calls = []
 
@@ -412,11 +418,21 @@ def test_a_temp_that_cannot_be_removed_is_left_empty(tmp_path, monkeypatch):
             raise PermissionError("cannot remove")
         return real_unlink(path, *a, **k)
 
+    def ftruncate(fd, n):
+        raise OSError("cannot truncate")
+
     monkeypatch.setattr(S.os, "unlink", unlink)
+    if truncate_fails:
+        monkeypatch.setattr(S.os, "ftruncate", ftruncate)
     totals = S.run([str(f)], apply=True, live_check=check)
-    assert totals.stopped
+    assert totals.stopped.startswith("cannot read running processes")  # the original failure, kept
     (tmp,) = [p for p in tmp_path.iterdir() if p.name.startswith(".s.jsonl.scrub-")]
-    assert tmp.stat().st_size == 0
+    body = tmp.read_text(encoding="utf-8")
+    if truncate_fails:
+        assert PLAIN in body and GONE in body  # the unsafe record as it was, beside scrubbed ones
+    else:
+        assert body == ""
+    assert PLAIN in f.read_text(encoding="utf-8")  # the transcript itself untouched
 
 
 def test_a_discovery_error_never_prints_the_path(tmp_path, capsys):
