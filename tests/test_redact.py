@@ -3547,7 +3547,7 @@ def _tok_ph():
 
 @pytest.mark.parametrize(
     "head",
-    ["x9Kq2mZ7", "Ab3dEf9hJkLm", "7Fq2", "aB3cD4eF5gH6jK7mN8=", "Q2w+E4r/T6"],
+    ["x9Kq2mZ7", "Ab3dEf9hJkLm", "7Fq2", "aB3cD4eF5gH6jK7mN8="],
 )
 def test_a_mixed_head_against_a_placeholder_is_taken(head):
     for wrap in (
@@ -3678,7 +3678,7 @@ def test_consecutive_and_head_placeholders_are_stable():
 
 
 @pytest.mark.parametrize("n", [19, 20, 21])
-@pytest.mark.parametrize("sep", ["", "=", "-", "+"])
+@pytest.mark.parametrize("sep", ["", "=", "-"])
 def test_a_value_run_at_the_length_boundary_never_survives(n, sep):
     """A mixed value run of 19, 20 or 21 characters (with "=", "-" or "+" inside) glued to a placeholder leaves no run
     of 8+ of itself, whichever kind takes it."""
@@ -3689,3 +3689,30 @@ def test_a_value_run_at_the_length_boundary_never_survives(n, sep):
         out = redact(f"k {run}[redacted token sha256:12345678] k")
         assert _longest_surviving_run(run, out) < 8, (run, out)
         assert redact(out) == out
+
+
+def test_documented_residual_a_head_holding_plus_or_slash_stays():
+    """xreview #700 r4: without provenance "+" and "/" read as paths and versions ("src/C++/Build2", "C++17"), so a
+    head holding or following them is not taken: a stated residual, pinned so a change to it is deliberate."""
+    for text in (
+        "k Q2w+E4r/T6[redacted token sha256:12345678] k",
+        "k EHmUJ6UVO+1ibPWFh9y[redacted token sha256:12345678] k",
+    ):
+        assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "file src/C++/Build2[redacted token sha256:12345678] here",
+        "see a+b/c+d/Item12[redacted token sha256:12345678]",
+        "use C++17[redacted token sha256:12345678] now",
+        "use C++20[redacted token sha256:12345678] now",
+        "ver v1.2.3rc4[redacted token sha256:12345678]",
+        "id AB12CD[redacted token sha256:12345678]",
+        "README2[redacted token sha256:12345678]",
+        "build x86_64-linux-gnu[redacted token sha256:12345678]",
+    ],
+)
+def test_head_pass_leaves_versions_paths_and_ids(text):
+    assert redact(text) == text

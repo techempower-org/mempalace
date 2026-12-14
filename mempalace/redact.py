@@ -1620,47 +1620,41 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 
 
 # A short head left in clear right before a placeholder (Flow 8a08d5b9; xreview r2 of #691): a drawer stored before a
-# fix, or a vendor pass that took a key's tail first ("<18>=ghp_..."), leaves 4-19 characters of the value against
-# "[redacted ...]", under every shape's 17-20 character floor. Measured on the live palace (2026-12-13, counts only):
-# 9,932 such heads in 7,259 drawers, 685 of them mixed like value bytes (not names, not vendor prefixes) in 419 drawers.
-# Taken here: a whole run of 4-19 from the secret alphabet directly against a placeholder (started like the encoded
-# kind's run, or after a JSONL/URL escape), holding two of upper case, lower case and digits, that is not name-shaped
-# ("SESSION_ID=", "apiKey", "token-" stay; judged on the run without its trailing "=", ":", "_" or "-": the name the
-# assignment kind keeps in front of "[redacted assignment]" is name-shaped by that kind's own rule). Residuals: a head
-# split by an escape inside it ("x9Kq\\u0041q2mZ7[...]", "x9Kq%41q2mZ7[...]") keeps the part before the escape; a head
-# right after "/" or "." (a URL path segment, a file-name part) stays; a head holding "/" stays unless it holds a "+"
-# and a mixed piece of 6+ ("docs/x9Kq2mZ7[...]", "src/C++/v2[...]" stay); a key-shaped JSON key glued to a placeholder
-# is taken. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
+# fix, or a vendor pass that took a key's tail first ("<18>=ghp_..."), leaves value characters against "[redacted ...]",
+# under every shape's 17-20 character floor.
+#
+# Without provenance a head is told from text only by shape, and paths, versions and names glued to a placeholder
+# ("src/C++/Build2", "C++17", "example.org/x9...") kept turning up (xreview #700 r1-r4). So the rule is narrow and its
+# residual is stated: a head is a whole run of 4-64 from [A-Za-z0-9_=-] only (no "+", "/" or "."; never started right
+# after one of them, nor after another such character), directly against a placeholder (or after a JSONL, URL or
+# \\uXXXX escape), that
+#   - mixes like random text: a digit, both cases, and a class change at least once per 4 characters, and
+#   - is not name-shaped ("SESSION_ID=", "apiKey", "Item12", "oauth2Token" stay; judged without a trailing "=", ":",
+#     "_" or "-").
+# It becomes its own placeholder; the next pass sees "]" before the placeholder and changes nothing. Residuals: a base64
+# head holding or following "+" or "/" stays, as does a head split by an escape inside it, and a head under 4.
 _HEAD = re.compile(
-    # a whole run: never started after "." or "/" (a host, file name or path goes on before it), so
-    # "example.org/<x>[redacted ...]" keeps its host and path (xreview #700 r1); it may start after a JSONL, URL or
-    # \\uXXXX escape. Up to 64: the pass runs last, so it sees only what every other kind left (a 20-21 run with an
-    # inner "=" was left by all of them)
     r"(?:(?<![A-Za-z0-9_+/=\\%.-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4}))"
-    r"(?P<h>[A-Za-z0-9_+/=-]{4,64})(?=(?P<ph>" + _PLACEHOLDER + r"))"
+    r"(?P<h>[A-Za-z0-9_=-]{4,64})(?=(?P<ph>" + _PLACEHOLDER + r"))"
 )
 
 
 def _name_shaped(s: str) -> bool:
     """An identifier by shape alone: it starts with a letter and every piece between "_", "." or "-" is a word,
-    UPPER, or camelCase with 2+ lower case per hump ("apiKey", "SESSION_ID", "oauth2Token"). Unlike _is_name it does
-    not reject a short name for mixing like random text: a head this short is judged by shape, and value bytes
-    ("x9Kq2mZ7", "aB3cD4eF5gH6") fail the shape."""
+    UPPER, or camelCase with 2+ lower case per hump ("apiKey", "SESSION_ID", "oauth2Token")."""
     return bool(s[:1].isalpha()) and all(
         not p or _NAME_PART.fullmatch(p) for p in _NAME_SEP.split(s)
     )
 
 
-def _base64_with_slash(h: str) -> bool:
-    def mixed(piece: str) -> bool:
-        return (
-            len(piece) >= 6
-            and any("A" <= c <= "Z" for c in piece)
-            and any("a" <= c <= "z" for c in piece)
-            and any("0" <= c <= "9" for c in piece)
-        )
-
-    return "+" in h and any(mixed(piece) for piece in h.split("/"))
+def _mixes_like_random(s: str) -> bool:
+    """Both cases present and a class change (upper, lower, digit) at least once per 4 characters: random text changes
+    class about twice per 3; a name or a version string far less often."""
+    return (
+        any("A" <= c <= "Z" for c in s)
+        and any("a" <= c <= "z" for c in s)
+        and _class_changes(s) * 4 >= len(s)
+    )
 
 
 def _redact_heads(text: str) -> str:
@@ -1669,16 +1663,12 @@ def _redact_heads(text: str) -> str:
 
     def replace(m: re.Match) -> str:
         h = m.group("h")
-        classes = (
-            any("A" <= c <= "Z" for c in h)
-            + any("a" <= c <= "z" for c in h)
-            + any("0" <= c <= "9" for c in h)
-        )
         stem = h.rstrip("=:_-")
-        # a run holding "/" may be a path ("src/v2", "docs/x9Kq2mZ7", "/srv/app/v2/", "src/C++/v2"): it is taken only
-        # when it reads as base64 on two counts, a "+" in it AND a "/"-free piece of 6+ holding upper case, lower case
-        # and digits (xreview #700 r1-r3); anything less is kept, a documented residual
-        if classes < 2 or ("/" in h and not _base64_with_slash(h)) or (stem and _name_shaped(stem)):
+        if (
+            not any("0" <= c <= "9" for c in h)
+            or not _mixes_like_random(stem)
+            or (stem and _name_shaped(stem))
+        ):
             return h
         return _placeholder("head", h)
 
