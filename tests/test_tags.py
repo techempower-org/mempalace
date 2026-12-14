@@ -611,3 +611,24 @@ class TestEveryCandidatePathHonoursTags:
         hits = [{"text": "alpha", "matched_via": "closet", "_source_file_full": "s.md"}]
         searcher._enrich_closet_hits(hits, _Col(), "alpha auth notes", tags=["auth"])
         assert "beta" not in hits[0]["text"], hits[0]["text"]
+
+
+def test_search_hands_its_tags_to_closet_hydration(monkeypatch, config, palace_path, kg):
+    from mempalace import searcher
+
+    _patch_mcp_server(monkeypatch, config, kg)
+    from mempalace.mcp_server import tool_add_drawer, tool_search
+
+    seen = {}
+    real = searcher._enrich_closet_hits
+
+    def spy(*a, **k):
+        seen["tags"] = k.get("tags")
+        return real(*a, **k)
+
+    monkeypatch.setattr(searcher, "_enrich_closet_hits", spy)
+    tool_add_drawer(
+        wing="w", room="r", content="quokka ledger notes", source_file="q.md", tags=["auth"]
+    )
+    tool_search(query="quokka ledger", tags=["auth"], limit=5)
+    assert seen.get("tags") == ["auth"]
