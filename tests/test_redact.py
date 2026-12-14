@@ -2855,9 +2855,8 @@ def _key_has_marker(body):
 def test_base64_keys_by_length_context_and_variant(nbytes, variant, prefix):
     """Every pat_ key, and every bare key holding "+", "/", "=" padding or a digit, leaks no run of 8+.
 
-    Not pinned here, and measured instead: a bare key with NONE of those characters is the token
-    kind's, which needs a digit, so the ~(54/64)^n of such keys with no digit stay as they were before
-    this change (3.4% at 20 characters, 0.4% at 32, under 0.1% from 44); and a "/"-only key fails the
+    Not pinned here, and measured instead: a bare key with NONE of those characters and no digit is the
+    letters kind's (a249396b; test_a_bare_key_with_no_digit_and_no_marker_is_taken pins its rates); and a "/"-only key fails the
     path gate by chance about 1 in 10,000 (2 of 21,600 measured). Both are below.
     """
     import base64
@@ -3406,3 +3405,57 @@ def test_text_the_webhook_rule_must_leave(text):
 def test_the_fragment_was_the_gap():
     """The 22-hex fragment alone (no name beside it) is still passed by every other rule: the name is what tells."""
     assert redact("x " + _WH_FRAG + " y") == "x " + _WH_FRAG + " y"
+
+
+# Flow a249396b: a bare key with no digit and no "+", "/" or "=" (the residual measured above). Keys are random,
+# built at run time.
+def _digitless_keys(nbytes, count, seed):
+    import base64
+
+    rnd = _random.Random(seed)
+    out = []
+    while len(out) < count:
+        enc = base64.b64encode if rnd.random() < 0.5 else base64.urlsafe_b64encode
+        body = enc(rnd.randbytes(nbytes)).decode().rstrip("=")
+        if any(c.isdigit() for c in body) or _key_has_marker(body):
+            continue
+        if (
+            not (any(c.isupper() for c in body) and any(c.islower() for c in body))
+            or len(set(body)) < 8
+        ):
+            continue
+        out.append(body)
+    return out
+
+
+@pytest.mark.parametrize("nbytes,max_missed", [(24, 5), (36, 3)])
+def test_a_bare_key_with_no_digit_and_no_marker_is_taken(nbytes, max_missed):
+    """Of 200 random digitless keys, at most 5 of 32 characters (measured 0.8%) and 3 of 48 (0.2%) stay; a taken one
+    leaves no run of 8+."""
+    missed = 0
+    for body in _digitless_keys(nbytes, 200, nbytes * 7919):
+        out = redact(f"key {body} end")
+        if body in out:
+            missed += 1
+        else:
+            assert _longest_surviving_run(body, out) == 0, out
+    assert missed <= max_missed
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "getUserIdFromSessionToken",
+        "XMLHttpRequestUploadEventTarget",
+        "SecretPatternsUnavailableErrorHandler",
+        "test_a_bare_key_with_no_digit_and_no_marker_is_taken",
+        "-home-jp-Projects-palace-nemotron",
+        "CONSTANT_CASE_NAME_THAT_IS_LONG",
+        "palace-secrets-shard-rotation-notes",
+        "HTTPServerErrorResponseHandler",
+        "parseHTMLDocumentFromString",
+        "TestSSHReusesAMasterOnlyFromAnAnchoredPrivateDir",
+    ],
+)
+def test_identifiers_with_no_digit_stay(name):
+    assert redact(f"see {name} here") == f"see {name} here"
