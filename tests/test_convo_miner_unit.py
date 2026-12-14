@@ -521,7 +521,12 @@ class TestScanConvos:
         (tmp_path / "workflows" / "wf_notes.json").write_text("{}", encoding="utf-8")
         (tmp_path / "session.jsonl").write_text('{"type": "user"}', encoding="utf-8")
         files = scan_convos(str(tmp_path))
-        assert sorted(f.name for f in files) == ["chat.md", "session.jsonl", "wf_chat.md", "wf_notes.json"]
+        assert sorted(f.name for f in files) == [
+            "chat.md",
+            "session.jsonl",
+            "wf_chat.md",
+            "wf_notes.json",
+        ]
 
     @pytest.mark.skipif(
         sys.platform == "win32",
