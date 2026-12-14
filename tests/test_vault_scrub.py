@@ -289,6 +289,72 @@ def test_the_report_after_a_mid_run_stop_counts_what_was_replaced(tmp_path, monk
     assert "1 file(s) replaced before it" in err and "nothing done" not in err
 
 
+def test_a_failing_temp_cleanup_does_not_hide_a_failed_live_check(tmp_path, monkeypatch):
+    # r6: the cleanup error must not replace the LiveCheckFailed that stops the run
+    first, second = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    _transcript(first, ROWS)
+    text2 = _transcript(second, ROWS)
+    real_unlink = os.unlink
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 2:  # a.jsonl's re-check, right before its rename
+            raise S.LiveCheckFailed("host 3 of 5: OSError")
+        return set()
+
+    def unlink(path, *a, **k):
+        if str(path).startswith(".a.jsonl.scrub-"):
+            raise PermissionError("cannot remove")
+        return real_unlink(path, *a, **k)
+
+    monkeypatch.setattr(S.os, "unlink", unlink)
+    totals = S.run([str(tmp_path)], apply=True, live_check=check)
+    assert totals.stopped.startswith("cannot read running processes")
+    assert [
+        os.path.basename(r.path) for r in totals.files
+    ] == []  # a.jsonl stopped before its rename
+    assert second.read_text(encoding="utf-8") == text2
+    assert PLAIN in first.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        json.dumps({"read": 5, "denied": 0, "ids": None}),
+        json.dumps({"read": 5, "denied": 0, "ids": "6ac4186d-13e5-4abc-a41f-ee20fff08021"}),
+        json.dumps({"read": 5, "denied": 0, "ids": ["not-a-uuid"]}),
+        json.dumps({"read": "5", "denied": 0, "ids": []}),
+        json.dumps({"read": 5, "denied": -1, "ids": []}),
+        json.dumps({"read": True, "denied": 0, "ids": []}),
+    ],
+    ids=["ids-null", "ids-string", "ids-not-uuid", "read-text", "denied-negative", "read-bool"],
+)
+def test_a_malformed_report_is_a_failed_check(bad):
+    with pytest.raises(S.LiveCheckFailed):
+        S.live_session_ids([], lambda host: bad)
+
+
+def test_a_malformed_report_mid_run_stops_and_reports(tmp_path, monkeypatch, capsys):
+    # r6: after one file is replaced, a malformed report stops the run with exit 5 and the right count
+    _transcript(tmp_path / "a.jsonl", ROWS)
+    _transcript(tmp_path / "b.jsonl", ROWS)
+    calls = []
+
+    def runner(host):
+        calls.append(1)
+        if (
+            len(calls) > 10
+        ):  # start (5 hosts) and a.jsonl's re-check (5 hosts) succeed; then garbage
+            return json.dumps({"read": 5, "denied": 0, "ids": None})
+        return _scan()
+
+    monkeypatch.setattr(S, "_run_scan", runner)
+    assert S.main([str(tmp_path), "--apply"]) == 5
+    err = capsys.readouterr().err
+    assert "1 file(s) replaced before it" in err
+
+
 def test_a_discovery_error_never_prints_the_path(tmp_path, capsys):
     # r4: an argument too long to stat, holding a value, is reported by class only
     long_name = str(tmp_path / (PLAIN + "x" * 5000))

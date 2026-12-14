@@ -220,12 +220,22 @@ def live_session_ids(hosts: Iterable[str], runner: Optional[Callable] = None) ->
         where = f"host {i} of {len(targets)}"
         try:
             got = json.loads(runner(host))
-            read, denied, found = int(got["read"]), int(got["denied"]), got["ids"]
+            read, denied, found = got["read"], got["denied"], got["ids"]
         except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
             raise LiveCheckFailed(f"{where}: {type(exc).__name__}") from None
+        # the whole report is checked: anything malformed is a failed check, never an empty set of sessions
+        if not (
+            type(read) is int
+            and type(denied) is int
+            and read >= 0
+            and denied >= 0
+            and isinstance(found, list)
+            and all(isinstance(i, str) and _UUID.fullmatch(i) for i in found)
+        ):
+            raise LiveCheckFailed(f"{where}: a malformed report")
         if denied or not read:
             raise LiveCheckFailed(f"{where}: {denied} process(es) unreadable, {read} read")
-        ids.update(i.lower() for i in found if isinstance(i, str) and _UUID.fullmatch(i))
+        ids.update(i.lower() for i in found)
     return ids
 
 
@@ -410,9 +420,11 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
     finally:
         _close(tfd, errors if committed else [])
         if not committed:
+            # best effort, never raising: an error here must not replace the one that brought us here (a failed
+            # live check has to stop the run); a temp left behind holds only scrubbed text
             try:
                 os.unlink(tmp, dir_fd=dfd)
-            except FileNotFoundError:
+            except OSError:
                 pass
 
 
