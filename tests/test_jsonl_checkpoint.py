@@ -667,3 +667,113 @@ def test_every_mine_prunes_old_checkpoints(tmp_path, cp_dir):
     )
     mine_convos(str(convo_dir), str(tmp_path / "palace"), wing="test")
     assert not os.path.exists(old_cp), "a mine that saved nothing must still prune"
+
+
+# ── round 3 (xreview r2 on #698): lock files are kept and validated; drops are synced ──
+
+
+def _lock_path(cp_dir, path):
+    return cp_dir / (jc._stem(str(path)) + jc._LOCK_SUFFIX)
+
+
+def test_prune_never_removes_a_lock_file(tmp_path, cp_dir):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    assert jc.drop_checkpoint(str(path))  # creates the directory and the lock file
+    lock = _lock_path(cp_dir, path)
+    ino = lock.stat().st_ino
+    os.utime(lock, (1_000_000_000, 1_000_000_000))
+    far = 4_000_000_000
+    jc.prune_checkpoints(now=far)
+    jc.prune_checkpoints(now=far)
+    assert lock.exists() and lock.stat().st_ino == ino, "a lock file was pruned"
+
+
+def test_two_pruners_a_miner_and_a_scrubber_never_hold_one_lock_together(tmp_path, cp_dir):
+    # xreview r2's interleaving: an old lock, pruners around a miner that holds it
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    assert jc.drop_checkpoint(str(path))
+    lock = _lock_path(cp_dir, path)
+    os.utime(lock, (1_000_000_000, 1_000_000_000))
+    far = 4_000_000_000
+    jc.prune_checkpoints(now=far)  # pruner A
+    with jc._source_lock(str(path), 1.0):  # the miner
+        jc.prune_checkpoints(now=far)  # pruner B
+        with pytest.raises(jc.CheckpointBusy):  # the scrubber
+            with jc.checkpoint_dropped(str(path), timeout=0.1):
+                pass
+    with jc.checkpoint_dropped(str(path), timeout=0.1):  # free once the miner is done
+        pass
+
+
+def _bad_lock(cp_dir, path, how, tmp_path):
+    assert jc.drop_checkpoint(str(path))
+    lock = _lock_path(cp_dir, path)
+    if how == "mode":
+        os.chmod(lock, 0o644)
+    elif how == "fifo":
+        lock.unlink()
+        os.mkfifo(lock, 0o600)
+    elif how == "hardlink":
+        os.link(lock, tmp_path / "second-name")
+    elif how == "symlink":
+        lock.unlink()
+        target = tmp_path / "target"
+        target.write_bytes(b"")
+        os.chmod(target, 0o600)
+        lock.symlink_to(target)
+
+
+@pytest.mark.parametrize("how", ["mode", "fifo", "hardlink", "symlink"])
+def test_a_lock_file_that_is_not_private_is_refused(tmp_path, cp_dir, how):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    _bad_lock(cp_dir, path, how, tmp_path)
+    with pytest.raises(jc.CheckpointError, match="lock is not private"):
+        with jc._source_lock(str(path), 0.1):
+            pass
+    # the miner still reads the file (in full, one pass) and stores nothing
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_new_lock_file_is_0600_whatever_the_umask(tmp_path, cp_dir):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    jc.drop_checkpoint(str(path))  # the directory exists first
+    _lock_path(cp_dir, path).unlink()
+    old = os.umask(0o277)
+    try:
+        assert jc.drop_checkpoint(str(path))
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(_lock_path(cp_dir, path).stat().st_mode) == 0o600
+
+
+def test_a_drop_is_synced_before_the_caller_proceeds(tmp_path, cp_dir, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+    events = []
+    real = jc._fsync_dir
+
+    def spy(dfd):
+        events.append("dir-fsync")
+        return real(dfd)
+
+    monkeypatch.setattr(jc, "_fsync_dir", spy)
+    with jc.checkpoint_dropped(str(path)):
+        events.append("inside")
+    assert events == ["dir-fsync", "inside"]
+
+
+def test_a_failed_sync_of_the_drop_is_a_failed_drop(tmp_path, cp_dir, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+
+    def fail(dfd):
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(jc, "_fsync_dir", fail)
+    with pytest.raises(jc.CheckpointDropFailed):
+        with jc.checkpoint_dropped(str(path)):
+            pytest.fail("the rewrite must not run")
+    assert jc.drop_checkpoint(str(path)) is False

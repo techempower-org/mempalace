@@ -122,6 +122,53 @@ def test_a_checkpoint_that_cannot_be_removed_stops_the_scrub_and_is_counted(
     assert Path(mine_cp.checkpoint_path(str(f), False)).exists()
 
 
+def test_a_failed_sync_of_the_checkpoint_drop_stops_the_scrub(tmp_path, mine_cp, monkeypatch):
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    assert mine_cp.read_claude_code_jsonl(str(f)) is not None
+
+    def fail(dfd):
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(mine_cp, "_fsync_dir", fail)
+    totals = S.run([str(f)], apply=True, live_check=NOLIVE)
+    assert totals.count("skipped: its mine checkpoint could not be removed") == 1
+    assert f.read_text(encoding="utf-8") == text
+
+
+def test_the_checkpoint_drop_is_on_disk_before_the_rename(tmp_path, mine_cp, monkeypatch):
+    f = tmp_path / "s.jsonl"
+    _transcript(f, ROWS)
+    assert mine_cp.read_claude_code_jsonl(str(f)) is not None
+    events = []
+    real_sync, real_replace = mine_cp._fsync_dir, os.replace
+
+    def sync(dfd):
+        events.append("checkpoint-dir-fsync")
+        return real_sync(dfd)
+
+    def replace(*a, **k):
+        events.append("rename")
+        return real_replace(*a, **k)
+
+    monkeypatch.setattr(mine_cp, "_fsync_dir", sync)
+    monkeypatch.setattr(S.os, "replace", replace)
+    (r,) = S.run([str(f)], apply=True, live_check=NOLIVE).files
+    assert r.status == "scrubbed"
+    assert events == ["checkpoint-dir-fsync", "rename"]
+
+
+def test_a_lock_file_that_is_not_private_stops_the_scrub(tmp_path, mine_cp):
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    assert mine_cp.drop_checkpoint(str(f))
+    lock = Path(mine_cp.checkpoint_dir()) / (mine_cp._stem(str(f)) + mine_cp._LOCK_SUFFIX)
+    os.chmod(lock, 0o644)
+    totals = S.run([str(f)], apply=True, live_check=NOLIVE)
+    assert totals.count("skipped: its mine checkpoint lock is not private") == 1
+    assert f.read_text(encoding="utf-8") == text
+
+
 def test_a_scrubbed_transcript_takes_its_mine_checkpoint_with_it(tmp_path, mine_cp):
     # the miner's parse checkpoint is a copy of the old text, values included (row a6cabee8)
     jc = mine_cp

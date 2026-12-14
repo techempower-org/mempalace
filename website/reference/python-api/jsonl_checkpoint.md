@@ -61,7 +61,9 @@ The checkpoint holds transcript text
   this user, mode 0700, not a symlink; otherwise no checkpoint is read or
   written (the transcript is still read in one pass). Every file in it is
   opened relative to that directory's descriptor, never following a symlink,
-  and must be a regular file owned by this user, mode 0600, with one link.
+  and must be a regular file owned by this user, mode 0600, with one link:
+  checkpoints, the key and the lock files alike (a lock is opened
+  non-blocking, so a FIFO under its name cannot hang the mine).
 * A checkpoint is written to a fresh temp name (``O_CREAT|O_EXCL``), synced,
   then renamed into place.
 * Each record carries an HMAC-SHA256 under a 32-byte key in the same
@@ -73,12 +75,19 @@ The checkpoint holds transcript text
 * One lock per transcript (``&lt;key>.lock``, ``flock``) is held by the miner
   from the load to the save and by ``vault_scrub`` from dropping the
   checkpoint to renaming the scrubbed file in: a miner cannot publish the old
-  text after the scrub, and a crash after the rename leaves no copy. The save
-  also re-checks, under the lock, that the transcript's path still names the
-  inode that was read.
+  text after the scrub. The removal is synced to disk (directory fsync)
+  before the rename may happen, so neither a process crash nor a power loss
+  leaves the old text beside the scrubbed file; a failed sync counts as a
+  failed removal. The save also re-checks, under the lock, that the
+  transcript's path still names the inode that was read. Lock files are
+  never deleted (they hold no text): deleting one cannot be made race-free.
+  The miner holds this lock only while it reads the transcript, takes no
+  other lock inside it and calls no ``live_check``; ``vault_scrub`` calls its
+  ``live_check`` (a process scan) inside it and takes no other lock, so no
+  lock-order cycle exists.
 * A checkpoint written more than 30 days ago is dropped when it is next
-  loaded, and every mine prunes the directory. Unlinking a file is not
-  secure erasure.
+  loaded, and every mine prunes the directory (checkpoints and crashed temps,
+  never locks or the key). Unlinking a file is not secure erasure.
 
 Files under 4 MiB get no checkpoint: a full read of them is cheap.
 
@@ -137,8 +146,8 @@ False (and logs a warning) when that failed; never raises.
 def prune_checkpoints(now: Optional[float] = None) -> None
 ```
 
-Remove checkpoints written more than 30 days ago (and crashed temps,
-unheld old locks). Every mine calls this. Never raises.
+Remove checkpoints written more than 30 days ago (and crashed temps).
+Lock files and the key are kept. Every mine calls this. Never raises.
 
 ### `read_claude_code_jsonl`
 

@@ -57,7 +57,9 @@ The checkpoint holds transcript text
   this user, mode 0700, not a symlink; otherwise no checkpoint is read or
   written (the transcript is still read in one pass). Every file in it is
   opened relative to that directory's descriptor, never following a symlink,
-  and must be a regular file owned by this user, mode 0600, with one link.
+  and must be a regular file owned by this user, mode 0600, with one link:
+  checkpoints, the key and the lock files alike (a lock is opened
+  non-blocking, so a FIFO under its name cannot hang the mine).
 * A checkpoint is written to a fresh temp name (``O_CREAT|O_EXCL``), synced,
   then renamed into place.
 * Each record carries an HMAC-SHA256 under a 32-byte key in the same
@@ -69,12 +71,19 @@ The checkpoint holds transcript text
 * One lock per transcript (``<key>.lock``, ``flock``) is held by the miner
   from the load to the save and by ``vault_scrub`` from dropping the
   checkpoint to renaming the scrubbed file in: a miner cannot publish the old
-  text after the scrub, and a crash after the rename leaves no copy. The save
-  also re-checks, under the lock, that the transcript's path still names the
-  inode that was read.
+  text after the scrub. The removal is synced to disk (directory fsync)
+  before the rename may happen, so neither a process crash nor a power loss
+  leaves the old text beside the scrubbed file; a failed sync counts as a
+  failed removal. The save also re-checks, under the lock, that the
+  transcript's path still names the inode that was read. Lock files are
+  never deleted (they hold no text): deleting one cannot be made race-free.
+  The miner holds this lock only while it reads the transcript, takes no
+  other lock inside it and calls no ``live_check``; ``vault_scrub`` calls its
+  ``live_check`` (a process scan) inside it and takes no other lock, so no
+  lock-order cycle exists.
 * A checkpoint written more than 30 days ago is dropped when it is next
-  loaded, and every mine prunes the directory. Unlinking a file is not
-  secure erasure.
+  loaded, and every mine prunes the directory (checkpoints and crashed temps,
+  never locks or the key). Unlinking a file is not secure erasure.
 
 Files under 4 MiB get no checkpoint: a full read of them is cheap.
 """
@@ -289,6 +298,41 @@ def _key(dfd: int) -> bytes:
     raise CheckpointError("the checkpoint key could not be created")
 
 
+def _open_lock(dfd: int, name: str) -> int:
+    """Open (creating) a transcript's lock file with the checks every file in
+    the directory gets: no symlink, no blocking on a special file, a regular
+    file owned by this user, mode 0600 (set on creation, whatever the umask),
+    one link. -1 when the name vanished between the two opens. Raises
+    CheckpointError for a lock file that is not private."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    created = False
+    try:
+        fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dfd)
+        created = True
+    except FileExistsError:
+        try:
+            fd = os.open(name, flags, dir_fd=dfd)
+        except FileNotFoundError:
+            return -1
+        except OSError as exc:  # a symlink (ELOOP) and the like
+            raise CheckpointError("its mine checkpoint lock is not private") from exc
+    try:
+        if created:
+            os.fchmod(fd, 0o600)
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+            or st.st_nlink != 1
+        ):
+            raise CheckpointError("its mine checkpoint lock is not private")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 @contextlib.contextmanager
 def _source_lock(source_file: str, timeout: float):
     """Hold the transcript's lock; yields the directory descriptor.
@@ -299,7 +343,9 @@ def _source_lock(source_file: str, timeout: float):
     lock_fd = -1
     try:
         while True:
-            lock_fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+            lock_fd = _open_lock(dfd, name)
+            if lock_fd == -1:
+                continue  # removed between two opens (by hand): open again
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -309,8 +355,8 @@ def _source_lock(source_file: str, timeout: float):
                     raise CheckpointBusy("its mine checkpoint is in use") from None
                 time.sleep(0.05)
                 continue
-            # The prune may have unlinked this lock file before we locked it:
-            # hold only the file the name still links to.
+            # Lock files are never unlinked by this module; if one was removed
+            # by hand after we opened it, hold only the file the name links to.
             held = os.fstat(lock_fd)
             try:
                 cur = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -330,6 +376,10 @@ def _source_lock(source_file: str, timeout: float):
                     os.close(fd)
                 except OSError:
                     logger.warning("mine checkpoint: closing the lock failed", exc_info=True)
+
+
+def _fsync_dir(dfd: int) -> None:
+    os.fsync(dfd)
 
 
 def _drop_in(dfd: int, source_file: str) -> None:
@@ -355,6 +405,9 @@ def checkpoint_dropped(source_file: str, timeout: Optional[float] = None):
     with _source_lock(source_file, timeout) as dfd:
         try:
             _drop_in(dfd, source_file)
+            # The unlinks reach the disk before the caller's rewrite does: a
+            # power loss must not bring the old text back beside a scrubbed file.
+            _fsync_dir(dfd)
         except OSError as exc:
             logger.warning("mine checkpoint: removal failed (%s)", type(exc).__name__)
             raise CheckpointDropFailed("its mine checkpoint could not be removed") from exc
@@ -384,9 +437,10 @@ def _prune_in(dfd: int, now: float) -> None:
             limit = STALE_AFTER_S
         elif name.endswith(_TMP_SUFFIX):
             limit = _TMP_STALE_S
-        elif name.endswith(_LOCK_SUFFIX):
-            limit = STALE_AFTER_S
         else:
+            # Never a lock file: unlinking one can let two holders in (a pruner
+            # holding the old inode removes the name of its replacement), and a
+            # lock file holds no text. Never the key.
             continue
         try:
             st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
@@ -394,26 +448,12 @@ def _prune_in(dfd: int, now: float) -> None:
             continue
         if now - st.st_mtime < limit:
             continue
-        if name.endswith(_LOCK_SUFFIX):
-            # Only an unheld lock; a later locker re-checks the name's inode.
-            try:
-                fd = os.open(name, os.O_RDWR | os.O_NOFOLLOW, dir_fd=dfd)
-            except OSError:
-                continue
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                _unlink(dfd, name)
-            except BlockingIOError:
-                pass
-            finally:
-                os.close(fd)
-        else:
-            _unlink(dfd, name)
+        _unlink(dfd, name)
 
 
 def prune_checkpoints(now: Optional[float] = None) -> None:
-    """Remove checkpoints written more than 30 days ago (and crashed temps,
-    unheld old locks). Every mine calls this. Never raises."""
+    """Remove checkpoints written more than 30 days ago (and crashed temps).
+    Lock files and the key are kept. Every mine calls this. Never raises."""
     try:
         dfd = _open_private_dir(create=False)
     except FileNotFoundError:
