@@ -18,6 +18,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-13]
+
+
+### Changed
+
+
+- **a re-mine of a growing Claude Code transcript reads only the bytes appended since the last mine** ([`b4f2b3a`](https://github.com/techempower-org/mempalace/commit/b4f2b3a))
+  Every mine of a live session re-read its whole .jsonl twice (normalize,
+  then authored_at): 30-48 MB/s of reads on familiar for transcripts of
+  479 MB and 279 MB (flow row a6cabee8). The Claude Code parse is now a fold
+  over lines; mempalace/jsonl_checkpoint.py stores its state at the last
+  complete line (one pass for both readers) and the next mine resumes there.
+  Contract: append-only sources. The checkpoint is used only for the same
+  inode, a file at least as long, a matching fingerprint of sampled bytes
+  before the offset, the same parser source and verbatim setting, and a
+  record under 30 days old; an edit that keeps inode and length and misses
+  every sampled window is not detected (vault_scrub always renames). The
+  store: a private 0700 directory reached from / without following links
+  through ancestors owned by root or this user and not writable by others
+  unless sticky (created with mkdir then fchmod on its fd), 0600
+  single-link files, O_EXCL temps synced then renamed, an HMAC over each
+  record with a local key, a strict schema and a decompressed-size bound.
+  Two locks in one order (an flock on the transcript inode, then a lock
+  file in the store) are held by the miner from load to save (which
+  re-checks the inode and that the store was not moved) and by vault_scrub
+  from dropping the checkpoint to its rename, the drop synced to disk
+  (directory fsync) before the rename;
+  a drop or sync that fails leaves the transcript unscrubbed and is
+  counted. Lock files get the same checks as checkpoints and are never
+  deleted. Every mine prunes checkpoints older than 30 days. Drawers are
+  those of a full mine: proved by mining a fixture whole vs. at a cut and
+  then appended.
+
+  *Tests:* 64 (test_jsonl_checkpoint.py 57, test_vault_scrub.py 7)
+  *Files:* `mempalace/jsonl_checkpoint.py`, `mempalace/normalize.py`, `mempalace/convo_miner.py`, `mempalace/vault_scrub.py`, `tests/test_jsonl_checkpoint.py`, `tests/test_vault_scrub.py`
+
+
 ## [2026-12-12]
 
 

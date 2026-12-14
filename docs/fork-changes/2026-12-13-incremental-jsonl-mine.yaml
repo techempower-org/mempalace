@@ -2,7 +2,7 @@ seq: 227
 id: incremental-jsonl-mine
 date: '2026-12-13'
 bucket: Changed
-commit: HEAD
+commit: b4f2b3a
 area: Performance
 summary: a re-mine of a growing Claude Code transcript reads only the bytes appended since the last mine
 body: |
