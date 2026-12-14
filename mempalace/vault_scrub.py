@@ -53,6 +53,7 @@ Usage: ``python -m mempalace.vault_scrub [--apply] [--min-idle S] [--hosts h1,h2
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -66,6 +67,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Set, Tuple
 
+from . import jsonl_checkpoint as _ckpt
 from . import redact as R
 
 PLACEHOLDER = R._placeholder(R.HASH_KIND, "")
@@ -409,30 +411,36 @@ def _replace(dfd, name, path, st, data: bytes, res: FileResult, live_check, erro
         while view:
             view = view[os.write(tfd, view) :]
         os.fsync(tfd)
-        # right before the rename (Sen 15:39, rules 2 and 3): live sessions read again; the original unchanged; the
-        # temp name still the file just written
-        if session_ids_of(path) & live_check():
-            res.status = "skipped: its session is named by a running process"
-            return res
-        if not _same_path(dfd, name, st):
-            res.status = "skipped: changed while read"
-            return res
-        tst = os.stat(tmp, dir_fd=dfd, follow_symlinks=False)
-        fst = os.fstat(tfd)
-        if (tst.st_dev, tst.st_ino) != (fst.st_dev, fst.st_ino):
-            res.status = "skipped: the temp file was replaced"
-            return res
-        os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-        committed = True
-        res.status = "partial" if res.unsafe else "scrubbed"
-        # the miner's parse checkpoint holds the old text (values included): it goes with the old bytes. A new inode
-        # never matches it anyway; this removes the copy now rather than at the file's next mine. Never raises.
-        try:
-            from .jsonl_checkpoint import drop_checkpoint
-
-            drop_checkpoint(str(path))
-        except Exception:
-            pass
+        with contextlib.ExitStack() as held:
+            # the miner's parse checkpoint is a copy of the old text, values included (row a6cabee8): it is removed
+            # under the transcript's lock BEFORE the rename, and the lock is held through it, so no miner can publish
+            # the old text afterwards and a crash after the rename leaves no copy. A lock held too long, a removal
+            # that fails or a checkpoint directory that is not private leaves the file alone, reported and counted.
+            try:
+                held.enter_context(_ckpt.checkpoint_dropped(str(path)))
+            except OSError as exc:
+                res.status = (
+                    f"skipped: {exc}"
+                    if isinstance(exc, _ckpt.CheckpointError)
+                    else (f"skipped: mine checkpoint {type(exc).__name__}")
+                )
+                return res
+            # right before the rename (Sen 15:39, rules 2 and 3): live sessions read again; the original unchanged;
+            # the temp name still the file just written
+            if session_ids_of(path) & live_check():
+                res.status = "skipped: its session is named by a running process"
+                return res
+            if not _same_path(dfd, name, st):
+                res.status = "skipped: changed while read"
+                return res
+            tst = os.stat(tmp, dir_fd=dfd, follow_symlinks=False)
+            fst = os.fstat(tfd)
+            if (tst.st_dev, tst.st_ino) != (fst.st_dev, fst.st_ino):
+                res.status = "skipped: the temp file was replaced"
+                return res
+            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            committed = True
+            res.status = "partial" if res.unsafe else "scrubbed"
         try:
             os.fsync(dfd)
         except OSError as exc:

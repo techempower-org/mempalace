@@ -9,9 +9,11 @@ for the drawers (ids and text).
 Fixtures are fake sessions built at run time.
 """
 
+import gzip
 import json
 import os
 import stat
+from pathlib import Path
 
 import chromadb
 import pytest
@@ -158,11 +160,15 @@ def fed(monkeypatch):
     return counter
 
 
-def _checkpoint_offset(path):
-    import gzip
+def _record(path, verbatim=False):
+    """The stored record (the body after the magic line and the MAC line)."""
+    blob = gzip.decompress(Path(jc.checkpoint_path(str(path), verbatim)).read_bytes())
+    head = len(jc._MAGIC) + 65
+    return json.loads(blob[head:])
 
-    with gzip.open(jc.checkpoint_path(str(path), False), "rt") as fh:
-        return json.load(fh)["offset"]
+
+def _checkpoint_offset(path):
+    return _record(path)["offset"]
 
 
 def test_resume_at_every_line_equals_a_full_read(tmp_path, cp_dir, fed):
@@ -433,3 +439,231 @@ def test_a_checkpoint_untouched_for_30_days_is_pruned(tmp_path, cp_dir):
     assert not os.path.exists(old_cp)
     assert not stray.exists()
     assert os.path.exists(jc.checkpoint_path(str(new_path), False))
+
+
+# ── round 2 (xreview r1 on #698): the store is private, authentic, locked, expiring ──
+
+
+def _forge(path, mutate, *, remac=True, verbatim=False):
+    """Rewrite the stored record through ``mutate(rec)``; re-signed with the
+    directory key when ``remac``, else keeping the old MAC."""
+    import hashlib
+    import hmac
+
+    cp = Path(jc.checkpoint_path(str(path), verbatim))
+    blob = gzip.decompress(cp.read_bytes())
+    head = len(jc._MAGIC) + 65
+    mac, rec = blob[len(jc._MAGIC) : head - 1], json.loads(blob[head:])
+    mutate(rec)
+    body = json.dumps(rec, separators=(",", ":")).encode("ascii")
+    if remac:
+        key = (cp.parent / jc._KEY_NAME).read_bytes()
+        mac = hmac.new(key, body, hashlib.sha256).hexdigest().encode()
+    cp.write_bytes(gzip.compress(jc._MAGIC + mac + b"\n" + body))  # keeps 0600
+
+
+def _two_part(tmp_path, n=10, needle=b"Question 6"):
+    data = b"".join(_session_lines(n))
+    path = tmp_path / "s.jsonl"
+    cut = _line_start(data, needle)
+    _prime(path, data, cut)
+    with open(path, "ab") as fh:
+        fh.write(data[cut:])
+    return path, data, cut
+
+
+def test_a_directory_others_can_read_is_not_used(tmp_path, cp_dir, fed):
+    cp_dir.mkdir(mode=0o755)
+    os.chmod(cp_dir, 0o755)
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert list(cp_dir.iterdir()) == [], "nothing may be written to a directory others can read"
+
+
+def test_a_symlinked_directory_is_not_used(tmp_path, monkeypatch, fed):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(link))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert list(real.iterdir()) == []
+
+
+def test_a_symlinked_checkpoint_is_not_followed(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+    cp = Path(jc.checkpoint_path(str(path), False))
+    elsewhere = tmp_path / "elsewhere.ckpt"
+    os.replace(cp, elsewhere)
+    cp.symlink_to(elsewhere)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data), "a symlinked checkpoint must not be loaded"
+    assert elsewhere.exists(), "the link target is never touched"
+
+
+@pytest.mark.parametrize("how", ["mode", "hardlink"])
+def test_a_checkpoint_not_private_is_not_loaded(tmp_path, cp_dir, fed, how):
+    path, data, cut = _two_part(tmp_path)
+    cp = jc.checkpoint_path(str(path), False)
+    if how == "mode":
+        os.chmod(cp, 0o644)
+    else:
+        os.link(cp, tmp_path / "second-name")
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_a_temp_name_that_exists_is_never_written_through(tmp_path, cp_dir, monkeypatch):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    jc.drop_checkpoint(str(path))  # creates the directory and the lock
+    jc.read_claude_code_jsonl(str(path))  # creates the key
+    jc.drop_checkpoint(str(path))
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"keep me")
+    monkeypatch.setattr(jc.secrets, "token_hex", lambda n: "fixed")
+    os.link(outside, cp_dir / ".fixed.tmp")
+    with open(path, "ab") as fh:
+        fh.write(_line({"type": "user", "message": {"content": "one more"}}) + b"\n")
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert outside.read_bytes() == b"keep me"
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_threads_reading_one_transcript_leave_one_good_checkpoint(tmp_path, cp_dir):
+    import threading
+
+    path, data, cut = _two_part(tmp_path)
+    want = _full(path)
+    got = []
+    threads = [
+        threading.Thread(target=lambda: got.append(jc.read_claude_code_jsonl(str(path))))
+        for _ in range(8)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got == [want] * 8
+    assert _checkpoint_offset(path) == len(data)
+    assert [p.name for p in cp_dir.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_record_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+
+    def invent(rec):
+        rec["messages"][0][1] = "INVENTED"
+        rec["latest"] = "2099-01-01T00:00:00Z"
+
+    _forge(path, invent, remac=False)
+    fed["bytes"] = 0
+    got = jc.read_claude_code_jsonl(str(path))
+    assert got == _full(path)
+    assert "INVENTED" not in got[0]
+    assert fed["bytes"] == len(data)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda r: r["messages"].append([7, "x"]),
+        lambda r: r["messages"].append(["system", "x"]),
+        lambda r: r["messages"].append(["user", 3]),
+        lambda r: r.__setitem__("latest", 5),
+        lambda r: r["tool_use_map"].append([["a"], "Bash"]),
+        lambda r: r.__setitem__("offset", "12"),
+        lambda r: r.__setitem__("saved_at", "now"),
+        lambda r: r.pop("tool_use_map"),
+    ],
+)
+def test_a_signed_record_with_a_bad_schema_is_dropped(tmp_path, cp_dir, fed, mutate):
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, mutate)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_a_record_over_the_size_bound_is_dropped(tmp_path, cp_dir, fed, monkeypatch):
+    path, data, cut = _two_part(tmp_path)
+    monkeypatch.setattr(jc, "_decompressed_cap", lambda size: 64)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_no_checkpoint_is_saved_for_an_inode_the_path_no_longer_names(
+    tmp_path, cp_dir, monkeypatch
+):
+    # a miner reading the old file while it is replaced (a scrub's rename) must not publish its text
+    data = b"".join(_session_lines(10))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    inner = jc._feed_line
+    state = {"done": False}
+
+    def replace_mid_read(fold, tsfold, raw, at_start):
+        if not state["done"]:
+            state["done"] = True
+            fresh = tmp_path / ".fresh"
+            fresh.write_bytes(data.replace(b"TOPIC", b"SCRUBD"))
+            os.replace(fresh, path)
+        return inner(fold, tsfold, raw, at_start)
+
+    monkeypatch.setattr(jc, "_feed_line", replace_mid_read)
+    jc.read_claude_code_jsonl(str(path))
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_mine_saves_nothing_while_a_rewriter_holds_the_lock(tmp_path, cp_dir, monkeypatch):
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(8)))
+    monkeypatch.setattr(jc, "MINE_LOCK_TIMEOUT_S", 0.1)
+    with jc.checkpoint_dropped(str(path)):
+        assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert not os.path.exists(jc.checkpoint_path(str(path), False))
+
+
+def test_a_failed_drop_is_reported(tmp_path, cp_dir, monkeypatch, caplog):
+    path, data, cut = _two_part(tmp_path)
+
+    def fail(dfd, source_file):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(jc, "_drop_in", fail)
+    with caplog.at_level("WARNING"):
+        assert jc.drop_checkpoint(str(path)) is False
+    assert "removal failed" in caplog.text
+    with pytest.raises(jc.CheckpointDropFailed):
+        with jc.checkpoint_dropped(str(path)):
+            pass
+
+
+def test_an_expired_checkpoint_is_dropped_on_load(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, lambda r: r.__setitem__("saved_at", r["saved_at"] - jc.STALE_AFTER_S - 1))
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data), "an expired checkpoint was loaded"
+
+
+def test_every_mine_prunes_old_checkpoints(tmp_path, cp_dir):
+    data = b"".join(_session_lines(6))
+    other = tmp_path / "other.jsonl"
+    _prime(other, data, len(data))
+    old_cp = jc.checkpoint_path(str(other), False)
+    os.utime(old_cp, (1_000_000_000, 1_000_000_000))
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    (convo_dir / "notes.txt").write_text(
+        "> q\nanswer one\n\n> q2\nanswer two\n\n> q3\nanswer three\n"
+    )
+    mine_convos(str(convo_dir), str(tmp_path / "palace"), wing="test")
+    assert not os.path.exists(old_cp), "a mine that saved nothing must still prune"

@@ -83,14 +83,48 @@ def test_apply_replaces_only_the_value_spans(tmp_path):
         json.loads(line)
 
 
-def test_a_scrubbed_transcript_takes_its_mine_checkpoint_with_it(
-    tmp_path, tmp_path_factory, monkeypatch
-):
-    # the miner's parse checkpoint is a copy of the old text, values included (row a6cabee8)
+@pytest.fixture
+def mine_cp(tmp_path_factory, monkeypatch):
     from mempalace import jsonl_checkpoint as jc
 
-    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path_factory.mktemp("cp")))
+    monkeypatch.setenv(
+        "MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path_factory.mktemp("cpdir") / "cp")
+    )
     monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    monkeypatch.setattr(jc, "SCRUB_LOCK_TIMEOUT_S", 0.1)
+    return jc
+
+
+def test_a_scrub_leaves_a_transcript_alone_while_a_mine_holds_its_lock(tmp_path, mine_cp):
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    with mine_cp._source_lock(str(f), 1.0):
+        totals = S.run([str(f)], apply=True, live_check=NOLIVE)
+    assert totals.count("skipped: its mine checkpoint is in use") == 1
+    assert f.read_text(encoding="utf-8") == text
+    assert [p.name for p in tmp_path.iterdir()] == ["s.jsonl"]
+
+
+def test_a_checkpoint_that_cannot_be_removed_stops_the_scrub_and_is_counted(
+    tmp_path, mine_cp, monkeypatch
+):
+    f = tmp_path / "s.jsonl"
+    text = _transcript(f, ROWS)
+    assert mine_cp.read_claude_code_jsonl(str(f)) is not None
+
+    def fail(dfd, source_file):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(mine_cp, "_drop_in", fail)
+    totals = S.run([str(f)], apply=True, live_check=NOLIVE)
+    assert totals.count("skipped: its mine checkpoint could not be removed") == 1
+    assert f.read_text(encoding="utf-8") == text, "the transcript is left as it was"
+    assert Path(mine_cp.checkpoint_path(str(f), False)).exists()
+
+
+def test_a_scrubbed_transcript_takes_its_mine_checkpoint_with_it(tmp_path, mine_cp):
+    # the miner's parse checkpoint is a copy of the old text, values included (row a6cabee8)
+    jc = mine_cp
     f = tmp_path / "s.jsonl"
     _transcript(f, ROWS)
     assert jc.read_claude_code_jsonl(str(f)) is not None

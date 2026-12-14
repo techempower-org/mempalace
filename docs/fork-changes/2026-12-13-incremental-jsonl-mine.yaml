@@ -11,15 +11,21 @@ body: |
   479 MB and 279 MB (flow row a6cabee8). The Claude Code parse is now a fold
   over lines; mempalace/jsonl_checkpoint.py stores its state at the last
   complete line (one pass for both readers) and the next mine resumes there.
-  The checkpoint is used only for the same inode, a file at least as long,
-  a matching fingerprint of the bytes before the offset, the same parser
-  source and the same verbatim setting; anything else (vault_scrub's
-  rename, a truncate, an in-place rewrite) is a full read. A partial last
-  line is parsed but not checkpointed. Drawers are those of a full mine:
-  proved by mining a fixture whole vs. at a cut and then appended. Files
-  under 4 MiB get no checkpoint; checkpoints are 0600, dropped by
-  vault_scrub with the file's old bytes, and pruned after 30 days unmoved.
-tests: 18 (test_jsonl_checkpoint.py, test_vault_scrub.py::test_a_scrubbed_transcript_takes_its_mine_checkpoint_with_it)
+  Contract: append-only sources. The checkpoint is used only for the same
+  inode, a file at least as long, a matching fingerprint of sampled bytes
+  before the offset, the same parser source and verbatim setting, and a
+  record under 30 days old; an edit that keeps inode and length and misses
+  every sampled window is not detected (vault_scrub always renames). The
+  store: a private 0700 directory opened without following links, 0600
+  single-link files, O_EXCL temps synced then renamed, an HMAC over each
+  record with a local key, a strict schema and a decompressed-size bound.
+  A per-transcript flock is held by the miner from load to save (which
+  re-checks the inode) and by vault_scrub from dropping the checkpoint to
+  its rename; a drop that fails leaves the transcript unscrubbed and is
+  counted. Every mine prunes checkpoints older than 30 days. Drawers are
+  those of a full mine: proved by mining a fixture whole vs. at a cut and
+  then appended.
+tests: 42 (test_jsonl_checkpoint.py 39, test_vault_scrub.py 3)
 files:
 - mempalace/jsonl_checkpoint.py
 - mempalace/normalize.py

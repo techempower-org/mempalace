@@ -28,7 +28,7 @@ from .ids import (
     make_convo_sentinel_id,
     make_exchange_drawer_id,
 )
-from .jsonl_checkpoint import _TimestampFold, read_claude_code_jsonl
+from .jsonl_checkpoint import _TimestampFold, prune_checkpoints, read_claude_code_jsonl
 from .normalize import UnparsedCodexTranscriptError, normalize_conversations
 from .source_identity import identity_metadata, source_directory_identity
 from .entities import entities_metadata
@@ -1973,6 +1973,10 @@ def _mine_convos_impl(
     print(f"{'-' * 55}\n")
 
     report_phase("open", files_total=len(files))
+    if not dry_run:
+        # Checkpoints written more than 30 days ago go on every mine, not only
+        # when one is saved: each holds a copy of transcript text.
+        prune_checkpoints()
     collection = _open_convo_collection(
         palace_path,
         dry_run=dry_run,

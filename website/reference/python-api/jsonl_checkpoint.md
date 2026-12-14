@@ -11,29 +11,37 @@ familiar 2026-12-12 that was 30-48 MB/s of reads for files of 479 MB and
 state at the last complete line it read, and the next mine reads only the
 bytes after it.
 
-What is stored is a pure function of the file's bytes: the
+What is stored is a function of the file's bytes: the
 :class:`~mempalace.normalize._ClaudeCodeFold` state (messages and
 tool_use_map) and the newest ``timestamp``, both at a byte offset that ends
 on a line feed. Nothing about the palace is in it, so a mine that fails
 after the read leaves a checkpoint that is still true, and the drawer
 reconcile in ``convo_miner._file_chunks_locked`` is unchanged.
 
-A checkpoint is used only when all of these still hold, else it is deleted
-and the file is read in full:
+The contract: sources are append-only
+-------------------------------------
+A resumed read equals a full read when the bytes before the offset have not
+changed since the checkpoint was written. That is checked, not proved:
 
 * same device and inode (``vault_scrub`` and any other atomic rewrite
   rename a new file into place, so they never match),
-* the file is at least as long as the offset,
+* the file is at least as long as the offset (a truncate is caught),
 * a fingerprint of the bytes before the offset matches: the first and the
-  last 4 KiB before it and seven evenly spaced 4 KiB windows in between
-  (an in-place truncate-and-rewrite of the same length that changes no
-  sampled window is not detected: that is the limit of not re-reading),
+  last 4 KiB before it and seven evenly spaced 4 KiB windows in between,
 * the same parser: a hash of ``normalize.py`` and this file, so any edit to
   the parse invalidates every stored state without a version to bump,
-* the same ``verbatim`` setting and the same real path.
+* the same ``verbatim`` setting and the same real path,
+* written less than 30 days ago.
 
-A checkpoint that has not moved for 30 days (a finished or deleted session)
-is removed the next time any checkpoint is written.
+**An edit that keeps the inode and the length and misses every sampled
+window is not detected**: the cached text is used as if the file had only
+grown. Claude Code only appends to a transcript, and ``vault_scrub`` always
+renames (so it is covered); anything that rewrites a transcript in place
+must call :func:`drop_checkpoint` first. No full prefix hash is kept: that
+would mean reading the whole file again, which is what this module removes.
+
+Anything else fails the check, and the checkpoint is deleted and the file
+read in full.
 
 The read stops at the last line feed: a partial last line (a write still in
 progress) is parsed for this pass's result, exactly as a full read would
@@ -46,9 +54,45 @@ Lines are decoded one by one the way the full readers decode the stream:
 CR splits a line too). A line feed byte is never inside a UTF-8 sequence,
 so decoding per line gives the stream's text.
 
-The checkpoint holds transcript text, so it is written 0600 in a 0700
-directory, and :func:`drop_checkpoint` lets a rewriter of a transcript
-(``vault_scrub``) remove the stored copy along with the file's old bytes.
+The checkpoint holds transcript text
+------------------------------------
+* The directory (``~/.mempalace/mine_checkpoints`` or
+  ``$MEMPALACE_MINE_CHECKPOINT_DIR``) must be a real directory, owned by
+  this user, mode 0700, not a symlink; otherwise no checkpoint is read or
+  written (the transcript is still read in one pass). Every file in it is
+  opened relative to that directory's descriptor, never following a symlink,
+  and must be a regular file owned by this user, mode 0600, with one link.
+* A checkpoint is written to a fresh temp name (``O_CREAT|O_EXCL``), synced,
+  then renamed into place.
+* Each record carries an HMAC-SHA256 under a 32-byte key in the same
+  directory (``checkpoint.key``, 0600). A record whose MAC, schema or size
+  (decompressed: at most 4x the transcript plus 1 MiB) is wrong is deleted
+  and the file read in full. The MAC detects corruption and any change made
+  without the key; a process running as this user can read the key and
+  forge a record, so it is no defence against that user.
+* One lock per transcript (``&lt;key>.lock``, ``flock``) is held by the miner
+  from the load to the save and by ``vault_scrub`` from dropping the
+  checkpoint to renaming the scrubbed file in: a miner cannot publish the old
+  text after the scrub, and a crash after the rename leaves no copy. The save
+  also re-checks, under the lock, that the transcript's path still names the
+  inode that was read.
+* A checkpoint written more than 30 days ago is dropped when it is next
+  loaded, and every mine prunes the directory. Unlinking a file is not
+  secure erasure.
+
+Files under 4 MiB get no checkpoint: a full read of them is cheap.
+
+## Classes
+
+### `class CheckpointError(OSError)`
+
+The checkpoint store cannot be used safely. The message never names a path.
+
+### `class CheckpointDirUnsafe(CheckpointError)`
+
+### `class CheckpointBusy(CheckpointError)`
+
+### `class CheckpointDropFailed(CheckpointError)`
 
 ## Functions
 
@@ -64,13 +108,37 @@ def checkpoint_dir() -> str
 def checkpoint_path(source_file: str, verbatim: bool) -> str
 ```
 
+### `checkpoint_dropped`
+
+```python
+def checkpoint_dropped(source_file: str, timeout: Optional[float] = None)
+```
+
+For a rewriter of a transcript (``vault_scrub``): hold the
+transcript's lock with its checkpoints already removed. Rewrite the file
+inside the block; no miner can save a checkpoint until it ends.
+
+Raises :class:`CheckpointBusy`, :class:`CheckpointDropFailed` or
+:class:`CheckpointDirUnsafe` (messages never name a path): the caller
+must then leave the transcript alone and report it.
+
 ### `drop_checkpoint`
 
 ```python
-def drop_checkpoint(source_file: str) -> None
+def drop_checkpoint(source_file: str, timeout: Optional[float] = None) -> bool
 ```
 
-Remove every stored state for ``source_file``. Never raises.
+Remove every stored state for ``source_file`` under its lock. Returns
+False (and logs a warning) when that failed; never raises.
+
+### `prune_checkpoints`
+
+```python
+def prune_checkpoints(now: Optional[float] = None) -> None
+```
+
+Remove checkpoints written more than 30 days ago (and crashed temps,
+unheld old locks). Every mine calls this. Never raises.
 
 ### `read_claude_code_jsonl`
 
@@ -84,4 +152,7 @@ full readers (another suffix, another format, an unreadable file).
 
 ``transcript`` equals ``normalize_conversations(source_file, verbatim)[0]``
 and ``authored_at`` equals ``convo_miner._extract_authored_at(source_file)``
-for the bytes read.
+for the bytes read, under the append-only contract in the module
+docstring. When the checkpoint store cannot be used (not private, its
+lock held too long) the file is read in full, in one pass, and nothing is
+stored.
