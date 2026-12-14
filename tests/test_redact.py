@@ -3139,12 +3139,6 @@ def test_a_stored_head_left_before_a_placeholder_goes_and_a_short_name_stays():
     assert redact(kept) == kept
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="residual, Flow 8a08d5b9: a head under 20 units left before a placeholder (a stored pre-fix "
-    "drawer, or a vendor pass that took the tail first) is below every shape's floor, and without "
-    "provenance no rule tells it from a name (xreview r2 of #691); the same on main",
-)
 @pytest.mark.parametrize(
     "text",
     [
@@ -3153,8 +3147,11 @@ def test_a_stored_head_left_before_a_placeholder_goes_and_a_short_name_stays():
     ],
     ids=["stored", "vendor-tail"],
 )
-def test_a_short_head_before_a_taken_value_is_a_known_residual(text):
-    assert "aB3cD4eF5gH6jK7mN8" not in redact(text)
+def test_a_short_head_before_a_taken_value_is_taken(text):
+    """Flow 8a08d5b9 (was a strict xfail): the head left against a placeholder becomes its own placeholder."""
+    out = redact(text)
+    assert "aB3cD4eF5gH6jK7mN8" not in out and "[redacted head sha256:" in out
+    assert redact(out) == out
 
 
 def test_runs_with_inner_equals_are_idempotent_and_leak_no_value_byte():
@@ -3541,3 +3538,75 @@ def test_the_measurement_script_cuts_the_corpus_with_the_kinds_own_pattern(tmp_p
     names = ["CILinearToSRGBToneCurve", "XMLHttpRequestUploadTarget", "getUserIdFromSessionToken"]
     (tmp_path / "a.py").write_text(f"x={names[0]}\ny = '{names[1]}'\nz = \"\\n{names[2]}\"\n")
     assert mod.names([str(tmp_path)]) == set(names)
+
+
+# Flow 8a08d5b9: short heads against a placeholder. Values are built at run time.
+def _tok_ph():
+    return "[redacted token sha256:12345678]"
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["x9Kq2mZ7", "Ab3dEf9hJkLm", "7Fq2", "aB3cD4eF5gH6jK7mN8=", "Q2w+E4r/T6"],
+)
+def test_a_mixed_head_against_a_placeholder_is_taken(head):
+    for wrap in (
+        lambda h: f"k {h}{_tok_ph()} k",
+        lambda h: f'"{h}{_tok_ph()}"',
+        lambda h: f"\\n{h}{_tok_ph()}",
+    ):
+        out = redact(wrap(head))
+        assert head not in out and "[redacted head sha256:" in out, out
+        assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        "SESSION_ID=",
+        "apiKey",
+        "token-",
+        "Bearer",
+        "github_pat_",
+        "sk-",
+        "ghp_",
+        "Authorization:",
+        "oauth2Token=",
+    ],
+)
+def test_names_and_vendor_prefixes_against_a_placeholder_stay(kept):
+    text = f"k {kept}{_tok_ph()} k"
+    assert redact(text) == text
+
+
+def test_a_head_is_a_whole_run_and_a_space_breaks_it():
+    """A head is the whole run against the placeholder ("word-x9Kq2mZ7" goes whole, never a part of it); a word
+    separated from the placeholder by a space is not a head."""
+    spaced = f"k x9Kq2mZ7 {_tok_ph()} k"
+    assert redact(spaced) == spaced
+    out = redact(f"k word-x9Kq2mZ7{_tok_ph()} k")
+    assert out.startswith("k [redacted head sha256:") and "word" not in out and "x9Kq" not in out, (
+        out
+    )
+
+
+def test_the_assignment_kinds_kept_name_stays_even_when_it_mixes():
+    for name in ("apiKey", "xApiKey2", "Ab3dEf9h"):
+        text = f"k {name}=[redacted assignment] k"
+        assert redact(text) == text
+
+
+def test_a_head_before_every_placeholder_kind_is_taken():
+    for ph in (
+        "[redacted vault listed]",
+        "[redacted assignment]",
+        "[redacted hex sha256:0a1b2c3d]",
+        "[redacted code]",
+    ):
+        out = redact(f"k x9Kq2mZ7{ph} k")
+        assert "x9Kq2mZ7" not in out, (ph, out)
+
+
+def test_skip_shapes_leaves_heads():
+    text = f"k x9Kq2mZ7{_tok_ph()} k"
+    assert redact(text, skip_shapes=True) == text

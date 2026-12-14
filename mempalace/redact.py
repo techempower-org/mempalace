@@ -1615,7 +1615,53 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     clean = _redact_webhook_ids(clean)
     if not skip_shapes:
         clean = _redact_shapes(clean, skip_hex)
+        clean = _redact_heads(clean)
     return text if clean == text else clean
+
+
+# A short head left in clear right before a placeholder (Flow 8a08d5b9; xreview r2 of #691): a drawer stored before a
+# fix, or a vendor pass that took a key's tail first ("<18>=ghp_..."), leaves 4-19 characters of the value against
+# "[redacted ...]", under every shape's 17-20 character floor. Measured on the live palace (2026-12-13, counts only):
+# 9,932 such heads in 7,259 drawers, 685 of them mixed like value bytes (not names, not vendor prefixes) in 419 drawers.
+# Taken here: a whole run of 4-19 from the secret alphabet directly against a placeholder (started like the encoded
+# kind's run, or after a JSONL/URL escape), holding two of upper case, lower case and digits, that is not name-shaped
+# ("SESSION_ID=", "apiKey", "token-" stay; judged on the run without its trailing "=", ":", "_" or "-"), and never the
+# "name=" in front of "[redacted assignment]", which the assignment kind judged and kept. It becomes its own placeholder, so the next pass sees "]" before the placeholder and changes nothing.
+_HEAD = re.compile(
+    r"(?:(?<![A-Za-z0-9_+/=\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+    r"(?P<h>[A-Za-z0-9_+/=-]{4,19})(?=(?P<ph>" + _PLACEHOLDER + r"))"
+)
+
+
+def _name_shaped(s: str) -> bool:
+    """An identifier by shape alone: it starts with a letter and every piece between "_", "." or "-" is a word,
+    UPPER, or camelCase with 2+ lower case per hump ("apiKey", "SESSION_ID", "oauth2Token"). Unlike _is_name it does
+    not reject a short name for mixing like random text: a head this short is judged by shape, and value bytes
+    ("x9Kq2mZ7", "aB3cD4eF5gH6") fail the shape."""
+    return bool(s[:1].isalpha()) and all(
+        not p or _NAME_PART.fullmatch(p) for p in _NAME_SEP.split(s)
+    )
+
+
+def _redact_heads(text: str) -> str:
+    if "[redacted " not in text:
+        return text
+
+    def replace(m: re.Match) -> str:
+        h = m.group("h")
+        if m.group("ph") == "[redacted assignment]" and h.endswith("="):
+            return h  # "name=[redacted assignment]": the assignment kind judged that name and kept it on purpose
+        classes = (
+            any("A" <= c <= "Z" for c in h)
+            + any("a" <= c <= "z" for c in h)
+            + any("0" <= c <= "9" for c in h)
+        )
+        stem = h.rstrip("=:_-")
+        if classes < 2 or (stem and _name_shaped(stem)):
+            return h
+        return _placeholder("head", h)
+
+    return _HEAD.sub(replace, text)
 
 
 _ASSIGNMENT_PASSES = 8
