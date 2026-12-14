@@ -551,19 +551,23 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     return _ENCODED.sub(replace, text)
 
 
-# A bare key with no digit and no "+", "/" or "=" (Flow a249396b, follow-up to #690): the token kind needs a digit and
-# the encoded kind a marker, so such a key stayed in clear: (54/64)^n of random base64 keys, 3.4% at 20 characters,
-# 0.4% at 32. This kind takes a whole run of 20+ letters, "_" and "-" (no digit, no marker; started and ended like the
-# encoded kind's run), holding both cases, 8+ distinct characters, and "breaks" of identifier case at least 3 times
-# and at least once per 12 characters: an upper-case run of 2+ letters ("HTTPRequest" has one), or one lower-case
-# letter between two capitals ("IdFrom" has one). Random letters break that way about once per 4 characters; a long
-# PascalCase name with a few acronyms or one-letter words ("TestSSHReusesAMasterOnlyFromAnAnchoredPrivateDir": 3 in
-# 47) does not. Measured (2026-12-13, the a249396b harness: 3000 random digitless keys per length against 12,007
-# distinct such runs from five repos' source): it misses 14% of 20-character keys, 6% of 24, 0.8% of 32, 0.4% of 43
-# and 0.2% of 48, and takes 0.57% of the source runs (69: most base64 data such as font and protobuf blobs, the rest
-# acronym-dense names such as "CILinearToSRGBToneCurve" and C API names such as "Py_BEGIN_ALLOW_THREADS").
+# A bare key with no digit and no "+", "/" or "=" (Flow a249396b, follow-up to #690): the token kind
+# needs a digit and the encoded kind a marker, so such a key stayed in clear: (54/64)^n of random
+# base64 keys, 3.4% at 20 characters, 0.4% at 32. This kind takes a whole run of 20+ letters, "_"
+# and "-" (no digit, no marker; ended like the encoded kind's run, and started like it or right
+# after "="), holding both cases, 8+ distinct characters, and "breaks" of identifier case at least 3
+# times and at least once per 12 characters: an upper-case run of 2+ letters ("HTTPRequest" has
+# one), or one lower-case letter between two capitals ("IdFrom" has one). Random letters break that
+# way about once per 4 characters; a long PascalCase name with a few acronyms or one-letter words
+# ("TestSSHReusesAMasterOnlyFromAnAnchoredPrivateDir": 3 in 47) does not. Measured (2026-12-13, the
+# a249396b harness, scripts/measure_letters_kind.py: 3000 random digitless keys per length against
+# 12,007 distinct such runs from five repos' source): it misses 14% of 20-character keys, 6% of 24,
+# 0.8% of 32, 0.4% of 43 and 0.2% of 48, and takes 0.57% of the source runs (69: most base64 data
+# such as font and protobuf blobs, the rest acronym-dense names such as "CILinearToSRGBToneCurve"
+# and C API names such as "Py_BEGIN_ALLOW_THREADS").
 _LETTERS = re.compile(
-    r"(?:(?<![A-Za-z0-9_+/=\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+    # it may start after "=" (a value: "key=<run>", "?code=<run>&"), as the token kind's run may
+    r"(?:(?<![A-Za-z0-9_+/\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
     r"(?=[A-Za-z_-]*[A-Z])(?=[A-Za-z_-]*[a-z])"
     r"[A-Za-z_-]{20,}(?![A-Za-z0-9_+/=\\%-])"
 )

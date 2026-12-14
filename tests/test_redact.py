@@ -3428,18 +3428,85 @@ def _digitless_keys(nbytes, count, seed):
     return out
 
 
-@pytest.mark.parametrize("nbytes,max_missed", [(24, 5), (36, 3)])
+@pytest.mark.parametrize("nbytes,max_missed", [(24, 30), (36, 12)])
 def test_a_bare_key_with_no_digit_and_no_marker_is_taken(nbytes, max_missed):
-    """Of 200 random digitless keys, at most 5 of 32 characters (measured 0.8%) and 3 of 48 (0.2%) stay; a taken one
-    leaves no run of 8+."""
+    """Of 2000 random digitless keys, at most 30 of 32 characters (1.5%; measured 0.8% by
+    scripts/measure_letters_kind.py) and 12 of 48 (0.6%; measured 0.2%) stay; a taken key leaves no run of 8+."""
     missed = 0
-    for body in _digitless_keys(nbytes, 200, nbytes * 7919):
+    for body in _digitless_keys(nbytes, 2000, nbytes * 7919):
         out = redact(f"key {body} end")
         if body in out:
             missed += 1
         else:
             assert _longest_surviving_run(body, out) == 0, out
     assert missed <= max_missed
+
+
+_LETTER_KEY = "aBCdEFgHIjKLmNOpQRsTU"  # a fixed digitless key-shaped run the letters kind takes
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda k: f"/tmp/report.{k}.txt",
+        lambda k: f"https://example.{k}.com/",
+        lambda k: f"see {k}.",
+        lambda k: f'"{k}"',
+        lambda k: f"x={k}&y=1",
+    ],
+    ids=["dotted-path", "url-host", "sentence", "quoted", "query"],
+)
+def test_letters_kind_takes_a_key_where_the_token_kind_takes_one(wrap):
+    """Contexts are the token kind's: a key-shaped dotted segment in a path or URL is a key either way (the token
+    kind already takes "report.<key with a digit>.txt"), so the letters kind takes it too, and only the run."""
+    with_digit = _LETTER_KEY[:3] + "3" + _LETTER_KEY[4:]
+    for k in (_LETTER_KEY, with_digit):
+        out = redact(wrap(k))
+        assert k not in out and "[redacted token sha256:" in out, (k, out)
+        assert out.replace(out[out.index("[redacted") : out.index("]") + 1], k) == wrap(k)
+
+
+def test_letters_kind_never_starts_after_a_slash():
+    """A run right after "/" is part of a longer path run: that whole run is the encoded kind's to judge."""
+    out = redact(f"/tmp/{_LETTER_KEY}/x")
+    assert "[redacted token" not in out
+
+
+@pytest.mark.parametrize("nbytes", [18, 24, 36])
+def test_redact_is_idempotent_with_the_letters_kind(nbytes):
+    contexts = [
+        lambda k: f"k {k} k",
+        lambda k: f'"{k}"',
+        lambda k: f"x={k}&y",
+        lambda k: f"path/{k}/z",
+        lambda k: f"\\n{k}\\n",
+        lambda k: f"{k}{k}",
+        lambda k: f"tok ab3dEf9hJkLmNoPq/rStUv2xYz+aB4dEfGh/jK and {k}",
+    ]
+    for body in _digitless_keys(nbytes, 300, nbytes * 31):
+        for c in contexts:
+            once = redact(c(body))
+            assert redact(once) == once, once
+
+
+def test_generated_placeholders_are_not_taken_again():
+    for kind in ("token", "encoded", "hex", "quoted"):
+        ph = f"[redacted {kind} sha256:0a1b2c3d]"
+        assert redact(f"x {ph} y") == f"x {ph} y"
+
+
+def test_skip_shapes_skips_the_letters_kind_and_skip_hex_does_not():
+    """skip_shapes is for metadata values that must stay (the broad shapes off); the letters kind is one of them.
+    skip_hex skips only the hex kind."""
+    text = f"see {_LETTER_KEY} here"
+    assert redact(text, skip_shapes=True) == text
+    assert _LETTER_KEY not in redact(text, skip_hex=True)
+
+
+@pytest.mark.parametrize("name", ["CILinearToSRGBToneCurve", "Py_BEGIN_ALLOW_THREADS"])
+def test_the_accepted_price_acronym_dense_names_are_taken(name):
+    """The measured cost (0.57% of 12,007 source names): acronym-dense and C API names break case like keys."""
+    assert name not in redact(f"see {name} here")
 
 
 @pytest.mark.parametrize(
