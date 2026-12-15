@@ -242,9 +242,40 @@ def _http_offences(path: Path):
             if "follow_redirects" in node.value:
                 found.append((node.lineno, "the string 'follow_redirects'"))
         _reference_offences(node, found)
+        _handler_offences(node, found)
         if isinstance(node, ast.ExceptHandler) and node.name in NET_NAMES:
             found.append((node.lineno, f"except ... as {node.name}"))
     return sorted(set(found))
+
+
+# urllib's own handler and processor classes (http.server's request handlers
+# are not among them). Outside _net.py nothing may subclass one, define a
+# redirect or error hook, or reorder or add handlers: any handler could answer
+# a 3xx before _net's (xreview round 5 on PR 712). _net.build_opener also
+# refuses, at runtime, every handler but an exact ProxyHandler or HTTPSHandler.
+URLLIB_HANDLER_BASES = {
+    name for name in dir(urllib.request) if name.endswith(("Handler", "Processor"))
+}
+HANDLER_HOOKS = ("http_error_", "https_error_", "redirect_request")
+
+
+def _handler_offences(node, found):
+    if isinstance(node, ast.ClassDef):
+        for base in node.bases:
+            name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
+            if name in URLLIB_HANDLER_BASES:
+                found.append((node.lineno, f"class {node.name} subclasses urllib's {name}"))
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if node.name.startswith(HANDLER_HOOKS):
+            found.append((node.lineno, f"def {node.name}"))
+    elif isinstance(node, ast.Attribute) and node.attr in ("handler_order", "add_handler"):
+        found.append((node.lineno, f"{ast.unparse(node)}"))
+    elif (
+        isinstance(node, ast.Name)
+        and node.id in ("handler_order",)
+        and isinstance(node.ctx, ast.Store)
+    ):
+        found.append((node.lineno, "handler_order set"))
 
 
 def test_every_http_call_in_the_package_refuses_redirects():
@@ -298,6 +329,18 @@ _HOSTILE = [
     "@dataclass\nclass HTTPOptions:\n    follow_redirects: bool = True",
     "def make(follow_redirects=True):\n    pass",
     "follow_redirects = True\nhttpx.Client(**locals())",
+    # r5: a plain handler ordered ahead of _net's.
+    (
+        "class RedirectHandler(urllib.request.BaseHandler):\n"
+        "    handler_order = 100\n"
+        "    def http_error_302(self, req, fp, code, msg, headers):\n"
+        "        return self.parent.open(req)\n"
+        "opener = _net.build_opener(RedirectHandler())"
+    ),
+    "class H(BaseHandler):\n    pass",
+    "def http_error_301(self, *a):\n    pass",
+    "opener.add_handler(h)",
+    "h.handler_order = 1",
 ]
 
 
@@ -331,8 +374,26 @@ def test_the_guard_passes_the_allowed_forms(tmp_path):
         urllib.request.HTTPRedirectHandler(),
         type("Sub", (urllib.request.HTTPRedirectHandler,), {}),
         type("SubOfOurs", (_net.NoRedirectHandler,), {}),
+        # xreview r5: a plain handler that answers 302 ahead of ours.
+        type(
+            "Early",
+            (urllib.request.BaseHandler,),
+            {"handler_order": 100, "http_error_302": lambda self, *a: None},
+        )(),
+        type("SubProxy", (urllib.request.ProxyHandler,), {})({}),
+        urllib.request.ProxyHandler,
+        urllib.request.HTTPCookieProcessor(),
     ],
-    ids=["class", "instance", "subclass", "subclass-of-ours"],
+    ids=[
+        "class",
+        "instance",
+        "subclass",
+        "subclass-of-ours",
+        "plain-early-handler",
+        "proxy-subclass",
+        "proxy-class-not-instance",
+        "processor",
+    ],
 )
 def test_net_build_opener_refuses_any_other_redirect_handler(extra):
     with pytest.raises(TypeError):
@@ -388,4 +449,22 @@ def test_daemon_client_refuses_a_redirect(redirector, tmp_path, monkeypatch):
     req = urllib.request.Request(redirector, headers={"Authorization": f"Bearer {client.token}"})
     with pytest.raises(HTTPError):
         client._opener.open(req, timeout=5)
+    assert _Sink.seen == []
+
+
+def test_an_early_plain_handler_cannot_take_the_redirect(redirector):
+    """The round-5 example, run: _net.build_opener refuses the handler before
+    any request is made, so the sink never sees the credential."""
+
+    class RedirectHandler(urllib.request.BaseHandler):  # the round-5 example itself
+        handler_order = 100
+
+        def http_error_302(self, req, fp, code, msg, headers):
+            redirected = urllib.request.Request(
+                headers["Location"], headers=dict(req.header_items())
+            )
+            return self.parent.open(redirected, timeout=req.timeout)
+
+    with pytest.raises(TypeError):
+        _net.build_opener(RedirectHandler())
     assert _Sink.seen == []

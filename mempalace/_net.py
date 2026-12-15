@@ -53,15 +53,24 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
 # PR 712); a test refuses build_opener and HTTPRedirectHandler anywhere else.
 
 
+# The only handlers a caller may add: they choose a proxy or a TLS context
+# and touch no response. Any other handler could answer a 3xx before ours,
+# whatever class it derives from (xreview round 5 on PR 712: a plain
+# BaseHandler with http_error_302 and a lower handler_order), so an exact
+# type from this list is required.
+_ALLOWED_HANDLERS = (urllib.request.ProxyHandler, urllib.request.HTTPSHandler)
+
+
 def build_opener(*handlers):
     """``urllib.request.build_opener`` with ``NoRedirectHandler`` installed.
 
-    Extra handlers (a ``ProxyHandler``, say) are added as given. A redirect
-    handler among them is refused, class or instance, unless it is
-    ``NoRedirectHandler`` itself.
+    Extra handlers may only be ``ProxyHandler`` or ``HTTPSHandler`` instances
+    (exact types); anything else is a ``TypeError``.
     """
     for handler in handlers:
-        cls = handler if isinstance(handler, type) else type(handler)
-        if issubclass(cls, urllib.request.HTTPRedirectHandler) and cls is not NoRedirectHandler:
-            raise TypeError(f"{cls.__name__}: only _net.NoRedirectHandler may handle redirects")
+        if isinstance(handler, type) or type(handler) not in _ALLOWED_HANDLERS:
+            name = handler.__name__ if isinstance(handler, type) else type(handler).__name__
+            raise TypeError(
+                f"{name}: _net.build_opener takes only ProxyHandler or HTTPSHandler instances"
+            )
     return urllib.request.build_opener(*handlers, NoRedirectHandler)
