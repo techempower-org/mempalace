@@ -38,6 +38,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterator, List, Optional
 
+from .. import _net
 from ..convo_miner import chunk_exchanges, detect_convo_room
 from ..sensitive import configured_markers, is_marked
 from .base import (
@@ -64,17 +65,10 @@ _LINK = re.compile(r"<(https?://[^|>]+)\|([^>]+)>")
 SlackCall = Callable[[str, Dict[str, str]], dict]
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect would carry the bearer token to wherever it points; refuse every one."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(
-            req.full_url, code, f"refused redirect to {newurl}", headers, fp
-        )
-
-
 def _http_call(token: str) -> SlackCall:
-    opener = urllib.request.build_opener(_NoRedirect)
+    # A redirect would carry the bearer token to wherever it points: _net's
+    # opener refuses every one.
+    opener = _net.build_opener()
 
     def call(method: str, params: Dict[str, str]) -> dict:
         url = _API + method + ("?" + urllib.parse.urlencode(params) if params else "")

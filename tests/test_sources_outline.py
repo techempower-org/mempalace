@@ -217,7 +217,7 @@ def test_a_redirect_is_refused_and_the_token_goes_nowhere():
     import urllib.error
     import urllib.request
 
-    from mempalace.sources.outline import _NoRedirect
+    from mempalace import _net
 
     seen = []
 
@@ -246,7 +246,7 @@ def test_a_redirect_is_refused_and_the_token_goes_nowhere():
     source = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
     for srv in (target, source):
         threading.Thread(target=srv.handle_request, daemon=True).start()
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    opener = _net.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(
         f"http://127.0.0.1:{source.server_port}/api/auth.info",
         data=b"{}",

@@ -42,3 +42,26 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     Same arguments and return value; a 3xx reply raises ``HTTPError``.
     """
     return _OPENER.open(url, data, timeout)
+
+
+# --- Fork: the one way to build an opener --------------------------------
+#
+# A redirect handler only helps if it is the one urllib consults: two
+# redirect handlers in one opener share a priority, and whichever was added
+# first answers the 3xx. So the package builds every opener here, with this
+# module's handler and no other (xreview round 3 on techempower-org/mempalace
+# PR 712); a test refuses build_opener and HTTPRedirectHandler anywhere else.
+
+
+def build_opener(*handlers):
+    """``urllib.request.build_opener`` with ``NoRedirectHandler`` installed.
+
+    Extra handlers (a ``ProxyHandler``, say) are added as given. A redirect
+    handler among them is refused, class or instance, unless it is
+    ``NoRedirectHandler`` itself.
+    """
+    for handler in handlers:
+        cls = handler if isinstance(handler, type) else type(handler)
+        if issubclass(cls, urllib.request.HTTPRedirectHandler) and cls is not NoRedirectHandler:
+            raise TypeError(f"{cls.__name__}: only _net.NoRedirectHandler may handle redirects")
+    return urllib.request.build_opener(*handlers, NoRedirectHandler)

@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Iterator, List, Optional
 
+from .. import _net
 from ..convo_miner import chunk_exchanges, detect_convo_room
 from ..sensitive import configured_markers, is_marked
 from .base import (
@@ -52,19 +53,12 @@ _PAGE = 100
 OutlineCall = Callable[[str, dict], dict]
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect would carry the bearer token to wherever it points; refuse every one."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(
-            req.full_url, code, f"refused redirect to {newurl}", headers, fp
-        )
-
-
 def _http_call(base_url: str, token: str) -> OutlineCall:
     if not base_url.startswith("https://"):
         raise SourceNotFoundError("outline: outline_url must be https://")
-    opener = urllib.request.build_opener(_NoRedirect)
+    # A redirect would carry the bearer token to wherever it points: _net's
+    # opener refuses every one.
+    opener = _net.build_opener()
 
     def call(method: str, body: dict) -> dict:
         request = urllib.request.Request(

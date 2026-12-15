@@ -28,7 +28,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import parse_qs, urlparse
 
-from ._net import NoRedirectHandler as _NoRedirectHandler
+from . import _net
 from ._proc import pid_alive as _pid_alive
 from .config import MempalaceConfig
 from .palace import (
@@ -1070,7 +1070,7 @@ class DaemonClient:
         # opener is the correct production choice here and also removes that hang.
         # It follows no redirect either: the daemon token travels only to
         # the daemon's own endpoint (upstream 951b14bf).
-        self._opener = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirectHandler)
+        self._opener = _net.build_opener(urlrequest.ProxyHandler({}))
 
     @property
     def base_url(self) -> str:
