@@ -39,7 +39,7 @@ urls_of() { # <report> <jq array of map names>
 
 list() {
   local code="${1-}" report="${2-}" out="${3:?usage: lychee-recheck.sh list EXIT_CODE REPORT OUT_LIST [WAIT]}"
-  local wait_s="${4:-120}" tmp n bad
+  local wait_s="${4:-120}" tmp n bad rc
   : > "$out" || die "cannot write $out"
   case "$code" in
     0) echo "lychee-recheck: the first run passed; nothing to recheck"; return 0 ;;
@@ -56,7 +56,9 @@ list() {
   rm -f "$tmp.raw"
   n=$(grep -c . "$tmp") || n=0
   [ "$n" -gt 0 ] || die "the first run reported link failures but $report lists none"
-  bad=$(grep -cvE '^https?://' "$tmp") || bad=0
+  # grep: 0 = some non-http line, 1 = none (count 0), anything else = grep itself failed.
+  bad=$(grep -cvE '^https?://' "$tmp"); rc=$?
+  case "$rc" in 0|1) ;; *) die "checking the URL schemes failed (grep exit $rc)" ;; esac
   if [ "$bad" -gt 0 ]; then
     echo "lychee-recheck: $bad failed link(s) are not http(s); local links do not fail transiently:" >&2
     grep -vE '^https?://' "$tmp" >&2
@@ -69,19 +71,23 @@ list() {
 }
 
 verify() {
-  local code="${1-}" list="${2-}" report="${3-}" n missing
+  local code="${1-}" list="${2-}" report="${3-}" n missing rc okf
   [ "$code" = 0 ] || die "the recheck run exited '$code'"
   [ -r "$list" ] || die "cannot read $list"
   n=$(grep -c . "$list") || n=0
   [ "$n" -gt 0 ] || die "$list is empty; nothing was rechecked"
-  ok=$(urls_of "$report" '["success_map"]' 2>/dev/null) || die "cannot read success_map from $report"
-  missing=$(grep -vxF -f <(printf '%s\n' "$ok") "$list") || true
-  if [ -n "$missing" ]; then
-    echo "lychee-recheck: the recheck did not report these as successful:" >&2
-    printf '%s\n' "$missing" >&2
-    die "fail"
-  fi
-  echo "lychee-recheck: all $n URL(s) answered on the recheck"
+  okf=$(mktemp) || die "mktemp failed"
+  trap 'rm -f "$okf"' RETURN
+  urls_of "$report" '["success_map"]' > "$okf" 2>/dev/null || die "cannot read success_map from $report"
+  # grep -v: 0 = some listed URL is not in success_map, 1 = every one is, anything else = grep itself failed.
+  missing=$(grep -vxF -f "$okf" "$list"); rc=$?
+  case "$rc" in
+    1) echo "lychee-recheck: all $n URL(s) answered on the recheck" ;;
+    0) echo "lychee-recheck: the recheck did not report these as successful:" >&2
+       printf '%s\n' "$missing" >&2
+       die "fail" ;;
+    *) die "comparing the list with success_map failed (grep exit $rc)" ;;
+  esac
 }
 
 mode="${1-}"; shift || true

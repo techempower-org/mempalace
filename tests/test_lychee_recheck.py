@@ -8,6 +8,7 @@ the workflow's steps and triggers so the recheck cannot be dropped silently.
 """
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -157,17 +158,55 @@ def test_verify_passes_when_every_listed_url_answered(tmp_path):
         ("0", _report(success={"recheck.txt": [_body(LISTED[1], 200)]})),
         ("0", _report()),
         ("0", _report(success={"recheck.txt": [_body(LISTED[0] + "/", 200), _body(LISTED[1], 200)]})),
+        ("0", _report(success={"recheck.txt": [_body("https://a.example.test/", 200), _body(LISTED[1], 200)]})),
         ("", _report(success={"recheck.txt": [_body(u, 200) for u in LISTED]})),
         ("0", None),
         ("0", "not json"),
         ("0", _report(success={"recheck.txt": [_body(u, 200) for u in LISTED] + [{"url": None}]})),
     ],
-    ids=["still-failing", "one-not-checked", "none-checked", "different-url", "no-exit-code", "no-report", "garbage",
+    ids=["still-failing", "one-not-checked", "none-checked", "different-url", "success-is-a-prefix", "no-exit-code", "no-report", "garbage",
          "bad-success-entry"],
 )
 def test_verify_fails_unless_every_listed_url_answered(tmp_path, code, report):
     proc = _verify(tmp_path, code, LISTED, report)
     assert proc.returncode != 0, proc.stdout
+
+
+def _grep_shim(tmp_path: Path, failing_flag: str) -> dict:
+    """A PATH with a grep that exits 2 (an operational error, no output) when called with failing_flag."""
+    real = subprocess.run(["bash", "-c", "command -v grep"], capture_output=True, text=True, check=True).stdout.strip()
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "grep"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        f'for a in "$@"; do [ "$a" = "{failing_flag}" ] && exit 2; done\n'
+        f'exec {real} "$@"\n'
+    )
+    shim.chmod(0o755)
+    return {**os.environ, "PATH": f"{shim_dir}:{os.environ['PATH']}"}
+
+
+def test_verify_fails_when_the_comparison_itself_fails(tmp_path):
+    env = _grep_shim(tmp_path, "-vxF")
+    lst = tmp_path / "recheck.txt"
+    lst.write_text("".join(u + "\n" for u in LISTED))
+    rep = tmp_path / "recheck.json"
+    _write(rep, _report(success={"recheck.txt": [_body(LISTED[1], 200)]}))
+    proc = subprocess.run(["bash", str(SCRIPT), "verify", "0", str(lst), str(rep)],
+                          capture_output=True, text=True, timeout=30, env=env)
+    assert proc.returncode != 0, proc.stdout
+
+
+def test_list_fails_when_the_scheme_check_itself_fails(tmp_path):
+    env = _grep_shim(tmp_path, "-cvE")
+    rep = tmp_path / "out.json"
+    _write(rep, _report(error={"README.md": [_body("file:///repo/docs/gone.md", None, "Cannot find file")]}))
+    out = tmp_path / "recheck.txt"
+    proc = subprocess.run(["bash", str(SCRIPT), "list", "2", str(rep), str(out), "0"],
+                          capture_output=True, text=True, timeout=30, env=env)
+    assert proc.returncode != 0, proc.stdout
+    assert out.read_text() == ""
 
 
 def test_verify_fails_on_an_empty_list(tmp_path):
