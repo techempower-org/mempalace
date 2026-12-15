@@ -9,7 +9,7 @@ the two filenames to `.gitignore` when `<dir>` is a git repository.
 from pathlib import Path
 from unittest.mock import mock_open, patch
 
-from mempalace.cli import _ensure_mempalace_files_gitignored
+from mempalace.cli import _ensure_mempalace_files_gitignored, _open_no_follow
 
 
 def _git_init(path: Path) -> None:
@@ -77,4 +77,4 @@ def test_gitignore_io_pins_utf8_and_defensive_decode(tmp_path):
         assert _ensure_mempalace_files_gitignored(tmp_path) is True
 
     read_text.assert_called_once_with(encoding="utf-8", errors="replace")
-    append_handle.assert_called_once_with(gitignore, "a", encoding="utf-8")
+    append_handle.assert_called_once_with(gitignore, "a", encoding="utf-8", opener=_open_no_follow)

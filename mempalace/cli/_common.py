@@ -209,6 +209,11 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
     return wrapped
 
 
+def _open_no_follow(path, flags):
+    """``open(..., opener=)`` hook: never through a link, never wait on a FIFO."""
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o666)
+
+
 def _ensure_mempalace_files_gitignored(project_dir) -> bool:
     """If project_dir is a git repo, ensure MemPalace's per-project files
     are listed in .gitignore so they don't get committed by accident.
@@ -225,10 +230,15 @@ def _ensure_mempalace_files_gitignored(project_dir) -> bool:
         return False
     gitignore = project_path / ".gitignore"
     # ``exists()`` is true for a FIFO, and both the read below and the append
-    # at the end of this function would block in the kernel on one. Decide by
-    # type instead: an absent file still yields "" as before, a regular one
-    # is read, and anything else is left untouched.
-    if gitignore.exists() and not gitignore.is_file():
+    # at the end of this function would block in the kernel on one. It also
+    # follows a symbolic link, and the project may be a checkout the user
+    # does not control: a ``.gitignore`` linked at a file in their home would
+    # be appended to through the link. Decide by ``lstat`` type instead: an
+    # absent file still yields "" as before, a regular one is read, and
+    # anything else is left untouched.
+    from .. import fsio
+
+    if not fsio.is_regular_or_absent(gitignore):
         return False
     # Force UTF-8: Windows defaults to GBK and chokes on non-ASCII .gitignore
     # comments, killing auto-init even though the file is valid UTF-8.
@@ -241,8 +251,14 @@ def _ensure_mempalace_files_gitignored(project_dir) -> bool:
         return False
     prefix = "" if not existing or existing.endswith("\n") else "\n"
     block = prefix + "\n# MemPalace per-project files (issue #185)\n" + "\n".join(missing) + "\n"
-    with open(gitignore, "a", encoding="utf-8") as f:
-        f.write(block)
+    # The check above is not the write: a link that appears after it (or a
+    # FIFO) must still not be appended through or block, so the open itself
+    # refuses a link and does not wait for a reader.
+    try:
+        with open(gitignore, "a", encoding="utf-8", opener=_open_no_follow) as f:
+            f.write(block)
+    except OSError:
+        return False
     print(f"  Added {', '.join(missing)} to {gitignore.name}")
     return True
 
