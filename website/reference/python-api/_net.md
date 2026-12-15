@@ -13,6 +13,12 @@ for it to ``elsewhere``. Nothing MemPalace talks to legitimately redirects a
 credentialed call, so this opener follows none: a 3xx is raised as the
 ``HTTPError`` it is, naming the target that was not followed.
 
+``urlopen(deadline=)`` also bounds the whole exchange in time. A socket
+timeout bounds each read, never their sum, so a peer that answers every read
+just inside it (a status line a byte at a time, or ``100 Continue`` blocks,
+which ``http.client`` skips without limit) would otherwise hold the caller
+for ever.
+
 ## Classes
 
 ### `class NoRedirectHandler(urllib.request.HTTPRedirectHandler)`
@@ -30,13 +36,22 @@ def http_error_302(self, req, fp, code, msg, headers)
 ### `urlopen`
 
 ```python
-def urlopen(url, data = None, timeout = socket._GLOBAL_DEFAULT_TIMEOUT)
+def urlopen(url, data = None, timeout = socket._GLOBAL_DEFAULT_TIMEOUT, *, deadline = None)
 ```
 
 ``urllib.request.urlopen`` that never follows a redirect.
 
 Takes ``url``, ``data`` and ``timeout`` (not urllib's ``context``) and
 returns what urllib does; a 3xx reply raises ``HTTPError``.
+
+``deadline`` is an absolute ``time.monotonic()`` value. With it, every
+wait on the connection (connecting, the TLS handshake, sending, the
+status line and headers however many ``100 Continue`` blocks precede
+them, and each read of the body through the returned response) lasts at
+most the lesser of ``timeout`` and what is left of the deadline, and
+once it has passed the exchange raises ``TimeoutError`` naming the
+deadline: as ``URLError`` while connecting or sending, as itself after.
+Name resolution is not bounded by it.
 
 ### `build_opener`
 

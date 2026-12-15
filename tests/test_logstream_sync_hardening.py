@@ -451,11 +451,15 @@ class TestTransportResponseCap:
 
         monkeypatch.setattr(transport, "_MAX_RESPONSE_BYTES", 16)
         monkeypatch.setattr(
-            transport, "_open_peer", lambda request, timeout: _Resp(b'{"x": "' + b"a" * 64 + b'"}')
+            transport,
+            "_open_peer",
+            lambda request, timeout, deadline: _Resp(b'{"x": "' + b"a" * 64 + b'"}'),
         )
         with pytest.raises(transport.TransportError, match="more than 16 bytes"):
             transport.http_request("http://peer.invalid", "", "/sync/version_vector")
-        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(b'{"x": 1}'))
+        monkeypatch.setattr(
+            transport, "_open_peer", lambda request, timeout, deadline: _Resp(b'{"x": 1}')
+        )
         assert transport.http_request("http://peer.invalid", "", "/x") == {"x": 1}
 
 
@@ -588,7 +592,9 @@ class TestTransportBounds:
             b"[" + b",".join([b"[]"] * 50) + b"]",
             b"[" + b",".join([b"0"] * 50) + b"]",
         ):
-            monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(body))
+            monkeypatch.setattr(
+                transport, "_open_peer", lambda request, timeout, deadline: _Resp(body)
+            )
             with pytest.raises(transport.ReplyTooLarge, match="more than 10 JSON values"):
                 transport.http_request("http://peer.invalid", "", "/x", max_values=10)
             # An upper bound: a container after a comma counts twice.
@@ -596,7 +602,7 @@ class TestTransportBounds:
                 len(transport.http_request("http://peer.invalid", "", "/x", max_values=110)) == 50
             )
         body = b'{"body": "' + b"a, [b], {c}, " * 100 + b'"}'
-        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(body))
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout, deadline: _Resp(body))
         assert transport.http_request("http://peer.invalid", "", "/x", max_values=3)["body"]
 
     def test_sync_endpoints_get_their_own_limits(self, monkeypatch):
@@ -691,7 +697,7 @@ class TestValueCountIsLinear:
                 return False
 
         body = b'["' + b'\\"' * 200_000
-        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(body))
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout, deadline: _Resp(body))
         t0 = time.process_time()
         with pytest.raises(transport.TransportError):
             transport.http_request("http://peer.invalid", "", "/x")
@@ -802,7 +808,9 @@ class TestTransportFraming:
             def read1(self, n=-1):
                 raise AssertionError("the body must not be read")
 
-        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(b"{}"))
+        monkeypatch.setattr(
+            transport, "_open_peer", lambda request, timeout, deadline: _Resp(b"{}")
+        )
         with pytest.raises(transport.ReplyTooLarge, match="declares"):
             transport.http_request("http://peer.invalid", "", "/x", max_bytes=1024)
 
@@ -906,7 +914,7 @@ class TestTransportReadsNoMoreThanDeclared:
                 return super().read1(n)
 
         resp = _Longer(b'{"a": 1}' + b"x" * 64)
-        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: resp)
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout, deadline: resp)
         assert transport.http_request("http://peer.invalid", "", "/x", max_bytes=1024) == {"a": 1}
         # Never asked for, nor consumed, a byte past the declared length.
         assert resp.tell() == 8
@@ -930,7 +938,9 @@ class TestTransportReadsNoMoreThanDeclared:
                 return super().read1(-1)
 
         body = b'{"a": 1}' + b" " * 64
-        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Overflowing(body))
+        monkeypatch.setattr(
+            transport, "_open_peer", lambda request, timeout, deadline: _Overflowing(body)
+        )
         with pytest.raises(transport.ReplyTooLarge, match="more than the 8 bytes"):
             transport.http_request("http://peer.invalid", "", "/x", max_bytes=1024)
 
@@ -1090,3 +1100,236 @@ class TestReadBoundedPerRead:
         # Headers trickled past the deadline: the body is not started.
         with pytest.raises(transport.TransportError, match="deadline"):
             transport._read_bounded(_Unread(2), "u", 1024, deadline=time.monotonic() - 1)
+
+
+# --- S2f (Flow 164d75d9): one connection deadline, through _net -------------
+
+
+class _ContinueServer:
+    """A real HTTP server that answers every request with ``100 Continue``
+    blocks for ever, each well inside the socket timeout."""
+
+    def __init__(self, gap_s: float = 0.05):
+        import http.server
+        import threading
+
+        outer = self
+        self.paths = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                import time as _t
+
+                outer.paths.append(self.path)
+                try:
+                    while not outer.stop.is_set():
+                        self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                        self.wfile.flush()
+                        _t.sleep(gap_s)
+                except OSError:
+                    return
+
+            def log_message(self, *args):
+                pass
+
+        self.stop = threading.Event()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class _SyncPeerServer:
+    """A real HTTP sync peer serving ``ls``'s vector and ops, precomputed on
+    the test's thread (a Logstream connection stays on its own thread)."""
+
+    def __init__(self, ls):
+        import http.server
+        import threading
+        import urllib.parse
+
+        outer = self
+        self.paths = []
+        vector = {"replica_id": ls.replica_id, "version_vector": ls.version_vector()}
+        ops = {
+            origin: ls.list_ops(origin, after_seq=0, limit=10_000) for origin in ls.version_vector()
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urllib.parse.urlsplit(self.path)
+                outer.paths.append(url.path)
+                q = dict(urllib.parse.parse_qsl(url.query))
+                if url.path == "/sync/version_vector":
+                    reply = vector
+                elif url.path == "/sync/ops":
+                    after, limit = int(q["after"]), int(q["limit"])
+                    page = [e for e in ops.get(q["origin"], []) if e["origin_seq"] > after][:limit]
+                    reply = {"events": page}
+                else:
+                    self.send_error(404)
+                    return
+                body = json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _in_thread(fn, limit_s):
+    """Run ``fn`` on a thread so that a hang fails the test instead of the run."""
+    import threading
+    import time
+
+    box = {}
+
+    def run():
+        t0 = time.monotonic()
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - handed to the test
+            box["error"] = exc
+        box["elapsed"] = time.monotonic() - t0
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(limit_s)
+    assert not thread.is_alive(), f"still running after {limit_s} s: no deadline landed"
+    return box
+
+
+class TestConnectionDeadline:
+    def test_repeated_100_continue_is_refused_at_the_deadline(self):
+        from mempalace import transport
+
+        server = _ContinueServer()
+        try:
+            box = _in_thread(
+                lambda: transport.http_request(
+                    server.url, "", "/sync/version_vector", deadline_s=0.5
+                ),
+                15,
+            )
+            assert isinstance(box.get("error"), transport.TransportError), box
+            assert "deadline" in str(box["error"])
+            assert box["elapsed"] < 2.0
+        finally:
+            server.close()
+
+    def test_sync_all_moves_on_to_the_next_peer(self, ls_a, ls_b, monkeypatch):
+        # Socket timeout 0.5 s, so the default deadline is 2 s; each 100
+        # Continue block comes ten times inside the socket timeout.
+        monkeypatch.setenv("MEMPALACE_SYNC_HTTP_TIMEOUT", "0.5")
+        _append(ls_b)
+        hostile, good = _ContinueServer(), _SyncPeerServer(ls_b)
+        try:
+            peers = [{"name": "continue", "url": hostile.url}, {"name": "b", "url": good.url}]
+            box = _in_thread(
+                lambda: logsync.sync_all(ls_a, "unused", transport=_StubTransport(peers)), 30
+            )
+            results = box.get("value")
+            assert results is not None, box
+            assert hostile.paths == ["/sync/version_vector"]
+            assert "deadline" in results[0]["error"]
+            assert "/sync/version_vector" in good.paths
+            assert results[1].get("error") is None, results[1]
+            assert results[1]["pulled_events"] == 1
+            assert box["elapsed"] < 10.0
+        finally:
+            hostile.close()
+            good.close()
+
+    def test_a_body_read_in_progress_ends_at_the_deadline(self, monkeypatch):
+        from mempalace import transport
+
+        # A byte every 3 s: inside the 5 s socket timeout, far past the
+        # deadline. The read in progress ends at the deadline, not 3 s later.
+        monkeypatch.setenv("MEMPALACE_SYNC_HTTP_TIMEOUT", "5")
+        server = _TrickleServer(b'{"version_vector": {}}', gap_s=3.0)
+        try:
+            box = _in_thread(
+                lambda: transport.http_request(server.url, "", "/x", deadline_s=0.5), 15
+            )
+            assert isinstance(box.get("error"), transport.TransportError), box
+            assert box["elapsed"] < 2.0
+        finally:
+            server.close()
+
+    def test_the_deadline_reaches_the_opener(self, monkeypatch):
+        import time
+
+        from mempalace import _net, transport
+
+        seen = []
+
+        def fake_urlopen(request, timeout=None, *, deadline=None):
+            seen.append((timeout, deadline))
+            raise OSError("probe")
+
+        monkeypatch.setattr(_net, "urlopen", fake_urlopen)
+        monkeypatch.setenv("MEMPALACE_SYNC_HTTP_TIMEOUT", "7")
+        t0 = time.monotonic()
+        with pytest.raises(transport.TransportError):
+            transport.http_request("http://peer.invalid", "", "/x", deadline_s=3)
+        ((timeout, deadline),) = seen
+        assert timeout == 7
+        assert t0 + 3 <= deadline <= time.monotonic() + 3
+
+
+class TestHttpErrorIsClosed:
+    """xreview round 1 on PR 716: an error reply owns its socket, and the
+    TransportError keeps the HTTPError as its __context__."""
+
+    @pytest.mark.parametrize("status", [302, 500])
+    def test_the_error_reply_is_closed_before_it_is_translated(self, status):
+        import http.server
+        import threading
+        import urllib.error
+
+        from mempalace import transport
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"error": 1}'
+                self.send_response(status)
+                self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            with pytest.raises(transport.TransportError) as caught:
+                transport.http_request(url, "", "/x", deadline_s=5)
+            held = caught.value.__context__
+            assert isinstance(held, urllib.error.HTTPError) and held.code == status
+            assert held.fp.closed
+        finally:
+            server.shutdown()
+            server.server_close()
