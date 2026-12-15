@@ -1294,3 +1294,42 @@ class TestConnectionDeadline:
         ((timeout, deadline),) = seen
         assert timeout == 7
         assert t0 + 3 <= deadline <= time.monotonic() + 3
+
+
+class TestHttpErrorIsClosed:
+    """xreview round 1 on PR 716: an error reply owns its socket, and the
+    TransportError keeps the HTTPError as its __context__."""
+
+    @pytest.mark.parametrize("status", [302, 500])
+    def test_the_error_reply_is_closed_before_it_is_translated(self, status):
+        import http.server
+        import threading
+        import urllib.error
+
+        from mempalace import transport
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"error": 1}'
+                self.send_response(status)
+                self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            with pytest.raises(transport.TransportError) as caught:
+                transport.http_request(url, "", "/x", deadline_s=5)
+            held = caught.value.__context__
+            assert isinstance(held, urllib.error.HTTPError) and held.code == status
+            assert held.fp.closed
+        finally:
+            server.shutdown()
+            server.server_close()

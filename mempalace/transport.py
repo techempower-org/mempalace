@@ -254,6 +254,12 @@ def http_request(
         )
     except TransportError:
         raise
+    except urllib.error.HTTPError as exc:
+        # A 3xx refused by _net, or any error status: the error owns the
+        # response and its socket, and the TransportError keeps it as its
+        # __context__, so close it here rather than when it is collected.
+        exc.close()
+        raise TransportError(f"{url}: {exc}") from None
     except (urllib.error.URLError, OSError, ValueError, RecursionError) as exc:
         raise TransportError(f"{url}: {exc}") from None
 

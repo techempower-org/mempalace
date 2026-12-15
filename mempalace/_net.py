@@ -140,21 +140,46 @@ class _DeadlineConnection:
         self.response_class = functools.partial(
             _DeadlineResponse, deadline=deadline, timeout=self._read_timeout
         )
+        # http.client connects through this attribute (HTTPS then wraps the
+        # socket it returns), so the address loop is the deadline's.
+        self._create_connection = self._connect_by_deadline
+
+    def _connect_by_deadline(self, address, timeout=None, source_address=None):
+        """``socket.create_connection`` with each address's attempt given only
+        what is left: the stock loop gives every address the full timeout
+        (xreview round 1 on PR 716). The TLS handshake that follows runs
+        under the socket's timeout, so it is left at what remains."""
+        host, port = address
+        last = None
+        for af, socktype, proto, _name, sockaddr in socket.getaddrinfo(
+            host, port, 0, socket.SOCK_STREAM
+        ):
+            wait = _left(self._deadline, self._read_timeout)
+            sock = socket.socket(af, socktype, proto)
+            try:
+                sock.settimeout(wait)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(sockaddr)
+                sock.settimeout(_left(self._deadline, self._read_timeout))
+            except OSError as exc:
+                sock.close()
+                if isinstance(exc, TimeoutError) and time.monotonic() >= self._deadline:
+                    raise TimeoutError("connection deadline passed") from None
+                last = exc
+                continue
+            return sock
+        if last is not None:
+            raise last
+        raise OSError("getaddrinfo returns an empty list")
 
     def connect(self):
-        # create_connection and the TLS handshake each run under the socket
-        # timeout as one bounded call, so capping it bounds the connect.
-        self.timeout = _left(self._deadline, self._read_timeout)
         try:
             super().connect()
         except TimeoutError:
             if time.monotonic() >= self._deadline:
                 raise TimeoutError("connection deadline passed") from None
             raise
-        # create_connection tries each address in turn, each with the timeout.
-        if time.monotonic() >= self._deadline:
-            self.close()
-            raise TimeoutError("connection deadline passed")
 
     def send(self, data):
         if self.sock is not None:

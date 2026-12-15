@@ -133,26 +133,59 @@ def test_a_stalled_tls_handshake_is_cut_at_the_deadline():
         server.close()
 
 
+class _Blackhole:
+    """A socket whose connect hangs for its whole timeout, as a dropped SYN does."""
+
+    attempts = []
+
+    def __init__(self, *args):
+        self.timeout = None
+
+    def settimeout(self, value):
+        self.timeout = value
+
+    def connect(self, sockaddr):
+        _Blackhole.attempts.append(self.timeout)
+        time.sleep(self.timeout)
+        raise TimeoutError("timed out")
+
+    def close(self):
+        pass
+
+
+def _many_addresses(monkeypatch, n=6):
+    entry = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 9))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [entry] * n)
+    monkeypatch.setattr(socket, "socket", _Blackhole)
+    _Blackhole.attempts = []
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_the_address_loop_stops_at_the_deadline(monkeypatch, scheme):
+    # Six blackholed addresses, a 0.3 s socket timeout, a 0.5 s deadline: the
+    # stock loop would spend 1.8 s; each attempt gets only what is left.
+    _many_addresses(monkeypatch)
+    t0 = time.monotonic()
+    with pytest.raises(urllib.error.URLError, match="deadline"):
+        _net.urlopen(f"{scheme}://peer.example:9/", timeout=0.3, deadline=t0 + 0.5)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.8, elapsed
+    assert len(_Blackhole.attempts) == 2, _Blackhole.attempts
+    assert _Blackhole.attempts[0] == 0.3 and 0 < _Blackhole.attempts[1] <= 0.2 + 0.05
+
+
 def test_connect_waits_at_most_what_is_left(monkeypatch):
-    seen = []
-
-    def probe(address, timeout=None, source_address=None, **kw):
-        seen.append(timeout)
-        raise ConnectionRefusedError("probe")
-
-    monkeypatch.setattr(socket, "create_connection", probe)
-    for scheme in ("http", "https"):
-        with pytest.raises(urllib.error.URLError):
-            _net.urlopen(f"{scheme}://127.0.0.1:9/", timeout=30, deadline=time.monotonic() + 0.5)
-    assert len(seen) == 2 and all(0 < t <= 0.5 for t in seen), seen
+    _many_addresses(monkeypatch, n=1)
+    with pytest.raises(urllib.error.URLError):
+        _net.urlopen("http://peer.example:9/", timeout=30, deadline=time.monotonic() + 0.3)
+    assert len(_Blackhole.attempts) == 1 and 0 < _Blackhole.attempts[0] <= 0.3
 
 
 def test_nothing_is_attempted_once_the_deadline_has_passed(monkeypatch):
-    seen = []
-    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: seen.append(a))
+    _many_addresses(monkeypatch)
     with pytest.raises(urllib.error.URLError, match="deadline"):
-        _net.urlopen("http://127.0.0.1:9/", timeout=30, deadline=time.monotonic() - 1)
-    assert seen == []
+        _net.urlopen("http://peer.example:9/", timeout=30, deadline=time.monotonic() - 1)
+    assert _Blackhole.attempts == []
 
 
 def test_a_prompt_reply_is_unchanged_under_a_deadline():
@@ -325,5 +358,47 @@ def test_an_https_reply_is_read_whole_through_the_bounded_reader(tmp_path, monke
         with _net.urlopen(url, timeout=5, deadline=time.monotonic() + 5) as resp:
             assert isinstance(resp.fp.raw, _net._DeadlineReader)
             assert resp.read() == body
+    finally:
+        server.close()
+
+
+def test_the_handshake_gets_only_what_the_connect_left(monkeypatch):
+    class _SlowConnect(_Blackhole):
+        def connect(self, sockaddr):
+            time.sleep(0.3)  # connects, but late
+
+    entry = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 9))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [entry])
+    monkeypatch.setattr(socket, "socket", _SlowConnect)
+    conn = _net._DeadlineHTTPSConnection(
+        "peer.example", 9, timeout=30, deadline=time.monotonic() + 0.5
+    )
+    sock = conn._create_connection(("peer.example", 9))
+    # The TLS handshake runs next under this timeout.
+    assert 0 < sock.timeout <= 0.2 + 0.05, sock.timeout
+
+
+def _trickle_status_and_headers(conn, stop):
+    conn.recv(65536)
+    for byte in b"HTTP/1.1 200 OK\r\nX-Slow: ":
+        if stop.is_set():
+            return
+        conn.sendall(bytes([byte]))
+        time.sleep(0.03)
+    while not stop.is_set():
+        conn.sendall(b"a")
+        time.sleep(0.03)
+
+
+def test_a_trickled_status_line_and_header_are_cut_at_the_deadline():
+    server = _RawServer(_trickle_status_and_headers)
+    try:
+        url = f"http://127.0.0.1:{server.port}/"
+        box = _bounded_call(
+            lambda: _net.urlopen(url, timeout=5, deadline=time.monotonic() + 0.5), 15
+        )
+        assert isinstance(box.get("error"), OSError), box
+        assert "deadline" in str(box["error"])
+        assert box["elapsed"] < 2.0
     finally:
         server.close()
