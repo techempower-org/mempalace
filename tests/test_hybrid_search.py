@@ -314,3 +314,37 @@ def test_hybrid_rank_weights_change_the_blend_and_therefore_order():
     assert custom_order[0] == "quantum entanglement", (
         "a BM25-heavy blend must favour the lexical hit"
     )
+
+
+def test_no_closet_preview_under_a_tag_filter(tmp_path, monkeypatch):
+    """xreview r2 on techempower-org/mempalace#708: a closet spans its whole source, whose drawers may carry other
+    tags, so a tag-filtered search never shows its preview. The closets' own where normally keeps them out under a
+    tag filter; this simulates a backend that ignores the tags (dropped from where) so the closet still boosts."""
+    from mempalace import searcher
+    from mempalace.tags import apply_tags_to_metadata
+
+    palace = str(tmp_path / "palace")
+    col = get_collection(palace, create=True)
+    meta = {"wing": "backend", "room": "auth", "source_file": "fixture_D1.md"}
+    apply_tags_to_metadata(meta, ["auth"])
+    col.upsert(
+        ids=["D1"],
+        documents=["We switched the auth service to use JWT tokens with a 24h expiry."],
+        metadatas=[meta],
+    )
+    _seed_strong_closet_for(
+        palace,
+        drawer_id="D1",
+        source_file="fixture_D1.md",
+        topics=["JWT auth tokens", "session expiry", "authentication service"],
+    )
+    plain = _search("JWT auth tokens expiry", palace, n_results=2)["results"][0]
+    assert (
+        plain["matched_via"] == "drawer+closet" and "closet_preview" in plain
+    )  # the control: a preview exists
+    real = searcher.build_where_filter
+    monkeypatch.setattr(
+        searcher, "build_where_filter", lambda *a, **k: real(*a, **{**k, "tags": None})
+    )
+    tagged = _search("JWT auth tokens expiry", palace, n_results=2, tags=["auth"])["results"][0]
+    assert tagged["matched_via"] == "drawer+closet" and "closet_preview" not in tagged

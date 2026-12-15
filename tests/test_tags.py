@@ -401,6 +401,42 @@ class TestSearcherBuildWhere:
 
 
 class TestSearcherWithTags:
+    @pytest.mark.parametrize("strategy", ["union", "hybrid"])
+    def test_lexical_candidates_honour_the_tag_filter(
+        self, monkeypatch, config, palace_path, kg, strategy
+    ):
+        # The BM25 union (and hybrid's BM25 step) used to add lexical candidates without the tag filter the vector
+        # query applies. Different source files, so no dedup can hide it (found by the 2026-12-14 upstream sync:
+        # upstream 83cb12ac fixed the dedup that had masked it in the test below).
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace.mcp_server import tool_add_drawer, tool_search
+
+        tool_add_drawer(
+            wing="w",
+            room="r",
+            content="zebrafinch telemetry ledger alpha",
+            source_file="a.md",
+            tags=["auth"],
+        )
+        tool_add_drawer(
+            wing="w",
+            room="r",
+            content="zebrafinch telemetry ledger beta",
+            source_file="b.md",
+            tags=["other"],
+        )
+        result = tool_search(
+            query="zebrafinch telemetry ledger",
+            tags=["auth"],
+            limit=10,
+            candidate_strategy=strategy,
+        )
+        texts = [h["text"] for h in result.get("results") or []]
+        assert any("alpha" in t for t in texts), f"expected the auth-tagged drawer, got {texts}"
+        assert not any("beta" in t for t in texts), (
+            f"{strategy}: a drawer without the tag came back: {texts}"
+        )
+
     def test_search_returns_only_tagged_drawers(self, monkeypatch, config, palace_path, kg):
         _patch_mcp_server(monkeypatch, config, kg)
         from mempalace.mcp_server import tool_add_drawer, tool_search
@@ -426,3 +462,213 @@ class TestSearcherWithTags:
             # public shape predates tags); the assertion is that filtering
             # discarded the non-auth drawer.
             assert "two" not in hit["text"], "search returned a drawer that lacks the required tag"
+
+
+class _FakeCursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, *a, **k):
+        pass
+
+    def fetchall(self):
+        return self.rows
+
+
+class _FakeConn(_FakeCursor):
+    def cursor(self):
+        return _FakeCursor(self.rows)
+
+
+def _fake_psycopg(monkeypatch, rows):
+    import sys
+    import types
+
+    mod = types.SimpleNamespace(connect=lambda *a, **k: _FakeConn(rows))
+    monkeypatch.setitem(sys.modules, "psycopg", mod)
+
+
+class TestPostgresCandidatePathsHonourTags:
+    """The two postgres-only candidate sources, without a database: a fake psycopg hands back one drawer with the
+    required tag and one without."""
+
+    def test_postgres_bm25_drops_rows_without_the_tags(self, monkeypatch):
+        from mempalace import searcher
+
+        _fake_psycopg(
+            monkeypatch,
+            [
+                ("d1", "w", "r", "alpha", {"tags": ["auth"], "source_file": "a.md"}, 1.0),
+                ("d2", "w", "r", "beta", {"tags": ["other"], "source_file": "b.md"}, 0.9),
+                ("d3", "w", "r", "gamma", '{"tags_str": "|auth|x|", "source_file": "c.md"}', 0.8),
+            ],
+        )
+        out = searcher._bm25_only_via_postgres("q", "postgresql://x", tags=["auth"])
+        assert [r["text"] for r in out["results"]] == ["alpha", "gamma"]
+        both = searcher._bm25_only_via_postgres("q", "postgresql://x")
+        assert [r["text"] for r in both["results"]] == ["alpha", "beta", "gamma"]
+
+    def test_hybrid_graph_expansion_drops_drawers_without_the_tags(self, monkeypatch):
+        from mempalace import searcher
+
+        class _PostgresConfig:
+            backend = "postgres"
+            postgres_dsn = "postgresql://x"
+
+        monkeypatch.setattr("mempalace.config.MempalaceConfig", lambda: _PostgresConfig())
+        monkeypatch.setattr(searcher, "_merge_bm25_union_candidates", lambda *a, **k: None)
+        monkeypatch.setattr(searcher, "_graph_expand_from_seeds", lambda ids, dsn: ["g1", "g2"])
+        monkeypatch.setattr(searcher, "_ner_from_query", lambda q: [])
+        _fake_psycopg(
+            monkeypatch,
+            [
+                (
+                    "g1",
+                    "w",
+                    "r",
+                    "graph alpha",
+                    {"tags": ["auth"], "source_file": "g1.md", "chunk_index": 0},
+                ),
+                (
+                    "g2",
+                    "w",
+                    "r",
+                    "graph beta",
+                    {"tags": ["other"], "source_file": "g2.md", "chunk_index": 0},
+                ),
+            ],
+        )
+        hits = [
+            {
+                "id": "seed",
+                "distance": 0.1,
+                "text": "seed",
+                "_source_file_full": "s.md",
+                "_chunk_index": 0,
+            }
+        ]
+        searcher._merge_hybrid_candidates(hits, None, "q", None, None, 5, tags=["auth"])
+        assert [h["text"] for h in hits] == ["seed", "graph alpha"]
+
+
+class TestEveryCandidatePathHonoursTags:
+    """xreview r1 on #708: the Python guard must hold even when a backend ignores ``where``, and closet hydration
+    must not splice a sibling drawer that lacks the tags into an eligible hit's text."""
+
+    def test_lexical_guard_holds_when_the_backend_ignores_where(self, monkeypatch):
+        import types
+
+        from mempalace import searcher
+
+        class _Cfg:
+            backend = "chroma"
+
+        monkeypatch.setattr("mempalace.config.MempalaceConfig", lambda: _Cfg())
+
+        def hit(i, meta):
+            return types.SimpleNamespace(id=f"d{i}", document=f"doc{i}", metadata=meta, score=1.0)
+
+        class _IgnoresWhere:
+            def lexical_search(self, **kwargs):
+                return types.SimpleNamespace(
+                    hits=[
+                        hit(1, {"tags": ["auth", "x"], "source_file": "1.md", "chunk_index": 0}),
+                        hit(2, {"tags": ["auth"], "source_file": "2.md", "chunk_index": 0}),
+                        hit(3, {"tags": ["other"], "source_file": "3.md", "chunk_index": 0}),
+                        hit(4, None),
+                        hit(5, {"tags_str": "|x|auth|", "source_file": "5.md", "chunk_index": 0}),
+                    ]
+                )
+
+        hits = []
+        searcher._merge_bm25_union_candidates(
+            hits, _IgnoresWhere(), "q", None, None, 5, tags=["auth", "x"]
+        )
+        assert sorted(h["text"] for h in hits) == ["doc1", "doc5"]
+
+    def test_closet_hydration_skips_siblings_without_the_tags(self):
+        import types
+
+        from mempalace import searcher
+
+        class _Col:
+            def get(self, **kwargs):
+                return types.SimpleNamespace(
+                    documents=["alpha auth notes", "beta secret sibling", "gamma auth tail"],
+                    metadatas=[
+                        {"tags": ["auth"], "source_file": "s.md", "chunk_index": 0},
+                        {"tags": ["other"], "source_file": "s.md", "chunk_index": 1},
+                        {"tags": ["auth"], "source_file": "s.md", "chunk_index": 2},
+                    ],
+                )
+
+        hits = [{"text": "alpha", "matched_via": "closet", "_source_file_full": "s.md"}]
+        searcher._enrich_closet_hits(hits, _Col(), "alpha auth notes", tags=["auth"])
+        assert "beta" not in hits[0]["text"], hits[0]["text"]
+
+
+def test_search_hands_its_tags_to_closet_hydration(monkeypatch, config, palace_path, kg):
+    from mempalace import searcher
+
+    _patch_mcp_server(monkeypatch, config, kg)
+    from mempalace.mcp_server import tool_add_drawer, tool_search
+
+    seen = {}
+    real = searcher._enrich_closet_hits
+
+    def spy(*a, **k):
+        seen["tags"] = k.get("tags")
+        return real(*a, **k)
+
+    monkeypatch.setattr(searcher, "_enrich_closet_hits", spy)
+    tool_add_drawer(
+        wing="w", room="r", content="quokka ledger notes", source_file="q.md", tags=["auth"]
+    )
+    tool_search(query="quokka ledger", tags=["auth"], limit=5)
+    assert seen.get("tags") == ["auth"]
+
+
+@pytest.mark.parametrize("strategy", ["vector", "union", "hybrid"])
+def test_search_returns_only_tagged_drawers_even_when_where_drops_the_tags(
+    monkeypatch, config, palace_path, kg, strategy
+):
+    """xreview r2 on #708: a backend that ignores the tags in ``where`` (simulated by dropping them) must still
+    yield only tagged drawers: the vector loop, the lexical union and hydration each check metadata themselves."""
+    from mempalace import searcher
+
+    _patch_mcp_server(monkeypatch, config, kg)
+    from mempalace.mcp_server import tool_add_drawer, tool_search
+
+    real = searcher.build_where_filter
+    monkeypatch.setattr(
+        searcher, "build_where_filter", lambda *a, **k: real(*a, **{**k, "tags": None})
+    )
+    tool_add_drawer(
+        wing="w", room="r", content="wombat cipher ledger alpha", source_file="a.md", tags=["auth"]
+    )
+    tool_add_drawer(
+        wing="w", room="r", content="wombat cipher ledger beta", source_file="b.md", tags=["other"]
+    )
+    tool_add_drawer(
+        wing="w", room="r", content="wombat cipher ledger gamma", source_file="a.md", tags=["other"]
+    )
+    result = tool_search(
+        query="wombat cipher ledger", tags=["auth"], limit=10, candidate_strategy=strategy
+    )
+    texts = [h["text"] for h in result.get("results") or []]
+    assert any("alpha" in t for t in texts), texts
+    assert not any("beta" in t or "gamma" in t for t in texts), f"{strategy}: {texts}"
+    assert not any(h.get("closet_preview") for h in result.get("results") or [])
+
+
+def test_media_route_refuses_a_tag_filter(tmp_path):
+    from mempalace import searcher
+
+    out = searcher.search_memories("q", str(tmp_path), tags=["auth"], include_media=True)
+    assert "error" in out and "tags" in out["error"]

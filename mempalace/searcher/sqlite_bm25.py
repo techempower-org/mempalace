@@ -565,6 +565,7 @@ def _bm25_only_via_postgres(
     n_results: int = 5,
     table_name: str = "mempalace_drawers",
     _include_internal: bool = False,
+    tags: list = None,
 ) -> dict:
     """BM25-only search reading drawers directly from postgres tsvector.
 
@@ -689,6 +690,8 @@ def _bm25_only_via_postgres(
             "error": "query failed; see daemon log",
         }
 
+    from ..tags import metadata_matches_all_tags, normalise_tags
+
     for row in rows:
         drawer_id, drawer_wing, drawer_room, document, metadata, rank = row
         # Metadata may be a dict (jsonb) or a JSON string; normalize.
@@ -701,6 +704,8 @@ def _bm25_only_via_postgres(
                 metadata = {}
         elif metadata is None:
             metadata = {}
+        if tags and not metadata_matches_all_tags(metadata, normalise_tags(tags)):
+            continue  # the search's tag filter binds lexical candidates too
 
         full_source = (metadata or {}).get("source_file", "") or ""
         entry = {
@@ -1071,6 +1076,7 @@ def _merge_bm25_union_candidates(
     stop_words: frozenset = frozenset(),
     since_dt=None,
     before_dt=None,
+    tags: list = None,
 ) -> None:
     """Append top-K backend lexical candidates into ``hits`` in place.
 
@@ -1122,6 +1128,7 @@ def _merge_bm25_union_candidates(
                 room=room,
                 n_results=n_results * 3,
                 _include_internal=True,
+                tags=tags,
             ).get("results", [])
             if since_dt is not None or before_dt is not None:
                 # Same window contract as the capability path below: postgres
@@ -1137,7 +1144,7 @@ def _merge_bm25_union_candidates(
             # (chroma BM25, sqlite_exact FTS, qdrant, pgvector). Backends
             # without the capability raise UnsupportedCapabilityError, which
             # must propagate so _finalize_candidate_hits reports it.
-            where = build_where_filter(wing, room, source_file=source_file)
+            where = build_where_filter(wing, room, tags=tags, source_file=source_file)
             lexical = drawers_col.lexical_search(
                 query=query,
                 n_results=n_results * 3,
@@ -1158,8 +1165,12 @@ def _merge_bm25_union_candidates(
             if max_distance > 0.0
             else {}
         )
+        from ..tags import metadata_matches_all_tags, normalise_tags
+
         for hit in lexical.hits:
             meta = hit.metadata or {}
+            if tags and not metadata_matches_all_tags(meta, normalise_tags(tags)):
+                continue  # whatever the backend's where did, a candidate without the tags never enters
             # The window applies to every candidate source (upstream #463): a
             # lexically strong drawer outside [since, before) must not enter
             # through this side door — the vector candidates are filtered
