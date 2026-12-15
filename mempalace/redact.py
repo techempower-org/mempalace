@@ -1997,6 +1997,10 @@ _LIST_BUDGET_PER_CHAR = 4
 _LIST_BUDGET_FLOOR = 4096
 _LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
 _LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
+# A bare item kept as is: a reference or placeholder, including the bracketed forms _NOT_A_VALUE knows that
+# _LEADING_REFERENCE does not ("[REDACTED-API-KEY]", with optional stars), so such an item does not make the list
+# fall back and leave its neighbours (CodeRabbit on #717).
+_LIST_REFERENCE = re.compile(_LEADING_REFERENCE.pattern + r"|\[REDACTED-[A-Z0-9\-]{1,40}\]\**")
 
 
 def _list_spans(text: str, key: re.Match, budget: List[int]):
@@ -2028,7 +2032,7 @@ def _list_spans(text: str, key: re.Match, budget: List[int]):
             close += 2 if text[i] == "\\" else 1
         else:
             # A bare placeholder or reference ("[redacted …]") is an item, kept.
-            ref = _LEADING_REFERENCE.match(text, i)
+            ref = _LIST_REFERENCE.match(text, i)
             v = ref or _LIST_SCALAR.match(text, i)
             if v is None:
                 return None

@@ -3650,3 +3650,16 @@ def test_list_scan_budget_accounting_is_conservative():
     budget = [1000]
     assert r._list_spans(bad, key, budget) is None
     assert budget[0] <= 1000 - (len(bad) - 10)
+
+
+@pytest.mark.parametrize(
+    "ph", ["[REDACTED-API-KEY]", "[REDACTED-API-KEY]**", "[REDACTED]", "[redacted assignment]"]
+)
+def test_a_bracketed_placeholder_item_does_not_make_the_list_fall_back(ph):
+    """CodeRabbit on #717: a "[REDACTED-...]" item was not a kept reference, so the list fell back to the scalar
+    rules and the secret beside it stayed."""
+    k = _aes(10)
+    out = redact(f"api_key: [{ph}, '{k}']")
+    assert k not in out
+    assert out == f"api_key: [{ph}, '[redacted assignment]']"
+    assert redact(out) == out
