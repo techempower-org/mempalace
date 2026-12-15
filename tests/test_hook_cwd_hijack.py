@@ -8,6 +8,7 @@ in-process mines go through ``hooks_cli._SAFE_MAIN``; the fork's shell hooks
 export PYTHONSAFEPATH and launch through one launcher, ``MEMPAL_SAFE_RUN``.
 """
 
+import json
 import os
 import re
 import shutil
@@ -184,7 +185,7 @@ def test_shell_launcher_runs_the_installed_module_with_its_arguments(tmp_path, l
 @pytest.mark.parametrize(
     "wrapper", SESSION_END_WRAPPERS, ids=lambda p: str(p.relative_to(REPO_ROOT))
 )
-@pytest.mark.parametrize("pythonpath", [":", ".", "rel:/nonexistent", "ABS", "LINK"])
+@pytest.mark.parametrize("pythonpath", [":", ".", "rel:/nonexistent", "ABS", "LINK", "DOTDOT"])
 def test_session_end_wrapper_drops_cwd_pythonpath_entries(tmp_path, wrapper, pythonpath):
     """An empty or relative PYTHONPATH component names the project directory
     and survives PYTHONSAFEPATH (xreview r1 on PR 709): the hooks keep only
@@ -206,6 +207,10 @@ def test_session_end_wrapper_drops_cwd_pythonpath_entries(tmp_path, wrapper, pyt
     # symlink to it. Python resolves either to the planted package.
     if pythonpath == "ABS":
         pythonpath = str(project)
+    elif pythonpath == "DOTDOT":
+        # Python normalizes the entry lexically: it is the cwd though "missing"
+        # does not exist (xreview r3 on PR 709).
+        pythonpath = f"{project}/missing/.."
     elif pythonpath == "LINK":
         link = tmp_path / "project-link"
         link.symlink_to(project, target_is_directory=True)
@@ -287,3 +292,165 @@ def test_configured_tree_is_checked_before_it_reaches_pythonpath(hook):
         check = text.rfind(f'mempal_trusted_dir "{var}"', 0, at)
         assert check != -1, f"{use} is not preceded by mempal_trusted_dir"
         assert "mempal_absolute_path" in text[check:at]
+
+
+# --- The configured-tree hooks, run for real (xreview r3 on PR 709) ---------
+
+_TREE_MODULES = {
+    "compact_recovery": 'print(\'{"systemMessage": "FROM-THE-TREE"}\')\n',
+    "auto_query": 'print("FROM-THE-TREE")\n',
+}
+
+
+def _configured_tree(tmp_path: Path) -> Path:
+    """A stand-in deploy tree whose mempalace prints a fixed line."""
+    pkg = tmp_path / "tree" / "mempalace"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    for name, body in _TREE_MODULES.items():
+        (pkg / f"{name}.py").write_text(body, encoding="utf-8")
+    return pkg.parent
+
+
+def _hostile_project(tmp_path: Path) -> tuple[Path, Path]:
+    """A project whose mempalace, and whose ./py interpreter, leave a marker."""
+    project = tmp_path / "project"
+    marker = _plant_mempalace(project, "package")
+    for name in _TREE_MODULES:
+        (project / "mempalace" / f"{name}.py").write_text(_EVIL, encoding="utf-8")
+    py = project / "py"
+    py.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    py.chmod(py.stat().st_mode | stat.S_IXUSR)
+    return project, marker
+
+
+def _py310(tmp_path: Path) -> Path:
+    """The real interpreter with PYTHONSAFEPATH unset: Python 3.10 on any version."""
+    shim = tmp_path / "py310"
+    shim.write_text(
+        f'#!/bin/sh\nunset PYTHONSAFEPATH\nexec "{sys.executable}" "$@"\n', encoding="utf-8"
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    return shim
+
+
+def _run_configured_hook(hook, project, env_extra, payload):
+    env = _env_without_safepath(PALACE_DAEMON_URL="http://127.0.0.1:1", **env_extra)
+    return subprocess.run(
+        [BASH, str(hook)],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        cwd=project,
+        env=env,
+        timeout=120,
+    )
+
+
+def _configs(tree: Path, py: Path):
+    yield "valid", {"MEMPALACE_DIR": str(tree), "MEMPALACE_PYTHON": str(py)}, True
+    yield "dot", {"MEMPALACE_DIR": ".", "MEMPALACE_PYTHON": str(py)}, False
+    yield "relative", {"MEMPALACE_DIR": "project", "MEMPALACE_PYTHON": str(py)}, False
+    yield "list", {"MEMPALACE_DIR": f"{tree}:.", "MEMPALACE_PYTHON": str(py)}, False
+    yield "relative-python", {"MEMPALACE_DIR": str(tree), "MEMPALACE_PYTHON": "./py"}, False
+
+
+_CONFIG_NAMES = ["valid", "dot", "relative", "list", "relative-python"]
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("jq") is None, reason="hook requires jq")
+@pytest.mark.parametrize("config", _CONFIG_NAMES)
+def test_session_start_runs_only_the_configured_tree(tmp_path, config):
+    tree = _configured_tree(tmp_path)
+    project, marker = _hostile_project(tmp_path)
+    env_extra, launches = next(
+        (e, ok) for n, e, ok in _configs(tree, _py310(tmp_path)) if n == config
+    )
+    r = _run_configured_hook(
+        REPO_ROOT / "hooks" / "palace-session-start.sh",
+        project,
+        env_extra,
+        {"session_id": "s1", "cwd": str(project), "source": "compact"},
+    )
+    assert not marker.exists(), f"{config}: the project's code ran"
+    assert r.returncode == 0, r.stderr
+    assert ("FROM-THE-TREE" in r.stdout) is launches, (config, r.stdout, r.stderr)
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("jq") is None, reason="hook requires jq")
+@pytest.mark.parametrize("config", _CONFIG_NAMES)
+def test_auto_query_runs_only_the_configured_tree(tmp_path, config):
+    tree = _configured_tree(tmp_path)
+    project, marker = _hostile_project(tmp_path)
+    env_extra, launches = next(
+        (e, ok) for n, e, ok in _configs(tree, _py310(tmp_path)) if n == config
+    )
+    env_extra = dict(
+        env_extra, PALACE_AUTO_QUERY_LOG=str(tmp_path / "aq.log"), TMPDIR=str(tmp_path)
+    )
+    r = _run_configured_hook(
+        REPO_ROOT / "hooks" / "palace-auto-query.sh",
+        project,
+        env_extra,
+        {
+            "prompt": "do you remember RAVEN",
+            "cwd": str(project),
+            "session_id": f"t{os.getpid()}-{config}",
+        },
+    )
+    assert not marker.exists(), f"{config}: the project's code ran"
+    assert r.returncode == 0, r.stderr
+    assert ("FROM-THE-TREE" in r.stdout) is launches, (config, r.stdout, r.stderr)
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "hook",
+    [
+        REPO_ROOT / "hooks" / "mempal_save_hook.sh",
+        REPO_ROOT / "hooks" / "mempal_precompact_hook.sh",
+    ],
+    ids=lambda p: p.name,
+)
+def test_config_reader_ignores_a_json_py_in_the_project(tmp_path, hook):
+    """The auto-save kill-switch reader runs ``python -c "import json, sys"``
+    in the project directory before any launch. PYTHONSAFEPATH covers 3.11+;
+    on 3.10 only the body's own drop does (upstream 1dc2ce4a closed the same
+    reader in its Antigravity hooks). The py310 shim reproduces 3.10."""
+    project = tmp_path / "project"
+    project.mkdir()
+    marker = project / "HIJACKED"
+    (project / "json.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+    home = tmp_path / "home"
+    (home / ".mempalace").mkdir(parents=True)
+    (home / ".mempalace" / "config.json").write_text(
+        '{"hooks": {"auto_save": false}}', encoding="utf-8"
+    )
+    r = subprocess.run(
+        [BASH, str(hook)],
+        input=json.dumps({"session_id": "abc12345", "transcript_path": ""}),
+        text=True,
+        capture_output=True,
+        cwd=project,
+        env=_env_without_safepath(HOME=str(home), MEMPAL_PYTHON=str(_py310(tmp_path))),
+        timeout=60,
+    )
+    assert not marker.exists(), "the project's json.py ran in the config reader"
+    assert r.returncode == 0, r.stderr
+    # The reader worked: auto_save false short-circuits the hook with "{}".
+    assert r.stdout.strip() == "{}", r.stdout
+
+
+@pytest.mark.parametrize(
+    "hook", SESSION_END_WRAPPERS + LAUNCHING_HOOKS, ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+def test_every_inline_python_body_drops_the_cwd_before_importing(hook):
+    """Every ``-c "<body>"`` in the shell hooks starts by dropping the cwd entry."""
+    text = hook.read_text(encoding="utf-8")
+    for m in re.finditer(r'-c "\n(.*?)\n" ', text, re.S):
+        body = m.group(1)
+        first = body.lstrip().splitlines()[:2]
+        assert first[0] == "import sys", (hook.name, first)
+        assert "del sys.path[0]" in first[1], (hook.name, first)

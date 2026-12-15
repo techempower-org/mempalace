@@ -28,14 +28,17 @@ export PYTHONSAFEPATH=1
 # PYTHONSAFEPATH covers only the entry Python adds itself: an empty or
 # relative PYTHONPATH component names the project directory too (an empty one
 # is resolved to the absolute cwd), and so does an absolute one that is the
-# cwd under another spelling (`$PWD`, `sub/..`, a symlink). Keep only absolute
-# components that are not the working directory.
+# cwd under another spelling (`$PWD`, a symlink). Python normalizes entries
+# lexically, so `$PWD/missing/..` is the cwd although `missing` does not
+# exist: a component with a `.` or `..` segment goes too. Keep only absolute,
+# dot-free components that are not the working directory.
 mempal_absolute_pythonpath() {
     local kept="" part rest="${PYTHONPATH-}:"
     while [ -n "$rest" ]; do
         part="${rest%%:*}"
         rest="${rest#*:}"
         case "$part" in
+            */.|*/./*|*/..|*/../*) ;;
             /*) [ "$part" -ef . ] || kept="${kept:+$kept:}$part" ;;
         esac
     done

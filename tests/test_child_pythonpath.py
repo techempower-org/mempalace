@@ -97,13 +97,72 @@ def test_hook_mines_get_the_safe_env(tmp_path, monkeypatch):
     assert seen["env"]["PYTHONSAFEPATH"] == "1"
 
 
-def test_sync_hook_mine_gets_the_safe_env(monkeypatch):
-    import inspect
+def test_sync_hook_mine_gets_the_safe_env(tmp_path, monkeypatch):
+    """Run ``_mine_sync`` down its direct path and look at the env it hands the
+    child (xreview r3 on PR 709: behaviour, not a source search)."""
+    from types import SimpleNamespace
 
     from mempalace import hooks_cli
 
-    src = inspect.getsource(hooks_cli._mine_sync)
-    assert "env=safe_child_env()" in src
+    monkeypatch.setattr(hooks_cli, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(hooks_cli, "_get_mine_targets", lambda: [(str(tmp_path), "projects")])
+    monkeypatch.setattr(hooks_cli, "_daemon_strict", lambda: False)
+    monkeypatch.setattr(
+        hooks_cli,
+        "_current_hook_write_routing",
+        lambda: SimpleNamespace(blocked=False, use_daemon=False),
+    )
+    monkeypatch.setenv("PYTHONPATH", f":/a:{tmp_path}/missing/..")
+    seen = []
+
+    def fake_run(cmd, env=None, **kw):
+        seen.append(env)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(hooks_cli.subprocess, "run", fake_run)
+    hooks_cli._mine_sync()
+    assert len(seen) == 1, "the direct mine path did not run"
+    assert seen[0] is not None, "the sync mine inherited the raw environment"
+    assert seen[0]["PYTHONPATH"] == "/a"
+    assert seen[0]["PYTHONSAFEPATH"] == "1"
+
+
+def test_safe_child_env_drops_dot_segment_spellings(tmp_path, monkeypatch):
+    """Python normalizes PYTHONPATH entries lexically, so ``cwd/missing/..`` is
+    the cwd though ``missing`` does not exist and no identity check can see it
+    (xreview r3 on PR 709). Any ``.`` or ``..`` segment is dropped."""
+    monkeypatch.chdir(tmp_path)
+    given = os.pathsep.join(
+        [f"{tmp_path}/missing/..", f"{tmp_path}/./", "/x/../a", "/a/.", "/keep", "/keep/sub"]
+    )
+    assert _proc.safe_child_env({"PYTHONPATH": given})["PYTHONPATH"] == os.pathsep.join(
+        ["/keep", "/keep/sub"]
+    )
+
+
+def test_safe_child_env_stops_a_missing_dir_dotdot_entry_end_to_end(tmp_path, monkeypatch):
+    cwd = _plant(tmp_path)
+    monkeypatch.chdir(cwd)
+    hostile = f"{cwd}/missing/.."
+    raw = subprocess.run(
+        _proc.safe_module_argv("mempalace", "--version"),
+        cwd=cwd,
+        env=dict(os.environ, PYTHONSAFEPATH="1", PYTHONPATH=hostile),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "HIJACKED" in raw.stdout + raw.stderr, "control: the entry is the cwd to Python"
+    out = subprocess.run(
+        _proc.safe_module_argv("mempalace", "--version"),
+        cwd=cwd,
+        env=_proc.safe_child_env(dict(os.environ, PYTHONPATH=hostile)),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "HIJACKED" not in out.stdout + out.stderr
+    assert out.returncode == 0, out.stderr
 
 
 def test_lock_holder_gets_the_safe_env(tmp_path, monkeypatch):

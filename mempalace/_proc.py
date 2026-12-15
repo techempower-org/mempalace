@@ -111,11 +111,12 @@ def safe_child_env(env: dict | None = None) -> dict:
     # PYTHONSAFEPATH and the launcher drop only the entry Python adds itself.
     # An empty PYTHONPATH component is resolved to the absolute cwd (as in
     # ``PYTHONPATH=$PYTHONPATH:/x`` with PYTHONPATH unset) and a relative one
-    # is resolved against it, so keep only absolute components; an absolute
-    # one that is the cwd under another spelling (itself, ``sub/..``, a
-    # symlink) goes too (fork: xreview rounds 1 and 2 on
-    # techempower-org/mempalace PR 709). The children start in this process's
-    # cwd, so that is the directory compared.
+    # is resolved against it, so keep only absolute components. Python also
+    # normalizes each entry lexically (``cwd/missing/..`` is the cwd although
+    # ``missing`` does not exist), so a component with a ``.`` or ``..``
+    # segment goes, and so does one that is the cwd itself or a symlink to it
+    # (fork: xreview rounds 1 to 3 on techempower-org/mempalace PR 709). The
+    # children start in this process's cwd, so that is the directory compared.
     if "PYTHONPATH" in child:
         cwd = os.getcwd()
 
@@ -125,10 +126,13 @@ def safe_child_env(env: dict | None = None) -> dict:
             except OSError:
                 return False
 
+        def _dot_segment(entry: str) -> bool:
+            return any(seg in (".", "..") for seg in entry.replace("\\", "/").split("/"))
+
         kept = [
             p
             for p in child["PYTHONPATH"].split(os.pathsep)
-            if p and os.path.isabs(p) and not _is_cwd(p)
+            if p and os.path.isabs(p) and not _dot_segment(p) and not _is_cwd(p)
         ]
         if kept:
             child["PYTHONPATH"] = os.pathsep.join(kept)
