@@ -15,6 +15,19 @@
 # covers 3.10. It runs the module named by its first argument, with the rest
 # as that module's argv. The working directory itself stays put.
 export PYTHONSAFEPATH=1
+# PYTHONSAFEPATH covers only the entry Python adds itself: an empty or
+# relative PYTHONPATH component names the project directory too (an empty one
+# is resolved to the absolute cwd), so keep only absolute components.
+mempal_absolute_pythonpath() {
+    local kept="" part rest="${PYTHONPATH-}:"
+    while [ -n "$rest" ]; do
+        part="${rest%%:*}"
+        rest="${rest#*:}"
+        case "$part" in /*) kept="${kept:+$kept:}$part" ;; esac
+    done
+    if [ -n "$kept" ]; then export PYTHONPATH="$kept"; else unset PYTHONPATH; fi
+}
+mempal_absolute_pythonpath
 MEMPAL_SAFE_RUN='import sys
 if sys.path and sys.path[0] == "": del sys.path[0]
 import runpy

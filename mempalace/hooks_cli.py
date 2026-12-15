@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from mempalace._proc import pid_alive as _pid_alive
+from mempalace._proc import pid_alive as _pid_alive, safe_child_env
 from mempalace.config import MempalaceConfig
 from mempalace.write_routing import (
     ResolvedWriteRoutingPolicy,
@@ -507,7 +507,7 @@ def _spawn_mine(cmd: list) -> None:
     if pid_file is None:
         _log(f"Skipping mine: target already running ({' '.join(cmd[-3:])})")
         return
-    child_env = os.environ.copy()
+    child_env = safe_child_env()
     child_env[_MINE_PID_FILE_ENV] = str(pid_file)
     with open(log_path, "a") as log_f:
         try:
@@ -1007,6 +1007,7 @@ def _mine_sync():
             with open(log_path, "a") as log_f:
                 subprocess.run(
                     _mempalace_command("mine", mine_dir, "--mode", mode),
+                    env=safe_child_env(),
                     stdout=log_f,
                     stderr=log_f,
                     timeout=60,

@@ -177,3 +177,57 @@ def test_shell_launcher_runs_the_installed_module_with_its_arguments(tmp_path, l
     assert not marker.exists(), f"the project's mempalace ran: {result.stderr!r}"
     assert result.returncode == 0, result.stderr
     assert "mempalace" in (result.stdout + result.stderr).lower()
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "wrapper", SESSION_END_WRAPPERS, ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+@pytest.mark.parametrize("pythonpath", [":", ".", "rel:/nonexistent"])
+def test_session_end_wrapper_drops_cwd_pythonpath_entries(tmp_path, wrapper, pythonpath):
+    """An empty or relative PYTHONPATH component names the project directory
+    and survives PYTHONSAFEPATH (xreview r1 on PR 709): the hooks keep only
+    absolute components before any launch."""
+    project = tmp_path / "project"
+    marker = _plant_mempalace(project, "package")
+    if pythonpath.startswith("rel"):
+        (project / "rel").mkdir()
+        marker = project / "rel" / "HIJACKED"
+        pkg = project / "rel" / "mempalace"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text(
+            _EVIL.replace("with_name('HIJACKED')", "parent.with_name('HIJACKED')"), encoding="utf-8"
+        )
+        (pkg / "__main__.py").write_text(
+            _EVIL.replace("with_name('HIJACKED')", "parent.with_name('HIJACKED')"), encoding="utf-8"
+        )
+    home = tmp_path / "home"
+    home.mkdir()
+    shim, done = _shim(tmp_path)
+    result = subprocess.run(
+        [BASH, str(wrapper)],
+        input='{"session_id": "abc", "transcript_path": ""}',
+        text=True,
+        capture_output=True,
+        cwd=project,
+        env=_env_without_safepath(
+            HOME=str(home), PATH="/usr/bin:/bin", MEMPAL_PYTHON=str(shim), PYTHONPATH=pythonpath
+        ),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline and not done.exists():
+        time.sleep(0.1)
+    assert done.exists(), "the backgrounded hook never launched"
+    assert not marker.exists(), "a cwd PYTHONPATH entry let the project's mempalace run"
+
+
+@pytest.mark.parametrize(
+    "hook", SESSION_END_WRAPPERS + LAUNCHING_HOOKS, ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+def test_shell_hooks_clean_pythonpath_before_launching(hook):
+    text = hook.read_text(encoding="utf-8")
+    clean = text.index("mempal_absolute_pythonpath")
+    first_launch = text.index('$MEMPAL_SAFE_RUN"', text.index("MEMPAL_SAFE_RUN='") + 20)
+    assert clean < first_launch

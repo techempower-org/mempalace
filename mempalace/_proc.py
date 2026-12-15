@@ -108,4 +108,15 @@ def safe_child_env(env: dict | None = None) -> dict:
 
     child = dict(os.environ if env is None else env)
     child["PYTHONSAFEPATH"] = "1"
+    # PYTHONSAFEPATH and the launcher drop only the entry Python adds itself.
+    # An empty PYTHONPATH component is resolved to the absolute cwd (as in
+    # ``PYTHONPATH=$PYTHONPATH:/x`` with PYTHONPATH unset) and a relative one
+    # is resolved against it, so keep only absolute components (fork: xreview
+    # round 1 on techempower-org/mempalace PR 709).
+    if "PYTHONPATH" in child:
+        kept = [p for p in child["PYTHONPATH"].split(os.pathsep) if p and os.path.isabs(p)]
+        if kept:
+            child["PYTHONPATH"] = os.pathsep.join(kept)
+        else:
+            del child["PYTHONPATH"]
     return child
