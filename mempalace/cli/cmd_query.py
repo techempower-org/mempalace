@@ -4,6 +4,18 @@ if __name__ != "mempalace.cli":
 
 
 def cmd_search(args):
+    from ..query_sanitizer import sanitize_query, sanitizer_report
+
+    # Every search path sanitizes the same way the MCP tool does: the daemon
+    # route and the local route below both search the cleaned query.
+    report = sanitizer_report(sanitize_query(args.query))
+    if report:
+        args.query = report["clean_query"]
+        print(
+            f"Query sanitized ({report['method']}): {report['original_length']} -> "
+            f"{report['clean_length']} chars; searching for: {args.query}",
+            file=sys.stderr,
+        )
     fmt = _resolve_search_format(args)
     want_json = fmt == "json"
     n_results = _resolve_search_limit(args)
