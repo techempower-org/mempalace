@@ -362,3 +362,25 @@ class TestScannersSkipLinks:
         samples = _gather_origin_samples(str(project))
         assert any("control text" in s for s in samples)
         assert not any("SECRET-DIARY" in s for s in samples)
+
+
+class TestOpenRegularCreates:
+    def test_create_through_a_dangling_link_creates_nothing(self, project, tmp_path):
+        # The identity check refuses a link after the open, but an O_CREAT
+        # open through a dangling link would already have created the
+        # target outside the project; O_NOFOLLOW refuses the open itself.
+        from mempalace import fsio
+
+        target = tmp_path / "home" / "created_by_init"
+        target.parent.mkdir(exist_ok=True)
+        _symlink(target, project / ".gitignore")
+        with pytest.raises(OSError):
+            fsio.open_regular(project / ".gitignore", os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        assert not target.exists()
+
+    def test_creates_an_absent_file(self, project):
+        from mempalace import fsio
+
+        fd = fsio.open_regular(project / "new.txt", os.O_WRONLY | os.O_CREAT)
+        os.close(fd)
+        assert (project / "new.txt").is_file()
