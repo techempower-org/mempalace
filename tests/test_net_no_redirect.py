@@ -243,6 +243,7 @@ def _http_offences(path: Path):
                 found.append((node.lineno, "the string 'follow_redirects'"))
         _reference_offences(node, found)
         _handler_offences(node, found)
+        _location_offences(node, found)
         if isinstance(node, ast.ExceptHandler) and node.name in NET_NAMES:
             found.append((node.lineno, f"except ... as {node.name}"))
     return sorted(set(found))
@@ -257,6 +258,46 @@ URLLIB_HANDLER_BASES = {
     name for name in dir(urllib.request) if name.endswith(("Handler", "Processor"))
 }
 HANDLER_HOOKS = ("http_error_", "https_error_", "redirect_request")
+
+
+# Following a redirect by hand means reading where it points: a Location or
+# URI header taken from a response or an HTTPError (xreview round 6 on PR 712:
+# catch the 3xx, then re-send to exc.headers["Location"]). Nothing outside
+# _net.py may read either; the server side writing Location is not a read.
+HEADER_HOLDERS = {"headers", "hdrs", "msg", "info"}
+REDIRECT_HEADERS = {"location", "uri"}
+
+
+def _is_header_holder(expr) -> bool:
+    if isinstance(expr, ast.Attribute):
+        return expr.attr in HEADER_HOLDERS
+    if isinstance(expr, ast.Name):
+        return expr.id in HEADER_HOLDERS
+    if isinstance(expr, ast.Call):  # resp.info()["Location"]
+        return _is_header_holder(expr.func)
+    return False
+
+
+def _names_redirect_header(expr) -> bool:
+    return (
+        isinstance(expr, ast.Constant)
+        and isinstance(expr.value, str)
+        and expr.value.lower() in REDIRECT_HEADERS
+    )
+
+
+def _location_offences(node, found):
+    if isinstance(node, ast.Subscript) and _is_header_holder(node.value):
+        if _names_redirect_header(node.slice):
+            found.append((node.lineno, f"reads {ast.unparse(node)}"))
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
+        reader = node.func.attr
+        if not _names_redirect_header(node.args[0]):
+            return
+        if reader == "getheader" or (
+            reader in ("get", "get_all") and _is_header_holder(node.func.value)
+        ):
+            found.append((node.lineno, f"reads {ast.unparse(node.func)}({node.args[0].value!r})"))
 
 
 def _handler_offences(node, found):
@@ -341,6 +382,18 @@ _HOSTILE = [
     "def http_error_301(self, *a):\n    pass",
     "opener.add_handler(h)",
     "h.handler_order = 1",
+    # r6: following the redirect by hand.
+    (
+        "try:\n    _net.urlopen(request)\n"
+        "except urllib.error.HTTPError as exc:\n"
+        "    redirected = urllib.request.Request(exc.headers['Location'])\n"
+        "    _net.urlopen(redirected)"
+    ),
+    "target = resp.headers.get('location')",
+    "target = resp.getheader('Location')",
+    "target = exc.hdrs['URI']",
+    "target = resp.info()['Location']",
+    "target = resp.headers.get_all('Location')[0]",
 ]
 
 
