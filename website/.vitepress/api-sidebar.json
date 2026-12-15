@@ -4,6 +4,10 @@
     "collapsed": true,
     "items": [
       {
+        "text": "mempalace._net",
+        "link": "/reference/python-api/_net"
+      },
+      {
         "text": "mempalace._proc",
         "link": "/reference/python-api/_proc"
       },
