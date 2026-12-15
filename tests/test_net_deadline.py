@@ -244,3 +244,36 @@ def test_certificates_are_still_verified_under_a_deadline(tmp_path):
             _net.urlopen(url, timeout=5, deadline=time.monotonic() + 5)
     finally:
         server.close()
+
+
+def test_the_socket_timeout_still_bounds_each_wait_under_a_longer_deadline():
+    server = _RawServer(lambda conn, stop: (conn.recv(65536), _silent(conn, stop)))
+    try:
+        url = f"http://127.0.0.1:{server.port}/"
+        box = _bounded_call(
+            lambda: _net.urlopen(url, timeout=0.3, deadline=time.monotonic() + 10), 15
+        )
+        assert isinstance(box.get("error"), OSError), box
+        assert box["elapsed"] < 3.0
+    finally:
+        server.close()
+
+
+def test_send_waits_at_most_what_is_left():
+    waits = []
+
+    class _Sock:
+        def settimeout(self, value):
+            waits.append(value)
+
+        def sendall(self, data):
+            pass
+
+    conn = _net._DeadlineHTTPConnection("127.0.0.1", 9, timeout=30, deadline=time.monotonic() + 0.5)
+    conn.sock = _Sock()
+    conn.send(b"GET / HTTP/1.1\r\n\r\n")
+    assert len(waits) == 1 and 0 < waits[0] <= 0.5
+    late = _net._DeadlineHTTPConnection("127.0.0.1", 9, timeout=30, deadline=time.monotonic() - 1)
+    late.sock = _Sock()
+    with pytest.raises(TimeoutError, match="deadline"):
+        late.send(b"x")
