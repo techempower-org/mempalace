@@ -125,8 +125,22 @@ def test_peer_transport_reports_the_redirect_and_keeps_the_token(redirector):
 # The fork sends credentials from many more places than upstream (the palace
 # API key from the CLI, the hooks, auto-query and dream; the hub bearer through
 # server_registry; LLM and embedding keys). A read of every site on 2026-12-14
-# found 22 that followed redirects. They all go through ``_net`` now, and the
-# guard below keeps a new one from bypassing it.
+# found 22 that followed redirects. They all go through ``_net`` now.
+#
+# SCOPE OF THE GUARD BELOW (Sen 2026-12-14 18:33, after xreview rounds 1 to 7
+# on PR 712). It is a tripwire for ordinary edits, not an adversarial boundary:
+# a static test cannot catch every way to write code around it. The boundary
+# is the runtime: ``_net``'s opener refuses every redirect status, and
+# ``_net.build_opener`` admits no handler but an exact ProxyHandler or
+# HTTPSHandler, which the tests above and below exercise against a real
+# redirector. The guard flags the plausible ways round that the reviews found:
+# stdlib entry points and aliases, other openers and handlers, rebinding
+# ``_net`` or ``urlopen``, httpx redirect settings, star imports, and reading
+# Location by hand. Known and accepted outside its scope: deliberate
+# re-implementations through other APIs, for example sending httpx's
+# ``response.next_request`` (round 7), and anything built with exec,
+# importlib or string-built names. New credentialed code belongs in ``_net``
+# or goes through it; review catches what this does not.
 
 import ast  # noqa: E402
 import os  # noqa: E402
