@@ -133,21 +133,23 @@ import os  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 PACKAGE = Path(__file__).resolve().parents[1] / "mempalace"
-# Sites that carry no credential and may follow a redirect: the PyPI version
-# check (a fixed public HTTPS origin).
-REDIRECT_OK = {"update_awareness.py"}
+# No module is exempt: update_awareness's PyPI check goes through _net too
+# (a refused redirect fails that advisory check quietly; it catches OSError).
 
-
-# The handlers an opener may be built with, by symbol (never by text): _net's,
-# and the Slack and Outline sources' own, each tested below to refuse.
-NO_REDIRECT_HANDLERS = {"NoRedirectHandler", "_NoRedirectHandler", "_NoRedirect"}
+# The names a no-redirect handler may go by. Each binding of one of them is
+# checked: a class defined in the module that subclasses HTTPRedirectHandler
+# and raises from its redirect hook, or an import from mempalace's own _net.
+HANDLER_NAMES = {"NoRedirectHandler", "_NoRedirectHandler", "_NoRedirect"}
+# Names that must only ever mean mempalace's _net or its urlopen.
+NET_NAMES = {"_net", "urlopen"} | HANDLER_NAMES
 # Clients the package must not use: they follow redirects by default
 # (requests, aiohttp, urllib3, httplib2, pycurl) or bypass every handler
-# (raw http.client connections). httpx is allowed; it follows none unless
-# told to, so follow_redirects=True is refused anywhere.
+# (raw http.client connections). httpx follows none unless configured to, so
+# any way of configuring it to is refused.
 FORBIDDEN_MODULES = {"requests", "aiohttp", "urllib3", "httplib2", "pycurl"}
 FORBIDDEN_ATTRS = {"HTTPConnection", "HTTPSConnection", "OpenerDirector", "install_opener"}
 STDLIB_ENTRY_POINTS = {"urlopen", "build_opener"}
+HTTPX_CLIENTS = {"Client", "AsyncClient"}
 
 
 def _symbol(node):
@@ -158,55 +160,139 @@ def _symbol(node):
     return None
 
 
-def _http_offences(path: Path):
-    """(line, what) for each way a module could send a request that follows a
-    redirect: a reference (called or not) to the stdlib urlopen, an opener
-    built without a no-redirect handler or referenced to be built later, a
-    forbidden client or raw connection, or follow_redirects=True."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    found = []
-    checked_openers = set()
+def _is_own_net(level: int, module: str) -> bool:
+    """Whether ``from <level dots><module> import ...`` names mempalace's _net
+    (for ``_net`` itself: the package; for its members: the _net module)."""
+    return (level >= 1 and module in ("", "_net")) or module in ("mempalace", "mempalace._net")
+
+
+def _raises_on_redirect(cls: ast.ClassDef) -> bool:
+    bases = {_symbol(b) for b in cls.bases}
+    if "HTTPRedirectHandler" not in bases:
+        return False
+    for item in cls.body:
+        if isinstance(item, ast.FunctionDef) and (
+            item.name == "redirect_request" or item.name.startswith("http_error_30")
+        ):
+            if any(isinstance(n, ast.Raise) for n in ast.walk(item)):
+                return True
+    return False
+
+
+def _not_false(value) -> bool:
+    return not (isinstance(value, ast.Constant) and value.value is False)
+
+
+def _opener_offences(tree, found):
+    """build_opener calls; returns the ids of the function nodes it judged."""
+    checked = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _symbol(node.func) == "build_opener":
-            checked_openers.add(id(node.func))
-            handlers = {_symbol(a) for a in node.args}
-            if not handlers & NO_REDIRECT_HANDLERS:
+            checked.add(id(node.func))
+            ok = False
+            for arg in node.args:
+                if isinstance(arg, ast.Name) and arg.id in HANDLER_NAMES:
+                    ok = True  # its binding is checked by the other rules
+                elif isinstance(arg, ast.Attribute) and arg.attr == "NoRedirectHandler":
+                    ok = isinstance(arg.value, ast.Name) and arg.value.id == "_net"
+            if not ok:
                 found.append((node.lineno, "build_opener without a no-redirect handler"))
+    return checked
+
+
+def _import_offences(node, found):
+    for alias in node.names:
+        bound = alias.asname or alias.name.split(".")[0]
+        if alias.name.split(".")[0] in FORBIDDEN_MODULES:
+            found.append((node.lineno, f"import {alias.name}"))
+        if bound in NET_NAMES and alias.name != "mempalace._net":
+            found.append((node.lineno, f"import {alias.name} as {bound}"))
+
+
+def _import_from_offences(node, found):
+    mod = node.module or ""
+    if mod.split(".")[0] in FORBIDDEN_MODULES:
+        found.append((node.lineno, f"from {mod} import"))
+    own_members = mod == "mempalace._net" or (node.level >= 1 and mod == "_net")
+    for alias in node.names:
+        bound = alias.asname or alias.name
+        if mod == "urllib.request" and alias.name in STDLIB_ENTRY_POINTS | FORBIDDEN_ATTRS:
+            found.append((node.lineno, f"from urllib.request import {alias.name}"))
+        if mod == "http.client" and alias.name in FORBIDDEN_ATTRS:
+            found.append((node.lineno, f"from http.client import {alias.name}"))
+        if bound == "_net" and not (alias.name == "_net" and _is_own_net(node.level, mod)):
+            found.append((node.lineno, f"_net bound to {mod}.{alias.name}"))
+        members = NET_NAMES - {"_net"}
+        if bound in members and not (alias.name in members and own_members):
+            found.append((node.lineno, f"{bound} bound to {mod}.{alias.name}"))
+
+
+def _assign_offences(node, found):
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    for target in targets:
+        for t in ast.walk(target):
+            if isinstance(t, ast.Name) and t.id in NET_NAMES:
+                found.append((node.lineno, f"{t.id} rebound by assignment"))
+            if isinstance(t, ast.Attribute) and t.attr == "follow_redirects":
+                if node.value is None or _not_false(node.value):
+                    found.append((node.lineno, "follow_redirects assigned"))
+
+
+def _attribute_offences(node, checked_openers, found):
+    owner = node.value.id if isinstance(node.value, ast.Name) else None
+    if node.attr == "urlopen" and owner != "_net":
+        found.append((node.lineno, f"reference to {ast.unparse(node)}"))
+    elif node.attr == "build_opener" and id(node) not in checked_openers:
+        found.append((node.lineno, f"reference to {ast.unparse(node)}"))
+    elif node.attr in FORBIDDEN_ATTRS:
+        found.append((node.lineno, f"reference to {ast.unparse(node)}"))
+
+
+def _dict_offences(node, found):
+    for key, value in zip(node.keys, node.values):
+        if isinstance(key, ast.Constant) and key.value == "follow_redirects" and _not_false(value):
+            found.append((node.lineno, "follow_redirects in a mapping"))
+
+
+def _call_offences(node, found):
+    fname = _symbol(node.func)
+    named = STDLIB_ENTRY_POINTS | FORBIDDEN_ATTRS | {"follow_redirects"}
+    if (
+        fname in ("getattr", "setattr")
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value in named
+    ):
+        found.append((node.lineno, f"{fname}(..., {node.args[1].value!r})"))
+    for kw in node.keywords:
+        if kw.arg == "follow_redirects" and _not_false(kw.value):
+            found.append((node.lineno, "follow_redirects not False"))
+        if kw.arg is None and fname in HTTPX_CLIENTS:
+            found.append((node.lineno, f"{fname}(**...) hides its redirect setting"))
+
+
+def _http_offences(path: Path):
+    """(line, what) for each way a module could send a request that follows a
+    redirect, judged by what names are bound to, never by how they are spelled."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = []
+    checked_openers = _opener_offences(tree, found)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] in FORBIDDEN_MODULES:
-                    found.append((node.lineno, f"import {alias.name}"))
+            _import_offences(node, found)
         elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if mod.split(".")[0] in FORBIDDEN_MODULES:
-                found.append((node.lineno, f"from {mod} import"))
-            for alias in node.names:
-                if mod == "urllib.request" and alias.name in STDLIB_ENTRY_POINTS | FORBIDDEN_ATTRS:
-                    found.append((node.lineno, f"from urllib.request import {alias.name}"))
-                if mod == "http.client" and alias.name in FORBIDDEN_ATTRS:
-                    found.append((node.lineno, f"from http.client import {alias.name}"))
+            _import_from_offences(node, found)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            _assign_offences(node, found)
+        elif isinstance(node, ast.ClassDef) and node.name in HANDLER_NAMES:
+            if not _raises_on_redirect(node):
+                found.append((node.lineno, f"class {node.name} does not refuse redirects"))
         elif isinstance(node, ast.Attribute):
-            owner = node.value.id if isinstance(node.value, ast.Name) else None
-            if node.attr == "urlopen" and owner != "_net":
-                found.append((node.lineno, f"reference to {ast.unparse(node)}"))
-            elif node.attr == "build_opener" and id(node) not in checked_openers:
-                found.append((node.lineno, f"reference to {ast.unparse(node)}"))
-            elif node.attr in FORBIDDEN_ATTRS:
-                found.append((node.lineno, f"reference to {ast.unparse(node)}"))
-        elif isinstance(node, ast.Call):
-            if (
-                _symbol(node.func) == "getattr"
-                and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Constant)
-                and node.args[1].value in STDLIB_ENTRY_POINTS | FORBIDDEN_ATTRS
-            ):
-                found.append((node.lineno, f"getattr(..., {node.args[1].value!r})"))
-            for kw in node.keywords:
-                if kw.arg == "follow_redirects" and not (
-                    isinstance(kw.value, ast.Constant) and kw.value.value is False
-                ):
-                    found.append((node.lineno, "follow_redirects not False"))
+            _attribute_offences(node, checked_openers, found)
+        elif isinstance(node, ast.Dict):
+            _dict_offences(node, found)
+        if isinstance(node, ast.Call):
+            _call_offences(node, found)
     return sorted(set(found))
 
 
@@ -214,7 +300,7 @@ def test_every_http_call_in_the_package_refuses_redirects():
     offenders = []
     for path in sorted(PACKAGE.rglob("*.py")):
         rel = path.relative_to(PACKAGE).as_posix()
-        if rel in REDIRECT_OK or rel == "_net.py":
+        if rel == "_net.py":
             continue
         offenders += [f"{rel}:{line}: {what}" for line, what in _http_offences(path)]
     assert offenders == [], "a request that can follow a redirect:\n" + "\n".join(offenders)
@@ -224,10 +310,10 @@ _HOSTILE = [
     "from urllib.request import urlopen",
     "from urllib.request import urlopen as fetch",
     "urllib.request.urlopen('x')",
-    "fetch = request.urlopen",  # xreview r1: an alias taken by reference
+    "fetch = request.urlopen",  # xreview r1 on PR 712: an alias by reference
     "f = getattr(urllib.request, 'urlopen')",
     "urllib.request.build_opener(urllib.request.ProxyHandler({}))",
-    "build_opener(ProxyHandler({'http': 'http://NoRedirect.proxy:8080'}))",  # xreview r1
+    "build_opener(ProxyHandler({'http': 'http://NoRedirect.proxy:8080'}))",  # r1
     "make = urllib.request.build_opener",
     "import requests",
     "from aiohttp import ClientSession",
@@ -237,6 +323,18 @@ _HOSTILE = [
     "urllib.request.install_opener(o)",
     "httpx.Client(follow_redirects=True)",
     "httpx.get(u, follow_redirects=flag)",
+    # xreview r2 on PR 712: names trusted by spelling.
+    "from urllib.request import HTTPRedirectHandler as _NoRedirect",
+    "from urllib import request as _net",
+    "import urllib.request as _net",
+    "_net = urllib.request",
+    "urlopen = opener.open",
+    "class _NoRedirect(urllib.request.HTTPRedirectHandler):\n    pass",
+    "class _NoRedirect(HTTPRedirectHandler):\n    def redirect_request(self, *a):\n        return None",
+    "client.follow_redirects = True",
+    "options = {'follow_redirects': True}",
+    "httpx.Client(**options)",
+    "setattr(client, 'follow_redirects', True)",
 ]
 
 
@@ -251,11 +349,17 @@ def test_the_guard_flags_each_way_round_it(tmp_path, line):
 def test_the_guard_passes_the_allowed_forms(tmp_path):
     probe = tmp_path / "probe.py"
     probe.write_text(
-        "from . import _net\nfrom ._net import urlopen, NoRedirectHandler\n"
+        "import http.client\nimport urllib.request\n"
+        "from . import _net\nfrom ._net import NoRedirectHandler as _NoRedirectHandler\n"
+        "from ._net import urlopen\nfrom mempalace import _net\n"
+        "class _NoRedirect(urllib.request.HTTPRedirectHandler):\n"
+        "    def redirect_request(self, req, fp, code, msg, headers, newurl):\n"
+        "        raise ValueError(newurl)\n"
         "_net.urlopen(r, timeout=5)\nurlopen(r)\n"
         "urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler)\n"
-        "urllib.request.build_opener(_NoRedirect)\nhttpx.AsyncClient(timeout=5)\n"
-        "httpx.Client(follow_redirects=False)\nimport http.client\nhttp.client.HTTPException\n",
+        "urllib.request.build_opener(_NoRedirect)\nurllib.request.build_opener(_net.NoRedirectHandler)\n"
+        "httpx.AsyncClient(timeout=5)\nhttpx.Client(follow_redirects=False)\n"
+        "http.client.HTTPException\n",
         encoding="utf-8",
     )
     assert _http_offences(probe) == []

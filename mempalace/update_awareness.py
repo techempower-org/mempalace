@@ -10,7 +10,9 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from ._net import urlopen  # no exemptions: even the PyPI check refuses redirects
 
 from .version import __version__
 
@@ -88,7 +90,7 @@ def fetch_latest_stable() -> str:
         "https://pypi.org/pypi/mempalace/json",
         headers={"Accept": "application/json", "User-Agent": "mempalace-update-check"},
     )
-    with urlopen(request, timeout=2.0) as response:  # noqa: S310 -- fixed HTTPS origin
+    with urlopen(request, timeout=2.0) as response:
         payload = json.load(response)
     version = payload.get("info", {}).get("version") if isinstance(payload, dict) else None
     if not isinstance(version, str) or not _STABLE_VERSION.fullmatch(version):
