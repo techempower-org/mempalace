@@ -3436,3 +3436,78 @@ def test_the_measurement_script_cuts_the_corpus_with_the_kinds_own_pattern(tmp_p
     names = ["CILinearToSRGBToneCurve", "XMLHttpRequestUploadTarget", "getUserIdFromSessionToken"]
     (tmp_path / "a.py").write_text(f"x={names[0]}\ny = '{names[1]}'\nz = \"\\n{names[2]}\"\n")
     assert mod.names([str(tmp_path)]) == set(names)
+
+
+# Flow 8a2589a5: a smart-bulb library printed its devices as Python reprs, ``'aesKey': ['<16 characters>']``. A
+# 16-character device key is too short for the shapes, and the assignment rule did not read a list, so a re-mine
+# brought the keys back. Each key is built at run time; the file holds none.
+def _aes(seed):
+    return _rand_seg(_random.Random(seed), 16)
+
+
+def test_a_bulb_aeskey_list_loses_its_key_and_keeps_its_neighbours():
+    k = _aes(1)
+    text = f"{{'name': 'Hall Bulb', 'aesKey': ['{k}'], 'mac': 'AA:BB:CC:DD:EE:FF', 'online': True}}"
+    out = redact(text)
+    assert k not in out
+    assert out == (
+        "{'name': 'Hall Bulb', 'aesKey': ['[redacted assignment]'], 'mac': 'AA:BB:CC:DD:EE:FF', 'online': True}"
+    )
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "fmt, want",
+    [
+        (
+            '"aesKey": ["{a}", "{b}"]',
+            '"aesKey": ["[redacted assignment]", "[redacted assignment]"]',
+        ),
+        (
+            "'aes_key': [\n    '{a}',\n    '{b}',\n]",
+            "'aes_key': [\n    '[redacted assignment]',\n    '[redacted assignment]',\n]",
+        ),
+        (
+            '{{\\"aesKey\\": [\\"{a}\\", \\"{b}\\"]}}',
+            '{{\\"aesKey\\": [\\"[redacted assignment]\\", \\"[redacted assignment]\\"]}}',
+        ),
+        (
+            "aes_key = [{a}, {b}] next",
+            "aes_key = [[redacted assignment], [redacted assignment]] next",
+        ),
+        ('"api_key": ["{a}"]', '"api_key": ["[redacted assignment]"]'),
+        ("'aesKey': ['{a}', '{b}'", "'aesKey': ['[redacted assignment]', '[redacted assignment]'"),
+        ("'aesKey': ['{a}', ", "'aesKey': ['[redacted assignment]', "),
+        (
+            "aes_key = [[redacted assignment], {a}]",
+            "aes_key = [[redacted assignment], [redacted assignment]]",
+        ),
+    ],
+)
+def test_every_item_of_a_flat_list_after_a_secret_name_goes(fmt, want):
+    a, b = _aes(2), _aes(3)
+    out = redact(fmt.format(a=a, b=b))
+    assert a not in out and b not in out
+    assert out == want.format()
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "'aesKey': [...]",
+        "'aesKey': []",
+        "'aesKey': ['[redacted assignment]']",
+        '"aesKey": ["$AES_KEY"]',
+        '"api_key": [{"id": 1}]',
+        "'keys': ['alpha', 'beta']",
+    ],
+)
+def test_a_list_with_nothing_to_take_is_left(text):
+    assert redact(text) == text
+
+
+def test_a_list_after_a_tight_equals_keeps_the_old_rule():
+    k = _aes(4)
+    assert redact(f"password=[{k}]tail done") == "password=[redacted assignment] done"
+    assert redact(f"AES_KEY=[{k}] done") == "AES_KEY=[redacted assignment] done"
