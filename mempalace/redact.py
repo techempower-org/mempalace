@@ -1985,9 +1985,12 @@ def _value_span(text: str, key: re.Match):
 # a list after ":"; the long-id shapes may still catch its items). A list cut off by the end of the text is
 # taken as far as it goes. After a tight "=" (``KEY=[…]``) the old rule stands: everything to the next blank.
 # One scan moves forward every turn, so it is linear in its list. Scans of different keys can overlap only where
-# a key sits inside a kept item of an earlier list; to bound that whatever the input (xreview r2 of #717), every
-# scan in one assignment pass draws on a shared budget of characters, a few times the text's length, and once it
-# is spent the remaining keys get the scalar rules alone, which is what they got before lists were read.
+# a key sits inside a kept item of an earlier list; to bound that whatever the input (xreview r2 and r3 of #717),
+# every character a scan moves past (item, quotes, comma, blanks; a quote that never closes is charged to the end
+# of the text) is charged to one budget shared by every scan in the assignment pass, a few times the text's
+# length. Once it is spent, the remaining keys get the scalar rules alone, which is what they got before lists
+# were read. A turn is charged after it moves, so all the list scans of a pass read at most the budget plus the
+# text's length.
 _LIST_BUDGET_PER_CHAR = 4
 _LIST_BUDGET_FLOOR = 4096
 _LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
@@ -2031,13 +2034,15 @@ def _list_spans(text: str, key: re.Match, budget: List[int]):
         if e > s and not _placeholder_value(text[s:e]):
             spans.append((s, e))
         i = _LIST_BLANK.match(text, close).end()
+        comma = text.startswith(",", i)
+        if comma:
+            i = _LIST_BLANK.match(text, i + 1).end()
+        # Every character this turn moved past, the blanks after the comma included.
         budget[0] -= i - start + 1
         if i >= len(text):
             return spans
-        if text[i] == ",":
-            i = _LIST_BLANK.match(text, i + 1).end()
-            if not text.startswith("]", i):
-                continue  # a trailing comma closes the list like the last item
+        if comma and text[i] != "]":
+            continue  # a trailing comma closes the list like the last item
         return spans if text[i] == "]" else None
 
 

@@ -3497,6 +3497,8 @@ def test_every_item_of_a_flat_list_after_a_secret_name_goes(fmt, want):
     [
         "'aesKey': [...]",
         "'aesKey': []",
+        "'aesKey': [",
+        "'aesKey': [  ",
         "'aesKey': ['[redacted assignment]']",
         '"aesKey": ["$AES_KEY"]',
         '"api_key": [{"id": 1}]',
@@ -3574,3 +3576,39 @@ def test_adversarial_list_nesting_stays_fast_and_idempotent(build):
     out = redact(text)
     assert time.monotonic() - t0 < 10.0
     assert redact(out) == out
+
+
+def test_list_scans_read_at_most_the_budget_plus_the_text(monkeypatch):
+    """xreview r3 of #717: blanks after a comma were scanned but not charged, so many kept inner openers over one
+    long run of blanks read it once each (cubic work on quadratic text). Every character a scan moves past is
+    charged now; counted here at the blank matcher, which moves past the most."""
+    import mempalace.redact as r
+
+    real = r._LIST_BLANK
+    read = [0]
+
+    class Counting:
+        def match(self, text, pos):
+            m = real.match(text, pos)
+            read[0] += m.end() - pos
+            return m
+
+    monkeypatch.setattr(r, "_LIST_BLANK", Counting())
+    n = 20
+    text = (
+        "password: ["
+        + ", ".join(["<password: [>"] * n)
+        + ", "
+        + " " * (100 * n * n)
+        + "[redacted assignment]]"
+    )
+    out = redact(text)
+    assert redact(out) == out
+    passes = (
+        r._ASSIGNMENT_PASSES + 2
+    )  # the repeated passes, the wide one, and the idempotence call's first
+    bound = r._LIST_BUDGET_PER_CHAR * len(text) + r._LIST_BUDGET_FLOOR + len(text)
+    assert read[0] <= passes * bound
+    read[0] = 0
+    r._redact_assignments(text)
+    assert read[0] <= bound
