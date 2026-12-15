@@ -656,3 +656,34 @@ class TestSyncRoundBounds:
         stats = self._run(ls_a, fake_get)
         assert calls == ["/sync/version_vector"]
         assert stats["budget_exhausted"] is True
+
+
+class TestValueCountIsLinear:
+    """The pre-parse count scans each string once: an unterminated string of
+    escaped quotes must not restart the scan at every quote (quadratic)."""
+
+    def test_unterminated_escaped_quotes_are_refused_quickly(self, monkeypatch):
+        import io
+        import time
+
+        from mempalace import transport
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        body = b'["' + b'\\"' * 200_000
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(body))
+        t0 = time.process_time()
+        with pytest.raises(transport.TransportError):
+            transport.http_request("http://peer.invalid", "", "/x")
+        assert time.process_time() - t0 < 2.0
+
+    def test_counting_stops_once_past_the_cap(self):
+        from mempalace import transport
+
+        assert transport._json_value_count(b"[" + b",".join([b'""'] * 1000) + b"]", 10) > 10
+        assert transport._json_value_count(b'{"a, [b]": "{c}, d"}', 100) == 2

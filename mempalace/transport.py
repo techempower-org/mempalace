@@ -133,22 +133,38 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
         chunks.append(chunk)
 
 
-def _json_value_count(raw: bytes) -> int:
-    """An upper bound on the values a JSON document holds, before parsing it
+def _json_value_count(raw: bytes, limit: int) -> int:
+    """An upper bound on the values a JSON document holds, before parsing it.
 
-    (up to about twice the true count: a container after a comma counts for
-    both).
-
-    With the strings blanked out, every value but the first follows a comma
-    or opens a container, so commas plus brackets plus braces plus one bound
-    every array element, object member and nested container.
+    Outside strings, every value but the first follows a comma or opens a
+    container, so commas plus brackets plus braces plus one bound every
+    array element, object member and nested container (up to about twice
+    the true count: a container after a comma counts for both). Each string
+    is matched once, anchored at its opening quote, so the scan is linear;
+    an unterminated string is invalid JSON and raises ``ValueError`` rather
+    than being retried from every later quote. Counting stops once past
+    ``limit``.
     """
-    bare = _JSON_STRING.sub(b'""', raw)
-    return bare.count(b",") + bare.count(b"[") + bare.count(b"{") + 1
+    count = 1
+    pos = 0
+    end = len(raw)
+    while pos < end and count <= limit:
+        quote = raw.find(b'"', pos)
+        stop = end if quote == -1 else quote
+        count += (
+            raw.count(b",", pos, stop) + raw.count(b"[", pos, stop) + raw.count(b"{", pos, stop)
+        )
+        if quote == -1:
+            break
+        match = _JSON_STRING.match(raw, quote)
+        if match is None:
+            raise ValueError("unterminated string")
+        pos = match.end()
+    return count
 
 
 def _loads_bounded(raw: bytes, url: str, max_values: int):
-    if _json_value_count(raw) > max_values:
+    if _json_value_count(raw, max_values) > max_values:
         raise ReplyTooLarge(f"{url}: reply holds more than {max_values} JSON values")
     return json.loads(raw.decode("utf-8"))
 
