@@ -228,6 +228,6 @@ def test_session_end_wrapper_drops_cwd_pythonpath_entries(tmp_path, wrapper, pyt
 )
 def test_shell_hooks_clean_pythonpath_before_launching(hook):
     text = hook.read_text(encoding="utf-8")
-    clean = text.index("mempal_absolute_pythonpath")
+    clean = text.index("\nmempal_absolute_pythonpath\n")  # the call, not the definition
     first_launch = text.index('$MEMPAL_SAFE_RUN"', text.index("MEMPAL_SAFE_RUN='") + 20)
     assert clean < first_launch
