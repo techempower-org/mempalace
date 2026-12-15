@@ -6,7 +6,7 @@ import urllib.request
 
 import pytest
 
-from mempalace import server_registry
+from mempalace import _net, server_registry
 
 
 @pytest.fixture
@@ -85,7 +85,7 @@ def test_urlopen_retries_the_second_token_only_after_401(isolated_home, monkeypa
             )
         return _Response(b"ok")
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(_net, "urlopen", fake_urlopen)
 
     with server_registry.urlopen_with_server_tokens(
         palace,
@@ -125,7 +125,7 @@ def test_urlopen_does_not_retry_non_401_or_transport_failures(isolated_home, mon
         attempted.append(request.get_header("Authorization"))
         raise error
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(_net, "urlopen", fake_urlopen)
 
     with pytest.raises(type(error)):
         server_registry.urlopen_with_server_tokens(

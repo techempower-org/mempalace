@@ -359,7 +359,7 @@ def test_cmd_pending_drain_against_a_daemon_that_only_answers_background(
     for i in range(3):
         pq.enqueue({"dir": f"/proj/{i}", "wing": f"wing_{i}", "mode": "convos"})
 
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
         with pytest.raises(SystemExit) as exc:
             cli.cmd_pending_drain(_drain_args())
 

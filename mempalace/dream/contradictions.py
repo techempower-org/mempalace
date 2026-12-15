@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set
 
+from .. import _net
 from .inventory import EMBED_BATCH, Embedder, Memory, Proposal, is_rule, rule_blocks
 
 PAIR_FLOOR = 0.55
@@ -188,7 +189,7 @@ def local_judge(
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with _net.urlopen(req, timeout=180) as resp:
             answer = json.load(resp)["choices"][0]["message"]["content"]
         return parse_verdict(answer)
 

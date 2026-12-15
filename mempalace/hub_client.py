@@ -8,6 +8,8 @@ import os
 import urllib.request
 from typing import Mapping
 
+from . import _net
+
 logger = logging.getLogger(__name__)
 
 HUB_FORWARD_ENV = "MEMPALACE_HUB_FORWARD"
@@ -56,7 +58,7 @@ def forward_json_rpc(
 
     body = json.dumps(request, ensure_ascii=False).encode("utf-8")
     http_request = urllib.request.Request(f"{base_url}/mcp", data=body, headers=dict(headers))
-    with urllib.request.urlopen(http_request, timeout=timeout) as response:
+    with _net.urlopen(http_request, timeout=timeout) as response:
         raw = response.read()
     if not raw:
         return None

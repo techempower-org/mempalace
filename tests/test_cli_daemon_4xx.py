@@ -83,7 +83,7 @@ class TestRequestErrorsAreDistinctFromOutages:
     def test_a_4xx_raises_a_request_error(self):
         from mempalace.cli import DaemonError, DaemonRequestError, _call_daemon_rest
 
-        with patch("urllib.request.urlopen", side_effect=_http_error(400, _ROOM_DETAIL)):
+        with patch("mempalace._net.urlopen", side_effect=_http_error(400, _ROOM_DETAIL)):
             with pytest.raises(DaemonRequestError) as exc:
                 _call_daemon_rest("/list", {"room": "diary"})
 
@@ -93,7 +93,7 @@ class TestRequestErrorsAreDistinctFromOutages:
     def test_it_carries_the_daemon_s_own_message(self):
         from mempalace.cli import DaemonRequestError, _call_daemon_rest
 
-        with patch("urllib.request.urlopen", side_effect=_http_error(400, _ROOM_DETAIL)):
+        with patch("mempalace._net.urlopen", side_effect=_http_error(400, _ROOM_DETAIL)):
             with pytest.raises(DaemonRequestError) as exc:
                 _call_daemon_rest("/list", {"room": "diary"})
 
@@ -108,7 +108,7 @@ class TestRequestErrorsAreDistinctFromOutages:
         err = urllib.error.HTTPError(
             "http://d:8085/list", 422, "Unprocessable", {}, io.BytesIO(b"limit too large")
         )
-        with patch("urllib.request.urlopen", side_effect=err):
+        with patch("mempalace._net.urlopen", side_effect=err):
             with pytest.raises(DaemonRequestError) as exc:
                 _call_daemon_rest("/list", {})
         assert "limit too large" in str(exc.value)
@@ -116,7 +116,7 @@ class TestRequestErrorsAreDistinctFromOutages:
     def test_a_network_failure_is_still_an_outage(self):
         from mempalace.cli import DaemonError, DaemonRequestError, _call_daemon_rest
 
-        with patch("urllib.request.urlopen", side_effect=ConnectionError("refused")):
+        with patch("mempalace._net.urlopen", side_effect=ConnectionError("refused")):
             with pytest.raises(DaemonError) as exc:
                 _call_daemon_rest("/list", {})
         assert not isinstance(exc.value, DaemonRequestError), "an outage is not a bad request"
@@ -130,7 +130,7 @@ class TestRequestErrorsAreDistinctFromOutages:
         """
         from mempalace.cli import _call_daemon_rest
 
-        with patch("urllib.request.urlopen", side_effect=_http_error(404, {}, "nope")):
+        with patch("mempalace._net.urlopen", side_effect=_http_error(404, {}, "nope")):
             assert _call_daemon_rest("/list", {}) is None
 
     def test_401_and_403_no_longer_collapse_onto_the_404_path(self):
@@ -145,7 +145,7 @@ class TestRequestErrorsAreDistinctFromOutages:
         from mempalace.cli import DaemonAuthError, DaemonRequestError, _call_daemon_rest
 
         for code in (401, 403):
-            with patch("urllib.request.urlopen", side_effect=_http_error(code, {}, "nope")):
+            with patch("mempalace._net.urlopen", side_effect=_http_error(code, {}, "nope")):
                 with pytest.raises(DaemonAuthError) as exc:
                     _call_daemon_rest("/list", {})
             assert exc.value.status == code

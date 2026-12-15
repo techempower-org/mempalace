@@ -1026,7 +1026,9 @@ class OpenAICompatEmbeddingFunction:
         import http.client
         import json
         from urllib.error import HTTPError, URLError
-        from urllib.request import Request, urlopen
+        from urllib.request import Request
+
+        from ._net import urlopen  # follows no redirect: the key stays here
 
         headers = {
             "Content-Type": "application/json",

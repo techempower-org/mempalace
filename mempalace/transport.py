@@ -42,6 +42,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional
 
+from . import _net
+
 PEERS_FILENAME = "peers.json"
 
 _HTTP_TIMEOUT_S = 30
@@ -97,7 +99,7 @@ def http_request(base_url: str, token: str, path: str, params: dict = None) -> d
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=_http_timeout_s()) as response:
+        with _net.urlopen(request, timeout=_http_timeout_s()) as response:
             return json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise TransportError(f"{url}: {exc}") from None

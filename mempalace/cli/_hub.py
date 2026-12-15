@@ -154,6 +154,8 @@ def _forward_search_to_hub(args, palace_path: str) -> bool:
     import urllib.error
     import urllib.request
 
+    from .. import _net
+
     from .. import server_registry
 
     if _hub_forward_disabled():
@@ -172,7 +174,7 @@ def _forward_search_to_hub(args, palace_path: str) -> bool:
 
     try:
         health = urllib.request.Request(f"{base_url}/healthz", headers=headers)
-        with urllib.request.urlopen(health, timeout=_HUB_HEALTH_TIMEOUT_S) as resp:
+        with _net.urlopen(health, timeout=_HUB_HEALTH_TIMEOUT_S) as resp:
             if resp.status != 200:
                 return False
     except (urllib.error.URLError, OSError, ValueError):
@@ -290,6 +292,8 @@ def _forward_mine_to_hub(args, palace_path: str, *, include_ignored=None) -> boo
     import urllib.error
     import urllib.request
 
+    from .. import _net
+
     from .. import server_registry
 
     if _hub_forward_disabled():
@@ -303,7 +307,7 @@ def _forward_mine_to_hub(args, palace_path: str, *, include_ignored=None) -> boo
 
     try:
         health = urllib.request.Request(f"{base_url}/healthz", headers=headers)
-        with urllib.request.urlopen(health, timeout=_HUB_HEALTH_TIMEOUT_S) as resp:
+        with _net.urlopen(health, timeout=_HUB_HEALTH_TIMEOUT_S) as resp:
             if resp.status != 200:
                 return False
     except (urllib.error.URLError, OSError, ValueError):

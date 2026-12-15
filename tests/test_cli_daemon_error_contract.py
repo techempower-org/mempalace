@@ -72,7 +72,7 @@ class TestTheTransportCarriesTheStatus:
         from mempalace import cli
 
         f = getattr(cli, fn)
-        with patch("urllib.request.urlopen", side_effect=_http_error(404)):
+        with patch("mempalace._net.urlopen", side_effect=_http_error(404)):
             assert f("/anything", {}) is None
 
     @pytest.mark.parametrize("fn", ["_call_daemon_rest", "_patch_daemon_rest"])
@@ -81,7 +81,7 @@ class TestTheTransportCarriesTheStatus:
         from mempalace import cli
 
         f = getattr(cli, fn)
-        with patch("urllib.request.urlopen", side_effect=_http_error(code)):
+        with patch("mempalace._net.urlopen", side_effect=_http_error(code)):
             with pytest.raises(cli.DaemonAuthError) as exc:
                 f("/anything", {})
         assert exc.value.status == code
@@ -97,7 +97,7 @@ class TestEveryFamilyAgreesOnTheCode:
     def _exit(self, cmd, args, code):
         from mempalace import cli
 
-        with patch("urllib.request.urlopen", side_effect=_http_error(code)):
+        with patch("mempalace._net.urlopen", side_effect=_http_error(code)):
             with pytest.raises(SystemExit) as exc:
                 getattr(cli, cmd)(args)
         return exc.value.code
@@ -203,7 +203,7 @@ class TestDoctorNamesTheCauseInsteadOfLeakingIt:
         monkeypatch.setattr(cli, "_daemon_url", lambda: "http://127.0.0.1:9")
         import argparse
 
-        with patch("urllib.request.urlopen", side_effect=_http_error(code)):
+        with patch("mempalace._net.urlopen", side_effect=_http_error(code)):
             with pytest.raises(SystemExit):
                 cli.cmd_doctor(argparse.Namespace(json=True))
         payload = json.loads(capsys.readouterr().out)

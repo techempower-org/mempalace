@@ -1379,6 +1379,8 @@ def _forward_to_daemon(request: dict) -> dict:
     try:
         import urllib.request
 
+        from .. import _net
+
         headers = {"content-type": "application/json"}
         api_key = os.environ.get("PALACE_API_KEY", "").strip()
         if api_key:
@@ -1394,7 +1396,7 @@ def _forward_to_daemon(request: dict) -> dict:
             timeout = int(raw_timeout)
         except ValueError:
             timeout = _DAEMON_FORWARD_TIMEOUT_DEFAULT
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _net.urlopen(req, timeout=timeout) as resp:
             body = resp.read()
         return json.loads(body.decode("utf-8", errors="replace"))
     except Exception as e:

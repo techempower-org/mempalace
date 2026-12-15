@@ -119,7 +119,7 @@ class TestStatsFlagPropagation:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args())
 
         out = capsys.readouterr().out
@@ -132,7 +132,7 @@ class TestStatsFlagPropagation:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args(section="kg"))
 
         out = capsys.readouterr().out
@@ -147,7 +147,7 @@ class TestStatsFlagPropagation:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args(section="graph"))
 
         out = capsys.readouterr().out
@@ -163,7 +163,7 @@ class TestStatsFlagPropagation:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args(section="status"))
 
         out = capsys.readouterr().out
@@ -178,7 +178,7 @@ class TestStatsFlagPropagation:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args(no_relationship_types=True))
 
         out = capsys.readouterr().out
@@ -211,7 +211,7 @@ class TestStatsFormats:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args())
 
         out = capsys.readouterr().out
@@ -224,7 +224,7 @@ class TestStatsFormats:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args(format="json"))
 
         payload = json.loads(capsys.readouterr().out)
@@ -241,7 +241,7 @@ class TestStatsFormats:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args(json=True))
 
         payload = json.loads(capsys.readouterr().out)
@@ -253,7 +253,7 @@ class TestStatsFormats:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_FULL_STATS)):
                 cli.cmd_stats(self._args(json=True, no_relationship_types=True))
 
         payload = json.loads(capsys.readouterr().out)
@@ -268,7 +268,7 @@ class TestStatsFormats:
         tags = {"tags": [{"tag": "rust", "count": 5}, {"tag": "go", "count": 3}]}
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_rest_responder(_FULL_STATS, tags_payload=tags),
             ):
                 cli.cmd_stats(self._args(tags=True))
@@ -318,7 +318,7 @@ class TestStatsEmpty:
             "status": {"total_drawers": 0, "wings": {}, "rooms": {}},
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(empty)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(empty)):
                 cli.cmd_stats(self._args())
 
         out = capsys.readouterr().out
@@ -342,7 +342,7 @@ class TestStatsEmpty:
             "status": {"total_drawers": 5, "wings": {"projects": 5}},
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(partial)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(partial)):
                 cli.cmd_stats(self._args())
 
         out = capsys.readouterr().out
@@ -371,7 +371,7 @@ class TestStatsEmpty:
             },
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(partial)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(partial)):
                 cli.cmd_stats(self._args())
 
         out = capsys.readouterr().out
@@ -395,7 +395,7 @@ class TestStatsEmpty:
             },
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(payload)):
                 cli.cmd_stats(self._args(top=3))
 
         out = capsys.readouterr().out
@@ -448,7 +448,7 @@ class TestStatsDaemonDown:
             raise ConnectionError("daemon down")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=boom):
+            with patch("mempalace._net.urlopen", side_effect=boom):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_stats(self._args())
         assert ex.value.code == 2
@@ -463,7 +463,7 @@ class TestStatsDaemonDown:
             raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=four_oh_four):
+            with patch("mempalace._net.urlopen", side_effect=four_oh_four):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_stats(self._args())
         assert ex.value.code == 2
@@ -476,7 +476,7 @@ class TestStatsDaemonDown:
             raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", hdrs=None, fp=None)
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=unauthorized):
+            with patch("mempalace._net.urlopen", side_effect=unauthorized):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_stats(self._args())
         assert ex.value.code == 64
@@ -490,7 +490,7 @@ class TestStatsDaemonDown:
             raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", hdrs=None, fp=None)
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=forbidden):
+            with patch("mempalace._net.urlopen", side_effect=forbidden):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_stats(self._args())
         assert ex.value.code == 64
@@ -502,7 +502,7 @@ class TestStatsDaemonDown:
 
         envelope = {"error": "AGE catalog corrupted"}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(envelope)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(envelope)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_stats(self._args())
         assert ex.value.code == 2

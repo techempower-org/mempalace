@@ -92,7 +92,7 @@ class TestMoveFlagPropagation:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_rest_responder(_SUCCESS, capture=captured),
             ):
                 cli.cmd_move(_args(wing="projects"))
@@ -106,7 +106,7 @@ class TestMoveFlagPropagation:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_rest_responder(_SUCCESS, capture=captured),
             ):
                 cli.cmd_move(_args(room="decisions"))
@@ -120,7 +120,7 @@ class TestMoveFlagPropagation:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_rest_responder(_SUCCESS, capture=captured),
             ):
                 cli.cmd_move(_args(wing="projects", room="decisions"))
@@ -139,7 +139,7 @@ class TestMoveFlagPropagation:
             return _FakeResp(json.dumps(_SUCCESS).encode())
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_move(_args(drawer_id="drw-xyz", wing="projects"))
 
         assert seen_urls and seen_urls[0].endswith("/memory/drw-xyz")
@@ -152,7 +152,7 @@ class TestMoveOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
                 cli.cmd_move(_args(wing="projects", room="decisions"))
 
         out = capsys.readouterr().out
@@ -165,7 +165,7 @@ class TestMoveOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
                 cli.cmd_move(_args(wing="projects"))
 
         out = capsys.readouterr().out
@@ -177,7 +177,7 @@ class TestMoveOutput:
 
         payload = dict(_SUCCESS, warnings=["room 'foo' is not canonical"])
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(payload)):
                 cli.cmd_move(_args(room="foo"))
 
         out = capsys.readouterr().out
@@ -187,7 +187,7 @@ class TestMoveOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
                 cli.cmd_move(_args(wing="projects", format="json"))
 
         payload = json.loads(capsys.readouterr().out)
@@ -199,7 +199,7 @@ class TestMoveOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(_SUCCESS)):
                 cli.cmd_move(_args(wing="projects", json=True))
 
         payload = json.loads(capsys.readouterr().out)
@@ -215,7 +215,7 @@ class TestMoveMissingFlags:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_rest_responder(_SUCCESS, capture=captured),
             ):
                 with pytest.raises(SystemExit) as ex:
@@ -232,7 +232,7 @@ class TestMoveMissingFlags:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_rest_responder(_SUCCESS, capture=captured),
             ):
                 with pytest.raises(SystemExit) as ex:
@@ -269,7 +269,7 @@ class TestMoveDaemonDown:
             raise ConnectionError("daemon down")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=boom):
+            with patch("mempalace._net.urlopen", side_effect=boom):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_move(_args(wing="projects"))
         assert ex.value.code == 2
@@ -284,7 +284,7 @@ class TestMoveDaemonDown:
             raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=four_oh_four):
+            with patch("mempalace._net.urlopen", side_effect=four_oh_four):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_move(_args(wing="projects"))
         assert ex.value.code == 2
@@ -297,7 +297,7 @@ class TestMoveDaemonDown:
             raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", hdrs=None, fp=None)
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=unauthorized):
+            with patch("mempalace._net.urlopen", side_effect=unauthorized):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_move(_args(wing="projects"))
         assert ex.value.code == 64
@@ -310,7 +310,7 @@ class TestMoveDaemonDown:
             raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", hdrs=None, fp=None)
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=forbidden):
+            with patch("mempalace._net.urlopen", side_effect=forbidden):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_move(_args(wing="projects"))
         assert ex.value.code == 64
@@ -322,7 +322,7 @@ class TestMoveDaemonDown:
 
         envelope = {"success": False, "error": "Drawer not found: drw-123"}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_rest_responder(envelope)):
+            with patch("mempalace._net.urlopen", side_effect=_make_rest_responder(envelope)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_move(_args(wing="projects"))
         assert ex.value.code == 2

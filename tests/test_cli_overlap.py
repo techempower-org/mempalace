@@ -82,7 +82,7 @@ class TestOverlapTableOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_cypher_responder(_FULL_ROWS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_cypher_responder(_FULL_ROWS)):
                 cli.cmd_overlap(_args())
 
         out = capsys.readouterr().out
@@ -97,7 +97,7 @@ class TestOverlapTableOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_cypher_responder({"rows": []})):
+            with patch("mempalace._net.urlopen", side_effect=_make_cypher_responder({"rows": []})):
                 cli.cmd_overlap(_args(wing_a="left", wing_b="right"))
 
         out = capsys.readouterr().out
@@ -111,7 +111,7 @@ class TestOverlapJsonOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_cypher_responder(_FULL_ROWS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_cypher_responder(_FULL_ROWS)):
                 cli.cmd_overlap(_args(format="json"))
 
         payload = json.loads(capsys.readouterr().out)
@@ -125,7 +125,7 @@ class TestOverlapJsonOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_cypher_responder(_FULL_ROWS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_cypher_responder(_FULL_ROWS)):
                 cli.cmd_overlap(_args(json=True))
 
         payload = json.loads(capsys.readouterr().out)
@@ -141,7 +141,7 @@ class TestOverlapCypherShape:
         captured: list[dict] = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_cypher_responder(_FULL_ROWS, captured=captured),
             ):
                 cli.cmd_overlap(_args(wing_a="alpha", wing_b="beta"))
@@ -164,7 +164,7 @@ class TestOverlapCypherShape:
         captured: list[dict] = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_cypher_responder(_FULL_ROWS, captured=captured),
             ):
                 cli.cmd_overlap(_args(limit=7))
@@ -178,7 +178,7 @@ class TestOverlapCypherShape:
         captured: list[dict] = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_cypher_responder(_FULL_ROWS, captured=captured),
             ):
                 cli.cmd_overlap(_args(graph="custom_kg"))
@@ -245,7 +245,7 @@ class TestOverlapFailureModes:
             raise ConnectionError("daemon down")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=boom):
+            with patch("mempalace._net.urlopen", side_effect=boom):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_overlap(_args())
         assert ex.value.code == 2
@@ -260,7 +260,7 @@ class TestOverlapFailureModes:
             raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=four_oh_four):
+            with patch("mempalace._net.urlopen", side_effect=four_oh_four):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_overlap(_args())
         assert ex.value.code == 2
@@ -275,7 +275,7 @@ class TestOverlapFailureModes:
             )
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=unavail):
+            with patch("mempalace._net.urlopen", side_effect=unavail):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_overlap(_args())
         assert ex.value.code == 2
@@ -285,7 +285,7 @@ class TestOverlapFailureModes:
 
         bad = {"error": "AGE catalog corrupted"}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_cypher_responder(bad)):
+            with patch("mempalace._net.urlopen", side_effect=_make_cypher_responder(bad)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_overlap(_args())
         assert ex.value.code == 2

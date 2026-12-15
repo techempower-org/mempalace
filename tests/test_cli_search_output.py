@@ -221,7 +221,7 @@ class TestSearchTableFormat:
         payload = {"results": [_hit(similarity=0.91)], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args())
 
         out = capsys.readouterr().out
@@ -243,7 +243,7 @@ class TestSearchTableFormat:
         }
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args())
 
         out = capsys.readouterr().out
@@ -257,7 +257,7 @@ class TestSearchTableFormat:
         payload = {"results": [_hit(text=long_text)], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args())
 
         out = capsys.readouterr().out
@@ -277,7 +277,7 @@ class TestSearchTableFormat:
         }
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args())
 
         out = capsys.readouterr().out
@@ -292,7 +292,7 @@ class TestSearchTableFormat:
         }
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args())
 
         out = capsys.readouterr().out
@@ -309,7 +309,7 @@ class TestSearchTableFormat:
         }
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args())
 
         out = capsys.readouterr().out
@@ -332,7 +332,7 @@ class TestSearchCompactFormat:
         payload = {"results": hits, "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args(format="compact"))
 
         out = capsys.readouterr().out
@@ -350,7 +350,7 @@ class TestSearchCompactFormat:
         payload = {"results": [_hit(text=long_first)], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args(format="compact"))
 
         out = capsys.readouterr().out
@@ -370,7 +370,7 @@ class TestSearchFullFormat:
         payload = {"results": [_hit(text=long_text)], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args(format="full"))
 
         out = capsys.readouterr().out
@@ -390,7 +390,7 @@ class TestSearchJsonBackwardsCompat:
         payload = {"results": [_hit()], "warnings": [], "available_in_scope": 99}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_search(_args(json=True))
 
@@ -408,7 +408,7 @@ class TestSearchJsonBackwardsCompat:
         payload = {"results": [_hit()], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_search(_args(format="json"))
 
@@ -423,7 +423,7 @@ class TestSearchJsonBackwardsCompat:
         payload = {"results": [], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_search(_args(json=True))
 
@@ -453,7 +453,7 @@ class TestSearchLimit:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 # mode="fast" pins to BM25-only so the auto-with-fallback
                 # path (techempower-org/mempalace#283) doesn't fire a
                 # second POST that would defeat this test's intent —
@@ -480,7 +480,7 @@ class TestSearchLimit:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 # See sibling test above re: ``mode="fast"``.
                 cli.cmd_search(_args(results=8, mode="fast"))
 
@@ -496,7 +496,7 @@ class TestSearchQuiet:
         payload = {"results": [_hit()], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args(quiet=True))
 
         out = capsys.readouterr().out
@@ -512,7 +512,7 @@ class TestSearchQuiet:
         payload = {"results": [_hit()], "warnings": []}
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_search_dispatcher(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_search_dispatcher(payload)):
                 cli.cmd_search(_args(quiet=True))
 
         out = capsys.readouterr().out

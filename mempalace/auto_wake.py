@@ -29,6 +29,8 @@ import time
 import urllib.error
 import urllib.request
 
+from . import _net
+
 _WAKE_COMMAND_TIMEOUT = 15  # seconds the wake command itself may take
 
 # One wake attempt per process: a multi-request CLI invocation must not
@@ -61,7 +63,7 @@ def _is_wake_eligible(exc: BaseException) -> bool:
 
 def _daemon_healthy(daemon_url: str, timeout: float = 3.0) -> bool:
     try:
-        with urllib.request.urlopen(f"{daemon_url.rstrip('/')}/health", timeout=timeout) as resp:
+        with _net.urlopen(f"{daemon_url.rstrip('/')}/health", timeout=timeout) as resp:
             return resp.status == 200
     except Exception:
         # Any failure means "not healthy yet": besides the OSError family,
@@ -137,7 +139,7 @@ def urlopen_with_wake(req, timeout):
     from .config import MempalaceConfig
 
     try:
-        return urllib.request.urlopen(req, timeout=timeout)
+        return _net.urlopen(req, timeout=timeout)
     except Exception as exc:
         if not _is_wake_eligible(exc):
             raise
@@ -148,4 +150,4 @@ def urlopen_with_wake(req, timeout):
             raise
         if not attempt_wake(daemon_url, settings):
             raise
-        return urllib.request.urlopen(req, timeout=timeout)
+        return _net.urlopen(req, timeout=timeout)

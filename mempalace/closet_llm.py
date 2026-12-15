@@ -49,6 +49,7 @@ import urllib.error
 from datetime import datetime
 from typing import Optional
 
+from . import _net
 from .llm_client import endpoint_is_local
 from .palace import (
     NORMALIZE_VERSION,
@@ -182,7 +183,7 @@ def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: s
     for attempt in range(3):
         try:
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+            with _net.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
                 raw = resp.read().decode("utf-8")
             payload = json.loads(raw)
 

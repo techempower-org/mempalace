@@ -32,7 +32,7 @@ def _llm_error(err=None, url="https://llm.example/v1"):
 def _embed_error(err=None, url="https://emb.example/v1"):
     ef = OpenAICompatEmbeddingFunction(url, "m")
     ctx = (
-        patch("urllib.request.urlopen", side_effect=err) if err else patch("urllib.request.urlopen")
+        patch("mempalace._net.urlopen", side_effect=err) if err else patch("mempalace._net.urlopen")
     )
     with ctx:
         with pytest.raises(EmbeddingAPIError) as ei:
@@ -136,7 +136,7 @@ def test_a_malformed_embedding_reply_is_never_quoted(reply):
     import json
 
     ef = OpenAICompatEmbeddingFunction("https://emb.example/v1", "m")
-    with patch("urllib.request.urlopen", return_value=_Resp(json.dumps(reply).encode())):
+    with patch("mempalace._net.urlopen", return_value=_Resp(json.dumps(reply).encode())):
         with pytest.raises(EmbeddingAPIError) as ei:
             ef(["text"])
     assert V not in _shown(ei.value) and ei.value.__cause__ is None

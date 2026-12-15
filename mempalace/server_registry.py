@@ -31,6 +31,7 @@ import os
 import time
 from pathlib import Path
 
+from . import _net
 from mempalace._proc import pid_alive as _pid_alive
 
 logger = logging.getLogger(__name__)
@@ -291,7 +292,7 @@ def urlopen_with_server_tokens(
             attempt_headers.pop("Authorization", None)
         request = urllib.request.Request(url, data=data, headers=attempt_headers)
         try:
-            return urllib.request.urlopen(request, timeout=timeout)
+            return _net.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code != 401 or index + 1 >= len(candidates):
                 raise

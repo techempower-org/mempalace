@@ -164,7 +164,7 @@ class TestWhyTableOutput:
             search_payload=_NEIGHBORS,
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_why(_args())
 
         out = capsys.readouterr().out
@@ -189,7 +189,7 @@ class TestWhyTableOutput:
             search_payload=_NEIGHBORS,
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_why(_args())
 
         out = capsys.readouterr().out
@@ -206,7 +206,7 @@ class TestWhyTableOutput:
             search_payload={"results": []},
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_why(_args())
 
         out = capsys.readouterr().out
@@ -225,7 +225,7 @@ class TestWhyJsonOutput:
             search_payload=_NEIGHBORS,
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_why(_args(format="json"))
 
         payload = json.loads(capsys.readouterr().out)
@@ -249,7 +249,7 @@ class TestWhyJsonOutput:
             search_payload=_NEIGHBORS,
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_why(_args(json=True))
 
         payload = json.loads(capsys.readouterr().out)
@@ -270,7 +270,7 @@ class TestWhyComposition:
             captured=captured,
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_why(_args(neighbors=3))
 
         # Find the mempalace_search request
@@ -298,7 +298,7 @@ class TestWhyComposition:
             captured=captured,
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 cli.cmd_why(_args(entities=7))
 
         cyphers = [body for _, url, body in captured if url.endswith("/cypher")]
@@ -328,7 +328,7 @@ class TestWhyComposition:
             raise AssertionError(f"unexpected {url}")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_why(_args(format="json"))
 
         payload = json.loads(capsys.readouterr().out)
@@ -381,7 +381,7 @@ class TestWhyFailureModes:
             raise ConnectionError("daemon down")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=boom):
+            with patch("mempalace._net.urlopen", side_effect=boom):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_why(_args())
         assert ex.value.code == 2
@@ -395,7 +395,7 @@ class TestWhyFailureModes:
             drawer_payload={"error": "Drawer not found: drawer_x_123"},
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=responder):
+            with patch("mempalace._net.urlopen", side_effect=responder):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_why(_args())
         assert ex.value.code == 2
@@ -424,7 +424,7 @@ class TestWhyFailureModes:
             raise AssertionError(f"unexpected {url}")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_why(_args())
         assert ex.value.code == 2

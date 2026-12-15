@@ -107,7 +107,7 @@ def _check_daemon_not_running() -> None:
     if not daemon_url:
         return
     try:
-        from urllib.request import urlopen
+        from ._net import urlopen
 
         with urlopen(f"{daemon_url}/health", timeout=2) as r:
             if r.status == 200:

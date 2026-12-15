@@ -107,7 +107,7 @@ class TestDrawerGet:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_DRAWER)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_DRAWER)):
                 cli.cmd_drawer(_args("get"))
 
         out = capsys.readouterr().out
@@ -122,7 +122,7 @@ class TestDrawerGet:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_DRAWER)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_DRAWER)):
                 cli.cmd_drawer(_args("get", format="content"))
 
         out = capsys.readouterr().out
@@ -132,7 +132,7 @@ class TestDrawerGet:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_DRAWER)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_DRAWER)):
                 cli.cmd_drawer(_args("get", format="json"))
 
         payload = json.loads(capsys.readouterr().out)
@@ -143,7 +143,7 @@ class TestDrawerGet:
 
         chunked = dict(_DRAWER, chunks=4)
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(chunked)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(chunked)):
                 cli.cmd_drawer(_args("get"))
 
         assert "chunks  4" in capsys.readouterr().out
@@ -153,7 +153,7 @@ class TestDrawerGet:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"error": "Drawer not found: nope"}),
             ):
                 with pytest.raises(SystemExit) as ex:
@@ -168,7 +168,7 @@ class TestDrawerGet:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_DRAWER, captured=captured),
             ):
                 cli.cmd_drawer(_args("get", drawer_id="drawer_x"))
@@ -197,7 +197,7 @@ class TestDrawerAdd:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._ADDED, captured=captured),
             ):
                 cli.cmd_drawer(
@@ -231,7 +231,7 @@ class TestDrawerAdd:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._ADDED, captured=captured),
             ):
                 cli.cmd_drawer(
@@ -252,7 +252,7 @@ class TestDrawerAdd:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._ADDED, captured=captured),
             ):
                 cli.cmd_drawer(
@@ -273,7 +273,7 @@ class TestDrawerAdd:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._ADDED, captured=captured),
             ):
                 cli.cmd_drawer(_args("add", wing="w", room="decisions", content="x", no_tags=True))
@@ -341,7 +341,7 @@ class TestDrawerAdd:
             "sanitize_flags": [],
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(payload)):
                 cli.cmd_drawer(_args("add", wing="w", room="decisions", content="x"))
 
         out = capsys.readouterr().out
@@ -353,7 +353,7 @@ class TestDrawerAdd:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"success": False, "error": "wing is empty"}),
             ):
                 with pytest.raises(SystemExit) as ex:
@@ -371,7 +371,7 @@ class TestDrawerAdd:
             sanitize_flags=["control_chars_stripped"],
         )
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(payload)):
                 cli.cmd_drawer(_args("add", wing="w", room="notes", content="x"))
 
         out = capsys.readouterr().out
@@ -395,7 +395,7 @@ class TestDrawerDelete:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._DELETED, captured=captured),
             ):
                 cli.cmd_drawer(_args("delete", confirm=True))
@@ -410,7 +410,7 @@ class TestDrawerDelete:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch("sys.stdin.isatty", return_value=False):
-                with patch("urllib.request.urlopen") as urlopen:
+                with patch("mempalace._net.urlopen") as urlopen:
                     with pytest.raises(SystemExit) as ex:
                         cli.cmd_drawer(_args("delete"))
 
@@ -422,7 +422,7 @@ class TestDrawerDelete:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen") as urlopen:
+            with patch("mempalace._net.urlopen") as urlopen:
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_drawer(_args("delete", format="json"))
 
@@ -438,7 +438,7 @@ class TestDrawerDelete:
             with patch("sys.stdin.isatty", return_value=True):
                 with patch("builtins.input", return_value="y"):
                     with patch(
-                        "urllib.request.urlopen",
+                        "mempalace._net.urlopen",
                         side_effect=_make_responder(self._DELETED),
                     ):
                         cli.cmd_drawer(_args("delete"))
@@ -451,7 +451,7 @@ class TestDrawerDelete:
         with patch.dict("os.environ", _env(), clear=True):
             with patch("sys.stdin.isatty", return_value=True):
                 with patch("builtins.input", return_value="n"):
-                    with patch("urllib.request.urlopen") as urlopen:
+                    with patch("mempalace._net.urlopen") as urlopen:
                         cli.cmd_drawer(_args("delete"))
 
         urlopen.assert_not_called()
@@ -462,7 +462,7 @@ class TestDrawerDelete:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"success": False, "error": "Drawer not found: x"}),
             ):
                 with pytest.raises(SystemExit) as ex:
@@ -491,7 +491,7 @@ class TestDrawerUpdate:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._UPDATED, captured=captured),
             ):
                 cli.cmd_drawer(_args("update", tag=["shipped"]))
@@ -511,7 +511,7 @@ class TestDrawerUpdate:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._UPDATED, captured=captured),
             ):
                 cli.cmd_drawer(_args("update", wing="memorypalace", room="architecture"))
@@ -529,7 +529,7 @@ class TestDrawerUpdate:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(dict(self._UPDATED, tags=[]), captured=captured),
             ):
                 cli.cmd_drawer(_args("update", clear_tags=True))
@@ -540,7 +540,7 @@ class TestDrawerUpdate:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen") as urlopen:
+            with patch("mempalace._net.urlopen") as urlopen:
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_drawer(_args("update"))
 
@@ -553,7 +553,7 @@ class TestDrawerUpdate:
 
         payload = {"success": True, "drawer_id": "d1", "noop": True}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(payload)):
                 cli.cmd_drawer(_args("update", tag=["x"]))
 
         assert "unchanged — nothing to update" in capsys.readouterr().out
@@ -608,7 +608,7 @@ class TestDrawerParserWiring:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_DRAWER)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_DRAWER)):
                 with patch("sys.argv", ["mempalace", "drawer", "get", "d1", "--json"]):
                     cli.main()
 
@@ -633,7 +633,7 @@ class TestDrawerRouting:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch("mempalace.mcp_server.tool_get_drawer", return_value=_DRAWER) as handler:
-                with patch("urllib.request.urlopen") as urlopen:
+                with patch("mempalace._net.urlopen") as urlopen:
                     cli.cmd_drawer(_args("get", palace=str(tmp_path)))
 
         urlopen.assert_not_called()
@@ -660,7 +660,7 @@ class TestDrawerRouting:
                 lambda: MempalaceConfig(config_dir=str(tmp_path / "cfg")),
             ):
                 with patch("mempalace.mcp_server.tool_get_drawer", return_value=_DRAWER) as handler:
-                    with patch("urllib.request.urlopen") as urlopen:
+                    with patch("mempalace._net.urlopen") as urlopen:
                         cli.cmd_drawer(_args("get", format="json"))
 
         urlopen.assert_not_called()
@@ -795,7 +795,7 @@ class TestDrawerFailureModes:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=urllib.error.URLError("connection refused"),
             ):
                 with pytest.raises(SystemExit) as ex:
@@ -811,7 +811,7 @@ class TestDrawerFailureModes:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=urllib.error.URLError("connection refused"),
             ):
                 with pytest.raises(SystemExit) as ex:
