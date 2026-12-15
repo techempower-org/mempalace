@@ -74,6 +74,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from .._proc import safe_child_env
 from ..config import connect_sqlite_read
 
 logger = logging.getLogger(__name__)
@@ -125,7 +126,11 @@ _holders: dict[str, "_Holder"] = {}
 # mempalace.backends pulls Chroma into the process whose only job is to hold
 # an idle WAL connection open.
 _HOLD_SCRIPT = """
-import os, sqlite3, sys
+import sys
+# -c puts the cwd first on sys.path, and the cwd may be an untrusted
+# checkout: drop it before anything else is imported.
+if sys.path and sys.path[0] == '': del sys.path[0]
+import os, sqlite3
 from urllib.request import pathname2url
 
 db_path = sys.argv[1]
@@ -449,6 +454,7 @@ def _start_holder(db_path: str, ident: tuple[int, int]) -> Optional[_Holder]:
     try:
         proc = subprocess.Popen(
             [sys.executable, "-c", _HOLD_SCRIPT, db_path],
+            env=safe_child_env(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

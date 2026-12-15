@@ -20,6 +20,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,9 @@ def _run_hook(
     env = {
         "HOME": str(home),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        # The hooks import mempalace only from the interpreter they are given,
+        # never from the cwd (upstream 6b828093): name the one running the tests.
+        "MEMPAL_PYTHON": sys.executable,
     }
     if extra_env:
         env.update(extra_env)

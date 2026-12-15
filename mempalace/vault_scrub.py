@@ -69,6 +69,7 @@ from typing import Callable, Iterable, List, Optional, Set, Tuple
 
 from . import jsonl_checkpoint as _ckpt
 from . import redact as R
+from ._proc import safe_child_env
 
 PLACEHOLDER = R._placeholder(R.HASH_KIND, "")
 MIN_IDLE_S = 7 * 86400
@@ -83,6 +84,10 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 # ssh-agent, whose /proc/<pid>/cwd the kernel hides from their own user; a Claude Code process is an ordinary one).
 # A process that vanished is not counted.
 SCAN_SOURCE = r"""
+import sys
+# `python -` puts the cwd first on sys.path, and the check may run from any
+# directory: drop it before anything else is imported (upstream 951b14bf).
+if sys.path and sys.path[0] == '': del sys.path[0]
 import json, os, re
 U = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 ids, read, denied, cwd_hidden, uid = set(), 0, 0, 0, os.getuid()
@@ -201,13 +206,23 @@ def scrub_text(text: str, hp) -> Tuple[str, int, int, int]:
 
 
 def _run_scan(host: Optional[str]) -> str:
+    # The scan is stdlib only, so it runs isolated (-I): neither the cwd nor
+    # PYTHONPATH reaches sys.path, and no PYTHON* variable is read. The flag
+    # rides on the command line, so it holds on the remote interpreter too,
+    # which gets none of this process's environment over ssh.
     cmd = (
-        [sys.executable, "-"]
+        [sys.executable, "-I", "-"]
         if host is None
-        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-"]
+        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-I", "-"]
     )
     out = subprocess.run(
-        cmd, input=SCAN_SOURCE, capture_output=True, text=True, timeout=60, errors="replace"
+        cmd,
+        input=SCAN_SOURCE,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        errors="replace",
+        env=safe_child_env() if host is None else None,
     )
     if out.returncode != 0:
         raise OSError(f"exit {out.returncode}")

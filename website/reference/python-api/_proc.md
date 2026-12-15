@@ -27,3 +27,22 @@ def pid_alive(pid: int) -> bool
 ```
 
 Return whether ``pid`` is a running process. See the module docstring.
+
+### `safe_module_argv`
+
+```python
+def safe_module_argv(module: str, *args: str, python: str | None = None) -> list[str]
+```
+
+argv that runs ``python -m module args...`` without importing from the cwd.
+
+``module`` may be a module or a package with a ``__main__``; ``args`` land
+in its ``sys.argv[1:]`` unchanged.
+
+### `safe_child_env`
+
+```python
+def safe_child_env(env: dict | None = None) -> dict
+```
+
+A copy of ``env`` (default: this process's) with the cwd kept off sys.path.
