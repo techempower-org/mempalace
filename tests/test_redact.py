@@ -3530,3 +3530,47 @@ def test_a_kept_item_that_holds_an_assignment_is_still_scanned():
     out = redact(f"api_key: [<password={k}>, '{_aes(6)}']")
     assert k not in out and _aes(6) not in out
     assert redact(out) == out
+
+
+def test_a_spent_list_budget_leaves_the_scalar_rules(monkeypatch):
+    """xreview r2 of #717: every list scan in one pass draws on a shared budget; once it is spent, a key gets
+    the scalar rules alone (main's behaviour: a list after ":" is left), so no input can make the list scans
+    compound. With the budget at zero the new list path never runs."""
+    import mempalace.redact as r
+
+    k = _aes(7)
+    text = f"'aesKey': ['{k}']"
+    assert k not in redact(text)
+    monkeypatch.setattr(r, "_LIST_BUDGET_PER_CHAR", 0)
+    monkeypatch.setattr(r, "_LIST_BUDGET_FLOOR", 0)
+    assert redact(text) == text
+    # A budget that runs out part way through a list leaves that list whole too.
+    two = f"'aesKey': ['{k}', '{_aes(8)}']"
+    monkeypatch.setattr(r, "_LIST_BUDGET_FLOOR", 12)
+    assert redact(two) == two
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda n: "password: [<" * n + "x>" + ", [redacted assignment]" * n + "]",
+        lambda n: "password: [${a password: [" * n + "x}" + ", [redacted assignment]" * n + "]",
+        lambda n: (
+            "".join(f"k{i}_password: [<r>, " for i in range(n))
+            + ", ".join(["[redacted assignment]"] * n)
+            + "]" * n
+        ),
+        lambda n: "password: [" + ", ".join(["'password: ['"] * n) + "!",
+    ],
+)
+def test_adversarial_list_nesting_stays_fast_and_idempotent(build):
+    """xreview r2 of #717: many secret-list openers inside kept items, sharing one long suffix. Measured linear
+    (8,000 openers in about 0.3 s, as on main); the bound here is loose and only catches quadratic work."""
+    import time
+
+    redact("warm: up")
+    text = build(5000)
+    t0 = time.monotonic()
+    out = redact(text)
+    assert time.monotonic() - t0 < 10.0
+    assert redact(out) == out

@@ -1984,23 +1984,35 @@ def _value_span(text: str, key: re.Match):
 # anything else where a comma or the closing bracket belongs, leaves the value to the scalar rules (which leave
 # a list after ":"; the long-id shapes may still catch its items). A list cut off by the end of the text is
 # taken as far as it goes. After a tight "=" (``KEY=[…]``) the old rule stands: everything to the next blank.
+# One scan moves forward every turn, so it is linear in its list. Scans of different keys can overlap only where
+# a key sits inside a kept item of an earlier list; to bound that whatever the input (xreview r2 of #717), every
+# scan in one assignment pass draws on a shared budget of characters, a few times the text's length, and once it
+# is spent the remaining keys get the scalar rules alone, which is what they got before lists were read.
+_LIST_BUDGET_PER_CHAR = 4
+_LIST_BUDGET_FLOOR = 4096
 _LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
 _LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
 
 
-def _list_spans(text: str, key: re.Match):
-    """Spans of the items of a flat list right after ``key``; None when no flat list starts there."""
+def _list_spans(text: str, key: re.Match, budget: List[int]):
+    """Spans of the items of a flat list right after ``key``; None when no flat list starts there, or when
+    ``budget`` (characters left to scan in this pass, shared by every key) runs out."""
     at = key.end()
-    if key.group("sep") == "=" or not text.startswith("[", at):
+    if key.group("sep") == "=" or not text.startswith("[", at) or budget[0] <= 0:
         return None
     i, spans = _LIST_BLANK.match(text, at + 1).end(), []
+    budget[0] -= i - at
     if text.startswith("]", i):
         return []
-    while True:  # each turn moves i forward, so the scan is linear in the list
+    while True:  # each turn moves i forward, so one scan is linear in its list
+        if budget[0] <= 0:
+            return None
         if i >= len(text):
             return spans  # cut off by the end of the text
+        start = i
         q = _quoted(text, i)
         if q is False:
+            budget[0] -= len(text) - i  # the quote's search ran to the end
             return None
         if q is not None:
             s, e = q
@@ -2019,6 +2031,7 @@ def _list_spans(text: str, key: re.Match):
         if e > s and not _placeholder_value(text[s:e]):
             spans.append((s, e))
         i = _LIST_BLANK.match(text, close).end()
+        budget[0] -= i - start + 1
         if i >= len(text):
             return spans
         if text[i] == ",":
@@ -2270,13 +2283,14 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
         else []
     )
     out, pos = [], 0
+    budget = [_LIST_BUDGET_PER_CHAR * len(text) + _LIST_BUDGET_FLOOR]
     for k in _KEY.finditer(text):
         if k.start() < pos:
             continue
         name = k.group("name")
         secret = _SECRET_NAME.search(name) is not None
         if secret or _bw_notes(text, k, items, wide):
-            spans = _list_spans(text, k) if secret else None
+            spans = _list_spans(text, k, budget) if secret else None
             if spans is None:
                 span = _value_span(text, k)
                 spans = [span] if span else []
