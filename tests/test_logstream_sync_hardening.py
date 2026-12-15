@@ -1035,3 +1035,44 @@ class TestValueCountMemoryManyStrings:
         raw = b"[" + b'"", ' * 1_000_000 + b'""]'
         assert transport._json_value_count(raw, 10) > 10
         assert len(calls) == 1
+
+
+# --- xreview round 5 on PR 714 ---------------------------------------------
+
+
+class _Body:
+    def __init__(self, n):
+        self.headers = {"Content-Length": str(n)}
+
+
+class TestReadBoundedPerRead:
+    def test_one_byte_more_than_asked_is_refused_below_the_declared_length(self):
+        from mempalace import transport
+
+        class _OneOver(_Body):
+            first = True
+
+            def read1(self, n):
+                # One byte over on the first read only: the running total
+                # stays below the declared length to the end.
+                extra, self.first = (1 if self.first else 0), False
+                return b" " * (n + extra)
+
+        with pytest.raises(transport.ReplyTooLarge, match="more than the"):
+            transport._read_bounded(_OneOver(200_000), "u", 10**6, deadline=float("inf"))
+
+    def test_a_read_that_finishes_after_the_deadline_is_refused(self, monkeypatch):
+        import time
+
+        from mempalace import transport
+
+        now = [100.0]
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+        class _Late(_Body):
+            def read1(self, n):
+                now[0] = 200.0  # the read returns after the deadline
+                return b"{}"
+
+        with pytest.raises(transport.TransportError, match="deadline"):
+            transport._read_bounded(_Late(2), "u", 1024, deadline=150.0)

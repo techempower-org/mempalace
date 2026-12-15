@@ -123,10 +123,12 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
     """Read exactly the declared body, refusing it past ``max_bytes`` or ``deadline``.
 
     ``read1`` returns what one socket read brings, so the deadline is checked
-    between reads however slowly the peer sends. No read asks for a byte past
-    ``Content-Length``, so only the declared body is consumed; bytes a peer
-    sends beyond it are not read, and so not detected. A body that ends
-    before its declared length is refused.
+    before and after every read however slowly the peer sends. A read in
+    progress is not interrupted: a refusal can come up to one socket timeout
+    after the deadline. No read asks for a byte past ``Content-Length``, so
+    only the declared body is consumed; bytes a peer sends beyond it are not
+    read, and so not detected. A body that ends before its declared length,
+    and a read that returns more than it was asked for, are refused.
     """
     # Only a body of declared length: a chunked reply reads its framing
     # (chunk-size lines, trailers) inside read1, where neither the deadline
@@ -149,14 +151,17 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
     while total < declared:
         if time.monotonic() > deadline:
             raise TransportError(f"{url}: reply not complete within the deadline")
-        chunk = reader(min(_READ_CHUNK, declared - total))
+        asked = min(_READ_CHUNK, declared - total)
+        chunk = reader(asked)
+        if time.monotonic() > deadline:
+            raise TransportError(f"{url}: reply not complete within the deadline")
         if not chunk:
             # read1 can return EOF without IncompleteRead: a short body that
             # happens to be valid JSON would otherwise pass as the reply.
             raise TransportError(f"{url}: reply ended after {total} of its declared {declared} bytes")
+        if len(chunk) > asked:
+            raise ReplyTooLarge(f"{url}: a read returned more than the {asked} bytes asked for")
         total += len(chunk)
-        if total > declared:
-            raise ReplyTooLarge(f"{url}: reader returned more than the {declared} bytes asked for")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -178,9 +183,11 @@ def _json_value_count(raw: bytes, limit: int) -> int:
 
     The blanking runs a window at a time: each window is extended to close
     any string it opens, so no string is split, and ``sub``'s fragment list
-    is bounded by the window rather than the reply. Counting stops once it
-    passes ``limit``. Memory is about two copies of the reply plus one
-    window; time is linear.
+    is bounded by the window rather than the reply. A window so extended can
+    exceed 64 KiB, but the extension is string content, which ``sub`` blanks
+    as one match. Counting stops once it passes ``limit``; the escape-pair
+    removal and the quote count before it still scan the whole reply.
+    Memory is about two copies of the reply plus one window; time is linear.
     """
     bare = raw.replace(b"\\\\", b"").replace(b'\\"', b"")
     if bare.count(b'"') % 2:

@@ -50,7 +50,10 @@ _MAX_BATCHES_PER_ORIGIN = 200
 # the local vector, since every apply is idempotent.
 _MAX_ORIGINS_PER_ROUND = 1024
 _MAX_REQUESTS_PER_ROUND = 2000
-# And a wall clock per peer per round, checked before each request.
+# And a wall clock per peer per round, checked before each request: an
+# admission budget, not a hard maximum. A request admitted before it runs
+# out finishes under its own transport deadline, and a status line or
+# headers trickled by the peer have no aggregate deadline at all.
 _MAX_ROUND_SECONDS = 900
 
 # Per endpoint reply limits (bytes, JSON values). A vector of 1024 origins
