@@ -13,6 +13,7 @@ credentialed call, so this opener follows none: a 3xx is raised as the
 from __future__ import annotations
 
 import socket
+import threading
 import urllib.request
 from urllib.error import HTTPError
 
@@ -33,7 +34,21 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-_OPENER = urllib.request.build_opener(NoRedirectHandler)
+# Built on first use, not at import: an opener's HTTPSHandler creates the
+# default SSL context and loads the CA store, about 22 ms measured on a lane
+# host, and ``from mempalace import cli`` imports this module on every hook
+# invocation (tests/benchmarks/test_performance_budgets.py).
+_OPENER = None
+_OPENER_LOCK = threading.Lock()
+
+
+def _opener():
+    global _OPENER
+    if _OPENER is None:
+        with _OPENER_LOCK:
+            if _OPENER is None:
+                _OPENER = urllib.request.build_opener(NoRedirectHandler)
+    return _OPENER
 
 
 def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
@@ -42,7 +57,7 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     Takes ``url``, ``data`` and ``timeout`` (not urllib's ``context``) and
     returns what urllib does; a 3xx reply raises ``HTTPError``.
     """
-    return _OPENER.open(url, data, timeout)
+    return _opener().open(url, data, timeout)
 
 
 # --- Fork: the one way to build an opener --------------------------------
