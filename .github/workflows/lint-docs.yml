@@ -27,6 +27,7 @@ on:
       - '.vale.ini'
       - '.vale/**'
       - '.github/workflows/lint-docs.yml'
+      - 'scripts/lychee-recheck.sh'
   pull_request:
     paths:
       - '**/*.md'
@@ -37,6 +38,7 @@ on:
       - '.vale.ini'
       - '.vale/**'
       - '.github/workflows/lint-docs.yml'
+      - 'scripts/lychee-recheck.sh'
   workflow_dispatch:
 
 # Cancel in-flight runs when a new commit lands on the same ref — the
@@ -90,9 +92,22 @@ jobs:
       # GITHUB_TOKEN raises lychee's GitHub API rate limit from 60/hr
       # (anonymous) to 5000/hr. Our docs reference many github.com
       # URLs; without this we'd flake on every run.
+      #
+      # Two runs (#547): a third-party 5xx or timeout on a link nobody
+      # touched turned unrelated PRs red (8 of 33 main runs from 11-17 to
+      # 12-11 failed here, 6 of them transient). The first run checks
+      # everything and never fails the job by itself;
+      # scripts/lychee-recheck.sh lists the remote URLs it failed or timed
+      # out on; the second run rechecks only those, once, two minutes
+      # later; the job passes only if every one of them answered. A broken
+      # link fails both runs; a failed local link fails at once.
       - name: Run lychee
+        id: lychee
         uses: lycheeverse/lychee-action@v2
         with:
+          format: json
+          output: lychee/out.json
+          fail: false
           args: >-
             --config lychee.toml
             --no-progress
@@ -111,9 +126,40 @@ jobs:
             './hooks/**/*.md'
             './mempalace/**/*.md'
             './benchmarks/**/*.md'
-          fail: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: List the failed URLs and wait
+        id: failed
+        env:
+          FIRST_EXIT: ${{ steps.lychee.outputs.exit_code }}
+        run: |
+          bash scripts/lychee-recheck.sh list "$FIRST_EXIT" lychee/out.json lychee/recheck.txt 120
+
+      # --verbose fills the report's success_map, which the verify step
+      # reads: every listed URL must be in it, so a URL the plaintext
+      # extraction missed fails the job instead of passing unchecked.
+      - name: Recheck the failed URLs once
+        id: recheck
+        if: steps.failed.outputs.recheck != 'no'
+        uses: lycheeverse/lychee-action@v2
+        with:
+          format: json
+          output: lychee/recheck.json
+          fail: false
+          args: >-
+            --config lychee.toml
+            --no-progress
+            --verbose
+            lychee/recheck.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fail unless every rechecked URL answered
+        if: steps.failed.outputs.recheck != 'no'
+        env:
+          RECHECK_EXIT: ${{ steps.recheck.outputs.exit_code }}
+        run: bash scripts/lychee-recheck.sh verify "$RECHECK_EXIT" lychee/recheck.txt lychee/recheck.json
 
   # ── Prose linting ──────────────────────────────────────────────────
   # Narrow scope: README, MISSION, CONTRIBUTING, SECURITY (configured
