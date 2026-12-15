@@ -699,22 +699,20 @@ def test_a_field_named_as_nothing_secret_and_not_hidden_is_left():
 
 
 @pytest.mark.parametrize(
-    "text",
+    "make",
     [
-        "eyJ-" * 40000,
-        "eyJaaaaaaaa." * 40000,
-        ("123456 is your " + "a" * 50 + " ") * 2000,
-        '"name":"API Key","value":' * 5000,
-        "otpauth://" * 40000,
-        '\\"object\\":\\"item\\",\\"notes\\":' * 5000,
+        lambda n: "eyJ-" * (8 * n),
+        lambda n: "eyJaaaaaaaa." * (8 * n),
+        lambda n: ("123456 is your " + "a" * 50 + " ") * (2 * n // 5),
+        lambda n: '"name":"API Key","value":' * n,
+        lambda n: "otpauth://" * (8 * n),
+        lambda n: '\\"object\\":\\"item\\",\\"notes\\":' * n,
     ],
+    ids=["jwt-heads", "jwt-dots", "code-phrases", "name-values", "otpauth", "escaped-items"],
 )
-def test_the_new_shapes_scan_long_adversarial_runs_in_linear_time(text):
-    import time
-
-    start = time.monotonic()
-    redact(text)
-    assert time.monotonic() - start < 2.0
+def test_the_new_shapes_scan_long_adversarial_runs_in_linear_time(make, scales_linearly):
+    # Flow fbc43bb9: growth from n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound
+    scales_linearly(make, redact, n=625)
 
 
 def test_a_second_pass_over_the_new_placeholders_changes_nothing():
@@ -753,20 +751,17 @@ def test_a_grouped_pin_is_redacted_whole(text, expected):
 
 
 @pytest.mark.parametrize(
-    "text",
+    "make",
     [
-        ("eyJaaaa" * 57 + ".eyJ" + "b" * 7990 + " ") * 40,
-        '"name":' + "\\n " * 40000,
-        '"name": "x"' + " ," * 40000,
-        '\\"object\\":' + "\\t" * 40000,
+        lambda n: ("eyJaaaa" * 57 + ".eyJ" + "b" * 7990 + " ") * (n // 1000),
+        lambda n: '"name":' + "\\n " * n,
+        lambda n: '"name": "x"' + " ," * n,
+        lambda n: '\\"object\\":' + "\\t" * n,
     ],
+    ids=["jwt-blocks", "escaped-newlines", "commas", "escaped-tabs"],
 )
-def test_review_adversarial_runs_scan_in_linear_time(text):
-    import time
-
-    start = time.monotonic()
-    redact(text)
-    assert time.monotonic() - start < 2.0
+def test_review_adversarial_runs_scan_in_linear_time(make, scales_linearly):
+    scales_linearly(make, redact, n=5_000)
 
 
 # --- 2026-11-11 cross-model review of #604 (gpt-6.1-sol, round 1) -----------------------------
@@ -868,17 +863,9 @@ def test_a_digit_run_longer_than_a_pin_is_replaced_whole(text, expected):
         "pin: 1 ",
     ],
 )
-def test_review_runs_scale_linearly(unit):
-    import time
-
-    def took(n):
-        start = time.monotonic()
-        redact(unit * n)
-        return time.monotonic() - start
-
-    small, big = took(5000), took(40000)
-    # Eight times the input; a quadratic scan would take ~64x. Allow noise on tiny timings.
-    assert big < 20 * small + 0.25
+def test_review_runs_scale_linearly(unit, scales_linearly):
+    # Eight times the input; a quadratic scan would take ~64x (CPU time, Flow fbc43bb9)
+    scales_linearly(lambda n: unit * n, redact, n=5_000)
 
 
 # --- 2026-11-11 cross-model review of #604 (round 2) -------------------------------------------
@@ -891,16 +878,8 @@ def test_review_runs_scale_linearly(unit):
         lambda n: '{"value": "v"' + " " * n + "}",
     ],
 )
-def test_long_whitespace_runs_with_a_failing_suffix_scale_linearly(build):
-    import time
-
-    def took(n):
-        start = time.monotonic()
-        redact(build(n))
-        return time.monotonic() - start
-
-    small, big = took(5000), took(40000)
-    assert big < 20 * small + 0.25
+def test_long_whitespace_runs_with_a_failing_suffix_scale_linearly(build, scales_linearly):
+    scales_linearly(build, redact, n=5_000)
 
 
 def test_notes_brought_near_their_item_by_a_shortened_password_are_redacted_in_one_pass():
@@ -941,16 +920,8 @@ def test_a_field_cut_from_its_braces_still_finds_a_name_after_its_value():
         '"s": "{", "value": "b", "t": "}", ',
     ],
 )
-def test_braces_inside_strings_near_many_values_scale_linearly(unit):
-    import time
-
-    def took(n):
-        start = time.monotonic()
-        redact(unit * n)
-        return time.monotonic() - start
-
-    small, big = took(1000), took(8000)
-    assert big < 20 * small + 0.25
+def test_braces_inside_strings_near_many_values_scale_linearly(unit, scales_linearly):
+    scales_linearly(lambda n: unit * n, redact, n=1_000)
 
 
 # --- 2026-11-11 cross-model review of #604 (round 3) and security review of db2ba399 ----------
@@ -995,22 +966,16 @@ def test_any_secret_name_among_the_siblings_counts():
 
 
 # --- 2026-11-11 cross-model review of #604 (round 4) -------------------------------------------
-def test_the_wide_pass_finds_the_item_marker_once_not_per_notes_key():
-    import time
-
+def test_the_wide_pass_finds_the_item_marker_once_not_per_notes_key(scales_linearly):
     cascade = (
         '{"object":"item",' + ",".join('"notes":"' + "a" * 5000 + '"' for _ in range(10)) + "}"
     )
 
-    def took(n):
-        text = '{"notes":"x"},' * n + cascade
-        start = time.monotonic()
+    def run(text):
         out = redact(text)
         assert "a" * 5000 not in out
-        return time.monotonic() - start
 
-    small, big = took(2000), took(16000)
-    assert big < 20 * small + 0.25
+    scales_linearly(lambda n: '{"notes":"x"},' * n + cascade, run, n=2_000)
 
 
 @pytest.mark.parametrize("escaped", [False, True])
@@ -1279,9 +1244,7 @@ def test_619_vault_items_config_must_be_well_formed(_config, body):
         redact("anything")
 
 
-def test_619_long_runs_are_redacted_whole_and_fast():
-    import time as _time
-
+def test_619_long_runs_are_redacted_whole_and_fast(scales_linearly):
     rnd = _random.Random(5000)
     alpha = _string.ascii_letters + _string.digits
     long_tok = "".join(rnd.choice(alpha) for _ in range(5000))
@@ -1289,10 +1252,8 @@ def test_619_long_runs_are_redacted_whole_and_fast():
     out = redact(f"a {long_tok} b {long_hex} c")
     assert long_tok[:50] not in out and long_tok[-50:] not in out
     assert long_hex[:50] not in out
-    blob = ("word " * 40000) + "x" * 100000  # 300 KB of prose and one long single-class run
-    t0 = _time.monotonic()
-    redact(blob)
-    assert _time.monotonic() - t0 < 5
+    # 300 KB of prose and one long single-class run at 8n; growth, not a 5 s wall clock (Flow fbc43bb9)
+    scales_linearly(lambda n: ("word " * n) + "x" * (5 * n // 2), redact, n=5_000)
 
 
 def test_619_a_git_sha_in_any_case_is_kept():
@@ -2159,12 +2120,10 @@ def test_bcrypt_lookalikes_are_left():
         assert "[redacted bcrypt" not in redact(text), text
 
 
-def test_bcrypt_scanning_stays_linear():
-    import time as _time
-
-    t0 = _time.monotonic()
-    redact("$2b$12$" * 20000 + "A" * 100000 + "$2b$12$" + ("\\/" * 60))
-    assert _time.monotonic() - t0 < 5
+def test_bcrypt_scanning_stays_linear(scales_linearly):
+    scales_linearly(
+        lambda n: "$2b$12$" * n + "A" * (5 * n) + "$2b$12$" + ("\\/" * 60), redact, n=2_500
+    )
 
 
 def test_identity_fields_are_never_rewritten_but_content_fields_still_are():
