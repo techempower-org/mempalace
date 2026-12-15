@@ -277,3 +277,53 @@ def test_send_waits_at_most_what_is_left():
     late.sock = _Sock()
     with pytest.raises(TimeoutError, match="deadline"):
         late.send(b"x")
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs the openssl CLI for a cert")
+def test_an_https_reply_is_read_whole_through_the_bounded_reader(tmp_path, monkeypatch):
+    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    # urllib's default context loads the default verify paths, which honour
+    # SSL_CERT_FILE: the self-signed cert is trusted, nothing else changes.
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    body = b'{"ok": 1}' + b" " * 200_000
+
+    def tls(conn, stop):
+        with context.wrap_socket(conn, server_side=True) as tls_conn:
+            tls_conn.recv(65536)
+            tls_conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)
+                + body
+            )
+
+    server = _RawServer(tls)
+    try:
+        url = f"https://127.0.0.1:{server.port}/"
+        with _net.urlopen(url, timeout=5, deadline=time.monotonic() + 5) as resp:
+            assert isinstance(resp.fp.raw, _net._DeadlineReader)
+            assert resp.read() == body
+    finally:
+        server.close()
