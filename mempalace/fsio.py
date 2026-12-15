@@ -21,7 +21,10 @@ only. The project directory and its parents are the ones the user named,
 and a process racing ``init`` inside a directory it can write (swapping the
 temporary name between its creation and the rename, or a parent directory)
 is out of scope: such a process already writes as someone the directory
-trusts. The checks after the ``lstat`` guard close the cheap races anyway.
+trusts. The checks after the ``lstat`` guard (``O_NOFOLLOW``, the descriptor
+checks) narrow such races but do not close them: without ``O_NOFOLLOW`` a
+late dangling link can still have its target created, and a late device can
+be opened, before the descriptor is refused.
 
 Left out against upstream: the in-place fallback for a directory that
 refuses a new name (a publish here raises instead, leaving the old file as
