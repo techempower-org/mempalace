@@ -1986,7 +1986,6 @@ def _value_span(text: str, key: re.Match):
 # taken as far as it goes. After a tight "=" (``KEY=[…]``) the old rule stands: everything to the next blank.
 _LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
 _LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
-_LIST_MAX_ITEMS = 256
 
 
 def _list_spans(text: str, key: re.Match):
@@ -1997,7 +1996,7 @@ def _list_spans(text: str, key: re.Match):
     i, spans = _LIST_BLANK.match(text, at + 1).end(), []
     if text.startswith("]", i):
         return []
-    for _ in range(_LIST_MAX_ITEMS):
+    while True:  # each turn moves i forward, so the scan is linear in the list
         if i >= len(text):
             return spans  # cut off by the end of the text
         q = _quoted(text, i)
@@ -2027,7 +2026,6 @@ def _list_spans(text: str, key: re.Match):
             if not text.startswith("]", i):
                 continue  # a trailing comma closes the list like the last item
         return spans if text[i] == "]" else None
-    return None
 
 
 def _redact_url_passwords(text: str) -> str:

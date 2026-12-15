@@ -3511,3 +3511,22 @@ def test_a_list_after_a_tight_equals_keeps_the_old_rule():
     k = _aes(4)
     assert redact(f"password=[{k}]tail done") == "password=[redacted assignment] done"
     assert redact(f"AES_KEY=[{k}] done") == "AES_KEY=[redacted assignment] done"
+
+
+@pytest.mark.parametrize("n, tail", [(255, "]"), (256, "]"), (257, "]"), (300, ", "), (1000, "]")])
+def test_a_long_flat_list_loses_every_item(n, tail):
+    """xreview r1 of #717: a cap on the items read left a longer list whole; the scan is linear, so there is none."""
+    vals = [_aes(1000 + i) for i in range(n)]
+    out = redact("password: [" + ", ".join(f"'{v}'" for v in vals) + tail)
+    assert not any(v in out for v in vals)
+    assert out == "password: [" + ", ".join(["'[redacted assignment]'"] * n) + tail
+    assert redact(out) == out
+
+
+def test_a_kept_item_that_holds_an_assignment_is_still_scanned():
+    """xreview r1 of #717: an item kept as a reference must not hide a secret assignment inside it once a later
+    item is replaced; redact() repeats the assignment pass, which reaches it."""
+    k = _aes(5)
+    out = redact(f"api_key: [<password={k}>, '{_aes(6)}']")
+    assert k not in out and _aes(6) not in out
+    assert redact(out) == out
