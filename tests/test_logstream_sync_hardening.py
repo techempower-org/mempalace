@@ -1076,3 +1076,16 @@ class TestReadBoundedPerRead:
 
         with pytest.raises(transport.TransportError, match="deadline"):
             transport._read_bounded(_Late(2), "u", 1024, deadline=150.0)
+
+    def test_no_body_is_read_once_the_deadline_has_passed(self):
+        import time
+
+        from mempalace import transport
+
+        class _Unread(_Body):
+            def read1(self, n):
+                raise AssertionError("the body must not be read past the deadline")
+
+        # Headers trickled past the deadline: the body is not started.
+        with pytest.raises(transport.TransportError, match="deadline"):
+            transport._read_bounded(_Unread(2), "u", 1024, deadline=time.monotonic() - 1)
