@@ -3261,7 +3261,9 @@ def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
         lambda n: '"webhook_id": "' * (2 * n),  # every quoted value runs into the next key
         lambda n: "webhook_id: {" + '"\\' * (5 * n),
         lambda n: '"webhook_id": "' + "\\x" * (5 * n),  # a quoted body of escapes
-        lambda n: ('{"webhook_id": ' + "[" * 4_000 + "\n") * (n // 250),  # deep nesting, each line unbalanced
+        lambda n: (
+            ('{"webhook_id": ' + "[" * 4_000 + "\n") * (n // 250)
+        ),  # deep nesting, each line unbalanced
         lambda n: "webhook_id: [\n" * (n // 2),
     ],
 )

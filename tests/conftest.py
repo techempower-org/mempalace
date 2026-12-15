@@ -588,7 +588,9 @@ def _cpu_best(fn, repeats: int) -> float:
         sys.settrace(tracer)
 
 
-def assert_scales_linearly(make, run, n: int, factor: int = 8, slack: float = 2.0, repeats: int = 3) -> None:
+def assert_scales_linearly(
+    make, run, n: int, factor: int = 8, slack: float = 2.0, repeats: int = 3
+) -> None:
     """Fail when run(make(factor * n)) costs more than `slack` x linear growth over run(make(n)).
 
     Load-proof by construction (Flow fbc43bb9): a ratio of two CPU-time measurements of this process, each the best of
