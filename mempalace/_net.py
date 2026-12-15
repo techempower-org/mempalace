@@ -53,24 +53,26 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
 # PR 712); a test refuses build_opener and HTTPRedirectHandler anywhere else.
 
 
-# The only handlers a caller may add: they choose a proxy or a TLS context
-# and touch no response. Any other handler could answer a 3xx before ours,
-# whatever class it derives from (xreview round 5 on PR 712: a plain
-# BaseHandler with http_error_302 and a lower handler_order), so an exact
-# type from this list is required.
-_ALLOWED_HANDLERS = (urllib.request.ProxyHandler, urllib.request.HTTPSHandler)
-
-
-def build_opener(*handlers):
+def build_opener(*handlers, proxies=None, context=None):
     """``urllib.request.build_opener`` with ``NoRedirectHandler`` installed.
 
-    Extra handlers may only be ``ProxyHandler`` or ``HTTPSHandler`` instances
-    (exact types); anything else is a ``TypeError``.
+    Callers pass settings, never handler objects: any handler, even one of an
+    accepted type, can carry its own ``http_error_302`` and an earlier
+    ``handler_order`` and answer a 3xx before ours (xreview rounds 5 and 8 on
+    techempower-org/mempalace PR 712). So the handlers are built here, fresh:
+
+    - ``proxies``: a mapping for a ``ProxyHandler`` (``{}`` means no proxy at
+      all, as the daemon client needs); ``None`` keeps urllib's default.
+    - ``context``: an ``ssl.SSLContext`` for an ``HTTPSHandler``; ``None``
+      keeps urllib's default certificate checking.
+
+    Any positional argument is a ``TypeError``.
     """
-    for handler in handlers:
-        if isinstance(handler, type) or type(handler) not in _ALLOWED_HANDLERS:
-            name = handler.__name__ if isinstance(handler, type) else type(handler).__name__
-            raise TypeError(
-                f"{name}: _net.build_opener takes only ProxyHandler or HTTPSHandler instances"
-            )
-    return urllib.request.build_opener(*handlers, NoRedirectHandler)
+    if handlers:
+        raise TypeError("_net.build_opener takes no handler objects; pass proxies= or context=")
+    built = []
+    if proxies is not None:
+        built.append(urllib.request.ProxyHandler(dict(proxies)))
+    if context is not None:
+        built.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*built, NoRedirectHandler)

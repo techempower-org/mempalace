@@ -131,8 +131,8 @@ def test_peer_transport_reports_the_redirect_and_keeps_the_token(redirector):
 # on PR 712). It is a tripwire for ordinary edits, not an adversarial boundary:
 # a static test cannot catch every way to write code around it. The boundary
 # is the runtime: ``_net``'s opener refuses every redirect status, and
-# ``_net.build_opener`` admits no handler but an exact ProxyHandler or
-# HTTPSHandler, which the tests above and below exercise against a real
+# ``_net.build_opener`` takes no handler objects (only proxies=/context= settings,
+# from which it builds fresh handlers), which the tests above and below exercise against a real
 # redirector. The guard flags the plausible ways round that the reviews found:
 # stdlib entry points and aliases, other openers and handlers, rebinding
 # ``_net`` or ``urlopen``, httpx redirect settings, star imports, and reading
@@ -267,7 +267,7 @@ def _http_offences(path: Path):
 # are not among them). Outside _net.py nothing may subclass one, define a
 # redirect or error hook, or reorder or add handlers: any handler could answer
 # a 3xx before _net's (xreview round 5 on PR 712). _net.build_opener also
-# refuses, at runtime, every handler but an exact ProxyHandler or HTTPSHandler.
+# takes no handler objects at all, only proxies=/context= settings (round 8).
 URLLIB_HANDLER_BASES = {
     name for name in dir(urllib.request) if name.endswith(("Handler", "Processor"))
 }
@@ -426,7 +426,7 @@ def test_the_guard_passes_the_allowed_forms(tmp_path):
         "from . import _net\nfrom .. import _net\nfrom mempalace import _net\n"
         "from ._net import urlopen\nfrom mempalace._net import urlopen\n"
         "_net.urlopen(r, timeout=5)\nurlopen(r)\n"
-        "o = _net.build_opener(urllib.request.ProxyHandler({}))\n"
+        "o = _net.build_opener(proxies={})\n"
         "httpx.AsyncClient(timeout=5)\nhttpx.Client(follow_redirects=False)\n"
         "http.client.HTTPException\nurllib.request.Request('u')\n",
         encoding="utf-8",
@@ -471,7 +471,7 @@ def test_net_build_opener_refuses_any_other_redirect_handler(extra):
 def test_net_build_opener_refuses_every_redirect(redirector, code):
     """The daemon client and the sources build their openers here."""
     _Redirector.code = code
-    opener = _net.build_opener(urllib.request.ProxyHandler({}))
+    opener = _net.build_opener(proxies={})
     with pytest.raises(HTTPError) as caught:
         opener.open(_request(redirector), timeout=5)
     assert caught.value.code == code
@@ -534,4 +534,30 @@ def test_an_early_plain_handler_cannot_take_the_redirect(redirector):
 
     with pytest.raises(TypeError):
         _net.build_opener(RedirectHandler())
+    assert _Sink.seen == []
+
+
+def test_a_tampered_proxy_handler_cannot_take_the_redirect(redirector):
+    """xreview round 8 on PR 712: an accepted handler *type* is not an
+    accepted handler. A ProxyHandler instance given its own http_error_302
+    and an early handler_order would answer the 3xx before _net's. Callers
+    hand _net.build_opener no handler objects at all, only settings."""
+    h = urllib.request.ProxyHandler({})
+    h.handler_order = 100
+    h.http_error_302 = lambda req, fp, code, msg, headers: None
+    with pytest.raises(TypeError):
+        _net.build_opener(h)
+    assert _Sink.seen == []
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "settings", [{}, {"proxies": {}}, {"context": None}], ids=["none", "no-proxy", "tls"]
+)
+def test_net_build_opener_from_settings_refuses_every_redirect(redirector, code, settings):
+    _Redirector.code = code
+    opener = _net.build_opener(**settings)
+    with pytest.raises(HTTPError) as caught:
+        opener.open(_request(redirector), timeout=5)
+    assert caught.value.code == code
     assert _Sink.seen == []

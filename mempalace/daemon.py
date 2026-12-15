@@ -1070,7 +1070,7 @@ class DaemonClient:
         # opener is the correct production choice here and also removes that hang.
         # It follows no redirect either: the daemon token travels only to
         # the daemon's own endpoint (upstream 951b14bf).
-        self._opener = _net.build_opener(urlrequest.ProxyHandler({}))
+        self._opener = _net.build_opener(proxies={})
 
     @property
     def base_url(self) -> str:

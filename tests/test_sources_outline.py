@@ -246,7 +246,7 @@ def test_a_redirect_is_refused_and_the_token_goes_nowhere():
     source = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
     for srv in (target, source):
         threading.Thread(target=srv.handle_request, daemon=True).start()
-    opener = _net.build_opener(urllib.request.ProxyHandler({}))
+    opener = _net.build_opener(proxies={})
     req = urllib.request.Request(
         f"http://127.0.0.1:{source.server_port}/api/auth.info",
         data=b"{}",
