@@ -228,3 +228,137 @@ class TestLinkedConfigIsNotRead:
             read_regular_bytes(fifo)
         (project / "plain").write_bytes(b"a: 1\n")
         assert read_regular_bytes(project / "plain") == b"a: 1\n"
+
+
+# --- xreview round 1 on PR 713 ---------------------------------------------
+#
+# Every project-file open on the init path goes through fsio.open_regular:
+# no-follow and non-blocking, then the descriptor must be a regular file and
+# the same inode lstat sees at the name, so a platform without O_NOFOLLOW
+# still refuses a link, and a FIFO with a reader already attached is refused
+# before anything is written to it.
+
+NAMES = "Zorvath Quillane met Zorvath Quillane. " * 40
+
+
+class TestOpenRegular:
+    def test_refuses_a_link_and_a_fifo(self, tmp_path, victim):
+        from mempalace import fsio
+
+        link = tmp_path / "link"
+        _symlink(victim, link)
+        with pytest.raises(OSError):
+            fsio.open_regular(link)
+        fifo = tmp_path / "fifo"
+        os.mkfifo(str(fifo))
+        with pytest.raises(OSError, match="not a regular file"):
+            fsio.open_regular(fifo)
+
+    def test_refuses_a_link_without_o_nofollow(self, tmp_path, victim, monkeypatch):
+        from mempalace import fsio
+
+        monkeypatch.setattr(fsio, "_O_NOFOLLOW", 0)
+        link = tmp_path / "link"
+        _symlink(victim, link)
+        with pytest.raises(OSError, match="not a regular file"):
+            fsio.open_regular(link)
+        with pytest.raises(OSError):
+            fsio.read_regular_bytes(link)
+
+    def test_opens_a_regular_file(self, tmp_path):
+        from mempalace import fsio
+
+        path = tmp_path / "plain"
+        path.write_bytes(b"caf\xc3\xa9\r\nx\xff\n")
+        assert fsio.read_regular_bytes(path) == b"caf\xc3\xa9\r\nx\xff\n"
+        assert fsio.read_regular_text(path) == "café\nx�\n"
+
+
+class TestGitignoreLateSwap:
+    def test_read_goes_through_the_no_follow_reader(self, project, monkeypatch):
+        import mempalace.fsio as fsio
+
+        TestGitignore._git_init(project)
+        (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+        seen = []
+        real = fsio.read_regular_text
+
+        def spy(path, **kw):
+            seen.append(Path(path))
+            return real(path, **kw)
+
+        monkeypatch.setattr(fsio, "read_regular_text", spy)
+        assert _ensure_mempalace_files_gitignored(str(project)) is True
+        assert seen == [project / ".gitignore"]
+
+    def test_append_refuses_a_fifo_with_a_reader(self, project, monkeypatch):
+        import mempalace.fsio as fsio
+
+        TestGitignore._git_init(project)
+        fifo = project / ".gitignore"
+        os.mkfifo(str(fifo))
+        reader = os.open(str(fifo), os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            monkeypatch.setattr(fsio, "is_regular_or_absent", lambda _p: True)
+            monkeypatch.setattr(fsio, "read_regular_text", lambda _p, **_kw: "")
+            assert _ensure_mempalace_files_gitignored(str(project)) is False
+            # No writer left: EOF (b"") or, on some kernels, EAGAIN. Either
+            # way no byte of the block reached the reader.
+            try:
+                data = os.read(reader, 4096)
+            except BlockingIOError:
+                data = b""
+            assert data == b""
+        finally:
+            os.close(reader)
+
+
+class TestScannersSkipLinks:
+    def test_entity_detection_reads_no_linked_file(self, project, tmp_path):
+        from mempalace.entity_detector import detect_entities
+
+        secret = tmp_path / "home" / "notes.txt"
+        secret.parent.mkdir(exist_ok=True)
+        secret.write_text(NAMES, encoding="utf-8")
+        control = project / "control.md"
+        control.write_text(NAMES, encoding="utf-8")
+        assert "Zorvath" in json.dumps(detect_entities([control]))
+        control.unlink()
+        _symlink(secret, project / "notes.md")
+        assert "Zorvath" not in json.dumps(detect_entities([project / "notes.md"]))
+
+    def test_manifest_scan_reads_no_linked_manifest(self, project, tmp_path):
+        from mempalace.project_scanner import _collect_manifest_names
+
+        secret = tmp_path / "home" / "package.json"
+        secret.parent.mkdir(exist_ok=True)
+        secret.write_text('{"name": "victim-secret"}', encoding="utf-8")
+        sub = project / "app"
+        sub.mkdir()
+        (sub / "package.json").write_text('{"name": "control-app"}', encoding="utf-8")
+        assert [n for _f, n, _d in _collect_manifest_names(project)] == ["control-app"]
+        _symlink(secret, project / "package.json")
+        assert "victim-secret" not in [n for _f, n, _d in _collect_manifest_names(project)]
+
+    def test_gradle_settings_link_is_not_read(self, project, tmp_path):
+        from mempalace.project_scanner import _parse_gradle
+
+        secret = tmp_path / "home" / "settings.gradle"
+        secret.parent.mkdir(exist_ok=True)
+        secret.write_text('rootProject.name = "victim-secret"\n', encoding="utf-8")
+        (project / "build.gradle").write_text("// build\n", encoding="utf-8")
+        _symlink(secret, project / "settings.gradle")
+        assert _parse_gradle(project / "build.gradle") == "project"
+
+    def test_origin_samples_read_no_linked_file(self, project, tmp_path):
+        # Pass zero can send these samples to an LLM provider.
+        from mempalace.cli import _gather_origin_samples
+
+        secret = tmp_path / "home" / "diary.md"
+        secret.parent.mkdir(exist_ok=True)
+        secret.write_text("SECRET-DIARY " * 50, encoding="utf-8")
+        (project / "readme.md").write_text("control text " * 50, encoding="utf-8")
+        _symlink(secret, project / "notes.md")
+        samples = _gather_origin_samples(str(project))
+        assert any("control text" in s for s in samples)
+        assert not any("SECRET-DIARY" in s for s in samples)

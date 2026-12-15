@@ -70,11 +70,14 @@ def test_gitignore_io_pins_utf8_and_defensive_decode(tmp_path):
     gitignore.write_text("# café\n", encoding="utf-8")
     append_handle = mock_open()
 
+    # The read goes through fsio.read_regular_text, which decodes UTF-8 with
+    # replacement and never the locale codec (tested in
+    # test_init_symlink_guard.TestOpenRegular).
     with (
-        patch.object(Path, "read_text", return_value="# café\n") as read_text,
+        patch("mempalace.fsio.read_regular_text", return_value="# café\n") as read_text,
         patch("builtins.open", append_handle),
     ):
         assert _ensure_mempalace_files_gitignored(tmp_path) is True
 
-    read_text.assert_called_once_with(encoding="utf-8", errors="replace")
+    read_text.assert_called_once_with(gitignore)
     append_handle.assert_called_once_with(gitignore, "a", encoding="utf-8", opener=_open_no_follow)

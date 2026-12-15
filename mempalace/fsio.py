@@ -11,7 +11,17 @@ needs to write into a project directory the user may not control:
 - ``atomic_write_text`` / ``atomic_write_json`` publish through a new
   temporary file renamed over the target. With ``follow_symlinks`` false a
   link at the target is replaced, never written through, so a link planted
-  after the check above still cannot redirect the write.
+  after the check above still cannot redirect the write;
+- ``open_regular`` (and ``read_regular_bytes`` / ``read_regular_text`` on
+  it) is a fork addition: every open of a project file on the init path.
+
+Threat model: content planted in the project before ``init`` runs (a link,
+a FIFO or a device under one of the names init opens), and the leaf name
+only. The project directory and its parents are the ones the user named,
+and a process racing ``init`` inside a directory it can write (swapping the
+temporary name between its creation and the rename, or a parent directory)
+is out of scope: such a process already writes as someone the directory
+trusts. The checks after the ``lstat`` guard close the cheap races anyway.
 
 Left out against upstream: the in-place fallback for a directory that
 refuses a new name (a publish here raises instead, leaving the old file as
@@ -31,6 +41,11 @@ PathLike = Union[str, "os.PathLike[str]"]
 
 TEMP_NAME_ATTEMPTS = 100
 
+# Module constants so a test can run the platform-without-O_NOFOLLOW path.
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
 
 def is_regular_or_absent(path: PathLike) -> bool:
     """Whether ``path`` is a regular file or nothing at all.
@@ -49,30 +64,54 @@ def is_regular_or_absent(path: PathLike) -> bool:
     return stat.S_ISREG(st.st_mode)
 
 
-def read_regular_bytes(path: PathLike) -> bytes:
-    """Read the regular file at ``path``, refusing anything else.
+def open_regular(path: PathLike, flags: int = os.O_RDONLY, mode: int = 0o666) -> int:
+    """Open ``path`` and return the descriptor only if it is a regular file there.
 
     Fork addition. The open does not follow a link (``O_NOFOLLOW``) and does
-    not wait for a FIFO's writer (``O_NONBLOCK``), and the type is checked on
-    the descriptor, so a name swapped after an ``lstat`` check is refused
-    here too rather than read through.
+    not wait for a FIFO's other end (``O_NONBLOCK``). Then the descriptor
+    must be a regular file and the very inode ``lstat`` finds at the name:
+    that refuses a FIFO or device (even one whose other end is already
+    open), a link on a platform without ``O_NOFOLLOW`` (the open followed
+    it, but the name is a link), and a name swapped between the open and
+    the check. Anything refused is closed and raised as ``OSError``.
     """
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
-    fd = os.open(str(path), flags)
+    name = str(path)
+    fd = os.open(name, flags | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY, mode)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, f"{path} is not a regular file")
-        with os.fdopen(fd, "rb") as handle:
-            fd = -1
-            return handle.read()
-    finally:
-        if fd != -1:
-            os.close(fd)
+        opened = os.fstat(fd)
+        try:
+            at_name = os.lstat(name)
+        except OSError:
+            at_name = None
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or at_name is None
+            or not stat.S_ISREG(at_name.st_mode)
+            or (at_name.st_dev, at_name.st_ino) != (opened.st_dev, opened.st_ino)
+        ):
+            raise OSError(errno.EINVAL, f"{name} is not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_regular_bytes(path: PathLike, *, max_bytes: Optional[int] = None) -> bytes:
+    """Read the regular file at ``path`` (all of it, or ``max_bytes``)."""
+    fd = open_regular(path)
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read() if max_bytes is None else handle.read(max_bytes)
+
+
+def read_regular_text(path: PathLike, *, max_chars: Optional[int] = None) -> str:
+    """Read the regular file at ``path`` as UTF-8, undecodable bytes replaced.
+
+    Universal newlines, as ``Path.read_text`` and ``open(path)`` give; never
+    the locale's codec.
+    """
+    fd = open_regular(path)
+    with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as handle:
+        return handle.read() if max_chars is None else handle.read(max_chars)
 
 
 def unlink_quietly(path: PathLike) -> None:
@@ -144,11 +183,13 @@ def open_new_temp_file(directory: PathLike, prefix: str, suffix: str = "", *, mo
 
 
 def _fchmod_quiet(fd: int, path: str, mode: int) -> None:
+    # Only on the descriptor: a chmod by name could follow whatever is at the
+    # temporary name by now. Without ``fchmod`` (Windows before 3.13, where
+    # a mode is only the read-only bit) the umask default stands.
+    if not hasattr(os, "fchmod"):
+        return
     try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, mode)
-        else:  # Windows before 3.13
-            os.chmod(path, mode)
+        os.fchmod(fd, mode)
     except (OSError, NotImplementedError):
         pass
 
