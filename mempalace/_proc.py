@@ -111,10 +111,25 @@ def safe_child_env(env: dict | None = None) -> dict:
     # PYTHONSAFEPATH and the launcher drop only the entry Python adds itself.
     # An empty PYTHONPATH component is resolved to the absolute cwd (as in
     # ``PYTHONPATH=$PYTHONPATH:/x`` with PYTHONPATH unset) and a relative one
-    # is resolved against it, so keep only absolute components (fork: xreview
-    # round 1 on techempower-org/mempalace PR 709).
+    # is resolved against it, so keep only absolute components; an absolute
+    # one that is the cwd under another spelling (itself, ``sub/..``, a
+    # symlink) goes too (fork: xreview rounds 1 and 2 on
+    # techempower-org/mempalace PR 709). The children start in this process's
+    # cwd, so that is the directory compared.
     if "PYTHONPATH" in child:
-        kept = [p for p in child["PYTHONPATH"].split(os.pathsep) if p and os.path.isabs(p)]
+        cwd = os.getcwd()
+
+        def _is_cwd(entry: str) -> bool:
+            try:
+                return os.path.samefile(entry, cwd)
+            except OSError:
+                return False
+
+        kept = [
+            p
+            for p in child["PYTHONPATH"].split(os.pathsep)
+            if p and os.path.isabs(p) and not _is_cwd(p)
+        ]
         if kept:
             child["PYTHONPATH"] = os.pathsep.join(kept)
         else:

@@ -206,10 +206,14 @@ def scrub_text(text: str, hp) -> Tuple[str, int, int, int]:
 
 
 def _run_scan(host: Optional[str]) -> str:
+    # The scan is stdlib only, so it runs isolated (-I): neither the cwd nor
+    # PYTHONPATH reaches sys.path, and no PYTHON* variable is read. The flag
+    # rides on the command line, so it holds on the remote interpreter too,
+    # which gets none of this process's environment over ssh.
     cmd = (
-        [sys.executable, "-"]
+        [sys.executable, "-I", "-"]
         if host is None
-        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-"]
+        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-I", "-"]
     )
     out = subprocess.run(
         cmd,

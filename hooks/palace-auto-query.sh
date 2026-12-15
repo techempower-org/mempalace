@@ -27,17 +27,35 @@ MEMPALACE_PYTHON="${MEMPALACE_PYTHON:-${MEMPALACE_DIR}/.venv/bin/python3}"
 export PYTHONSAFEPATH=1
 # PYTHONSAFEPATH covers only the entry Python adds itself: an empty or
 # relative PYTHONPATH component names the project directory too (an empty one
-# is resolved to the absolute cwd), so keep only absolute components.
+# is resolved to the absolute cwd), and so does an absolute one that is the
+# cwd under another spelling (`$PWD`, `sub/..`, a symlink). Keep only absolute
+# components that are not the working directory.
 mempal_absolute_pythonpath() {
     local kept="" part rest="${PYTHONPATH-}:"
     while [ -n "$rest" ]; do
         part="${rest%%:*}"
         rest="${rest#*:}"
-        case "$part" in /*) kept="${kept:+$kept:}$part" ;; esac
+        case "$part" in
+            /*) [ "$part" -ef . ] || kept="${kept:+$kept:}$part" ;;
+        esac
     done
     if [ -n "$kept" ]; then export PYTHONPATH="$kept"; else unset PYTHONPATH; fi
 }
 mempal_absolute_pythonpath
+# MEMPALACE_DIR names the operator's deploy tree, which is trusted
+# configuration, but only as one existing absolute directory: a relative or
+# colon-separated value would put the project directory back on sys.path, and
+# the interpreter must be an absolute path for the same reason.
+mempal_trusted_dir() {
+    case "$1" in
+        *:*) return 1 ;;
+        /*) [ -d "$1" ] ;;
+        *) return 1 ;;
+    esac
+}
+mempal_absolute_path() {
+    case "$1" in /*) return 0 ;; *) return 1 ;; esac
+}
 MEMPAL_SAFE_RUN='import sys
 if sys.path and sys.path[0] == "": del sys.path[0]
 import runpy
@@ -102,6 +120,10 @@ fi
 # Run the classifier — stdout is the injection, stderr carries the receipt.
 ERRFILE=$(mktemp "${TMPDIR:-/tmp}/palace-aq-err.XXXXXX")
 trap 'rm -f "$ERRFILE"' EXIT
+if ! mempal_trusted_dir "$MEMPALACE_DIR" || ! mempal_absolute_path "$MEMPALACE_PYTHON"; then
+  echo "$(date -Iseconds) skip:untrusted-config MEMPALACE_DIR or MEMPALACE_PYTHON is not one absolute path" >> "$LOG" 2>/dev/null || true
+  exit 0
+fi
 INJECTION=$(PYTHONPATH="$MEMPALACE_DIR" "$MEMPALACE_PYTHON" -c "$MEMPAL_SAFE_RUN" mempalace.auto_query \
   --prompt "$PROMPT" \
   --wing "$PROJECT_WING" \

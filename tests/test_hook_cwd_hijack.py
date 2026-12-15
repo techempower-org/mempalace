@@ -138,6 +138,7 @@ def test_session_end_wrapper_ignores_a_mempalace_in_the_project(tmp_path, wrappe
     while time.monotonic() < deadline and not done.exists():
         time.sleep(0.1)
     assert done.exists(), "the backgrounded hook never launched through MEMPAL_SAFE_RUN"
+    assert done.read_text().strip() == "0", "the guarded launch of the installed mempalace failed"
     assert not marker.exists(), "the project's mempalace ran"
 
 
@@ -183,7 +184,7 @@ def test_shell_launcher_runs_the_installed_module_with_its_arguments(tmp_path, l
 @pytest.mark.parametrize(
     "wrapper", SESSION_END_WRAPPERS, ids=lambda p: str(p.relative_to(REPO_ROOT))
 )
-@pytest.mark.parametrize("pythonpath", [":", ".", "rel:/nonexistent"])
+@pytest.mark.parametrize("pythonpath", [":", ".", "rel:/nonexistent", "ABS", "LINK"])
 def test_session_end_wrapper_drops_cwd_pythonpath_entries(tmp_path, wrapper, pythonpath):
     """An empty or relative PYTHONPATH component names the project directory
     and survives PYTHONSAFEPATH (xreview r1 on PR 709): the hooks keep only
@@ -201,6 +202,15 @@ def test_session_end_wrapper_drops_cwd_pythonpath_entries(tmp_path, wrapper, pyt
         (pkg / "__main__.py").write_text(
             _EVIL.replace("with_name('HIJACKED')", "parent.with_name('HIJACKED')"), encoding="utf-8"
         )
+    # The cwd under an absolute spelling (xreview r2 on PR 709): itself, or a
+    # symlink to it. Python resolves either to the planted package.
+    if pythonpath == "ABS":
+        pythonpath = str(project)
+    elif pythonpath == "LINK":
+        link = tmp_path / "project-link"
+        link.symlink_to(project, target_is_directory=True)
+        (project / "sub").mkdir()
+        pythonpath = f"{link}:{project}/sub/.."
     home = tmp_path / "home"
     home.mkdir()
     shim, done = _shim(tmp_path)
@@ -220,6 +230,7 @@ def test_session_end_wrapper_drops_cwd_pythonpath_entries(tmp_path, wrapper, pyt
     while time.monotonic() < deadline and not done.exists():
         time.sleep(0.1)
     assert done.exists(), "the backgrounded hook never launched"
+    assert done.read_text().strip() == "0", "the guarded launch of the installed mempalace failed"
     assert not marker.exists(), "a cwd PYTHONPATH entry let the project's mempalace run"
 
 
@@ -231,3 +242,48 @@ def test_shell_hooks_clean_pythonpath_before_launching(hook):
     clean = text.index("\nmempal_absolute_pythonpath\n")  # the call, not the definition
     first_launch = text.index('$MEMPAL_SAFE_RUN"', text.index("MEMPAL_SAFE_RUN='") + 20)
     assert clean < first_launch
+
+
+CONFIGURED_TREE_HOOKS = [
+    REPO_ROOT / "hooks" / "palace-auto-query.sh",
+    REPO_ROOT / "hooks" / "palace-session-start.sh",
+]
+
+
+def _trusted_dir_verdict(hook: Path, value: str) -> int:
+    text = hook.read_text(encoding="utf-8")
+    start = text.index("mempal_trusted_dir() {")
+    body = text[start : text.index("\n}\n", start) + 3]
+    script = body + 'mempal_trusted_dir "$1"\n'
+    return subprocess.run([BASH, "-c", script, "probe", value], timeout=30).returncode
+
+
+@needs_bash
+@pytest.mark.parametrize("hook", CONFIGURED_TREE_HOOKS, ids=lambda p: p.name)
+def test_configured_tree_must_be_one_absolute_directory(tmp_path, hook):
+    """MEMPALACE_DIR is trusted configuration only as one existing absolute
+    directory (xreview r2 on PR 709): ".", a relative path or a colon list
+    would put the project directory back on sys.path."""
+    assert _trusted_dir_verdict(hook, str(tmp_path)) == 0
+    for bad in [
+        ".",
+        "",
+        "rel/dir",
+        f"{tmp_path}:{tmp_path}",
+        f"{tmp_path}:",
+        str(tmp_path / "missing"),
+    ]:
+        assert _trusted_dir_verdict(hook, bad) != 0, bad
+
+
+@pytest.mark.parametrize("hook", CONFIGURED_TREE_HOOKS, ids=lambda p: p.name)
+def test_configured_tree_is_checked_before_it_reaches_pythonpath(hook):
+    text = hook.read_text(encoding="utf-8")
+    for var in ("$MEMPALACE_DIR", "$MP_DIR"):
+        use = f'PYTHONPATH="{var}"'
+        if use not in text:
+            continue
+        at = text.index(use)
+        check = text.rfind(f'mempal_trusted_dir "{var}"', 0, at)
+        assert check != -1, f"{use} is not preceded by mempal_trusted_dir"
+        assert "mempal_absolute_path" in text[check:at]

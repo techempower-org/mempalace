@@ -8,6 +8,7 @@ PYTHONPATH unset gives ``:/x``), and a relative one is resolved against the cwd.
 the package starts gets that env.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -121,26 +122,97 @@ def test_lock_holder_gets_the_safe_env(tmp_path, monkeypatch):
     assert seen["env"]["PYTHONPATH"] == "/a"
 
 
-def test_vault_scrub_remote_launch_mode_drops_the_cwd(tmp_path):
-    """The remote scan runs ``python3 -`` with no env of ours: the source's own
-    drop is all it has. Run that launch mode here with PYTHONSAFEPATH unset."""
-    from mempalace import vault_scrub as S
-
-    marker = tmp_path / "HIJACKED"
-    (tmp_path / "json.py").write_text(
+def _plant_json(where):
+    marker = where / "HIJACKED"
+    (where / "json.py").write_text(
         f"open({str(marker)!r}, 'w').write('x')\nraise SystemExit('HIJACKED')\n", encoding="utf-8"
     )
+    return marker
+
+
+def _scan_argv(host):
+    """The argv ``vault_scrub._run_scan`` builds for ``host``."""
+    from mempalace import vault_scrub as S
+
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        raise OSError("stop")
+
+    import unittest.mock as mock
+
+    with mock.patch.object(S.subprocess, "run", fake_run):
+        with pytest.raises(OSError):
+            S._run_scan(host)
+    return seen["cmd"]
+
+
+def test_vault_scrub_scans_in_isolated_mode_locally_and_remotely():
+    """``-I`` keeps both the cwd and PYTHONPATH off sys.path, and the remote
+    interpreter gets it on its own command line: ssh carries no env of ours
+    (xreview r2 on PR 709)."""
+    assert _scan_argv(None) == [sys.executable, "-I", "-"]
+    assert _scan_argv("h1")[-3:] == ["python3", "-I", "-"]
+
+
+@pytest.mark.parametrize("pythonpath", [None, ":", ".", "rel"])
+def test_vault_scrub_remote_launch_mode_drops_the_cwd(tmp_path, pythonpath):
+    """The remote scan's own argv, run here from a hostile cwd with an inherited
+    PYTHONPATH that names it and PYTHONSAFEPATH unset."""
+    from mempalace import vault_scrub as S
+
+    marker = _plant_json(tmp_path)
+    (tmp_path / "rel").mkdir()
+    _plant_json(tmp_path / "rel")
     env = dict(os.environ)
     env.pop("PYTHONSAFEPATH", None)
     env.pop("PYTHONPATH", None)
+    if pythonpath is not None:
+        env["PYTHONPATH"] = pythonpath
+    argv = [sys.executable] + _scan_argv("h1")[-2:]
     out = subprocess.run(
-        [sys.executable, "-"],
-        input=S.SCAN_SOURCE,
-        cwd=tmp_path,
-        env=env,
+        argv, input=S.SCAN_SOURCE, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60
+    )
+    assert not marker.exists() and not (tmp_path / "rel" / "HIJACKED").exists(), out.stderr
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout)["read"] > 0
+
+
+def test_vault_scrub_local_scan_ignores_an_inherited_cwd_pythonpath(tmp_path, monkeypatch):
+    from mempalace import vault_scrub as S
+
+    marker = _plant_json(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    monkeypatch.setenv("PYTHONPATH", ":")
+    got = json.loads(S._run_scan(None))
+    assert not marker.exists()
+    assert got["read"] > 0
+
+
+def test_safe_child_env_drops_the_cwd_under_another_spelling(tmp_path, monkeypatch):
+    """An absolute entry that is the cwd itself, spelled out, through ``..`` or
+    through a symlink (xreview r2 on PR 709)."""
+    (tmp_path / "sub").mkdir()
+    link = tmp_path.parent / f"{tmp_path.name}-link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    given = os.pathsep.join([str(tmp_path), f"{tmp_path}/sub/..", str(link), "/a", "/missing/dir"])
+    env = _proc.safe_child_env({"PYTHONPATH": given})
+    assert env["PYTHONPATH"] == os.pathsep.join(["/a", "/missing/dir"])
+
+
+def test_safe_child_env_stops_an_absolute_cwd_entry_end_to_end(tmp_path, monkeypatch):
+    cwd = _plant(tmp_path)
+    monkeypatch.chdir(cwd)
+    out = subprocess.run(
+        _proc.safe_module_argv("mempalace", "--version"),
+        cwd=cwd,
+        env=_proc.safe_child_env(dict(os.environ, PYTHONPATH=str(cwd))),
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
-    assert not marker.exists(), out.stderr
+    assert "HIJACKED" not in out.stdout + out.stderr
     assert out.returncode == 0, out.stderr

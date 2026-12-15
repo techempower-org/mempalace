@@ -19,17 +19,35 @@ set -u
 export PYTHONSAFEPATH=1
 # PYTHONSAFEPATH covers only the entry Python adds itself: an empty or
 # relative PYTHONPATH component names the project directory too (an empty one
-# is resolved to the absolute cwd), so keep only absolute components.
+# is resolved to the absolute cwd), and so does an absolute one that is the
+# cwd under another spelling (`$PWD`, `sub/..`, a symlink). Keep only absolute
+# components that are not the working directory.
 mempal_absolute_pythonpath() {
     local kept="" part rest="${PYTHONPATH-}:"
     while [ -n "$rest" ]; do
         part="${rest%%:*}"
         rest="${rest#*:}"
-        case "$part" in /*) kept="${kept:+$kept:}$part" ;; esac
+        case "$part" in
+            /*) [ "$part" -ef . ] || kept="${kept:+$kept:}$part" ;;
+        esac
     done
     if [ -n "$kept" ]; then export PYTHONPATH="$kept"; else unset PYTHONPATH; fi
 }
 mempal_absolute_pythonpath
+# MEMPALACE_DIR names the operator's deploy tree, which is trusted
+# configuration, but only as one existing absolute directory: a relative or
+# colon-separated value would put the project directory back on sys.path, and
+# the interpreter must be an absolute path for the same reason.
+mempal_trusted_dir() {
+    case "$1" in
+        *:*) return 1 ;;
+        /*) [ -d "$1" ] ;;
+        *) return 1 ;;
+    esac
+}
+mempal_absolute_path() {
+    case "$1" in /*) return 0 ;; *) return 1 ;; esac
+}
 MEMPAL_SAFE_RUN='import sys
 if sys.path and sys.path[0] == "": del sys.path[0]
 import runpy
@@ -48,9 +66,13 @@ case "$WING" in jp|home) WING=jp;; esac
 # call: it prints the whole SessionStart payload, or nothing, and exits 0.
 if [ "$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)" = "compact" ]; then
   MP_DIR="${MEMPALACE_DIR:-/home/jp/Projects/memorypalace}"
-  RECOVERY=$(printf '%s' "$INPUT" | PYTHONPATH="$MP_DIR" \
-    "${MEMPALACE_PYTHON:-$MP_DIR/.venv/bin/python3}" -c "$MEMPAL_SAFE_RUN" mempalace.compact_recovery 2>/dev/null \
-    || true)
+  MP_PY="${MEMPALACE_PYTHON:-$MP_DIR/.venv/bin/python3}"
+  RECOVERY=""
+  if mempal_trusted_dir "$MP_DIR" && mempal_absolute_path "$MP_PY"; then
+    RECOVERY=$(printf '%s' "$INPUT" | PYTHONPATH="$MP_DIR" \
+      "$MP_PY" -c "$MEMPAL_SAFE_RUN" mempalace.compact_recovery 2>/dev/null \
+      || true)
+  fi
   if [ -n "$RECOVERY" ]; then printf '%s\n' "$RECOVERY"; exit 0; fi
 fi
 KEY="${PALACE_API_KEY:-}"
