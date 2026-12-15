@@ -181,6 +181,10 @@ def _import_offences(node, found):
     if mod.split(".")[0] in FORBIDDEN_MODULES:
         found.append((node.lineno, f"from {mod} import"))
     for alias in node.names:
+        if alias.name == "*":
+            # A star import binds names this guard cannot see (xreview r4 on
+            # PR 712: `from urllib.request import *` then a bare urlopen()).
+            found.append((node.lineno, f"from {mod} import *"))
         if alias.name in NAMED_BY_STRING and not _own_net_import(node, alias):
             found.append((node.lineno, f"from {mod} import {alias.name}"))
         if (alias.asname or alias.name) in NET_NAMES and not _own_net_import(node, alias):
@@ -193,6 +197,10 @@ def _reference_offences(node, found):
             found.append((node.lineno, f"reference to {node.id}"))
         if node.id in NET_NAMES and isinstance(node.ctx, (ast.Store, ast.Del)):
             found.append((node.lineno, f"{node.id} rebound"))
+        if node.id == "follow_redirects":
+            # A field or variable of that name feeds **kwargs (xreview r4 on
+            # PR 712: a dataclass field passed through asdict()).
+            found.append((node.lineno, "the name follow_redirects"))
     elif isinstance(node, ast.Attribute):
         owner = node.value.id if isinstance(node.value, ast.Name) else None
         if node.attr in REDIRECT_MACHINERY:
@@ -201,7 +209,7 @@ def _reference_offences(node, found):
             found.append((node.lineno, f"reference to {ast.unparse(node)}"))
         elif node.attr == "follow_redirects":
             found.append((node.lineno, f"{ast.unparse(node)}"))
-    elif isinstance(node, ast.arg) and node.arg in NET_NAMES:
+    elif isinstance(node, ast.arg) and node.arg in NET_NAMES | {"follow_redirects"}:
         found.append((node.lineno, f"parameter named {node.arg}"))
 
 
@@ -284,6 +292,12 @@ _HOSTILE = [
     "for _net in mods:\n    pass",
     "with opener() as urlopen:\n    pass",
     "f = lambda urlopen: urlopen(r)",
+    # r4: a star import, and the setting as a field name.
+    "from urllib.request import *\nurlopen(r)",
+    "from urllib import *",
+    "@dataclass\nclass HTTPOptions:\n    follow_redirects: bool = True",
+    "def make(follow_redirects=True):\n    pass",
+    "follow_redirects = True\nhttpx.Client(**locals())",
 ]
 
 
