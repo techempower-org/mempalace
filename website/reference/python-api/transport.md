@@ -41,6 +41,10 @@ Two implementations are planned:
 
 A peer was unreachable or answered outside the protocol.
 
+### `class ReplyTooLarge(TransportError)`
+
+A reply passed the byte or object cap the caller set for it.
+
 ### `class Transport(ABC)`
 
 The seam. Layer 2 holds one of these and nothing else network-shaped.
@@ -133,10 +137,18 @@ authorization — which is why it lives on this side of the seam.
 ### `http_request`
 
 ```python
-def http_request(base_url: str, token: str, path: str, params: dict = None) -> dict
+def http_request(base_url: str, token: str, path: str, params: dict = None, *, max_bytes: Optional[int] = None, max_values: Optional[int] = None, deadline_s: Optional[float] = None) -> dict
 ```
 
 The HTTPS wire primitive: one bearer-authenticated GET, JSON back.
+
+``max_bytes`` / ``max_values`` / ``deadline_s`` bound the reply (see the
+module limits above for the defaults). The deadline runs from the call
+and covers the body. The status line and headers are read by
+``http.client`` under the socket timeout per read and its own size limits
+(64 KiB a line, 100 headers); a peer trickling those is bounded in bytes,
+not in total time, until a connection-level deadline lands with the
+shared opener in ``mempalace._net``.
 
 ### `get_transport`
 
