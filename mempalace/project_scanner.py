@@ -17,6 +17,7 @@ Public:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -25,6 +26,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+from .fsio import read_regular_bytes, read_regular_text
 
 try:
     import tomllib  # Python 3.11+
@@ -121,7 +124,7 @@ class PersonInfo:
 
 def _parse_package_json(path: Path) -> Optional[str]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = json.loads(read_regular_text(path))
     except (json.JSONDecodeError, OSError):
         return None
     name = data.get("name")
@@ -132,8 +135,7 @@ def _parse_toml(path: Path) -> dict:
     if tomllib is None:
         return {}
     try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
+        return tomllib.load(io.BytesIO(read_regular_bytes(path)))
     except (OSError, tomllib.TOMLDecodeError):
         return {}
 
@@ -155,7 +157,7 @@ def _parse_cargo(path: Path) -> Optional[str]:
 
 def _parse_gomod(path: Path) -> Optional[str]:
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in read_regular_text(path).splitlines():
             line = line.strip()
             if line.startswith("module "):
                 mod = line.split(None, 1)[1].strip()
@@ -171,7 +173,7 @@ def _xml_local_name(tag: str) -> str:
 
 def _parse_pom(path: Path) -> Optional[str]:
     try:
-        root = ET.parse(path).getroot()
+        root = ET.parse(io.BytesIO(read_regular_bytes(path))).getroot()
     except (ET.ParseError, OSError):
         return None
     for child in root:
@@ -191,13 +193,11 @@ def _parse_gradle_root_project_name(path: Path) -> Optional[str]:
     try:
         # Reached two ways: with the walk-vetted manifest path, and from
         # ``_parse_gradle`` with a ``settings.gradle`` sibling it builds next
-        # to a vetted ``build.gradle`` — that one no walk ever saw. Opening a
-        # FIFO for reading blocks in the kernel until a writer appears;
-        # ``is_file()`` stats instead. It goes inside this ``try``, which
-        # already absorbs the PermissionError an unsearchable parent raises.
-        if not path.is_file():
-            return None
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # to a vetted ``build.gradle`` — that one no walk ever saw. Only a
+        # regular file at the name is read (no FIFO, no link to a file
+        # outside the checkout); the ``try`` absorbs the refusal, and the
+        # PermissionError an unsearchable parent raises.
+        text = read_regular_text(path)
     except OSError:
         return None
     for pattern in _GRADLE_ROOT_PROJECT_NAME_PATTERNS:
