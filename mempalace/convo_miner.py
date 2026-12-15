@@ -10,6 +10,7 @@ Same palace as project mining. Different ingest strategy.
 
 import errno
 import os
+import re
 import sys
 import hashlib
 import logging
@@ -161,6 +162,9 @@ def file_conversation_exchange(
     collection.upsert(ids=[drawer_id], documents=[text], metadatas=[metadata])
     return drawer_id
 
+
+# Claude Code's workflow run state (workflows/wf_<8 hex>-<hex>.json beside a session); a user's own wf_* file is not it
+_WORKFLOW_STATE = re.compile(r"wf_[0-9a-f]{8}-[0-9a-f]+\.json")
 
 # File types that might contain conversations
 CONVO_EXTENSIONS = {
@@ -762,6 +766,11 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
         ]
         for filename in filenames:
             if filename.endswith(".meta.json"):
+                continue
+            # Claude Code session artifacts, not conversations (workflow state, classifier dumps)
+            if filename == "auto-mode-classifier-error.txt" or (
+                _WORKFLOW_STATE.fullmatch(filename) and os.path.basename(root) == "workflows"
+            ):
                 continue
             filepath = Path(root) / filename
             if filepath.suffix.lower() in CONVO_EXTENSIONS:
