@@ -1160,8 +1160,11 @@ def _http_serve_logstream_stream(handler) -> None:
                 else _call_logstream(lambda ls: ls.list_events(limit=_SSE_BATCH_LIMIT, **filters))
             )
             for event in events:
+                # One SSE field per id: a line break in an id (a remote event
+                # applied before ids were checked) must not open another field.
+                event_id = str(event["id"]).replace("\r", " ").replace("\n", " ")
                 frame = (
-                    f"id: {event['id']}\n"
+                    f"id: {event_id}\n"
                     f"event: logstream\n"
                     f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                 )
