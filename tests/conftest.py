@@ -568,3 +568,45 @@ def _clear_configured_collection_name_cache():
     get_configured_collection_name.cache_clear()
     yield
     get_configured_collection_name.cache_clear()
+
+
+def _cpu_best(fn, repeats: int) -> float:
+    """Best-of-`repeats` CPU time of fn() (this process only), with any line tracer suspended."""
+    import sys
+    import time
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        best = float("inf")
+        for _ in range(repeats):
+            t0 = time.process_time()
+            fn()
+            best = min(best, time.process_time() - t0)
+        return best
+    finally:
+        sys.settrace(tracer)
+
+
+def assert_scales_linearly(
+    make, run, n: int, factor: int = 8, slack: float = 2.0, repeats: int = 3
+) -> None:
+    """Fail when run(make(factor * n)) costs more than `slack` x linear growth over run(make(n)).
+
+    Load-proof by construction (Flow fbc43bb9): a ratio of two CPU-time measurements of this process, each the best of
+    `repeats`, not a wall-clock bound. Other processes on the host barely move CPU time, and the ratio cancels the
+    host's speed and coverage's tracer. Quadratic work grows factor**2 (64x at 8x the input) against a bound of
+    factor * slack (16x); the small floor keeps a run too short to time from deciding alone.
+    """
+    small = _cpu_best(lambda: run(make(n)), repeats)
+    large = _cpu_best(lambda: run(make(factor * n)), repeats)
+    assert large < factor * slack * small + 0.02, (
+        f"{factor}x the input cost {large / max(small, 1e-9):.1f}x the CPU time "
+        f"(small {small:.4f}s, large {large:.4f}s): superlinear"
+    )
+
+
+@pytest.fixture
+def scales_linearly():
+    """The linear-time check as a fixture: scales_linearly(make, run, n=...)."""
+    return assert_scales_linearly

@@ -270,6 +270,11 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     _validate_fusion_mode(fusion_mode)
 
     if include_media or query_task != "search":
+        if tags:
+            # the media/code route has no tag filter: refuse rather than return untagged results (xreview r2 on #708)
+            return _search_error_result(
+                "tags cannot be combined with include_media or a non-default query_task (no tag filter on that route)"
+            )
         if vector_disabled:
             return _search_error_result(
                 "Media/code vector search is disabled until the index is repaired"
@@ -404,6 +409,10 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     scored: list = []
     drawer_docs = _first_or_empty(drawer_results, "documents")
     stored_drawer_ids = _aligned_query_ids(drawer_results, len(drawer_docs))
+    from ..tags import metadata_matches_all_tags, normalise_tags
+
+    # the backend's where carries the tags; this guard holds even if a backend ignores it (xreview r2 on #708)
+    want_tags = normalise_tags(tags) if tags else []
     for stored_drawer_id, doc, meta, dist in zip(
         stored_drawer_ids,
         drawer_docs,
@@ -413,6 +422,8 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         meta = meta or {}
         doc = doc or ""
         if _candidate_out_of_scope(dist, meta, max_distance, since_dt, before_dt):
+            continue
+        if want_tags and not metadata_matches_all_tags(meta, want_tags):
             continue
 
         meta = meta or {}
@@ -425,7 +436,8 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
             if c_dist <= CLOSET_DISTANCE_CAP and c_rank < len(CLOSET_RANK_BOOSTS):
                 boost = CLOSET_RANK_BOOSTS[c_rank]
                 matched_via = "drawer+closet"
-                closet_preview = c_preview
+                # a closet spans its whole source, whose drawers may carry other tags: no preview under a tag filter
+                closet_preview = None if want_tags else c_preview
 
         # Feedback rating adjustment (#159): an explicit useful/not-useful
         # signal stored in drawer metadata nudges the effective distance.
@@ -502,6 +514,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         drawers_col,
         query,
         stop_words=stop_words,
+        tags=tags,
     )
 
     # Candidate strategy hook: optionally widen the rerank pool's *source*
@@ -525,6 +538,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         stop_words=stop_words,
         since_dt=since_dt,
         before_dt=before_dt,
+        tags=tags,
     )
     if strategy_error:
         return strategy_error

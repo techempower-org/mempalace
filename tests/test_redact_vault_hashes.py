@@ -248,27 +248,11 @@ def test_a_value_starting_with_an_escape_letter_after_backslashes_is_redacted(_c
 # ---- xreview r1 (2026-12-10) ----
 
 
-def _untraced(fn):
-    """Wall time of fn() with any line tracer (coverage on 3.10) suspended: the bound is for the algorithm."""
-    import sys
-    import time
-
-    tracer = sys.gettrace()
-    sys.settrace(None)
-    try:
-        start = time.perf_counter()
-        fn()
-        return time.perf_counter() - start
-    finally:
-        sys.settrace(tracer)
-
-
 @pytest.mark.parametrize("tail", ["x", "", "u12", "\\u12"])
-def test_a_long_backslash_run_scans_in_linear_time(_config, tail):
+def test_a_long_backslash_run_scans_in_linear_time(_config, tail, scales_linearly):
     # A required escape suffix made the escape search retry at every backslash: quadratic in the run.
     _write(_config)
-    text = "\\" * 200_000 + tail
-    assert _untraced(lambda: R.redact(text)) < 2.0
+    scales_linearly(lambda n: "\\" * n + tail, R.redact, n=25_000)
 
 
 @pytest.mark.parametrize("esc", ["\\b", "\\f", "\\\\\\b", "\\u0041"])
@@ -650,17 +634,16 @@ def test_a_hash_listed_both_ways_loads_as_strong(_config):
     assert PLAIN not in R.redact(f"the {PLAIN} in prose")
 
 
-def test_many_cue_tier_words_scan_in_linear_time(_config, monkeypatch):
+def test_many_cue_tier_words_scan_in_linear_time(_config, monkeypatch, scales_linearly):
+    # Flow fbc43bb9: growth from n to 8n in CPU time, not a 2 s wall-clock bound (failed ~1 in 3 under load)
     _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
-    text = f"x_y.z-pass_word_a {WORDY} " * 20_000
-    assert _untraced(lambda: R.redact(text)) < 2.0
+    scales_linearly(lambda n: f"x_y.z-pass_word_a {WORDY} " * n, R.redact, n=2_500)
 
 
-def test_camel_case_near_misses_scan_in_linear_time(_config, monkeypatch):
+def test_camel_case_near_misses_scan_in_linear_time(_config, monkeypatch, scales_linearly):
     _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
     near = "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJkLmNoPqRsTx"  # 47 chars of capitals, no cue word, no "="
-    text = f"{near} {WORDY} " * 10_000
-    assert _untraced(lambda: R.redact(text)) < 2.0
+    scales_linearly(lambda n: f"{near} {WORDY} " * n, R.redact, n=1_250)
 
 
 def test_a_v1_list_is_refused(_config):

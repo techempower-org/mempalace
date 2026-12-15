@@ -284,6 +284,30 @@ def test_the_scanner_reads_this_host():
     assert got["read"] > 0 and got["denied"] == 0
 
 
+def test_the_scanner_ignores_a_planted_module_in_the_working_directory(tmp_path, monkeypatch):
+    """``python -`` puts the cwd first on sys.path, and the scan imports json,
+    os and re: a ``json.py`` in whatever directory the check runs from would run
+    as the user (the class upstream 951b14bf closed for the lock holder). The
+    scan source drops that entry before its first import; the local child also
+    gets PYTHONSAFEPATH."""
+    marker = tmp_path / "HIJACKED"
+    (tmp_path / "json.py").write_text(
+        f"open({str(marker)!r}, 'w').write('x')\nraise SystemExit('HIJACKED')\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    got = json.loads(S._run_scan(None))
+    assert not marker.exists(), "the planted json.py ran"
+    assert got["read"] > 0
+
+
+def test_the_scan_source_drops_the_cwd_before_any_import():
+    src = S.SCAN_SOURCE
+    drop = src.index("del sys.path[0]")
+    assert src.index("import json") > drop
+    assert src.lstrip().startswith("import sys\n")
+
+
 def test_apply_does_nothing_when_a_host_cannot_be_read(tmp_path, monkeypatch, capsys):
     f = tmp_path / "s.jsonl"
     text = _transcript(f, ROWS)

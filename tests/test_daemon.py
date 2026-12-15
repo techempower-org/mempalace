@@ -1821,3 +1821,37 @@ def test_start_daemon_replaces_a_dead_registration(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="stop here"):
         daemon.start_daemon(str(palace), timeout=0.05)
     assert spawned
+
+
+def test_start_daemon_child_never_imports_from_the_working_directory(tmp_path, monkeypatch):
+    """The daemon child runs the installed package, never a cwd ``mempalace/`` (upstream 951b14bf).
+
+    ``start_daemon`` runs from the caller's cwd, which may be an untrusted
+    checkout: the child goes through ``_proc.safe_module_argv`` and gets
+    PYTHONSAFEPATH, so neither ``-m`` nor ``-c`` puts that directory on sys.path.
+    """
+    monkeypatch.setenv(daemon.STATE_ROOT_ENV, str(tmp_path / "state"))
+    palace = tmp_path / "palace"
+    palace.mkdir()
+    daemon.ensure_token(str(palace))
+    monkeypatch.setattr(daemon, "get_client_if_running", lambda *a, **kw: None)
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def fake_popen(cmd, env=None, **kw):
+        seen["cmd"], seen["env"] = cmd, env
+        raise _Stop()
+
+    monkeypatch.setattr(daemon.subprocess, "Popen", fake_popen)
+    with pytest.raises(_Stop):
+        daemon.start_daemon(str(palace), timeout=0.05)
+    cmd = seen["cmd"]
+    assert "-m" not in cmd
+    assert cmd[0] == sys.executable and cmd[1] == "-c"
+    assert "runpy.run_module('mempalace.daemon'" in cmd[2]
+    assert "del sys.path[0]" in cmd[2]
+    assert cmd[3:6] == ["serve", "--palace", str(palace)]
+    assert seen["env"]["PYTHONSAFEPATH"] == "1"
+    assert seen["env"][daemon.STATE_ROOT_ENV] == str(tmp_path / "state")
