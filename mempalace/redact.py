@@ -63,6 +63,8 @@ left to the shapes. Embeddings passed in by
 the caller were computed from the text before redaction. Configured patterns
 are trusted like the rest of the config: one with nested quantifiers can
 backtrack badly on long text, so keep them to a prefix and a character class.
+A second ``redact()`` changes nothing under the built-in rules; a configured
+pattern that matches a placeholder breaks that, as it would on any rule's output.
 Metadata keys are not scanned, only values. A configured pattern is scanned
 inside a named group, so it must not use numbered group references, must scope
 any inline flag (``(?i:…)``, not ``(?i)``), and must not name a group
@@ -1610,9 +1612,12 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     # rejected readable: a long reference shortened to a placeholder fits the reference form, an encoded run that
     # broke a list item becomes a placeholder item (xreview r8 of #717). So when one of them changes the text, the
     # assignments run again on the result, until a round in which the later passes change nothing: then the
-    # assignments are settled and so are they, and a second redact() changes nothing. Their placeholders hold no
-    # long run, no digit after a webhook label and no 28-character id, so a later round finds nothing new for them;
-    # two rounds settle it, and the cap is a backstop.
+    # assignments are settled and so are they. Their placeholders hold no long run, no digit after a webhook label
+    # and no 28-character id, so a later round finds nothing new for them; two rounds settle it, and the cap is a
+    # backstop: were it reached, every rule has still run on the text, but a second redact() could take more.
+    # The fixed point is for the built-in rules. A configured pattern is matched first, once, and one written to
+    # match a placeholder (``password=\[redacted assignment\]``) takes it on a second call; that holds on the scalar
+    # rule as much as on lists (xreview r9 of #717), and is why configured patterns are kept to a credential's shape.
     for _ in range(_LATE_ROUNDS):
         for _ in range(_ASSIGNMENT_PASSES):
             again = _redact_assignments(clean)
