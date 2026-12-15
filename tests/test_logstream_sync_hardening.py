@@ -573,17 +573,28 @@ class TestTransportBounds:
             def __exit__(self, *exc):
                 return False
 
-        body = b"[" + b",".join([b"{}"] * 50) + b"]"
+        # Objects, arrays and scalars all count; commas inside strings do not.
+        for body in (
+            b"[" + b",".join([b"{}"] * 50) + b"]",
+            b"[" + b",".join([b"[]"] * 50) + b"]",
+            b"[" + b",".join([b"0"] * 50) + b"]",
+        ):
+            monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(body))
+            with pytest.raises(transport.ReplyTooLarge, match="more than 10 JSON values"):
+                transport.http_request("http://peer.invalid", "", "/x", max_values=10)
+            # An upper bound: a container after a comma counts twice.
+            assert (
+                len(transport.http_request("http://peer.invalid", "", "/x", max_values=110)) == 50
+            )
+        body = b'{"body": "' + b"a, [b], {c}, " * 100 + b'"}'
         monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(body))
-        with pytest.raises(transport.ReplyTooLarge, match="more than 10 JSON objects"):
-            transport.http_request("http://peer.invalid", "", "/x", max_objects=10)
-        assert len(transport.http_request("http://peer.invalid", "", "/x", max_objects=50)) == 50
+        assert transport.http_request("http://peer.invalid", "", "/x", max_values=3)["body"]
 
     def test_sync_endpoints_get_their_own_limits(self, monkeypatch):
         seen = {}
 
         def fake_http_request(base_url, token, path, params=None, **kw):
-            seen[path] = (kw.get("max_bytes"), kw.get("max_objects"))
+            seen[path] = (kw.get("max_bytes"), kw.get("max_values"))
             return {}
 
         monkeypatch.setattr(logsync, "http_request", fake_http_request)

@@ -53,15 +53,15 @@ _MAX_REQUESTS_PER_ROUND = 2000
 # And a wall clock per peer per round, checked before each request.
 _MAX_ROUND_SECONDS = 900
 
-# Per endpoint reply limits (bytes, JSON objects). A vector of 1024 origins
+# Per endpoint reply limits (bytes, JSON values). A vector of 1024 origins
 # with profiles is well under 4 MiB. One artifact is at most 4 MiB of text,
 # at most ~6x that JSON-escaped. A page is asked for ``limit`` events; a page
-# a legit peer cannot fit under its cap is asked for again with half the
+# a legit peer cannot fit under its caps is asked for again with half the
 # limit, down to one event (256 KiB body, 64 KiB metadata: always fits).
 _ENDPOINT_LIMITS = {
-    "/sync/version_vector": (4 * 1024 * 1024, 20_000),
-    "/sync/artifact": (32 * 1024 * 1024, 1_000),
-    "/sync/ops": (32 * 1024 * 1024, 100_000),
+    "/sync/version_vector": (4 * 1024 * 1024, 50_000),
+    "/sync/artifact": (32 * 1024 * 1024, 5_000),
+    "/sync/ops": (32 * 1024 * 1024, 200_000),
 }
 
 
@@ -85,8 +85,8 @@ __all__ = ["PEERS_FILENAME", "SyncPeerError", "load_peers", "sync_all", "sync_wi
 
 def _peer_get(base_url: str, token: str, path: str, params: dict = None) -> dict:
     """Compat shim for raw url+token callers (replica_sync, CLI --peer)."""
-    max_bytes, max_objects = _ENDPOINT_LIMITS.get(path, (None, None))
-    return http_request(base_url, token, path, params, max_bytes=max_bytes, max_objects=max_objects)
+    max_bytes, max_values = _ENDPOINT_LIMITS.get(path, (None, None))
+    return http_request(base_url, token, path, params, max_bytes=max_bytes, max_values=max_values)
 
 
 class _RoundBudget:

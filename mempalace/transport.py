@@ -35,6 +35,7 @@ Two implementations are planned:
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -94,13 +95,16 @@ def load_peers(palace_path: str) -> list[dict]:
 
 
 # Default limits for one reply; callers that know the endpoint pass tighter
-# ones (logsync does). The byte cap bounds what is read, the object cap what
-# JSON may build from it (a reply of ``[{},{},...]`` costs ~64 bytes of memory
-# per 3 bytes on the wire), and the deadline how long the body may take: the
-# socket timeout bounds each read, not their sum, so a peer that trickles a
-# byte at a time would otherwise hold the caller for ever.
-_MAX_RESPONSE_BYTES = 512 * 1024 * 1024
-_MAX_RESPONSE_OBJECTS = 1_000_000
+# ones (logsync does). The byte cap bounds what is read, the value cap what
+# JSON may build from it (``[[],[],...]`` or ``[0,0,...]`` cost tens of bytes
+# of memory per 2-3 bytes on the wire), and the deadline how long the body may
+# take: the socket timeout bounds each read, not their sum, so a peer that
+# trickles a byte at a time would otherwise hold the caller for ever.
+_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+_MAX_RESPONSE_VALUES = 1_000_000
+# A JSON string, escapes included; the two branches are disjoint, so the
+# match is linear.
+_JSON_STRING = re.compile(rb'"(?:[^"\\]|\\.)*"')
 _READ_CHUNK = 64 * 1024
 
 
@@ -129,17 +133,24 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
         chunks.append(chunk)
 
 
-def _loads_bounded(raw: bytes, url: str, max_objects: int):
-    count = 0
+def _json_value_count(raw: bytes) -> int:
+    """An upper bound on the values a JSON document holds, before parsing it
 
-    def pairs(items):
-        nonlocal count
-        count += 1
-        if count > max_objects:
-            raise ReplyTooLarge(f"{url}: reply holds more than {max_objects} JSON objects")
-        return dict(items)
+    (up to about twice the true count: a container after a comma counts for
+    both).
 
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+    With the strings blanked out, every value but the first follows a comma
+    or opens a container, so commas plus brackets plus braces plus one bound
+    every array element, object member and nested container.
+    """
+    bare = _JSON_STRING.sub(b'""', raw)
+    return bare.count(b",") + bare.count(b"[") + bare.count(b"{") + 1
+
+
+def _loads_bounded(raw: bytes, url: str, max_values: int):
+    if _json_value_count(raw) > max_values:
+        raise ReplyTooLarge(f"{url}: reply holds more than {max_values} JSON values")
+    return json.loads(raw.decode("utf-8"))
 
 
 def http_request(
@@ -149,12 +160,12 @@ def http_request(
     params: dict = None,
     *,
     max_bytes: Optional[int] = None,
-    max_objects: Optional[int] = None,
+    max_values: Optional[int] = None,
     deadline_s: Optional[float] = None,
 ) -> dict:
     """The HTTPS wire primitive: one bearer-authenticated GET, JSON back.
 
-    ``max_bytes`` / ``max_objects`` / ``deadline_s`` bound the reply (see the
+    ``max_bytes`` / ``max_values`` / ``deadline_s`` bound the reply (see the
     module limits above for the defaults). The deadline runs from the call
     and covers the body. The status line and headers are read by
     ``http.client`` under the socket timeout per read and its own size limits
@@ -176,7 +187,7 @@ def http_request(
                 response, url, max_bytes if max_bytes is not None else _MAX_RESPONSE_BYTES, deadline
             )
         return _loads_bounded(
-            raw, url, max_objects if max_objects is not None else _MAX_RESPONSE_OBJECTS
+            raw, url, max_values if max_values is not None else _MAX_RESPONSE_VALUES
         )
     except TransportError:
         raise
