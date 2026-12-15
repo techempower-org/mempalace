@@ -561,3 +561,60 @@ def test_net_build_opener_from_settings_refuses_every_redirect(redirector, code,
         opener.open(_request(redirector), timeout=5)
     assert caught.value.code == code
     assert _Sink.seen == []
+
+
+# --- The opener is built on first use, never at import ------------------------
+#
+# ``from mempalace import cli`` imports ``_net`` on every hook invocation, and an
+# opener's HTTPSHandler creates the default SSL context and loads the CA store
+# (about 22 ms on a lane host, 2026-12-15): that put the CLI import at the edge
+# of its 100 ms startup budget (tests/benchmarks/test_performance_budgets.py).
+
+
+def test_importing_net_builds_no_opener():
+    import subprocess
+    import sys
+
+    code = "import mempalace._net as n; print(n._OPENER is None)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "True"
+
+
+def test_the_first_urlopen_builds_the_one_opener(sink, monkeypatch):
+    monkeypatch.setattr(_net, "_OPENER", None)
+    with _net.urlopen(sink) as resp:
+        assert resp.status == 200
+    first = _net._OPENER
+    assert first is not None
+    assert any(isinstance(h, _net.NoRedirectHandler) for h in first.handlers)
+    with _net.urlopen(sink) as resp:
+        assert resp.status == 200
+    assert _net._OPENER is first
+
+
+def test_concurrent_first_uses_build_one_opener(monkeypatch):
+    monkeypatch.setattr(_net, "_OPENER", None)
+    built = []
+    real = urllib.request.build_opener
+
+    def counting(*handlers):
+        built.append(1)
+        return real(*handlers)
+
+    monkeypatch.setattr(_net.urllib.request, "build_opener", counting)
+    start = threading.Barrier(8)
+    got = []
+
+    def first_use():
+        start.wait()
+        got.append(_net._opener())
+
+    workers = [threading.Thread(target=first_use) for _ in range(8)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    assert len(got) == 8  # every worker got an opener (one that raised would be missing here)
+    assert len(built) == 1
+    assert len({id(o) for o in got}) == 1
+    assert got[0] is not None
