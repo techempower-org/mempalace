@@ -102,9 +102,9 @@ def load_peers(palace_path: str) -> list[dict]:
 # trickles a byte at a time would otherwise hold the caller for ever.
 _MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 _MAX_RESPONSE_VALUES = 1_000_000
-# A JSON string, escapes included; the two branches are disjoint, so the
-# match is linear.
-_JSON_STRING = re.compile(rb'"(?:[^"\\]|\\.)*"')
+# A JSON string once its escape pairs are gone: one character class under a
+# single repeat, which the regex engine runs without per-step state.
+_BARE_STRING = re.compile(rb'"[^"]*"')
 _READ_CHUNK = 64 * 1024
 
 
@@ -118,6 +118,21 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
     ``read1`` returns what one socket read brings, so the deadline is checked
     between reads however slowly the peer sends.
     """
+    # Only a body of declared length: a chunked reply reads its framing
+    # (chunk-size lines, trailers) inside read1, where neither the deadline
+    # nor the byte cap is checked. MemPalace's sync server always sends
+    # Content-Length.
+    headers = getattr(response, "headers", None) or {}
+    if headers.get("Transfer-Encoding"):
+        raise TransportError(f"{url}: reply has no Content-Length (chunked replies are refused)")
+    try:
+        declared = int(headers.get("Content-Length"))
+    except (TypeError, ValueError):
+        raise TransportError(f"{url}: reply has no Content-Length") from None
+    if declared < 0:
+        raise TransportError(f"{url}: reply has no Content-Length")
+    if declared > max_bytes:
+        raise ReplyTooLarge(f"{url}: reply declares {declared} bytes, more than {max_bytes} bytes")
     reader = getattr(response, "read1", None) or response.read
     chunks = []
     total = 0
@@ -128,8 +143,8 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
         if not chunk:
             return b"".join(chunks)
         total += len(chunk)
-        if total > max_bytes:
-            raise ReplyTooLarge(f"{url}: reply is more than {max_bytes} bytes")
+        if total > max_bytes or total > declared:
+            raise ReplyTooLarge(f"{url}: reply is more than {min(max_bytes, declared)} bytes")
         chunks.append(chunk)
 
 
@@ -139,28 +154,21 @@ def _json_value_count(raw: bytes, limit: int) -> int:
     Outside strings, every value but the first follows a comma or opens a
     container, so commas plus brackets plus braces plus one bound every
     array element, object member and nested container (up to about twice
-    the true count: a container after a comma counts for both). Each string
-    is matched once, anchored at its opening quote, so the scan is linear;
-    an unterminated string is invalid JSON and raises ``ValueError`` rather
-    than being retried from every later quote. Counting stops once past
-    ``limit``.
+    the true count: a container after a comma counts for both).
+
+    Strings are blanked without a per-character matcher: valid JSON has no
+    backslash outside a string, so dropping every ``\\\\`` pair and then every
+    ``\\"`` pair, left to right as JSON reads escapes, leaves each remaining
+    quote a real delimiter; ``"[^"]*"`` then blanks the strings in constant
+    matcher state. An odd quote count is an unterminated string, refused as
+    ``ValueError``. Memory is a few copies of the reply, time is linear.
+    ``limit`` is accepted for the callers' symmetry; the count is exact work.
     """
-    count = 1
-    pos = 0
-    end = len(raw)
-    while pos < end and count <= limit:
-        quote = raw.find(b'"', pos)
-        stop = end if quote == -1 else quote
-        count += (
-            raw.count(b",", pos, stop) + raw.count(b"[", pos, stop) + raw.count(b"{", pos, stop)
-        )
-        if quote == -1:
-            break
-        match = _JSON_STRING.match(raw, quote)
-        if match is None:
-            raise ValueError("unterminated string")
-        pos = match.end()
-    return count
+    bare = raw.replace(b"\\\\", b"").replace(b'\\"', b"")
+    if bare.count(b'"') % 2:
+        raise ValueError("unterminated string")
+    bare = _BARE_STRING.sub(b"", bare)
+    return bare.count(b",") + bare.count(b"[") + bare.count(b"{") + 1
 
 
 def _loads_bounded(raw: bytes, url: str, max_values: int):

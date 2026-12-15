@@ -54,13 +54,16 @@ _MAX_REQUESTS_PER_ROUND = 2000
 _MAX_ROUND_SECONDS = 900
 
 # Per endpoint reply limits (bytes, JSON values). A vector of 1024 origins
-# with profiles is well under 4 MiB. One artifact is at most 4 MiB of text,
-# at most ~6x that JSON-escaped. A page is asked for ``limit`` events; a page
-# a legit peer cannot fit under its caps is asked for again with half the
-# limit, down to one event (256 KiB body, 64 KiB metadata: always fits).
+# with profiles is well under 4 MiB. One artifact is at most 4 MiB of text
+# (at most ~6x that JSON-escaped) and 64 KiB of metadata (at most ~33 000
+# values). A page is asked for ``limit`` events; a page a legit peer cannot
+# fit under its caps is asked for again with half the limit, down to one
+# event, and one event always fits: 256 KiB body, 64 KiB metadata and at most
+# MAX_ARTIFACT_IDS artifact ids (tests/test_logstream_sync_hardening.py,
+# TestLegitRecordsFitTheCaps, builds the worst local record of each).
 _ENDPOINT_LIMITS = {
     "/sync/version_vector": (4 * 1024 * 1024, 50_000),
-    "/sync/artifact": (32 * 1024 * 1024, 5_000),
+    "/sync/artifact": (32 * 1024 * 1024, 50_000),
     "/sync/ops": (32 * 1024 * 1024, 200_000),
 }
 

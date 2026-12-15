@@ -7,6 +7,7 @@ from, and ``sync_all`` reports any peer failure instead of letting it stop
 the round.
 """
 
+import json
 import os
 
 import pytest
@@ -438,6 +439,10 @@ class TestTransportResponseCap:
         from mempalace import transport
 
         class _Resp(io.BytesIO):
+            def __init__(self, data=b""):
+                super().__init__(data)
+                self.headers = {"Content-Length": str(len(data))}
+
             def __enter__(self):
                 return self
 
@@ -567,6 +572,10 @@ class TestTransportBounds:
         from mempalace import transport
 
         class _Resp(io.BytesIO):
+            def __init__(self, data=b""):
+                super().__init__(data)
+                self.headers = {"Content-Length": str(len(data))}
+
             def __enter__(self):
                 return self
 
@@ -669,6 +678,10 @@ class TestValueCountIsLinear:
         from mempalace import transport
 
         class _Resp(io.BytesIO):
+            def __init__(self, data=b""):
+                super().__init__(data)
+                self.headers = {"Content-Length": str(len(data))}
+
             def __enter__(self):
                 return self
 
@@ -687,3 +700,157 @@ class TestValueCountIsLinear:
 
         assert transport._json_value_count(b"[" + b",".join([b'""'] * 1000) + b"]", 10) > 10
         assert transport._json_value_count(b'{"a, [b]": "{c}, d"}', 100) == 2
+
+
+# --- xreview round 3 on PR 714 ---------------------------------------------
+
+
+class _ChunkedServer:
+    """A real HTTP/1.1 server that answers with a chunked body."""
+
+    def __init__(self, raw_tail: bytes):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    self.wfile.write(raw_tail)
+                    self.wfile.flush()
+                    import time as _t
+
+                    _t.sleep(5)
+                except OSError:
+                    return
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class TestTransportFraming:
+    def test_a_chunked_reply_is_refused_before_its_body_is_read(self):
+        import time
+
+        from mempalace import transport
+
+        # A chunk-size line that never ends: read1 would wait inside framing.
+        server = _ChunkedServer(b"7fff")
+        try:
+            t0 = time.monotonic()
+            with pytest.raises(transport.TransportError, match="Content-Length"):
+                transport.http_request(server.url, "", "/sync/ops", deadline_s=30)
+            assert time.monotonic() - t0 < 3.0
+        finally:
+            server.close()
+
+    def test_a_declared_length_past_the_cap_is_refused_unread(self, monkeypatch):
+        import io
+
+        from mempalace import transport
+
+        class _Resp(io.BytesIO):
+            headers = {"Content-Length": str(10**9)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read1(self, n=-1):
+                raise AssertionError("the body must not be read")
+
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(b"{}"))
+        with pytest.raises(transport.ReplyTooLarge, match="declares"):
+            transport.http_request("http://peer.invalid", "", "/x", max_bytes=1024)
+
+
+class TestValueCountMemory:
+    """The count runs in memory proportional to the reply, whatever the
+    string contents: no per-escape matcher state."""
+
+    @pytest.mark.parametrize("closed", [True, False])
+    def test_escape_heavy_string_stays_within_a_small_multiple(self, closed):
+        import tracemalloc
+
+        from mempalace import transport
+
+        raw = b'["' + b'\\"' * 2_000_000 + (b'"]' if closed else b"")
+        tracemalloc.start()
+        try:
+            try:
+                transport._json_value_count(raw, 10)
+            except ValueError:
+                assert not closed
+            _cur, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 4 * len(raw)
+
+
+class TestLegitRecordsFitTheCaps:
+    """The worst record a local author may write fits the endpoint caps it
+    is served under: an artifact under /sync/artifact, one event under a
+    one-event /sync/ops page."""
+
+    @staticmethod
+    def _max_metadata():
+        from mempalace.logstream import MAX_METADATA_BYTES
+
+        meta, i = {}, 0
+        while True:
+            meta[str(i)] = 0
+            if len(json.dumps(meta, sort_keys=True).encode()) > MAX_METADATA_BYTES:
+                del meta[str(i)]
+                return meta
+            i += 1
+
+    def test_artifact_with_maximal_metadata_fits(self, ls_b):
+        from mempalace import transport
+
+        art = ls_b.put_artifact(
+            kind="note", content="x", created_by="agent-a", metadata=self._max_metadata()
+        )
+        raw = json.dumps({"artifact": ls_b.get_artifact(art["id"])}, ensure_ascii=False).encode()
+        max_bytes, max_values = logsync._ENDPOINT_LIMITS["/sync/artifact"]
+        assert len(raw) <= max_bytes
+        assert transport._json_value_count(raw, max_values) <= max_values
+
+    def test_event_with_maximal_metadata_and_artifacts_fits_one_event_page(self, ls_b):
+        from mempalace import transport
+        from mempalace.logstream import MAX_ARTIFACT_IDS
+
+        arts = [
+            ls_b.put_artifact(kind="note", content=str(i), created_by="agent-a")["id"]
+            for i in range(MAX_ARTIFACT_IDS)
+        ]
+        _append(ls_b, body='"' * 200_000, artifact_ids=arts, metadata=self._max_metadata())
+        page = ls_b.list_ops(ls_b.replica_id, 0)[-1:]
+        raw = json.dumps({"events": page}, ensure_ascii=False).encode()
+        max_bytes, max_values = logsync._ENDPOINT_LIMITS["/sync/ops"]
+        assert len(raw) <= max_bytes
+        assert transport._json_value_count(raw, max_values) <= max_values
+
+    def test_more_artifact_ids_than_the_cap_are_refused_both_ways(self, ls_a, ls_b):
+        from mempalace.logstream import MAX_ARTIFACT_IDS
+
+        ids = [f"art_{i}" for i in range(MAX_ARTIFACT_IDS + 1)]
+        with pytest.raises(ValueError, match="artifact_ids"):
+            _append(ls_b, artifact_ids=ids)
+        with pytest.raises(ValueError, match="artifact_ids"):
+            ls_a.check_remote_event(_remote_event(ls_b, artifact_ids=ids))

@@ -56,6 +56,9 @@ LOGSTREAM_DB_FILENAME = "logstream.sqlite3"
 DEFAULT_MAX_BODY_BYTES = 256 * 1024
 DEFAULT_MAX_ARTIFACT_BYTES = 4 * 1024 * 1024
 MAX_METADATA_BYTES = 64 * 1024
+# Artifacts one event may name, locally and from a peer: what keeps one
+# event inside a one-event /sync/ops page (logsync._ENDPOINT_LIMITS).
+MAX_ARTIFACT_IDS = 1000
 
 # Wait limits: polling loop inside one MCP request, 250-1000 ms with jitter.
 MAX_WAIT_TIMEOUT_MS = 300_000
@@ -767,6 +770,8 @@ class Logstream:
 
         if artifact_ids is None:
             artifact_ids = []
+        if isinstance(artifact_ids, list) and len(artifact_ids) > MAX_ARTIFACT_IDS:
+            raise ValueError(f"artifact_ids names more than {MAX_ARTIFACT_IDS} artifacts")
         if not isinstance(artifact_ids, list) or not all(
             isinstance(a, str) and a for a in artifact_ids
         ):
@@ -1407,6 +1412,8 @@ class Logstream:
             raw_artifact_ids = []
         if not isinstance(raw_artifact_ids, list):
             raise ValueError("artifact_ids must be a list of artifact id strings")
+        if len(raw_artifact_ids) > MAX_ARTIFACT_IDS:
+            raise ValueError(f"artifact_ids names more than {MAX_ARTIFACT_IDS} artifacts")
         artifact_ids = list(
             dict.fromkeys(_sanitize_routing(a, "artifact_id") for a in raw_artifact_ids)
         )
