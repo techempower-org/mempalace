@@ -24,7 +24,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import MempalaceConfig
+from .config import MempalaceConfig, _atomic_write_json as atomic_write_json  # no fsio in the fork
 from .miner import _extract_entities_for_metadata
 from .palace import (
     build_closet_lines,
@@ -115,7 +115,7 @@ def ingest_diaries(
         state: dict = {}
     else:
         try:
-            state = json.loads(state_file.read_text())
+            state = json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             state = {}
 
@@ -309,7 +309,10 @@ def ingest_diaries(
             }
         days_updated += 1
 
-    state_file.write_text(json.dumps(state, indent=2))
+    # Published atomically, so a crash mid-write cannot leave a truncated
+    # state file (which the reader would treat as empty and re-ingest every
+    # diary).
+    atomic_write_json(state_file, state)
     if days_updated:
         print(f"Diary: {days_updated} days updated, {closets_created} new closets")
 
