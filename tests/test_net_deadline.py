@@ -128,6 +128,7 @@ def test_a_stalled_tls_handshake_is_cut_at_the_deadline():
             lambda: _net.urlopen(url, timeout=5, deadline=time.monotonic() + 0.5), 15
         )
         assert isinstance(box.get("error"), OSError), box
+        assert "deadline" in str(box["error"])
         assert box["elapsed"] < 2.0
     finally:
         server.close()
