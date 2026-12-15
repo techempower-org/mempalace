@@ -35,7 +35,8 @@ def urlopen(url, data = None, timeout = socket._GLOBAL_DEFAULT_TIMEOUT)
 
 ``urllib.request.urlopen`` that never follows a redirect.
 
-Same arguments and return value; a 3xx reply raises ``HTTPError``.
+Takes ``url``, ``data`` and ``timeout`` (not urllib's ``context``) and
+returns what urllib does; a 3xx reply raises ``HTTPError``.
 
 ### `build_opener`
 
