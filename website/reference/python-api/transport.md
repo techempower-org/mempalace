@@ -146,9 +146,11 @@ The HTTPS wire primitive: one bearer-authenticated GET, JSON back.
 module limits above for the defaults). The deadline runs from the call
 and covers the body. The status line and headers are read by
 ``http.client`` under the socket timeout per read and its own size limits
-(64 KiB a line, 100 headers); a peer trickling those is bounded in bytes,
-not in total time, until a connection-level deadline lands with the
-shared opener in ``mempalace._net``.
+(64 KiB a line, 100 headers a block). Those limits are per line and per
+block: ``http.client`` skips any number of ``100 Continue`` blocks before
+the final one, so a peer can make that phase unbounded in total bytes and
+time until a connection-level deadline lands with the shared opener in
+``mempalace._net``.
 
 ### `get_transport`
 

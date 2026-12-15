@@ -663,8 +663,10 @@ class TestSyncRoundBounds:
             return {"replica_id": ls_b.replica_id, "version_vector": ls_b.version_vector()}
 
         stats = self._run(ls_a, fake_get)
-        assert calls == ["/sync/version_vector"]
+        # Even the opening vector request needs admission (xreview round 6).
+        assert calls == []
         assert stats["budget_exhausted"] is True
+        assert stats["pulled_events"] == 0
 
 
 class TestValueCountIsLinear:

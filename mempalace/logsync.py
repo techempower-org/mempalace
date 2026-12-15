@@ -164,9 +164,12 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
     so a crash mid-round just means the next round re-pulls the tail.
     """
     budget = _RoundBudget()
-    budget.spend()
-    remote = _peer_get(url, token, "/sync/version_vector")
-    remote_vector = _remote_vector(remote, url)
+    if budget.spend():
+        remote = _peer_get(url, token, "/sync/version_vector")
+        remote_vector = _remote_vector(remote, url)
+    else:
+        # Not admitted: the round asks the peer nothing and reports it.
+        remote, remote_vector = {}, {}
     remote_replica = remote.get("replica_id", "?")
     local_vector = ls.version_vector()
 
