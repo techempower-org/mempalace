@@ -148,11 +148,15 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
                 # stores nothing. None is our own op echoed back.
                 checked = ls.check_remote_event(event, expected_origin=origin)
                 artifact_ids = checked[-1] if checked is not None else []
+                # Fetched one at a time against the budget. A fetched artifact
+                # is stored, so a round that runs out part-way through an
+                # event's artifacts leaves fewer for the next: an event that
+                # names more than one round's budget still lands, over rounds.
                 missing = [a for a in artifact_ids if not ls.has_artifact(a)]
-                if requests + len(missing) > _MAX_REQUESTS_PER_ROUND:
-                    budget_exhausted = True
-                    break
                 for artifact_id in missing:
+                    if requests >= _MAX_REQUESTS_PER_ROUND:
+                        budget_exhausted = True
+                        break
                     requests += 1
                     answer = _peer_get(url, token, "/sync/artifact", {"id": artifact_id})
                     artifact = answer.get("artifact") if isinstance(answer, dict) else None
@@ -168,6 +172,8 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
                         )
                     if ls.apply_remote_artifact(artifact):
                         pulled_artifacts += 1
+                if budget_exhausted:
+                    break
                 if ls.apply_remote_event(event, expected_origin=origin):
                     pulled_events += 1
                     origin_pulled += 1

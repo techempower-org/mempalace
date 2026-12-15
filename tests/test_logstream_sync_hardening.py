@@ -452,3 +452,39 @@ class TestTransportResponseCap:
             transport.http_request("http://peer.invalid", "", "/sync/version_vector")
         monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(b'{"x": 1}'))
         assert transport.http_request("http://peer.invalid", "", "/x") == {"x": 1}
+
+
+class TestBudgetNeverStallsAnEvent:
+    """An event naming more missing artifacts than one round's budget is still
+    pulled: the artifacts a round fetches are stored, so each round needs
+    fewer, and the event lands once all are there."""
+
+    _run = staticmethod(TestHostilePeer._run)
+
+    def test_event_with_more_artifacts_than_the_budget_lands_over_rounds(
+        self, ls_a, ls_b, monkeypatch
+    ):
+        monkeypatch.setattr(logsync, "_MAX_REQUESTS_PER_ROUND", 4)
+        arts = [
+            ls_b.put_artifact(kind="note", content=f"part {i}", created_by="agent-a")["id"]
+            for i in range(5)
+        ]
+        _append(ls_b, body="five parts", artifact_ids=arts)
+
+        def fake_get(base_url, token, path, params=None):
+            if path == "/sync/version_vector":
+                return {"replica_id": ls_b.replica_id, "version_vector": ls_b.version_vector()}
+            if path == "/sync/ops":
+                page = ls_b.list_ops(
+                    params["origin"], after_seq=int(params["after"]), limit=int(params["limit"])
+                )
+                return {"events": page}
+            return {"artifact": ls_b.get_artifact(params["id"])}
+
+        rounds = 0
+        while ls_b.replica_id not in ls_a.version_vector():
+            rounds += 1
+            assert rounds <= 5, "the event never landed"
+            stats = self._run(ls_a, fake_get)
+        assert stats["pulled_events"] == 1
+        assert all(ls_a.has_artifact(a) for a in arts)
