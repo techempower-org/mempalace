@@ -177,7 +177,8 @@ def test_the_address_loop_stops_at_the_deadline(monkeypatch, scheme):
 
 def test_connect_waits_at_most_what_is_left(monkeypatch):
     _many_addresses(monkeypatch, n=1)
-    with pytest.raises(urllib.error.URLError):
+    # The last address times out at the deadline: connect() names it.
+    with pytest.raises(urllib.error.URLError, match="deadline"):
         _net.urlopen("http://peer.example:9/", timeout=30, deadline=time.monotonic() + 0.3)
     assert len(_Blackhole.attempts) == 1 and 0 < _Blackhole.attempts[0] <= 0.3
 

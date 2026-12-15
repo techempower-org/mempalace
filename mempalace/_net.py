@@ -163,9 +163,9 @@ class _DeadlineConnection:
                 sock.connect(sockaddr)
                 sock.settimeout(_left(self._deadline, self._read_timeout))
             except OSError as exc:
+                # A timeout at the deadline is named by the next _left(), or
+                # by connect() when this was the last address.
                 sock.close()
-                if isinstance(exc, TimeoutError) and time.monotonic() >= self._deadline:
-                    raise TimeoutError("connection deadline passed") from None
                 last = exc
                 continue
             return sock
