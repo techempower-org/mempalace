@@ -28,6 +28,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import parse_qs, urlparse
 
+from ._net import NoRedirectHandler as _NoRedirectHandler
 from ._proc import pid_alive as _pid_alive
 from .config import MempalaceConfig
 from .palace import (
@@ -1067,7 +1068,9 @@ class DaemonClient:
         # timeout — on a CI runner with no network it can hang for tens of
         # seconds, which looks exactly like the daemon never came up. A no-proxy
         # opener is the correct production choice here and also removes that hang.
-        self._opener = urlrequest.build_opener(urlrequest.ProxyHandler({}))
+        # It follows no redirect either: the daemon token travels only to
+        # the daemon's own endpoint (upstream 951b14bf).
+        self._opener = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirectHandler)
 
     @property
     def base_url(self) -> str:

@@ -88,7 +88,7 @@ def test_every_daemon_call_passes_a_capped_timeout(monkeypatch, call):
 
     _set_deadline(monkeypatch, 1.0)
     seen = []
-    with patch("urllib.request.urlopen", _recording_urlopen(seen)):
+    with patch("mempalace._net.urlopen", _recording_urlopen(seen)):
         if call == "mcp":
             runner._call_mcp(MCPCall("mempalace_search", {"query": "q"}), _Cfg())
         elif call == "fast":
@@ -105,7 +105,7 @@ def test_no_call_is_made_once_the_deadline_has_passed(monkeypatch, call):
 
     _set_deadline(monkeypatch, -1)
     seen = []
-    with patch("urllib.request.urlopen", _recording_urlopen(seen)):
+    with patch("mempalace._net.urlopen", _recording_urlopen(seen)):
         if call == "mcp":
             out = runner._call_mcp(MCPCall("mempalace_search", {"query": "q"}), _Cfg())
         elif call == "fast":

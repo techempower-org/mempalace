@@ -102,7 +102,7 @@ class TestDuplicateTableOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_NO_MATCH)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_NO_MATCH)):
                 cli.cmd_duplicate(_args())
 
         out = capsys.readouterr().out
@@ -112,7 +112,7 @@ class TestDuplicateTableOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_MATCHES)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_MATCHES)):
                 cli.cmd_duplicate(_args())
 
         out = capsys.readouterr().out
@@ -137,7 +137,7 @@ class TestDuplicateTableOutput:
             ],
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(payload)):
                 cli.cmd_duplicate(_args())
 
         out = capsys.readouterr().out
@@ -149,7 +149,7 @@ class TestDuplicateTableOutput:
 
         payload = {"is_duplicate": True, "matches": [{"id": "d1", "wing": "w", "room": "r"}]}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(payload)):
                 cli.cmd_duplicate(_args())
 
         assert "—" in capsys.readouterr().out
@@ -160,7 +160,7 @@ class TestDuplicateJsonOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_MATCHES)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_MATCHES)):
                 cli.cmd_duplicate(_args(format="json"))
 
         assert json.loads(capsys.readouterr().out) == _MATCHES
@@ -169,7 +169,7 @@ class TestDuplicateJsonOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_NO_MATCH)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_NO_MATCH)):
                 cli.cmd_duplicate(_args(json=True))
 
         assert json.loads(capsys.readouterr().out)["is_duplicate"] is False
@@ -182,7 +182,7 @@ class TestDuplicateArguments:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_NO_MATCH, captured=captured),
             ):
                 cli.cmd_duplicate(_args())
@@ -198,7 +198,7 @@ class TestDuplicateArguments:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_NO_MATCH, captured=captured),
             ):
                 cli.cmd_duplicate(_args(threshold=0.75))
@@ -215,7 +215,7 @@ class TestDuplicateArguments:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_NO_MATCH, captured=captured),
             ):
                 cli.cmd_duplicate(_args(content=None, content_file=str(source)))
@@ -226,7 +226,7 @@ class TestDuplicateArguments:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen") as urlopen:
+            with patch("mempalace._net.urlopen") as urlopen:
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_duplicate(_args(content=None))
 
@@ -286,7 +286,7 @@ class TestDuplicateExitCodes:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_MATCHES)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_MATCHES)):
                 cli.cmd_duplicate(_args())
 
         # No SystemExit raised — a completed check is a success.
@@ -296,7 +296,7 @@ class TestDuplicateExitCodes:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_MATCHES)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_MATCHES)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_duplicate(_args(fail_on_duplicate=True))
 
@@ -307,7 +307,7 @@ class TestDuplicateExitCodes:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_NO_MATCH)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_NO_MATCH)):
                 cli.cmd_duplicate(_args(fail_on_duplicate=True))
 
         assert "No duplicate found" in capsys.readouterr().out
@@ -328,7 +328,7 @@ class TestDuplicateVectorDisabled:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(self._DISABLED)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(self._DISABLED)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_duplicate(_args())
 
@@ -344,7 +344,7 @@ class TestDuplicateVectorDisabled:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(self._DISABLED)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(self._DISABLED)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_duplicate(_args(format="json"))
 
@@ -360,7 +360,7 @@ class TestDuplicateRouting:
             with patch(
                 "mempalace.mcp_server.tool_check_duplicate", return_value=_NO_MATCH
             ) as handler:
-                with patch("urllib.request.urlopen") as urlopen:
+                with patch("mempalace._net.urlopen") as urlopen:
                     cli.cmd_duplicate(_args(palace=str(tmp_path), threshold=0.8))
 
         urlopen.assert_not_called()
@@ -387,7 +387,7 @@ class TestDuplicateFailureModes:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=urllib.error.URLError("connection refused"),
             ):
                 with pytest.raises(SystemExit) as ex:
@@ -401,7 +401,7 @@ class TestDuplicateFailureModes:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"error": "Duplicate check failed"}),
             ):
                 with pytest.raises(SystemExit) as ex:

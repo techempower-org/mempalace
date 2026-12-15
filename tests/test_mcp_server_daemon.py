@@ -83,7 +83,7 @@ class TestForwardToDaemon:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085", "PALACE_API_KEY": "k123"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 resp = _forward_to_daemon(
                     {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
                 )
@@ -106,7 +106,7 @@ class TestForwardToDaemon:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085/"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 _forward_to_daemon({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
 
         assert captured["url"] == "http://daemon.example:8085/mcp"
@@ -122,7 +122,7 @@ class TestForwardToDaemon:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 _forward_to_daemon({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
 
         assert captured["api_key"] is None
@@ -136,7 +136,7 @@ class TestForwardToDaemon:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=ConnectionError("boom")):
+            with patch("mempalace._net.urlopen", side_effect=ConnectionError("boom")):
                 resp = _forward_to_daemon(
                     {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {}}
                 )
@@ -152,7 +152,7 @@ class TestForwardToDaemon:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", return_value=_FakeResp(b"not json")):
+            with patch("mempalace._net.urlopen", return_value=_FakeResp(b"not json")):
                 resp = _forward_to_daemon(
                     {"jsonrpc": "2.0", "id": 9, "method": "ping", "params": {}}
                 )
@@ -178,7 +178,7 @@ class TestHandleRequestForwarding:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 # If the gate fails, this would call tool_search → open
                 # local chromadb. The fake_urlopen running proves it
                 # didn't reach the local handler.
@@ -210,7 +210,7 @@ class TestHandleRequestForwarding:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 resp = mcp_server.handle_request(
                     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
                 )
@@ -223,7 +223,7 @@ class TestHandleRequestForwarding:
         from mempalace import mcp_server
 
         with patch.dict("os.environ", {"HOME": "/nonexistent"}, clear=True):
-            with patch("urllib.request.urlopen") as mock_open:
+            with patch("mempalace._net.urlopen") as mock_open:
                 resp = mcp_server.handle_request(
                     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
                 )
@@ -238,7 +238,7 @@ class TestHandleRequestForwarding:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085", "PALACE_DAEMON_STRICT": "0"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen") as mock_open:
+            with patch("mempalace._net.urlopen") as mock_open:
                 resp = mcp_server.handle_request(
                     {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}
                 )
@@ -258,7 +258,7 @@ class TestHandleRequestForwarding:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 resp = mcp_server.handle_request(
                     {
                         "jsonrpc": "2.0",
@@ -288,7 +288,7 @@ class TestHandleRequestForwarding:
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
             with patch.object(mcp_server, "TOOLS", sentinels):
-                with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                     mcp_server.handle_request(
                         {
                             "jsonrpc": "2.0",

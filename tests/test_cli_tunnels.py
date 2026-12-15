@@ -106,7 +106,7 @@ class TestTunnelsTableOutput:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_EXPLICIT_TUNNELS),
             ):
                 cli.cmd_tunnels(_args())
@@ -123,7 +123,7 @@ class TestTunnelsTableOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder([])):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder([])):
                 cli.cmd_tunnels(_args())
 
         out = capsys.readouterr().out
@@ -134,7 +134,7 @@ class TestTunnelsTableOutput:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_EXPLICIT_TUNNELS[:1]),
             ):
                 cli.cmd_tunnels(_args(wing="memorypalace"))
@@ -146,7 +146,7 @@ class TestTunnelsTableOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_MIXED_TUNNELS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_MIXED_TUNNELS)):
                 cli.cmd_tunnels(_args(passive=True))
 
         out = capsys.readouterr().out
@@ -163,7 +163,7 @@ class TestTunnelsJsonOutput:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_EXPLICIT_TUNNELS),
             ):
                 cli.cmd_tunnels(_args(format="json"))
@@ -178,7 +178,7 @@ class TestTunnelsJsonOutput:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_EXPLICIT_TUNNELS),
             ):
                 cli.cmd_tunnels(_args(json=True))
@@ -196,7 +196,7 @@ class TestTunnelsArguments:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_EXPLICIT_TUNNELS, captured=captured),
             ):
                 cli.cmd_tunnels(_args(wing="projects"))
@@ -211,7 +211,7 @@ class TestTunnelsArguments:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_MIXED_TUNNELS, captured=captured),
             ):
                 cli.cmd_tunnels(_args(passive=True))
@@ -247,7 +247,7 @@ class TestTunnelsFailureModes:
             raise ConnectionError("daemon down")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=boom):
+            with patch("mempalace._net.urlopen", side_effect=boom):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_tunnels(_args())
         assert ex.value.code == 2
@@ -259,7 +259,7 @@ class TestTunnelsFailureModes:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"error": "tunnels file unreadable"}),
             ):
                 with pytest.raises(SystemExit) as ex:

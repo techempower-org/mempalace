@@ -137,7 +137,7 @@ def test_the_local_judge_turns_thinking_off_and_sends_the_key_as_a_header(monkey
         answer = {"choices": [{"message": {"content": '{"verdict": "unrelated", "why": "z"}'}}]}
         return io.BytesIO(json.dumps(answer).encode())
 
-    monkeypatch.setattr(c.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(c._net, "urlopen", fake_urlopen)
     judge = c.local_judge(url="http://model", model="m", api_key="k")
     assert judge("rule", "memory") == {"verdict": "unrelated", "why": "z"}
     assert sent["body"]["chat_template_kwargs"] == {"enable_thinking": False}

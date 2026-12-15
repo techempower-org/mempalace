@@ -157,7 +157,7 @@ class TestWingsDaemonPath:
         with patch.dict("os.environ", _env(), clear=True):
             with patch("mempalace.cli._call_daemon_rest", return_value=None):
                 with patch(
-                    "urllib.request.urlopen", side_effect=_make_responder({"wings": _WINGS})
+                    "mempalace._net.urlopen", side_effect=_make_responder({"wings": _WINGS})
                 ):
                     cli.cmd_wings(_args(format="json"))
 
@@ -345,7 +345,7 @@ class TestTaxonomy:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"taxonomy": _TAXONOMY}),
             ):
                 cli.cmd_taxonomy(_args())
@@ -361,7 +361,7 @@ class TestTaxonomy:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"taxonomy": _TAXONOMY}, captured=captured),
             ):
                 cli.cmd_taxonomy(_args(format="json"))
@@ -374,7 +374,7 @@ class TestTaxonomy:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"taxonomy": _TAXONOMY}),
             ):
                 cli.cmd_taxonomy(_args(wing="candela", format="json"))
@@ -388,7 +388,7 @@ class TestTaxonomy:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"taxonomy": _TAXONOMY}),
             ):
                 cli.cmd_taxonomy(_args(wing="nope"))
@@ -402,7 +402,7 @@ class TestTaxonomy:
 
         raw = _rpc_error("MCP tool 'mempalace_get_taxonomy' exceeded PALACE_MCP_TOOL_TIMEOUT")
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(None, raw=raw)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(None, raw=raw)):
                 with pytest.raises(SystemExit) as exc:
                     cli.cmd_taxonomy(_args(json=True))
 
@@ -428,7 +428,7 @@ class TestTaxonomy:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"error": "no palace"}),
             ):
                 with pytest.raises(SystemExit) as exc:
@@ -443,7 +443,7 @@ class TestTaxonomy:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(
                     {"taxonomy": _TAXONOMY, "error": "facet read failed", "partial": True}
                 ),
@@ -462,7 +462,7 @@ class TestAaakSpec:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"aaak_spec": "AAAK is a dialect."}),
             ):
                 cli.cmd_aaak(_args(aaak_action="spec"))
@@ -474,7 +474,7 @@ class TestAaakSpec:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"aaak_spec": "SPEC"}),
             ):
                 cli.cmd_aaak(_args(aaak_action="spec", format="json"))
@@ -497,7 +497,7 @@ class TestAaakSpec:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder({})):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder({})):
                 with pytest.raises(SystemExit) as exc:
                     cli.cmd_aaak(_args(aaak_action="spec"))
         assert exc.value.code == 2
@@ -507,7 +507,7 @@ class TestAaakSpec:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"aaak_spec": "SPEC\n"}),
             ):
                 cli.cmd_aaak(_args(aaak_action="spec"))
@@ -523,7 +523,7 @@ class TestHallwayList:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallway_list(_args(hallway_action="list", limit=50))
 
         out = capsys.readouterr().out
@@ -537,7 +537,7 @@ class TestHallwayList:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_HALLWAYS, captured=captured),
             ):
                 cli.cmd_hallway_list(_args(hallway_action="list", wing="candela", format="json"))
@@ -551,7 +551,7 @@ class TestHallwayList:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_HALLWAYS, captured=captured),
             ):
                 cli.cmd_hallway_list(_args(hallway_action="list", format="json"))
@@ -564,7 +564,7 @@ class TestHallwayList:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallway_list(_args(hallway_action="list", wing="candela", json=True))
 
         payload = json.loads(capsys.readouterr().out)
@@ -577,7 +577,7 @@ class TestHallwayList:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"hallways": _HALLWAYS}),
             ):
                 cli.cmd_hallway_list(_args(hallway_action="list", json=True))
@@ -588,7 +588,7 @@ class TestHallwayList:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder([])):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder([])):
                 cli.cmd_hallway_list(_args(hallway_action="list"))
 
         out = capsys.readouterr().out
@@ -599,7 +599,7 @@ class TestHallwayList:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallway_list(_args(hallway_action="list", limit=1))
 
         assert "1 more" in capsys.readouterr().out
@@ -653,7 +653,7 @@ class TestLegacyHallwaysAlias:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(_HALLWAYS, captured=captured),
             ):
                 cli.cmd_hallways(_args(wing="candela", json=True))
@@ -696,7 +696,7 @@ class TestLegacyHallwaysAlias:
             {"id": "hw-a", "wing": "w", "entity_a": "c", "entity_b": "d", "co_occurrence_count": 5},
         ]
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(tied)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(tied)):
                 cli.cmd_hallways(_args(json=True))
 
         ids = [h["id"] for h in json.loads(capsys.readouterr().out)["hallways"]]
@@ -707,7 +707,7 @@ class TestLegacyHallwaysAlias:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallways(_args(limit=50))
 
         out = capsys.readouterr().out
@@ -718,7 +718,7 @@ class TestLegacyHallwaysAlias:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallways(_args(limit=50))
 
         captured = capsys.readouterr()
@@ -731,7 +731,7 @@ class TestLegacyHallwaysAlias:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallways(_args(json=True, limit=1))
 
         captured = capsys.readouterr()
@@ -745,7 +745,7 @@ class TestLegacyHallwaysAlias:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallway_list(_args(hallway_action="list", json=True))
 
         assert "deprecated" not in json.loads(capsys.readouterr().out)
@@ -757,7 +757,7 @@ class TestLegacyHallwaysAlias:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 cli.cmd_hallway_list(_args(hallway_action="list", json=True, limit=1))
 
         payload = json.loads(capsys.readouterr().out)
@@ -772,7 +772,7 @@ class TestLegacyHallwaysAlias:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 getattr(cli, verb)(_args(hallway_action="list", json=True, limit=-1))
 
         assert json.loads(capsys.readouterr().out)["hallways"] == []
@@ -782,7 +782,7 @@ class TestLegacyHallwaysAlias:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(_HALLWAYS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(_HALLWAYS)):
                 getattr(cli, verb)(_args(hallway_action="list", json=True, limit=0))
 
         assert len(json.loads(capsys.readouterr().out)["hallways"]) == 2
@@ -840,7 +840,7 @@ class TestHallwayDeleteGating:
             with patch("mempalace.cli._stdin_is_tty", return_value=True):
                 with patch("builtins.input", return_value="y"):
                     with patch(
-                        "urllib.request.urlopen",
+                        "mempalace._net.urlopen",
                         side_effect=_make_responder({"deleted": True}),
                     ):
                         cli.cmd_hallway_delete(_args(hallway_action="delete", hallway_id="hw-a"))
@@ -863,7 +863,7 @@ class TestHallwayDeleteExecution:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"deleted": True}, captured=captured),
             ):
                 cli.cmd_hallway_delete(
@@ -880,7 +880,7 @@ class TestHallwayDeleteExecution:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"deleted": True}, captured=captured),
             ):
                 cli.cmd_hallway_delete(
@@ -895,7 +895,7 @@ class TestHallwayDeleteExecution:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"deleted": False}),
             ):
                 cli.cmd_hallway_delete(
@@ -909,7 +909,7 @@ class TestHallwayDeleteExecution:
 
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder({"deleted": True}),
             ):
                 cli.cmd_hallway_delete(
@@ -1095,7 +1095,7 @@ class TestCheckpointExecution:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._OK, captured=captured),
             ):
                 cli.cmd_checkpoint(
@@ -1125,7 +1125,7 @@ class TestCheckpointExecution:
         captured: list = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_responder(self._OK, captured=captured),
             ):
                 cli.cmd_checkpoint(_args(wing="w", room="r", content="c", json=True))
@@ -1169,7 +1169,7 @@ class TestCheckpointExecution:
             "diary": {"id": "diary-1"},
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(response)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(response)):
                 cli.cmd_checkpoint(_args(wing="w", room="r", content="c"))
 
         out = capsys.readouterr().out
@@ -1183,7 +1183,7 @@ class TestCheckpointExecution:
 
         response = {"added": [], "duplicates": [], "errors": [{"error": "boom"}]}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(response)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(response)):
                 with pytest.raises(SystemExit) as exc:
                     cli.cmd_checkpoint(_args(wing="w", room="r", content="c"))
         assert exc.value.code == 2
@@ -1193,7 +1193,7 @@ class TestCheckpointExecution:
 
         response = {"added": [], "duplicates": [{"room": "r", "matches": []}], "errors": []}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_responder(response)):
+            with patch("mempalace._net.urlopen", side_effect=_make_responder(response)):
                 cli.cmd_checkpoint(_args(wing="w", room="r", content="c"))
 
     @pytest.mark.parametrize("bad", [-0.1, 1.5])

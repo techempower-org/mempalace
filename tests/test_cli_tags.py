@@ -94,7 +94,7 @@ class TestTagsTableOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_tags_responder(_FULL_TAGS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_tags_responder(_FULL_TAGS)):
                 cli.cmd_tags(_args())
 
         out = capsys.readouterr().out
@@ -111,7 +111,7 @@ class TestTagsTableOutput:
         scoped = dict(_FULL_TAGS)
         scoped["filters"] = {"wing": "projects", "room": None, "min_count": 1}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_tags_responder(scoped)):
+            with patch("mempalace._net.urlopen", side_effect=_make_tags_responder(scoped)):
                 cli.cmd_tags(_args(wing="projects"))
 
         out = capsys.readouterr().out
@@ -126,7 +126,7 @@ class TestTagsTableOutput:
             "filters": {"wing": None, "room": None, "min_count": 1},
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_tags_responder(payload)):
+            with patch("mempalace._net.urlopen", side_effect=_make_tags_responder(payload)):
                 cli.cmd_tags(_args(top=3))
 
         out = capsys.readouterr().out
@@ -145,7 +145,7 @@ class TestTagsTableOutput:
             "filters": {"wing": "empty-wing", "room": None, "min_count": 5},
         }
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_tags_responder(empty)):
+            with patch("mempalace._net.urlopen", side_effect=_make_tags_responder(empty)):
                 cli.cmd_tags(_args(wing="empty-wing", min_count=5))
 
         out = capsys.readouterr().out
@@ -159,7 +159,7 @@ class TestTagsJsonOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_tags_responder(_FULL_TAGS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_tags_responder(_FULL_TAGS)):
                 cli.cmd_tags(_args(format="json"))
 
         payload = json.loads(capsys.readouterr().out)
@@ -172,7 +172,7 @@ class TestTagsJsonOutput:
         from mempalace import cli
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_tags_responder(_FULL_TAGS)):
+            with patch("mempalace._net.urlopen", side_effect=_make_tags_responder(_FULL_TAGS)):
                 cli.cmd_tags(_args(json=True))
 
         payload = json.loads(capsys.readouterr().out)
@@ -188,7 +188,7 @@ class TestTagsFilterPropagation:
         captured: list[dict] = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_tags_responder(_FULL_TAGS, captured=captured),
             ):
                 cli.cmd_tags(_args(wing="projects", room="discoveries", min_count=3))
@@ -205,7 +205,7 @@ class TestTagsFilterPropagation:
         captured: list[dict] = []
         with patch.dict("os.environ", _env(), clear=True):
             with patch(
-                "urllib.request.urlopen",
+                "mempalace._net.urlopen",
                 side_effect=_make_tags_responder(_FULL_TAGS, captured=captured),
             ):
                 cli.cmd_tags(_args())
@@ -243,7 +243,7 @@ class TestTagsFailureModes:
             raise ConnectionError("daemon down")
 
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=boom):
+            with patch("mempalace._net.urlopen", side_effect=boom):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_tags(_args())
         assert ex.value.code == 2
@@ -255,7 +255,7 @@ class TestTagsFailureModes:
 
         bad = {"error": "palace unavailable"}
         with patch.dict("os.environ", _env(), clear=True):
-            with patch("urllib.request.urlopen", side_effect=_make_tags_responder(bad)):
+            with patch("mempalace._net.urlopen", side_effect=_make_tags_responder(bad)):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_tags(_args())
         assert ex.value.code == 2

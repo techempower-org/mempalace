@@ -89,7 +89,7 @@ class TestCallDaemonTool:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085", "PALACE_API_KEY": "k"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 result = _call_daemon_tool("mempalace_status", {})
 
         assert captured["url"] == "http://daemon.example:8085/mcp"
@@ -107,7 +107,7 @@ class TestCallDaemonTool:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(DaemonError):
                     _call_daemon_tool("bogus_tool", {})
 
@@ -116,7 +116,7 @@ class TestCallDaemonTool:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=ConnectionError("boom")):
+            with patch("mempalace._net.urlopen", side_effect=ConnectionError("boom")):
                 with pytest.raises(DaemonError):
                     _call_daemon_tool("mempalace_status", {})
 
@@ -137,7 +137,7 @@ class TestPostDaemonMineCli:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085", "PALACE_API_KEY": "k"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine_cli("/some/dir", wing="w", mode="convos")
 
         assert ok is True
@@ -154,7 +154,7 @@ class TestPostDaemonMineCli:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=ConnectionError("boom")):
+            with patch("mempalace._net.urlopen", side_effect=ConnectionError("boom")):
                 ok = _post_daemon_mine_cli("/some/dir", wing="w")
 
         assert ok is False
@@ -178,7 +178,7 @@ class TestPostDaemonMineCli:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine_cli("/home/u/.claude/projects/x/scratch/notes", wing="w")
 
         assert ok is False
@@ -235,7 +235,7 @@ class TestPostDaemonMineCliBackground:
         captured, fake_urlopen = self._capture()
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine_cli("/some/dir", wing="w", mode="convos")
 
         assert ok is True
@@ -248,7 +248,7 @@ class TestPostDaemonMineCliBackground:
         captured, fake_urlopen = self._capture()
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine_cli("/some/dir", wing="w", background=True)
 
         assert ok is True
@@ -268,7 +268,7 @@ class TestPostDaemonMineCliBackground:
         _captured, fake_urlopen = self._capture(response=body, status=202)
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine_cli("/some/dir", wing="w", background=True)
 
         assert ok is True
@@ -282,7 +282,7 @@ class TestPostDaemonMineCliBackground:
         _captured, fake_urlopen = self._capture(response=b'{"returncode": 0, "stdout": "mined"}')
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine_cli("/some/dir", wing="w")
 
         assert ok is True
@@ -295,7 +295,7 @@ class TestPostDaemonMineCliBackground:
         _captured, fake_urlopen = self._capture(response=b"OK, mining")
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine_cli("/some/dir", wing="w")
 
         assert ok is True
@@ -336,7 +336,7 @@ class TestCmdMineBackgroundFlag:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_mine(self._args(background=True))
 
@@ -354,7 +354,7 @@ class TestCmdMineBackgroundFlag:
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_mine(self._args())
 
@@ -407,7 +407,7 @@ class TestCmdStatusDaemon:
         mock_miner = MagicMock()
         with patch.dict("os.environ", env, clear=True):
             with patch.dict("sys.modules", {"mempalace.miner": mock_miner}):
-                with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                     cli.cmd_status(args)
 
         out = capsys.readouterr().out
@@ -475,7 +475,7 @@ class TestCmdSearchDaemon:
         args = argparse.Namespace(query="graphql", wing=None, room=None, results=5, palace=None)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_search(args)
 
         out = capsys.readouterr().out
@@ -510,7 +510,7 @@ class TestCmdSearchDaemon:
         args = argparse.Namespace(query="q", wing=None, room=None, results=7, palace=None)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_search(args)
 
         arguments = captured["body"]["params"]["arguments"]
@@ -698,7 +698,7 @@ class TestCmdSearchAutoFallback:
             patch.dict("os.environ", env, clear=True),
             patch("mempalace.cli._daemon_search_fast") as m_fast,
             patch("mempalace.cli._daemon_search_hybrid") as m_hyb,
-            patch("urllib.request.urlopen", return_value=_FakeResp(body)),
+            patch("mempalace._net.urlopen", return_value=_FakeResp(body)),
         ):
             cli.cmd_search(args)
 
@@ -741,7 +741,7 @@ class TestCmdMineDaemon:
         )
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_mine(args)
 
@@ -777,7 +777,7 @@ class TestCmdMineDaemon:
         )
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_mine(args)
 
@@ -814,7 +814,7 @@ class TestCmdWakeupDaemon:
         args = argparse.Namespace(palace=None, wing=None)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_wakeup(args)
 
         out = capsys.readouterr().out
@@ -844,7 +844,7 @@ class TestCmdWakeupDaemon:
         args = argparse.Namespace(palace=None, wing="memorypalace")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_wakeup(args)
 
         assert captured["body"]["params"]["arguments"] == {"wing": "memorypalace"}
@@ -880,7 +880,7 @@ class TestCmdWakeupDaemon:
         args = argparse.Namespace(palace=None, wing=None)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_wakeup(args)
 
@@ -930,7 +930,7 @@ class TestCmdMinedDaemon:
         args = argparse.Namespace(palace=None, wing=None, limit=10, json=False)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_mined(args)
 
         assert captured["body"]["params"]["name"] == "mempalace_mined"
@@ -961,7 +961,7 @@ class TestCmdMinedDaemon:
         args = argparse.Namespace(palace=None, wing="x", limit=5, json=False)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_mined(args)
 
         assert captured["body"]["params"]["arguments"] == {"wing": "x", "limit": 5}
@@ -992,7 +992,7 @@ class TestCmdMinedDaemon:
         args = argparse.Namespace(palace=None, wing=None, limit=10, json=True)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_mined(args)
 
         out = capsys.readouterr().out
@@ -1012,7 +1012,7 @@ class TestCmdMinedDaemon:
         args = argparse.Namespace(palace=None, wing=None, limit=10, json=False)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_mined(args)
 
@@ -1058,7 +1058,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="list")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_rooms(args)
 
         assert captured["body"]["params"]["name"] == "mempalace_rooms_list"
@@ -1081,7 +1081,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="list")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_rooms(args)
 
         assert "no canonical rooms registered" in capsys.readouterr().out
@@ -1108,7 +1108,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="add", name="experiments", description="dragon-tests")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_rooms(args)
 
         assert captured["body"]["params"]["name"] == "mempalace_rooms_add"
@@ -1139,7 +1139,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="add", name="experiments", description="new desc")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_rooms(args)
 
         out = capsys.readouterr().out
@@ -1155,7 +1155,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="add", name="bad-name", description=None)
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen") as mock_urlopen:
+            with patch("mempalace._net.urlopen") as mock_urlopen:
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_rooms(args)
                 mock_urlopen.assert_not_called()
@@ -1184,7 +1184,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="rename", old="experiments", new="labs")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_rooms(args)
 
         assert captured["body"]["params"]["arguments"] == {"old": "experiments", "new": "labs"}
@@ -1214,7 +1214,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="remove", name="stale_room")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 cli.cmd_rooms(args)
 
         assert captured["body"]["params"]["arguments"] == {"name": "stale_room"}
@@ -1244,7 +1244,7 @@ class TestCmdRoomsDaemon:
         args = argparse.Namespace(rooms_cmd="remove", name="busy_room")
 
         with patch.dict("os.environ", env, clear=True):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 with pytest.raises(SystemExit) as ex:
                     cli.cmd_rooms(args)
 

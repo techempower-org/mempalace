@@ -193,9 +193,7 @@ class TestUrlopenWithWake:
         monkeypatch.setattr("mempalace.config.MempalaceConfig", _Cfg)
 
     def test_success_passes_through_without_config_read(self, monkeypatch):
-        monkeypatch.setattr(
-            auto_wake.urllib.request, "urlopen", lambda req, timeout: _FakeResponse()
-        )
+        monkeypatch.setattr(auto_wake._net, "urlopen", lambda req, timeout: _FakeResponse())
         with auto_wake.urlopen_with_wake("req", timeout=5) as resp:
             assert resp.status == 200
 
@@ -203,7 +201,7 @@ class TestUrlopenWithWake:
         def _raise(req, timeout):
             raise urllib.error.HTTPError("http://d", 404, "nope", {}, None)
 
-        monkeypatch.setattr(auto_wake.urllib.request, "urlopen", _raise)
+        monkeypatch.setattr(auto_wake._net, "urlopen", _raise)
         woke = []
         monkeypatch.setattr(auto_wake, "attempt_wake", lambda *a: woke.append(a) or True)
         with pytest.raises(urllib.error.HTTPError):
@@ -217,7 +215,7 @@ class TestUrlopenWithWake:
         def _raise(req, timeout):
             raise original
 
-        monkeypatch.setattr(auto_wake.urllib.request, "urlopen", _raise)
+        monkeypatch.setattr(auto_wake._net, "urlopen", _raise)
         with pytest.raises(urllib.error.URLError) as excinfo:
             auto_wake.urlopen_with_wake("req", timeout=5)
         assert excinfo.value is original
@@ -232,7 +230,7 @@ class TestUrlopenWithWake:
                 raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
             return _FakeResponse()
 
-        monkeypatch.setattr(auto_wake.urllib.request, "urlopen", _flaky)
+        monkeypatch.setattr(auto_wake._net, "urlopen", _flaky)
         monkeypatch.setattr(auto_wake, "attempt_wake", lambda url, s: True)
 
         with auto_wake.urlopen_with_wake("req", timeout=5) as resp:
@@ -249,7 +247,7 @@ class TestUrlopenWithWake:
                 raise urllib.error.HTTPError("http://d", 502, "Bad Gateway", {}, None)
             return _FakeResponse()
 
-        monkeypatch.setattr(auto_wake.urllib.request, "urlopen", _proxied)
+        monkeypatch.setattr(auto_wake._net, "urlopen", _proxied)
         monkeypatch.setattr(auto_wake, "attempt_wake", lambda url, s: True)
 
         with auto_wake.urlopen_with_wake("req", timeout=5) as resp:
@@ -263,7 +261,7 @@ class TestUrlopenWithWake:
         def _raise(req, timeout):
             raise original
 
-        monkeypatch.setattr(auto_wake.urllib.request, "urlopen", _raise)
+        monkeypatch.setattr(auto_wake._net, "urlopen", _raise)
         monkeypatch.setattr(auto_wake, "attempt_wake", lambda url, s: False)
         with pytest.raises(urllib.error.URLError) as excinfo:
             auto_wake.urlopen_with_wake("req", timeout=5)

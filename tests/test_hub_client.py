@@ -39,7 +39,7 @@ def test_forward_json_rpc_serializes_request_and_decodes_response(monkeypatch):
         captured["timeout"] = timeout
         return _Response(b'{"jsonrpc":"2.0","id":"q","result":{"ok":true}}')
 
-    monkeypatch.setattr(hub_client.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(hub_client._net, "urlopen", fake_urlopen)
 
     response = hub_client.forward_json_rpc(
         "http://127.0.0.1:7",
@@ -58,7 +58,7 @@ def test_forward_json_rpc_serializes_request_and_decodes_response(monkeypatch):
 
 def test_forward_json_rpc_returns_none_for_empty_notification_response(monkeypatch):
     monkeypatch.setattr(
-        hub_client.urllib.request,
+        hub_client._net,
         "urlopen",
         lambda request, timeout: _Response(b""),
     )

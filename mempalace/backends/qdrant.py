@@ -24,6 +24,7 @@ from urllib import request as urlrequest
 
 import numpy as np
 
+from .. import _net
 from ..version import __version__
 from ._sidecar import EMBEDDER_SIDECAR_FILENAME, read_embedder_sidecar, write_embedder_sidecar
 from .base import (
@@ -394,7 +395,7 @@ class _QdrantRESTClient:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urlrequest.Request(url, data=data, method=method, headers=headers)
         try:
-            with urlrequest.urlopen(req, timeout=self._config.timeout) as resp:
+            with _net.urlopen(req, timeout=self._config.timeout) as resp:
                 raw = resp.read()
         except urlerror.HTTPError as exc:
             raw = exc.read()

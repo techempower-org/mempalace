@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from . import _net
 from mempalace._proc import pid_alive as _pid_alive
 from mempalace.config import MempalaceConfig
 from mempalace.write_routing import (
@@ -576,7 +577,7 @@ def _post_daemon_mine(
         api_key = os.environ.get("PALACE_API_KEY", "").strip()
         if api_key:
             req.add_header("x-api-key", api_key)
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with _net.urlopen(req, timeout=30) as resp:
             body = resp.read().decode("utf-8", errors="replace")
         _log(f"Daemon mine accepted: dir={directory} wing={wing} mode={mode} resp={body[:200]}")
         return True
@@ -1918,7 +1919,7 @@ def _daemon_health_ok(daemon_url: str) -> bool:
         import urllib.request
 
         req = urllib.request.Request(f"{daemon_url}/health", method="GET")
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
+        with _net.urlopen(req, timeout=1.0) as resp:
             if resp.status != 200:
                 return False
             body = resp.read().decode("utf-8", errors="replace")
