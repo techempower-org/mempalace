@@ -403,3 +403,27 @@ def test_a_trickled_status_line_and_header_are_cut_at_the_deadline():
         assert box["elapsed"] < 2.0
     finally:
         server.close()
+
+
+def _trickle_a_header(conn, stop):
+    conn.recv(65536)
+    conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+    while not stop.is_set():
+        conn.sendall(b"a")
+        time.sleep(0.03)
+
+
+def test_a_header_trickled_after_a_prompt_status_line_is_cut_at_the_deadline():
+    # xreview round 2 on PR 716: the status line comes at once, so only the
+    # header reads can hold the call.
+    server = _RawServer(_trickle_a_header)
+    try:
+        url = f"http://127.0.0.1:{server.port}/"
+        box = _bounded_call(
+            lambda: _net.urlopen(url, timeout=5, deadline=time.monotonic() + 0.5), 15
+        )
+        assert isinstance(box.get("error"), OSError), box
+        assert "deadline" in str(box["error"])
+        assert box["elapsed"] < 2.0
+    finally:
+        server.close()
