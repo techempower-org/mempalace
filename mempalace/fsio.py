@@ -49,6 +49,32 @@ def is_regular_or_absent(path: PathLike) -> bool:
     return stat.S_ISREG(st.st_mode)
 
 
+def read_regular_bytes(path: PathLike) -> bytes:
+    """Read the regular file at ``path``, refusing anything else.
+
+    Fork addition. The open does not follow a link (``O_NOFOLLOW``) and does
+    not wait for a FIFO's writer (``O_NONBLOCK``), and the type is checked on
+    the descriptor, so a name swapped after an ``lstat`` check is refused
+    here too rather than read through.
+    """
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, f"{path} is not a regular file")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read()
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def unlink_quietly(path: PathLike) -> None:
     try:
         os.unlink(str(path))

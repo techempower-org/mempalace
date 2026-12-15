@@ -196,3 +196,35 @@ class TestNoFollowAfterTheCheck:
         monkeypatch.setattr(fsio, "is_regular_or_absent", lambda _p: True)
         assert _ensure_mempalace_files_gitignored(str(project)) is False
         assert victim.read_text(encoding="utf-8") == "precious\n"
+
+
+class TestLinkedConfigIsNotRead:
+    """A linked config is refused before it is read, so nothing it points at
+    is parsed or copied into the project as a ``.bak`` (the backup path runs
+    when the existing config does not parse as a mapping)."""
+
+    def test_no_backup_of_a_linked_config(self, project, victim):
+        _symlink(victim, project / "mempalace.yaml")
+        with pytest.raises(OSError, match="not a regular file"):
+            save_config(str(project), "wing", ROOMS)
+        assert sorted(p.name for p in project.iterdir()) == ["docs", "mempalace.yaml"]
+        assert victim.read_text(encoding="utf-8") == "precious\n"
+
+    def test_no_backup_of_a_linked_legacy_config(self, project, victim):
+        _symlink(victim, project / "mempalace.yml")
+        with pytest.raises(OSError, match="not a regular file"):
+            save_config(str(project), "wing", ROOMS)
+        assert sorted(p.name for p in project.iterdir()) == ["docs", "mempalace.yml"]
+
+    def test_read_refuses_a_link_swapped_in_after_the_check(self, project, victim):
+        from mempalace.fsio import read_regular_bytes
+
+        _symlink(victim, project / "mempalace.yaml")
+        with pytest.raises(OSError):
+            read_regular_bytes(project / "mempalace.yaml")
+        fifo = project / "pipe"
+        os.mkfifo(str(fifo))
+        with pytest.raises(OSError, match="not a regular file"):
+            read_regular_bytes(fifo)
+        (project / "plain").write_bytes(b"a: 1\n")
+        assert read_regular_bytes(project / "plain") == b"a: 1\n"
