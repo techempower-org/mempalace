@@ -425,13 +425,8 @@ def test_strong_forms_redact_whatever_the_value_looks_like(text, expected):
     assert redact(text) == expected
 
 
-def test_a_long_dotted_run_is_scanned_in_linear_time():
-    import time
-
-    text = "a." * 200_000 + "="
-    start = time.perf_counter()
-    redact(text)
-    assert time.perf_counter() - start < 2.0
+def test_a_long_dotted_run_is_scanned_in_linear_time(scales_linearly):
+    scales_linearly(lambda n: "a." * n + "=", redact, n=25_000)
 
 
 @pytest.mark.parametrize(
@@ -460,30 +455,12 @@ def test_round_two_review_cases(text, expected):
 
 
 @pytest.mark.parametrize(
-    "text",
-    [
-        "PASSWORD=${ " * 50_000,
-        'password="x ' * 50_000,
-        '\\"password\\":\\"x ' * 50_000,
-        "PASSWORD=$(" * 50_000,
-    ],
+    "unit",
+    ["PASSWORD=${ ", 'password="x ', '\\"password\\":\\"x ', "PASSWORD=$("],
 )
-def test_adversarial_runs_of_keys_scan_in_linear_time(text):
-    import sys
-    import time
-
-    # The bound catches quadratic scanning, not coverage's line tracer: on 3.10
-    # --cov traces ~9.8M lines for text2 and took it past 2 s on CI runners
-    # (2.04 s, 2.13 s on 2026-12-10, same on main's code). Time it untraced.
-    tracer = sys.gettrace()
-    sys.settrace(None)
-    try:
-        start = time.perf_counter()
-        redact(text)
-        elapsed = time.perf_counter() - start
-    finally:
-        sys.settrace(tracer)
-    assert elapsed < 2.0
+def test_adversarial_runs_of_keys_scan_in_linear_time(unit, scales_linearly):
+    # Flow fbc43bb9: growth, not a wall-clock bound (the old 2 s bound failed under load and under coverage's tracer).
+    scales_linearly(lambda n: unit * n, redact, n=6_250)
 
 
 def test_references_and_masks_that_are_the_whole_value_are_kept():
@@ -531,20 +508,17 @@ def test_security_review_cases(text, expected):
 
 
 @pytest.mark.parametrize(
-    "text",
+    "make",
     [
-        "a://" + "\\" * 100_000 + "x",
-        "a://b:" * 50_000,
-        "a://b:c" * 50_000 + "@",
-        "x://u:" + "p@" * 100_000,
+        lambda n: "a://" + "\\" * (2 * n) + "x",
+        lambda n: "a://b:" * n,
+        lambda n: "a://b:c" * n + "@",
+        lambda n: "x://u:" + "p@" * (2 * n),
     ],
+    ids=["backslashes", "heads", "heads-at", "at-runs"],
 )
-def test_runs_of_url_heads_scan_in_linear_time(text):
-    import time
-
-    start = time.perf_counter()
-    redact(text)
-    assert time.perf_counter() - start < 2.0
+def test_runs_of_url_heads_scan_in_linear_time(make, scales_linearly):
+    scales_linearly(make, redact, n=6_250)
 
 
 def test_url_references_and_quoted_urls_keep_their_shape():
@@ -1114,20 +1088,17 @@ def test_a_key_inside_a_longer_word_is_still_redacted():
 
 
 @pytest.mark.parametrize(
-    "text",
+    "make",
     [
-        " sk-" * 20000,
-        (" sk-" + "aB3-" * 400) * 40,
-        "sk-" + "a" * 100000,
-        ("sk-" + "A" * 999 + "_") * 60,
+        lambda n: " sk-" * n,
+        lambda n: (" sk-" + "aB3-" * 400) * (n // 500),
+        lambda n: "sk-" + "a" * (5 * n),
+        lambda n: ("sk-" + "A" * 999 + "_") * (n // 333),
     ],
+    ids=["sk-heads", "sk-dashed", "sk-long", "sk-blocks"],
 )
-def test_adversarial_sk_runs_scan_in_linear_time(text):
-    import time
-
-    start = time.perf_counter()
-    redact(text)
-    assert time.perf_counter() - start < 2.0
+def test_adversarial_sk_runs_scan_in_linear_time(make, scales_linearly):
+    scales_linearly(make, redact, n=2_500)
 
 
 # --- #619 slice 1: shapes without a vendor prefix, and vault-item needles -------------------------
@@ -2914,30 +2885,20 @@ def test_a_key_longer_than_any_old_bound_is_taken_whole():
 
 
 @pytest.mark.parametrize(
-    "text",
+    "make",
     [
-        "A/" * 60_000,
-        "Ab1+" * 30_000,
-        "\\/" * 60_000,
-        "%2F" * 40_000,
-        ("x" * 19 + "/") * 6_000,
-        "pat_" * 30_000,
+        lambda n: "A/" * (8 * n // 3),
+        lambda n: "Ab1+" * (4 * n // 3),
+        lambda n: "\\/" * (8 * n // 3),
+        lambda n: "%2F" * (16 * n // 9),
+        lambda n: ("x" * 19 + "/") * (n // 4),
+        lambda n: "pat_" * (4 * n // 3),
     ],
     ids=["slash-runs", "plus-runs", "escaped-slashes", "url-escapes", "near-misses", "pat-heads"],
 )
-def test_encoded_and_pat_scan_in_linear_time_flat(text):
-    import sys
-    import time
-
-    tracer = sys.gettrace()
-    sys.settrace(None)
-    try:
-        t0 = time.perf_counter()
-        redact(text)
-        elapsed = time.perf_counter() - t0
-    finally:
-        sys.settrace(tracer)
-    assert elapsed < 2.0, elapsed
+def test_encoded_and_pat_scan_in_linear_time_flat(make, scales_linearly):
+    # Flow fbc43bb9: growth from n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound
+    scales_linearly(make, redact, n=2_812)
 
 
 def test_a_pat_token_gets_its_own_kind_and_redaction_is_idempotent():
@@ -3001,26 +2962,9 @@ def test_encoded_kind_keeps_paths_urls_and_dates(plain):
     ],
     ids=["pat-slash", "pat-escaped-slash", "padding", "url-padding", "assignments", "slash-runs"],
 )
-def test_encoded_and_pat_time_grows_linearly(make):
-    """xreview r2 of #690: 4x the input must cost about 4x the time, not 16x."""
-    import sys
-    import time
-
-    def timed(text):
-        best = float("inf")
-        for _ in range(3):
-            t0 = time.perf_counter()
-            redact(text)
-            best = min(best, time.perf_counter() - t0)
-        return best
-
-    tracer = sys.gettrace()
-    sys.settrace(None)
-    try:
-        small, large = timed(make(4_000)), timed(make(16_000))
-    finally:
-        sys.settrace(tracer)
-    assert large < 8 * small + 0.05, (small, large)
+def test_encoded_and_pat_time_grows_linearly(make, scales_linearly):
+    """xreview r2 of #690: 4x the input must cost about 4x the time, not 16x (CPU time, Flow fbc43bb9)."""
+    scales_linearly(make, redact, n=4_000, factor=4)
 
 
 # 2026-12-13, CHECK palace-secret-drawers: a run with inner "=" signs ("<17>=<5>=<27>@mail.gmail.com>",
@@ -3347,37 +3291,27 @@ def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
 
 
 @pytest.mark.parametrize(
-    "text",
+    "make",
     [
-        "webhook id" + " " * 10_000 + "!",
-        "webhook_id" + " " * 10_000 + ":" + " " * 10_000 + "!",
-        '"webhook_id"' + " " * 10_000 + "!",
-        "local" + " " * 10_000 + "webhook" + " " * 10_000 + "!",
-        "webhook id " * 20_000,
-        "webhook_id: [" * 20_000,  # a value that opens a list is not read
-        '"webhook_id": "' * 20_000,  # every quoted value runs into the next key
-        "webhook_id: {" + '"\\' * 50_000,
-        '"webhook_id": "' + "\\x" * 50_000,  # a quoted body of escapes
-        ('{"webhook_id": ' + "[" * 4_000 + "\n") * 40,  # deep nesting, each line unbalanced
-        "webhook_id: [\n" * 5_000,
+        lambda n: "webhook id" + " " * n + "!",
+        lambda n: "webhook_id" + " " * n + ":" + " " * n + "!",
+        lambda n: '"webhook_id"' + " " * n + "!",
+        lambda n: "local" + " " * n + "webhook" + " " * n + "!",
+        lambda n: "webhook id " * (2 * n),
+        lambda n: "webhook_id: [" * (2 * n),  # a value that opens a list is not read
+        lambda n: '"webhook_id": "' * (2 * n),  # every quoted value runs into the next key
+        lambda n: "webhook_id: {" + '"\\' * (5 * n),
+        lambda n: '"webhook_id": "' + "\\x" * (5 * n),  # a quoted body of escapes
+        lambda n: ('{"webhook_id": ' + "[" * 4_000 + "\n") * (n // 250),  # deep nesting, each line unbalanced
+        lambda n: "webhook_id: [\n" * (n // 2),
     ],
 )
-def test_adversarial_webhook_separators_scan_in_linear_time(text):
-    """xreview r1 #1 on #692: the old "[ \\t]*[=:]?[ \\t]*" took 6 s on the first input; untraced, as the key test."""
-    import sys
-    import time
-
+def test_adversarial_webhook_separators_scan_in_linear_time(make, scales_linearly):
+    """xreview r1 #1 on #692: the old "[ \\t]*[=:]?[ \\t]*" took 6 s on the first input. Flow fbc43bb9: growth from
+    n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound."""
     from mempalace.redact import _redact_webhook_ids
 
-    tracer = sys.gettrace()
-    sys.settrace(None)
-    try:
-        start = time.perf_counter()
-        _redact_webhook_ids(text)
-        elapsed = time.perf_counter() - start
-    finally:
-        sys.settrace(tracer)
-    assert elapsed < 2.0
+    scales_linearly(make, _redact_webhook_ids, n=1_250)
 
 
 @pytest.mark.parametrize(
