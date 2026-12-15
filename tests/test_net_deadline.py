@@ -1,0 +1,246 @@
+"""``_net.urlopen(deadline=)``: one absolute deadline for the whole exchange.
+
+A socket timeout bounds each read, never their sum: a peer that answers every
+read just inside it (a byte of status line at a time, or ``100 Continue``
+blocks, which ``http.client`` skips without limit) holds the caller for ever.
+With ``deadline=`` (a ``time.monotonic()`` value) connecting, the TLS
+handshake, sending, the status line and headers, and every body read each
+wait at most what is left of it. Real sockets throughout; nothing is mocked
+but the clock-free ``create_connection`` probe.
+"""
+
+import shutil
+import socket
+import ssl
+import subprocess
+import threading
+import time
+import urllib.error
+
+import pytest
+
+from mempalace import _net
+
+
+class _RawServer:
+    """A TCP server that runs ``script(conn, stop)`` for every connection."""
+
+    def __init__(self, script):
+        self.stop = threading.Event()
+        self.hits = 0
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        self._script = script
+        self._conns = []
+        self._thread = threading.Thread(target=self._accept, daemon=True)
+        self._thread.start()
+
+    def _accept(self):
+        while not self.stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                continue
+            self.hits += 1
+            self._conns.append(conn)
+            threading.Thread(target=self._run, args=(conn,), daemon=True).start()
+
+    def _run(self, conn):
+        try:
+            self._script(conn, self.stop)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self.stop.set()
+        self._thread.join(5)
+        self._sock.close()
+
+
+def _continue_forever(conn, stop, gap_s=0.05):
+    conn.recv(65536)
+    while not stop.is_set():
+        conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        time.sleep(gap_s)
+
+
+def _silent(conn, stop):
+    stop.wait(30)
+
+
+def _bounded_call(fn, limit_s):
+    """Run ``fn`` in a thread; the test, not the code under test, ends a hang."""
+    box = {}
+
+    def run():
+        t0 = time.monotonic()
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - reported to the test
+            box["error"] = exc
+        box["elapsed"] = time.monotonic() - t0
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(limit_s)
+    assert not thread.is_alive(), f"still running after {limit_s} s: the deadline did not land"
+    return box
+
+
+def test_repeated_100_continue_is_cut_at_the_deadline():
+    server = _RawServer(_continue_forever)
+    try:
+        url = f"http://127.0.0.1:{server.port}/"
+        box = _bounded_call(
+            lambda: _net.urlopen(url, timeout=5, deadline=time.monotonic() + 0.5), 15
+        )
+        assert isinstance(box.get("error"), OSError), box
+        assert "deadline" in str(box["error"])
+        assert box["elapsed"] < 2.0
+    finally:
+        server.close()
+
+
+def test_a_silent_server_is_cut_at_the_deadline_not_the_socket_timeout():
+    server = _RawServer(lambda conn, stop: (conn.recv(65536), _silent(conn, stop)))
+    try:
+        url = f"http://127.0.0.1:{server.port}/"
+        box = _bounded_call(
+            lambda: _net.urlopen(url, timeout=5, deadline=time.monotonic() + 0.5), 15
+        )
+        assert isinstance(box.get("error"), OSError), box
+        assert box["elapsed"] < 2.0
+    finally:
+        server.close()
+
+
+def test_a_stalled_tls_handshake_is_cut_at_the_deadline():
+    # The server accepts and never says a word of TLS.
+    server = _RawServer(_silent)
+    try:
+        url = f"https://127.0.0.1:{server.port}/"
+        box = _bounded_call(
+            lambda: _net.urlopen(url, timeout=5, deadline=time.monotonic() + 0.5), 15
+        )
+        assert isinstance(box.get("error"), OSError), box
+        assert box["elapsed"] < 2.0
+    finally:
+        server.close()
+
+
+def test_connect_waits_at_most_what_is_left(monkeypatch):
+    seen = []
+
+    def probe(address, timeout=None, source_address=None, **kw):
+        seen.append(timeout)
+        raise ConnectionRefusedError("probe")
+
+    monkeypatch.setattr(socket, "create_connection", probe)
+    for scheme in ("http", "https"):
+        with pytest.raises(urllib.error.URLError):
+            _net.urlopen(f"{scheme}://127.0.0.1:9/", timeout=30, deadline=time.monotonic() + 0.5)
+    assert len(seen) == 2 and all(0 < t <= 0.5 for t in seen), seen
+
+
+def test_nothing_is_attempted_once_the_deadline_has_passed(monkeypatch):
+    seen = []
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: seen.append(a))
+    with pytest.raises(urllib.error.URLError, match="deadline"):
+        _net.urlopen("http://127.0.0.1:9/", timeout=30, deadline=time.monotonic() - 1)
+    assert seen == []
+
+
+def test_a_prompt_reply_is_unchanged_under_a_deadline():
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"ok": 1}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        with _net.urlopen(url, timeout=5, deadline=time.monotonic() + 5) as resp:
+            assert resp.status == 200
+            assert resp.read() == b'{"ok": 1}'
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_redirect_is_still_refused_under_a_deadline():
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        with pytest.raises(urllib.error.HTTPError, match="not followed"):
+            _net.urlopen(url, timeout=5, deadline=time.monotonic() + 5)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs the openssl CLI for a cert")
+def test_certificates_are_still_verified_under_a_deadline(tmp_path):
+    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+
+    def tls(conn, stop):
+        with context.wrap_socket(conn, server_side=True) as tls_conn:
+            tls_conn.recv(65536)
+
+    server = _RawServer(tls)
+    try:
+        url = f"https://127.0.0.1:{server.port}/"
+        with pytest.raises(urllib.error.URLError, match="CERTIFICATE_VERIFY_FAILED"):
+            _net.urlopen(url, timeout=5, deadline=time.monotonic() + 5)
+    finally:
+        server.close()

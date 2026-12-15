@@ -113,19 +113,21 @@ _COUNT_WINDOW = 64 * 1024
 _READ_CHUNK = 64 * 1024
 
 
-def _open_peer(request, timeout):
+def _open_peer(request, timeout, deadline):
     # The shared opener: a 3xx is refused, never followed, so the bearer
-    # token is never re-sent to wherever a peer points (PR 712).
-    return _net.urlopen(request, timeout=timeout)
+    # token is never re-sent to wherever a peer points (PR 712). The
+    # deadline bounds every wait on the connection (Flow 164d75d9).
+    return _net.urlopen(request, timeout=timeout, deadline=deadline)
 
 
 def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
     """Read exactly the declared body, refusing it past ``max_bytes`` or ``deadline``.
 
     ``read1`` returns what one socket read brings, so the deadline is checked
-    before and after every read however slowly the peer sends. A read in
-    progress is not interrupted: a refusal can come up to one socket timeout
-    after the deadline. No read asks for a byte past ``Content-Length``, so
+    before and after every read however slowly the peer sends. A response
+    from ``_net.urlopen(deadline=)`` also ends a read in progress at the
+    deadline; over any other response a refusal can come up to one socket
+    timeout after it. No read asks for a byte past ``Content-Length``, so
     only the declared body is consumed; bytes a peer sends beyond it are not
     read, and so not detected. A body that ends before its declared length,
     and a read that returns more than it was asked for, are refused.
@@ -228,13 +230,11 @@ def http_request(
 
     ``max_bytes`` / ``max_values`` / ``deadline_s`` bound the reply (see the
     module limits above for the defaults). The deadline runs from the call
-    and covers the body. The status line and headers are read by
-    ``http.client`` under the socket timeout per read and its own size limits
-    (64 KiB a line, 100 headers a block). Those limits are per line and per
-    block: ``http.client`` skips any number of ``100 Continue`` blocks before
-    the final one, so a peer can make that phase unbounded in total bytes and
-    time until a connection-level deadline lands with the shared opener in
-    ``mempalace._net``.
+    and covers the whole exchange through ``_net.urlopen(deadline=)``:
+    connecting, the TLS handshake, the status line and headers (however many
+    ``100 Continue`` blocks a peer sends before them) and the body. Each wait
+    is at most the socket timeout and never past the deadline. Name
+    resolution is not bounded by it.
     """
     url = base_url.rstrip("/") + path
     if params:
@@ -245,7 +245,7 @@ def http_request(
     timeout = _http_timeout_s()
     deadline = time.monotonic() + (deadline_s if deadline_s is not None else 4 * timeout)
     try:
-        with _open_peer(request, timeout) as response:
+        with _open_peer(request, timeout, deadline) as response:
             raw = _read_bounded(
                 response, url, max_bytes if max_bytes is not None else _MAX_RESPONSE_BYTES, deadline
             )
