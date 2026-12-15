@@ -883,12 +883,14 @@ class TestLegitRecordsFitTheCaps:
 
 
 class TestTransportReadsNoMoreThanDeclared:
-    def test_a_body_longer_than_its_declared_length_is_refused(self, monkeypatch):
+    def test_only_the_declared_body_is_read(self, monkeypatch):
         import io
 
         from mempalace import transport
 
-        class _Liar(io.BytesIO):
+        reads = []
+
+        class _Longer(io.BytesIO):
             headers = {"Content-Length": "8"}
 
             def __enter__(self):
@@ -897,7 +899,139 @@ class TestTransportReadsNoMoreThanDeclared:
             def __exit__(self, *exc):
                 return False
 
-        body = b'{"x": "' + b"a" * 64 + b'"}'
-        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Liar(body))
-        with pytest.raises(transport.ReplyTooLarge, match="more than 8 bytes"):
+            def read1(self, n=-1):
+                reads.append(n)
+                return super().read1(n)
+
+        resp = _Longer(b'{"a": 1}' + b"x" * 64)
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: resp)
+        assert transport.http_request("http://peer.invalid", "", "/x", max_bytes=1024) == {"a": 1}
+        # Never asked for, nor consumed, a byte past the declared length.
+        assert resp.tell() == 8
+        assert all(0 < n <= 8 for n in reads)
+
+
+    def test_a_reader_returning_more_than_asked_is_refused(self, monkeypatch):
+        import io
+
+        from mempalace import transport
+
+        class _Overflowing(io.BytesIO):
+            headers = {"Content-Length": "8"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read1(self, n=-1):
+                return super().read1(-1)
+
+        body = b'{"a": 1}' + b" " * 64
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Overflowing(body))
+        with pytest.raises(transport.ReplyTooLarge, match="more than the 8 bytes"):
             transport.http_request("http://peer.invalid", "", "/x", max_bytes=1024)
+
+
+# --- xreview round 4 on PR 714 ---------------------------------------------
+
+
+class _ShortServer:
+    """A real HTTP/1.1 server that declares more body than it sends, then closes."""
+
+    def __init__(self, body: bytes, declared: int):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(declared))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class TestTransportTruncatedReply:
+    def test_valid_json_shorter_than_its_declared_length_is_refused(self):
+        from mempalace import transport
+
+        server = _ShortServer(b'{"version_vector": {}}', declared=1000)
+        try:
+            with pytest.raises(transport.TransportError, match="ended after"):
+                transport.http_request(server.url, "", "/sync/version_vector", deadline_s=30)
+        finally:
+            server.close()
+
+    def test_a_reply_of_exactly_its_declared_length_is_read(self):
+        from mempalace import transport
+
+        body = b'{"version_vector": {}}'
+        server = _ShortServer(body, declared=len(body))
+        try:
+            got = transport.http_request(server.url, "", "/sync/version_vector", deadline_s=30)
+        finally:
+            server.close()
+        assert got == {"version_vector": {}}
+
+
+class TestValueCountMemoryManyStrings:
+    """Millions of short strings: the count must not build a per-match
+    fragment list for the whole reply."""
+
+    def test_many_short_strings_stay_within_a_small_multiple(self):
+        import tracemalloc
+
+        from mempalace import transport
+
+        raw = b"[" + b'"", ' * 2_500_000 + b'""]'
+        tracemalloc.start()
+        try:
+            n = transport._json_value_count(raw, 10**9)
+            _cur, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert n == 2_500_000 + 2
+        assert peak < 4 * len(raw)
+
+    def test_a_string_spanning_the_count_window_is_not_counted(self, monkeypatch):
+        from mempalace import transport
+
+        inner = b"a,[{" * 50_000
+        raw = b'["' + inner + b'", 1, {"k": "' + inner + b'"}]'
+        # Outside the strings: two commas, one bracket, one brace, plus one.
+        assert transport._json_value_count(raw, 10**9) == 5
+
+    def test_counting_stops_at_the_first_window_past_the_cap(self, monkeypatch):
+        from mempalace import transport
+
+        calls = []
+        real = transport._BARE_STRING
+
+        class _Counting:
+            def sub(self, repl, data):
+                calls.append(len(data))
+                return real.sub(repl, data)
+
+        monkeypatch.setattr(transport, "_BARE_STRING", _Counting())
+        raw = b"[" + b'"", ' * 1_000_000 + b'""]'
+        assert transport._json_value_count(raw, 10) > 10
+        assert len(calls) == 1

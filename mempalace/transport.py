@@ -107,6 +107,9 @@ _MAX_RESPONSE_VALUES = 1_000_000
 # A JSON string once its escape pairs are gone: one character class under a
 # single repeat, which the regex engine runs without per-step state.
 _BARE_STRING = re.compile(rb'"[^"]*"')
+# The count blanks strings a window at a time, so the fragments ``sub``
+# collects are bounded by the window, not by the reply.
+_COUNT_WINDOW = 64 * 1024
 _READ_CHUNK = 64 * 1024
 
 
@@ -117,10 +120,13 @@ def _open_peer(request, timeout):
 
 
 def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
-    """Read the body in chunks, refusing it past ``max_bytes`` or ``deadline``.
+    """Read exactly the declared body, refusing it past ``max_bytes`` or ``deadline``.
 
     ``read1`` returns what one socket read brings, so the deadline is checked
-    between reads however slowly the peer sends.
+    between reads however slowly the peer sends. No read asks for a byte past
+    ``Content-Length``, so only the declared body is consumed; bytes a peer
+    sends beyond it are not read, and so not detected. A body that ends
+    before its declared length is refused.
     """
     # Only a body of declared length: a chunked reply reads its framing
     # (chunk-size lines, trailers) inside read1, where neither the deadline
@@ -140,16 +146,19 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
     reader = getattr(response, "read1", None) or response.read
     chunks = []
     total = 0
-    while True:
+    while total < declared:
         if time.monotonic() > deadline:
             raise TransportError(f"{url}: reply not complete within the deadline")
-        chunk = reader(min(_READ_CHUNK, max_bytes + 1 - total))
+        chunk = reader(min(_READ_CHUNK, declared - total))
         if not chunk:
-            return b"".join(chunks)
+            # read1 can return EOF without IncompleteRead: a short body that
+            # happens to be valid JSON would otherwise pass as the reply.
+            raise TransportError(f"{url}: reply ended after {total} of its declared {declared} bytes")
         total += len(chunk)
-        if total > max_bytes or total > declared:
-            raise ReplyTooLarge(f"{url}: reply is more than {min(max_bytes, declared)} bytes")
+        if total > declared:
+            raise ReplyTooLarge(f"{url}: reader returned more than the {declared} bytes asked for")
         chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _json_value_count(raw: bytes, limit: int) -> int:
@@ -165,14 +174,29 @@ def _json_value_count(raw: bytes, limit: int) -> int:
     ``\\"`` pair, left to right as JSON reads escapes, leaves each remaining
     quote a real delimiter; ``"[^"]*"`` then blanks the strings in constant
     matcher state. An odd quote count is an unterminated string, refused as
-    ``ValueError``. Memory is a few copies of the reply, time is linear.
-    ``limit`` is accepted for the callers' symmetry; the count is exact work.
+    ``ValueError``.
+
+    The blanking runs a window at a time: each window is extended to close
+    any string it opens, so no string is split, and ``sub``'s fragment list
+    is bounded by the window rather than the reply. Counting stops once it
+    passes ``limit``. Memory is about two copies of the reply plus one
+    window; time is linear.
     """
     bare = raw.replace(b"\\\\", b"").replace(b'\\"', b"")
     if bare.count(b'"') % 2:
         raise ValueError("unterminated string")
-    bare = _BARE_STRING.sub(b"", bare)
-    return bare.count(b",") + bare.count(b"[") + bare.count(b"{") + 1
+    view = memoryview(bare)
+    count, start, end_of_reply = 1, 0, len(bare)
+    while start < end_of_reply:
+        end = min(start + _COUNT_WINDOW, end_of_reply)
+        if bare.count(b'"', start, end) % 2:
+            end = bare.index(b'"', end) + 1
+        part = _BARE_STRING.sub(b"", view[start:end])
+        count += part.count(b",") + part.count(b"[") + part.count(b"{")
+        if count > limit:
+            return count
+        start = end
+    return count
 
 
 def _loads_bounded(raw: bytes, url: str, max_values: int):
