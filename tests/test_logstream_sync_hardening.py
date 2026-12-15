@@ -695,6 +695,13 @@ class TestValueCountIsLinear:
             transport.http_request("http://peer.invalid", "", "/x")
         assert time.process_time() - t0 < 2.0
 
+    def test_an_unterminated_string_is_refused_by_the_count(self):
+        from mempalace import transport
+
+        for raw in (b'["abc', b'{"a": "b\\"}', b'["x", "y]'):
+            with pytest.raises(ValueError, match="unterminated"):
+                transport._json_value_count(raw, 1000)
+
     def test_counting_stops_once_past_the_cap(self):
         from mempalace import transport
 
@@ -708,7 +715,7 @@ class TestValueCountIsLinear:
 class _ChunkedServer:
     """A real HTTP/1.1 server that answers with a chunked body."""
 
-    def __init__(self, raw_tail: bytes):
+    def __init__(self, raw_tail: bytes, content_length=None):
         import http.server
         import threading
 
@@ -719,6 +726,8 @@ class _ChunkedServer:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Transfer-Encoding", "chunked")
+                if content_length is not None:
+                    self.send_header("Content-Length", str(content_length))
                 self.end_headers()
                 try:
                     self.wfile.write(raw_tail)
@@ -753,6 +762,22 @@ class TestTransportFraming:
         try:
             t0 = time.monotonic()
             with pytest.raises(transport.TransportError, match="Content-Length"):
+                transport.http_request(server.url, "", "/sync/ops", deadline_s=30)
+            assert time.monotonic() - t0 < 3.0
+        finally:
+            server.close()
+
+    def test_chunked_with_a_content_length_too_is_refused(self):
+        import time
+
+        from mempalace import transport
+
+        # Transfer-Encoding wins over Content-Length in http.client, so the
+        # length alone would not keep read1 out of the chunk framing.
+        server = _ChunkedServer(b"7fff", content_length=4)
+        try:
+            t0 = time.monotonic()
+            with pytest.raises(transport.TransportError, match="chunked"):
                 transport.http_request(server.url, "", "/sync/ops", deadline_s=30)
             assert time.monotonic() - t0 < 3.0
         finally:
@@ -850,7 +875,8 @@ class TestLegitRecordsFitTheCaps:
         from mempalace.logstream import MAX_ARTIFACT_IDS
 
         ids = [f"art_{i}" for i in range(MAX_ARTIFACT_IDS + 1)]
-        with pytest.raises(ValueError, match="artifact_ids"):
+        cap = f"more than {MAX_ARTIFACT_IDS} artifacts"
+        with pytest.raises(ValueError, match=cap):
             _append(ls_b, artifact_ids=ids)
-        with pytest.raises(ValueError, match="artifact_ids"):
+        with pytest.raises(ValueError, match=cap):
             ls_a.check_remote_event(_remote_event(ls_b, artifact_ids=ids))
