@@ -27,6 +27,7 @@ on:
       - '.vale.ini'
       - '.vale/**'
       - '.github/workflows/lint-docs.yml'
+      - 'scripts/lychee-recheck.sh'
   pull_request:
     paths:
       - '**/*.md'
@@ -37,6 +38,7 @@ on:
       - '.vale.ini'
       - '.vale/**'
       - '.github/workflows/lint-docs.yml'
+      - 'scripts/lychee-recheck.sh'
   workflow_dispatch:
 
 # Cancel in-flight runs when a new commit lands on the same ref — the
@@ -95,9 +97,10 @@ jobs:
       # touched turned unrelated PRs red (8 of 33 main runs from 11-17 to
       # 12-11 failed here, 6 of them transient). The first run checks
       # everything and never fails the job by itself;
-      # scripts/lychee-recheck.sh lists the URLs it failed; the second
-      # run rechecks only those, once, two minutes later, and fails the
-      # job. A broken link fails both runs.
+      # scripts/lychee-recheck.sh lists the remote URLs it failed or timed
+      # out on; the second run rechecks only those, once, two minutes
+      # later; the job passes only if every one of them answered. A broken
+      # link fails both runs; a failed local link fails at once.
       - name: Run lychee
         id: lychee
         uses: lycheeverse/lychee-action@v2
@@ -131,21 +134,33 @@ jobs:
         env:
           FIRST_EXIT: ${{ steps.lychee.outputs.exit_code }}
         run: |
-          bash scripts/lychee-recheck.sh "$FIRST_EXIT" lychee/out.json lychee/recheck.txt 120
+          bash scripts/lychee-recheck.sh list "$FIRST_EXIT" lychee/out.json lychee/recheck.txt 120
           echo "count=$(grep -c . lychee/recheck.txt || true)" >> "$GITHUB_OUTPUT"
 
+      # --verbose fills the report's success_map, which the verify step
+      # reads: every listed URL must be in it, so a URL the plaintext
+      # extraction missed fails the job instead of passing unchecked.
       - name: Recheck the failed URLs once
+        id: recheck
         if: steps.failed.outputs.count != '0'
         uses: lycheeverse/lychee-action@v2
         with:
+          format: json
+          output: lychee/recheck.json
+          fail: false
           args: >-
             --config lychee.toml
             --no-progress
             --verbose
             lychee/recheck.txt
-          fail: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fail unless every rechecked URL answered
+        if: steps.failed.outputs.count != '0'
+        env:
+          RECHECK_EXIT: ${{ steps.recheck.outputs.exit_code }}
+        run: bash scripts/lychee-recheck.sh verify "$RECHECK_EXIT" lychee/recheck.txt lychee/recheck.json
 
   # ── Prose linting ──────────────────────────────────────────────────
   # Narrow scope: README, MISSION, CONTRIBUTING, SECURITY (configured
