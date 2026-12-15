@@ -428,14 +428,30 @@ def test_config_reader_ignores_a_json_py_in_the_project(tmp_path, hook):
     (home / ".mempalace" / "config.json").write_text(
         '{"hooks": {"auto_save": false}}', encoding="utf-8"
     )
+    # The 3.10 interpreter, also recording each -c body it is handed, so the
+    # test can prove the config reader itself ran (xreview r4 on PR 709).
+    calls = tmp_path / "calls.log"
+    shim = tmp_path / "py310-recording"
+    shim.write_text(
+        f'#!/bin/sh\n[ "$1" = "-c" ] && printf "%s\\n--\\n" "$2" >> "{calls}"\n'
+        f'unset PYTHONSAFEPATH\nexec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    env = _env_without_safepath(HOME=str(home), MEMPAL_PYTHON=str(shim))
+    # The env kill switch would short-circuit before the reader runs.
+    env.pop("MEMPALACE_HOOKS_AUTO_SAVE", None)
     r = subprocess.run(
         [BASH, str(hook)],
         input=json.dumps({"session_id": "abc12345", "transcript_path": ""}),
         text=True,
         capture_output=True,
         cwd=project,
-        env=_env_without_safepath(HOME=str(home), MEMPAL_PYTHON=str(_py310(tmp_path))),
+        env=env,
         timeout=60,
+    )
+    assert calls.exists() and "auto_save" in calls.read_text(encoding="utf-8"), (
+        "the config reader never ran"
     )
     assert not marker.exists(), "the project's json.py ran in the config reader"
     assert r.returncode == 0, r.stderr
