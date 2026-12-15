@@ -191,7 +191,177 @@ class TestCmdStatusJson:
 
         out = capsys.readouterr().out
         payload = json.loads(out)
-        assert payload == daemon_payload
+        # Additive (#618): every key the daemon returned is there unchanged.
+        assert {k: payload[k] for k in daemon_payload} == daemon_payload
+
+    def _run_status(self, capsys, status_payload, mine):
+        """cmd_status --json through the daemon, /status/fast -> status_payload, /mine/status -> mine."""
+        args = argparse.Namespace(palace=None, json=True, quiet=False)
+
+        def rest(path, params=None):
+            if path == "/status/fast":
+                return status_payload
+            if path == "/mine/status":
+                if isinstance(mine, BaseException):
+                    raise mine
+                return mine
+            raise AssertionError(path)
+
+        with (
+            patch("mempalace.cli._daemon_strict", return_value=True),
+            patch("mempalace.cli._call_daemon_rest", side_effect=rest),
+            patch("mempalace.cli._daemon_url", return_value="http://daemon.test:8085"),
+        ):
+            from mempalace.cli import cmd_status
+
+            cmd_status(args)
+        return json.loads(capsys.readouterr().out)
+
+    STATUS = {
+        "total_drawers": 10,
+        "wings": {"b": 3, "a": 1, "c": 7, "d": 3},
+        "rooms": {"r1": 6, "r2": 4},
+        "snapshot_stale": False,
+    }
+
+    def test_status_json_adds_summary_by_wing_last_mine_and_daemon(self, capsys):
+        """#618: the palace's shape at a glance, beside the daemon's own keys."""
+        last = {"source": "/x.jsonl", "at": "2026-12-15T12:00:00", "rc": 0, "drawers_added": 4}
+        out = self._run_status(capsys, dict(self.STATUS), {"queued": 0, "last_mine": last})
+        assert {k: out[k] for k in self.STATUS} == self.STATUS
+        assert out["summary"] == {"wings": 4, "rooms": 2, "drawers": 10}
+        # Largest first; equal counts by name.
+        assert out["by_wing"] == [
+            {"wing": "c", "drawers": 7},
+            {"wing": "b", "drawers": 3},
+            {"wing": "d", "drawers": 3},
+            {"wing": "a", "drawers": 1},
+        ]
+        assert out["last_mine"] == last
+        assert "last_mine_error" not in out
+        assert out["daemon"] == {"url": "http://daemon.test:8085", "reachable": True}
+
+    def test_no_mine_yet_is_null_without_an_error(self, capsys):
+        out = self._run_status(capsys, dict(self.STATUS), {"queued": 0, "last_mine": None})
+        assert out["last_mine"] is None and "last_mine_error" not in out
+
+    def test_a_daemon_before_last_mine_reads_as_null(self, capsys):
+        out = self._run_status(capsys, dict(self.STATUS), {"queued": 0})
+        assert out["last_mine"] is None and "last_mine_error" not in out
+
+    @pytest.mark.parametrize(
+        "mine,needle",
+        [(None, "no /mine/status route"), (OSError("boom"), "boom")],
+        ids=["route-missing", "call-fails"],
+    )
+    def test_a_mine_status_failure_is_reported_not_fatal(self, capsys, mine, needle):
+        from mempalace.cli import DaemonError
+
+        if isinstance(mine, OSError):
+            mine = DaemonError("boom")
+        out = self._run_status(capsys, dict(self.STATUS), mine)
+        assert out["last_mine"] is None
+        assert needle in out["last_mine_error"]
+        assert out["summary"]["drawers"] == 10, "the rest of the document still prints"
+
+    @pytest.mark.parametrize(
+        "total", [None, "10", 10.0, True], ids=["absent", "string", "float", "bool"]
+    )
+    def test_summary_does_not_invent_a_drawer_count(self, capsys, total):
+        payload = {"wings": {"a": 1}}
+        if total is not None:
+            payload["total_drawers"] = total
+        out = self._run_status(capsys, payload, {"last_mine": None})
+        assert out["summary"] == {"wings": 1, "rooms": 0, "drawers": None}
+        if total is not None:
+            assert out["total_drawers"] == total, "the daemon's own field stays as it was"
+
+    def test_wings_with_no_count_rank_last_and_show_null(self, capsys):
+        wings = {"z": 2, "a": 2.5, "b": True, "c": "9", "d": 5, "zz": 0}
+        out = self._run_status(capsys, {"wings": wings}, {"last_mine": None})
+        assert out["by_wing"] == [
+            {"wing": "d", "drawers": 5},
+            {"wing": "z", "drawers": 2},
+            {"wing": "zz", "drawers": 0},  # a known zero ranks above an unknown count
+            {"wing": "a", "drawers": None},
+            {"wing": "b", "drawers": None},
+            {"wing": "c", "drawers": None},
+        ]
+        assert out["wings"] == wings, "the daemon's map is unchanged"
+
+    @pytest.mark.parametrize(
+        "key", ["summary", "by_wing", "last_mine", "last_mine_error", "daemon"]
+    )
+    def test_a_daemon_key_is_never_overwritten(self, capsys, key):
+        theirs = {"daemon's own": key}
+        payload = dict(self.STATUS, **{key: theirs})
+        out = self._run_status(
+            capsys, payload, OSError("x") if key == "last_mine_error" else {"last_mine": None}
+        )
+        assert out[key] == theirs
+        assert {k: out[k] for k in payload} == payload
+        assert key in out["status_cli_collisions"]
+
+    def test_no_collision_list_without_a_collision(self, capsys):
+        assert "status_cli_collisions" not in self._run_status(
+            capsys, dict(self.STATUS), {"last_mine": None}
+        )
+
+    def test_an_auth_refusal_on_mine_status_is_reported_not_fatal(self, capsys):
+        from mempalace.cli import DaemonAuthError
+
+        out = self._run_status(
+            capsys, dict(self.STATUS), DaemonAuthError("bad key", status=401, detail="bad key")
+        )
+        assert out["last_mine"] is None
+        assert out["last_mine_error"].startswith("DaemonAuthError")
+        assert out["summary"]["drawers"] == 10
+
+    def test_a_non_object_payload_from_the_mcp_fallback_passes_through_unchanged(self, capsys):
+        args = argparse.Namespace(palace=None, json=True, quiet=False)
+        calls = []
+
+        def rest(path, params=None):
+            calls.append(path)
+            return None  # /status/fast missing on an old daemon
+
+        with (
+            patch("mempalace.cli._daemon_strict", return_value=True),
+            patch("mempalace.cli._call_daemon_rest", side_effect=rest),
+            patch("mempalace.cli._call_daemon_tool", return_value=["not", "an", "object"]),
+        ):
+            from mempalace.cli import cmd_status
+
+            cmd_status(args)
+        assert json.loads(capsys.readouterr().out) == ["not", "an", "object"]
+        assert calls == ["/status/fast"], "nothing enriched, so /mine/status is not called"
+
+    @pytest.mark.parametrize(
+        "exc,code",
+        [("DaemonError", 2), ("DaemonAuthError", 64), ("DaemonRequestError", 64)],
+    )
+    def test_primary_status_failures_keep_their_exit_codes(self, capsys, exc, code):
+        """0/2/64 is the CLI family's contract (#499, #518, #521); the enrichment changes none of it."""
+        import mempalace.cli as cli
+
+        cls = getattr(cli, exc)
+        err = (
+            cls("boom")
+            if exc == "DaemonError"
+            else cls("boom", status=403 if code == 64 else 500, detail="boom")
+        )
+        args = argparse.Namespace(palace=None, json=True, quiet=False)
+        with (
+            patch("mempalace.cli._daemon_strict", return_value=True),
+            patch("mempalace.cli._call_daemon_rest", side_effect=err),
+            pytest.raises(SystemExit) as ei,
+        ):
+            cli.cmd_status(args)
+        assert ei.value.code == code
+        json.loads(capsys.readouterr().out)  # still one JSON document
+
+    def test_success_exits_zero(self, capsys):
+        self._run_status(capsys, dict(self.STATUS), {"last_mine": None})  # returns, no SystemExit
 
     @patch("mempalace.cli.MempalaceConfig")
     def test_daemon_error_emits_json_error_and_exit_2(self, mock_cfg, capsys):

@@ -2671,7 +2671,7 @@ def cmd_status(args):
             # refusal-vs-outage split.
             _fail_daemon(e, want_json)
         if want_json:
-            _emit_json(data)
+            _emit_json(_status_json_from_daemon(data))
             return
         _print_daemon_status(data)
         return
@@ -2683,6 +2683,75 @@ def cmd_status(args):
         _emit_local_status_json(palace_path)
         return
     status(palace_path=palace_path)
+
+
+def _status_json_from_daemon(data):
+    """``status --json`` through the daemon: its payload, plus the palace's shape at a glance (#618).
+
+    Additive only (dropping or retyping a JSON field breaks a machine interface,
+    #523):
+
+    * a payload that is not a JSON object (a fallback that answered something
+      else) is returned exactly as it came, with nothing added;
+    * every key the daemon returned is kept as it was. An added key whose name
+      the daemon already uses is NOT written: the daemon's value wins, and the
+      skipped names are listed in ``status_cli_collisions``.
+
+    A count is an int that is not a bool. Anything else (a float, a string, true)
+    is reported as None and never ranked as a number.
+
+    Added keys:
+
+    * ``summary``: ``{wings, rooms, drawers}``; ``drawers`` is the daemon's
+      ``total_drawers`` when that is a count, else None (never a guessed 0);
+    * ``by_wing``: ``[{wing, drawers}]``, known counts largest first, ties by
+      name, wings with no count last by name;
+    * ``last_mine``: the daemon's ``/mine/status`` record of the last drain mine
+      that ended (palace-daemon#397), or None when it has none yet. A failure to
+      read it never fails the command: ``last_mine`` is None and
+      ``last_mine_error`` says why (a daemon from before #397 answers without the
+      field, which reads as None with no error);
+    * ``daemon``: ``{url, reachable: true}`` (an unreachable daemon exits 2 before
+      this runs, through ``_fail_daemon``).
+    """
+    if not isinstance(data, dict):
+        return data
+
+    def count(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+    wings = data.get("wings") if isinstance(data.get("wings"), dict) else {}
+    rooms = data.get("rooms") if isinstance(data.get("rooms"), dict) else {}
+    rows = [{"wing": w, "drawers": count(n)} for w, n in wings.items()]
+    rows.sort(key=lambda r: (r["drawers"] is None, -(r["drawers"] or 0), str(r["wing"])))
+    added = {
+        "summary": {
+            "wings": len(wings),
+            "rooms": len(rooms),
+            "drawers": count(data.get("total_drawers")),
+        },
+        "by_wing": rows,
+    }
+    try:
+        mine = _call_daemon_rest("/mine/status")
+    except Exception as e:  # noqa: BLE001 — any failure here is reported, never fatal
+        added["last_mine"] = None
+        added["last_mine_error"] = f"{type(e).__name__}: {e}"
+    else:
+        last = mine.get("last_mine") if isinstance(mine, dict) else None
+        added["last_mine"] = last if isinstance(last, dict) else None
+        if mine is None:
+            added["last_mine_error"] = "the daemon has no /mine/status route"
+    added["daemon"] = {"url": _daemon_url(), "reachable": True}
+
+    out = dict(data)
+    collisions = sorted(k for k in added if k in out)
+    for k, v in added.items():
+        if k not in out:
+            out[k] = v
+    if collisions and "status_cli_collisions" not in out:
+        out["status_cli_collisions"] = collisions
+    return out
 
 
 def _emit_local_status_json(palace_path: str) -> None:
