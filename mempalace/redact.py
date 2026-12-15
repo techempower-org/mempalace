@@ -2001,7 +2001,8 @@ _LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
 
 def _list_spans(text: str, key: re.Match, budget: List[int]):
     """Spans of the items of a flat list right after ``key``; None when no flat list starts there, or when
-    ``budget`` (characters left to scan in this pass, shared by every key) runs out."""
+    ``budget`` (characters left to scan in this pass, shared by every key) is spent before an item starts;
+    the turn that spends it still finishes, so a list can end with the budget below zero."""
     at = key.end()
     if key.group("sep") == "=" or not text.startswith("[", at) or budget[0] <= 0:
         return None
@@ -2017,7 +2018,7 @@ def _list_spans(text: str, key: re.Match, budget: List[int]):
         start = i
         q = _quoted(text, i)
         if q is False:
-            budget[0] -= len(text) - i  # the quote's search ran to the end
+            budget[0] -= len(text) - i  # a failed quote search, charged conservatively to the end
             return None
         if q is not None:
             s, e = q

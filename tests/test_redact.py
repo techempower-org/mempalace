@@ -3632,3 +3632,21 @@ def test_list_scans_read_at_most_the_budget_plus_the_text(monkeypatch):
     read[0] = 0
     r._redact_assignments(text)
     assert read[0] <= bound
+
+
+def test_list_scan_budget_accounting_is_conservative():
+    """xreview r5 of #717: the turn that spends the budget finishes (the list is still taken), and a failed
+    quote search is charged to the end of the text even when it stopped sooner."""
+    import mempalace.redact as r
+
+    text = "api_key: [x]"
+    key = next(r._KEY.finditer(text))
+    budget = [2]
+    assert r._list_spans(text, key, budget) == [(10, 11)]
+    assert budget[0] < 0
+    assert r._list_spans(text, key, [0]) is None
+    bad = 'api_key: [\\"ab"xyz]'
+    key = next(r._KEY.finditer(bad))
+    budget = [1000]
+    assert r._list_spans(bad, key, budget) is None
+    assert budget[0] <= 1000 - (len(bad) - 10)
