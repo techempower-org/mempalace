@@ -294,3 +294,161 @@ class TestRemoteHlcIsAClock:
         finally:
             ls.close()
         assert "malformed hlc" in caplog.text
+
+
+# --- xreview round 1 on PR 714 ---------------------------------------------
+
+
+def _artifact_event(src, **overrides):
+    """One of ``src``'s ops that carries an artifact, as /sync/ops serves it."""
+    art = src.put_artifact(kind="note", content="artifact body", created_by="agent-a")
+    _append(src, body="with artifact", artifact_ids=[art["id"]])
+    event = dict(src.list_ops(src.replica_id, 0)[-1])
+    event.update(overrides)
+    return event, art
+
+
+class TestHostilePeerShapes:
+    """A present value of the wrong type is refused, even when it is falsy."""
+
+    _run = staticmethod(TestHostilePeer._run)
+
+    @pytest.mark.parametrize("vector", [[], 0, "", False])
+    def test_falsy_version_vector_of_the_wrong_type(self, ls_a, vector):
+        with pytest.raises(logsync.SyncPeerError, match="version_vector is not an object"):
+            self._run(ls_a, lambda *a, **k: {"replica_id": "rep_evil", "version_vector": vector})
+
+    @pytest.mark.parametrize("page", [[], {}, {"events": {}}, {"events": False}, {"events": 0}])
+    def test_falsy_page_of_the_wrong_shape(self, ls_a, ls_b, page):
+        def fake_get(base_url, token, path, params=None):
+            if path == "/sync/version_vector":
+                return {"replica_id": "rep_evil", "version_vector": {ls_b.replica_id: 5}}
+            return page
+
+        with pytest.raises(logsync.SyncPeerError, match="/sync/ops"):
+            self._run(ls_a, fake_get)
+
+    @pytest.mark.parametrize("ids", [0, {}, "", False])
+    def test_falsy_artifact_ids_of_the_wrong_type(self, ls_a, ls_b, ids):
+        event = _remote_event(ls_b, artifact_ids=ids)
+
+        def fake_get(base_url, token, path, params=None):
+            if path == "/sync/version_vector":
+                return {"replica_id": "rep_evil", "version_vector": {ls_b.replica_id: 10}}
+            return {"events": [event]}
+
+        with pytest.raises((logsync.SyncPeerError, ValueError), match="artifact_ids"):
+            self._run(ls_a, fake_get)
+
+    def test_page_larger_than_asked_is_refused(self, ls_a, ls_b, monkeypatch):
+        monkeypatch.setattr(logsync, "_PULL_BATCH", 1)
+        _append(ls_b)
+        _append(ls_b)
+
+        def fake_get(base_url, token, path, params=None):
+            if path == "/sync/version_vector":
+                return {"replica_id": "rep_evil", "version_vector": ls_b.version_vector()}
+            return {"events": ls_b.list_ops(ls_b.replica_id, 0)}
+
+        with pytest.raises(logsync.SyncPeerError, match="more than the 1 asked for"):
+            self._run(ls_a, fake_get)
+        assert ls_b.replica_id not in ls_a.version_vector()
+
+
+class TestHostilePeerArtifacts:
+    _run = staticmethod(TestHostilePeer._run)
+
+    def test_artifact_answer_for_another_id_is_refused_and_not_stored(self, ls_a, ls_b):
+        event, art = _artifact_event(ls_b)
+        other = ls_b.put_artifact(kind="note", content="unrelated", created_by="agent-a")
+
+        def fake_get(base_url, token, path, params=None):
+            if path == "/sync/version_vector":
+                return {"replica_id": "rep_evil", "version_vector": ls_b.version_vector()}
+            if path == "/sync/ops":
+                return {"events": [event]}
+            return {"artifact": ls_b.get_artifact(other["id"])}
+
+        with pytest.raises(logsync.SyncPeerError, match="answered for artifact"):
+            self._run(ls_a, fake_get)
+        assert not ls_a.has_artifact(other["id"])
+
+    def test_event_that_will_be_refused_fetches_no_artifact(self, ls_a, ls_b):
+        event, art = _artifact_event(ls_b, type="Not A Type")
+        paths = []
+
+        def fake_get(base_url, token, path, params=None):
+            paths.append(path)
+            if path == "/sync/version_vector":
+                return {"replica_id": "rep_evil", "version_vector": ls_b.version_vector()}
+            if path == "/sync/ops":
+                return {"events": [event]}
+            return {"artifact": ls_b.get_artifact(art["id"])}
+
+        with pytest.raises(ValueError, match="not a valid event type"):
+            self._run(ls_a, fake_get)
+        assert "/sync/artifact" not in paths
+        assert not ls_a.has_artifact(art["id"])
+
+
+class TestHostilePeerBudget:
+    _run = staticmethod(TestHostilePeer._run)
+
+    def test_too_many_origins_is_refused(self, ls_a, monkeypatch):
+        monkeypatch.setattr(logsync, "_MAX_ORIGINS_PER_ROUND", 3)
+        vector = {f"rep_{i:012d}": 1 for i in range(4)}
+        with pytest.raises(logsync.SyncPeerError, match="4 origins"):
+            self._run(ls_a, lambda *a, **k: {"replica_id": "rep_evil", "version_vector": vector})
+
+    def test_request_budget_ends_the_round_and_the_next_carries_on(self, ls_a, ls_b, monkeypatch):
+        monkeypatch.setattr(logsync, "_MAX_REQUESTS_PER_ROUND", 3)
+        monkeypatch.setattr(logsync, "_PULL_BATCH", 1)
+        for _ in range(4):
+            _append(ls_b)
+        calls = []
+
+        def fake_get(base_url, token, path, params=None):
+            calls.append(path)
+            if path == "/sync/version_vector":
+                return {"replica_id": ls_b.replica_id, "version_vector": ls_b.version_vector()}
+            page = ls_b.list_ops(params["origin"], after_seq=int(params["after"]), limit=1)
+            return {"events": page}
+
+        stats = self._run(ls_a, fake_get)
+        assert len(calls) == 3  # the vector and two pages
+        assert stats["pulled_events"] == 2
+        assert stats["budget_exhausted"] is True
+        calls.clear()
+        stats = self._run(ls_a, fake_get)
+        assert stats["pulled_events"] == 2
+
+
+class TestSseIdFraming:
+    def test_nul_in_a_legacy_id_does_not_reach_the_id_field(self):
+        from mempalace.mcp_server import _sse_event_id
+
+        assert _sse_event_id("evt_1\r\nid: forged\x00x") == "evt_1  id: forged x"
+        assert _sse_event_id("evt_ok") == "evt_ok"
+
+
+class TestTransportResponseCap:
+    def test_a_reply_past_the_cap_is_refused(self, monkeypatch):
+        import io
+
+        from mempalace import transport
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(transport, "_MAX_RESPONSE_BYTES", 16)
+        monkeypatch.setattr(
+            transport, "_open_peer", lambda request, timeout: _Resp(b'{"x": "' + b"a" * 64 + b'"}')
+        )
+        with pytest.raises(transport.TransportError, match="more than 16 bytes"):
+            transport.http_request("http://peer.invalid", "", "/sync/version_vector")
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(b'{"x": 1}'))
+        assert transport.http_request("http://peer.invalid", "", "/x") == {"x": 1}

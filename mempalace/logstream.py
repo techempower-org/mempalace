@@ -580,8 +580,12 @@ class Logstream:
         well-formed one in SQLite's TEXT order, so ``max(hlc)`` would hand it
         to the clock and the replica could never be opened again. Walking
         down from the top and skipping what does not parse keeps the log
-        openable; the skipped rows stay where they are and are otherwise
-        inert. The first row parses in any healthy log, so this reads one.
+        openable. It restores local use, not replication of those rows: they
+        stay where they are, still count in the version vector and are still
+        served by /sync/ops, where a peer that checks stamps refuses them and
+        its pull of that origin stops at that row (each round reports it).
+        Repairing or quarantining such a row is an operator step, not done
+        here. The first row parses in any healthy log, so this reads one.
         """
         skipped = 0
         cursor = conn.execute("SELECT hlc FROM events WHERE hlc IS NOT NULL ORDER BY hlc DESC")
@@ -1288,6 +1292,73 @@ class Logstream:
         stamped by any other replica is refused, so a page served for one
         origin cannot move another origin's cursor.
         """
+        checked = self.check_remote_event(event, expected_origin=expected_origin)
+        if checked is None:
+            return False  # our own op echoed back — by definition already present
+        (
+            event_id,
+            event_type,
+            stream,
+            room,
+            topic,
+            from_agent,
+            to_agent,
+            correlation_id,
+            branch,
+            base_commit,
+            status,
+            body,
+            created_at,
+            metadata_json,
+            origin_replica,
+            origin_seq,
+            hlc,
+            artifact_ids,
+        ) = checked
+
+        with self._lock:
+            conn = self._conn()
+            with conn:
+                dup = conn.execute(
+                    "SELECT 1 FROM events WHERE id = ? OR (origin_replica = ? AND origin_seq = ?)",
+                    (event_id, origin_replica, origin_seq),
+                ).fetchone()
+                if dup:
+                    return False
+                for artifact_id in artifact_ids:
+                    found = conn.execute(
+                        "SELECT 1 FROM artifacts WHERE id = ?", (artifact_id,)
+                    ).fetchone()
+                    if not found:
+                        raise ValueError(
+                            f"remote event {event_id!r} references artifact "
+                            f"{artifact_id!r} not yet applied locally"
+                        )
+                conn.execute(
+                    "INSERT INTO events (id, type, stream, room, topic, from_agent, to_agent,"
+                    " correlation_id, branch, base_commit, status, body, created_at,"
+                    " metadata_json, origin_replica, origin_seq, hlc)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    checked[:17],
+                )
+                for artifact_id in artifact_ids:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO event_artifacts (event_id, artifact_id)"
+                        " VALUES (?, ?)",
+                        (event_id, artifact_id),
+                    )
+        # Absorb the remote instant so our next local op sorts after it.
+        self._clock.observe(hlc)
+        return True
+
+    def check_remote_event(self, event, expected_origin: Optional[str] = None):
+        """Every check ``apply_remote_event`` makes, without storing anything.
+
+        Returns the sanitized fields in insert order followed by the
+        artifact ids, or None for our own op echoed back. The sync engine
+        calls this before it fetches an event's artifacts, so an event that
+        will be refused costs no request and stores no artifact.
+        """
         if not isinstance(event, dict):
             raise ValueError("remote event must be an object")
         for key in (
@@ -1328,66 +1399,37 @@ class Logstream:
                 f"not the origin {expected_origin!r} it was served for"
             )
         if origin_replica == self.replica_id:
-            return False  # our own op echoed back — by definition already present
-        raw_artifact_ids = event.get("artifact_ids") or []
+            return None
+        # Absent or null means none; anything else present must be a list,
+        # even when it is falsy (0, "", {}), or it would pass as "no artifacts".
+        raw_artifact_ids = event.get("artifact_ids")
+        if raw_artifact_ids is None:
+            raw_artifact_ids = []
         if not isinstance(raw_artifact_ids, list):
             raise ValueError("artifact_ids must be a list of artifact id strings")
         artifact_ids = list(
             dict.fromkeys(_sanitize_routing(a, "artifact_id") for a in raw_artifact_ids)
         )
-
-        with self._lock:
-            conn = self._conn()
-            with conn:
-                dup = conn.execute(
-                    "SELECT 1 FROM events WHERE id = ? OR (origin_replica = ? AND origin_seq = ?)",
-                    (event_id, origin_replica, origin_seq),
-                ).fetchone()
-                if dup:
-                    return False
-                for artifact_id in artifact_ids:
-                    found = conn.execute(
-                        "SELECT 1 FROM artifacts WHERE id = ?", (artifact_id,)
-                    ).fetchone()
-                    if not found:
-                        raise ValueError(
-                            f"remote event {event_id!r} references artifact "
-                            f"{artifact_id!r} not yet applied locally"
-                        )
-                conn.execute(
-                    "INSERT INTO events (id, type, stream, room, topic, from_agent, to_agent,"
-                    " correlation_id, branch, base_commit, status, body, created_at,"
-                    " metadata_json, origin_replica, origin_seq, hlc)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        event_id,
-                        event_type,
-                        stream,
-                        room,
-                        topic,
-                        from_agent,
-                        to_agent,
-                        correlation_id,
-                        branch,
-                        base_commit,
-                        status,
-                        body,
-                        created_at,
-                        metadata_json,
-                        origin_replica,
-                        origin_seq,
-                        hlc,
-                    ),
-                )
-                for artifact_id in artifact_ids:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO event_artifacts (event_id, artifact_id)"
-                        " VALUES (?, ?)",
-                        (event_id, artifact_id),
-                    )
-        # Absorb the remote instant so our next local op sorts after it.
-        self._clock.observe(hlc)
-        return True
+        return (
+            event_id,
+            event_type,
+            stream,
+            room,
+            topic,
+            from_agent,
+            to_agent,
+            correlation_id,
+            branch,
+            base_commit,
+            status,
+            body,
+            created_at,
+            metadata_json,
+            origin_replica,
+            origin_seq,
+            hlc,
+            artifact_ids,
+        )
 
     def has_artifact(self, artifact_id: str) -> bool:
         """Cheap existence probe (no content transfer) for the sync engine."""

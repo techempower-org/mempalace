@@ -1076,6 +1076,18 @@ def _sse_release_slot(httpd) -> None:
         httpd.sse_clients -= 1
 
 
+def _sse_event_id(value) -> str:
+    """One SSE ``id`` field for an event id.
+
+    A line break in an id (a remote event applied before ids were checked)
+    must not open another field, and a NUL makes an SSE client ignore the id
+    field altogether. Ids are checked for control characters on the way in,
+    so only a row stored before that check is rewritten, and its resume token
+    is then the rewritten form.
+    """
+    return str(value).replace("\r", " ").replace("\n", " ").replace("\x00", " ")
+
+
 def _http_serve_logstream_stream(handler) -> None:
     """RFC 003 phase 5: live logstream tail over Server-Sent Events.
 
@@ -1160,9 +1172,7 @@ def _http_serve_logstream_stream(handler) -> None:
                 else _call_logstream(lambda ls: ls.list_events(limit=_SSE_BATCH_LIMIT, **filters))
             )
             for event in events:
-                # One SSE field per id: a line break in an id (a remote event
-                # applied before ids were checked) must not open another field.
-                event_id = str(event["id"]).replace("\r", " ").replace("\n", " ")
+                event_id = _sse_event_id(event["id"])
                 frame = (
                     f"id: {event_id}\n"
                     f"event: logstream\n"

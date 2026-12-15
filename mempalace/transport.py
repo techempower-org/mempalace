@@ -88,6 +88,17 @@ def load_peers(palace_path: str) -> list[dict]:
     return peers
 
 
+# A peer's reply is read into memory whole, so its size is capped: a legit
+# page is at most 500 events of at most 256 KiB each (JSON-escaped), and an
+# artifact at most 4 MiB, both well under this. Past it the reply is refused
+# rather than read to the end.
+_MAX_RESPONSE_BYTES = 512 * 1024 * 1024
+
+
+def _open_peer(request, timeout):
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
 def http_request(base_url: str, token: str, path: str, params: dict = None) -> dict:
     """The HTTPS wire primitive: one bearer-authenticated GET, JSON back."""
     url = base_url.rstrip("/") + path
@@ -97,8 +108,11 @@ def http_request(base_url: str, token: str, path: str, params: dict = None) -> d
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=_http_timeout_s()) as response:
-            return json.loads(response.read().decode("utf-8"))
+        with _open_peer(request, _http_timeout_s()) as response:
+            raw = response.read(_MAX_RESPONSE_BYTES + 1)
+        if len(raw) > _MAX_RESPONSE_BYTES:
+            raise TransportError(f"{url}: reply is more than {_MAX_RESPONSE_BYTES} bytes")
+        return json.loads(raw.decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise TransportError(f"{url}: {exc}") from None
 

@@ -41,6 +41,14 @@ _PULL_BATCH = 500
 # more cannot hold the round open for ever; the next round carries on.
 _MAX_BATCHES_PER_ORIGIN = 200
 
+# A round's whole budget against one peer (xreview round 1 on PR 714): the
+# page cap alone bounds one origin, not a vector naming thousands of them or
+# a page of events that each name many artifacts. Every request counts; a
+# round that spends the budget stops cleanly and the next one carries on from
+# the local vector, since every apply is idempotent.
+_MAX_ORIGINS_PER_ROUND = 1024
+_MAX_REQUESTS_PER_ROUND = 2000
+
 
 def _sequence(value, what: str, url: str) -> int:
     """A sequence number a peer reported, or ``SyncPeerError`` naming it.
@@ -72,12 +80,20 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
     before the event that references them, and every apply is idempotent,
     so a crash mid-round just means the next round re-pulls the tail.
     """
+    requests = 1
     remote = _peer_get(url, token, "/sync/version_vector")
     if not isinstance(remote, dict):
         raise SyncPeerError(f"{url}: /sync/version_vector did not answer with an object")
-    remote_vector = remote.get("version_vector") or {}
+    # Absent means an empty mesh; present must be an object, even when falsy.
+    remote_vector = remote.get("version_vector", {})
     if not isinstance(remote_vector, dict):
         raise SyncPeerError(f"{url}: version_vector is not an object")
+    if len(remote_vector) > _MAX_ORIGINS_PER_ROUND:
+        raise SyncPeerError(
+            f"{url}: version_vector names {len(remote_vector)} origins; "
+            f"at most {_MAX_ORIGINS_PER_ROUND} are pulled"
+        )
+    budget_exhausted = False
     remote_replica = remote.get("replica_id", "?")
     local_vector = ls.version_vector()
 
@@ -95,16 +111,25 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
         origin_pulled = 0
         batches = 0
         while after < remote_top and batches < _MAX_BATCHES_PER_ORIGIN:
+            if requests >= _MAX_REQUESTS_PER_ROUND:
+                budget_exhausted = True
+                break
             batches += 1
+            requests += 1
             page = _peer_get(
                 url,
                 token,
                 "/sync/ops",
                 {"origin": origin, "after": after, "limit": _PULL_BATCH},
             )
-            batch = (page.get("events") if isinstance(page, dict) else None) or []
+            batch = page.get("events") if isinstance(page, dict) else None
             if not isinstance(batch, list):
-                raise SyncPeerError(f"{url}: /sync/ops events is not a list")
+                raise SyncPeerError(f"{url}: /sync/ops did not answer with an events list")
+            if len(batch) > _PULL_BATCH:
+                raise SyncPeerError(
+                    f"{url}: /sync/ops served {len(batch)} events, "
+                    f"more than the {_PULL_BATCH} asked for"
+                )
             if not batch:
                 break  # peer's vector promised more than it served; stop cleanly
             for event in batch:
@@ -118,24 +143,28 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
                     raise SyncPeerError(
                         f"{url}: /sync/ops for {origin!r} after {after} served origin_seq {seq!r}"
                     )
-                artifact_ids = event.get("artifact_ids") or []
-                if not isinstance(artifact_ids, list):
-                    raise SyncPeerError(
-                        f"{url}: event {event.get('id')!r} artifact_ids is not a list"
-                    )
-                for artifact_id in artifact_ids:
-                    if not isinstance(artifact_id, str) or not artifact_id:
-                        raise SyncPeerError(
-                            f"{url}: event {event.get('id')!r} names an artifact {artifact_id!r}"
-                        )
-                    if ls.has_artifact(artifact_id):
-                        continue
+                # Every check the apply makes, before any artifact is asked
+                # for: an event that will be refused costs no request and
+                # stores nothing. None is our own op echoed back.
+                checked = ls.check_remote_event(event, expected_origin=origin)
+                artifact_ids = checked[-1] if checked is not None else []
+                missing = [a for a in artifact_ids if not ls.has_artifact(a)]
+                if requests + len(missing) > _MAX_REQUESTS_PER_ROUND:
+                    budget_exhausted = True
+                    break
+                for artifact_id in missing:
+                    requests += 1
                     answer = _peer_get(url, token, "/sync/artifact", {"id": artifact_id})
                     artifact = answer.get("artifact") if isinstance(answer, dict) else None
-                    if not artifact:
+                    if not isinstance(artifact, dict) or not artifact:
                         raise SyncPeerError(
                             f"{url}: peer served event {event.get('id')!r} but not "
                             f"its artifact {artifact_id!r}"
+                        )
+                    if artifact.get("id") != artifact_id:
+                        raise SyncPeerError(
+                            f"{url}: /sync/artifact for {artifact_id!r} answered for "
+                            f"artifact {artifact.get('id')!r}"
                         )
                     if ls.apply_remote_artifact(artifact):
                         pulled_artifacts += 1
@@ -143,8 +172,17 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
                     pulled_events += 1
                     origin_pulled += 1
                 after = seq
+            if budget_exhausted:
+                break
         if origin_pulled:
             per_origin[origin] = origin_pulled
+        if budget_exhausted:
+            logger.info(
+                "logstream sync with %s: %d requests spent; the next round carries on",
+                url,
+                requests,
+            )
+            break
 
     return {
         "peer_url": url,
@@ -152,6 +190,7 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
         "pulled_events": pulled_events,
         "pulled_artifacts": pulled_artifacts,
         "per_origin": per_origin,
+        "budget_exhausted": budget_exhausted,
         # The peer's vector at round start — consumers (the /sync/peers
         # estate endpoint, PalaceMind's mesh view) compute drift from it.
         "remote_version_vector": remote_vector,
