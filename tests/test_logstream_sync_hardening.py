@@ -880,3 +880,24 @@ class TestLegitRecordsFitTheCaps:
             _append(ls_b, artifact_ids=ids)
         with pytest.raises(ValueError, match=cap):
             ls_a.check_remote_event(_remote_event(ls_b, artifact_ids=ids))
+
+
+class TestTransportReadsNoMoreThanDeclared:
+    def test_a_body_longer_than_its_declared_length_is_refused(self, monkeypatch):
+        import io
+
+        from mempalace import transport
+
+        class _Liar(io.BytesIO):
+            headers = {"Content-Length": "8"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        body = b'{"x": "' + b"a" * 64 + b'"}'
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Liar(body))
+        with pytest.raises(transport.ReplyTooLarge, match="more than 8 bytes"):
+            transport.http_request("http://peer.invalid", "", "/x", max_bytes=1024)
