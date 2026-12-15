@@ -1606,21 +1606,33 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     # the cap fails closed: one wide pass judges by presence anywhere in the text, not distance,
     # which redacts a superset and is itself a fixed point. Either way a second redact() changes
     # nothing.
-    for _ in range(_ASSIGNMENT_PASSES):
-        again = _redact_assignments(clean)
-        if again == clean:
+    # The passes after the assignments (bare key values, webhook ids, shapes) can make a list the assignments
+    # rejected readable: a long reference shortened to a placeholder fits the reference form, an encoded run that
+    # broke a list item becomes a placeholder item (xreview r8 of #717). So when one of them changes the text, the
+    # assignments run again on the result, until a round in which the later passes change nothing: then the
+    # assignments are settled and so are they, and a second redact() changes nothing. Their placeholders hold no
+    # long run, no digit after a webhook label and no 28-character id, so a later round finds nothing new for them;
+    # two rounds settle it, and the cap is a backstop.
+    for _ in range(_LATE_ROUNDS):
+        for _ in range(_ASSIGNMENT_PASSES):
+            again = _redact_assignments(clean)
+            if again == clean:
+                break
+            clean = again
+        else:
+            clean = _redact_assignments(clean, wide=True)
+        settled = clean
+        clean = _redact_bare_key_values(clean)
+        clean = _redact_webhook_ids(clean)
+        if not skip_shapes:
+            clean = _redact_shapes(clean, skip_hex)
+        if clean == settled:
             break
-        clean = again
-    else:
-        clean = _redact_assignments(clean, wide=True)
-    clean = _redact_bare_key_values(clean)
-    clean = _redact_webhook_ids(clean)
-    if not skip_shapes:
-        clean = _redact_shapes(clean, skip_hex)
     return text if clean == text else clean
 
 
 _ASSIGNMENT_PASSES = 8
+_LATE_ROUNDS = 4
 
 # A bare ``key`` or ``access`` name is too common to be a secret name (``sort(key=…)``, ``key: value``
 # in prose), so _SECRET_NAME leaves it; but a long random-looking value right after one is a

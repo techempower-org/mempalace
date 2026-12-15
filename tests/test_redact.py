@@ -3656,3 +3656,24 @@ def test_a_bracketed_placeholder_item_does_not_make_the_list_fall_back(ph):
     assert k not in out
     assert out == f"api_key: [{ph}, '[redacted assignment]']"
     assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        # xreview r8 of #717: a reference over the 100-character limit, shortened by the hex shape to fit it
+        lambda k: "password: [<your key " + "0123456789abcdef" * 8 + f">, '{k}']",
+        # an encoded run that broke a list item, replaced by the encoded shape
+        lambda k: "password: [abc\\/" + _rand_seg(_random.Random(11), 20) + f", '{k}']",
+        lambda k: (
+            f"api_key: [{_rand_seg(_random.Random(12), 10)}\\/{_rand_seg(_random.Random(13), 20)}, '{k}']"
+        ),
+    ],
+)
+def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
+    """xreview r8 of #717: the later passes (shapes, webhook ids) can turn a rejected list into a readable one; the
+    assignments then run again, so the first redact() takes the list and a second changes nothing."""
+    k = _aes(20)
+    once = redact(build(k))
+    assert k not in once
+    assert redact(once) == once
