@@ -64,6 +64,22 @@ def is_regular_or_absent(path: PathLike) -> bool:
     return stat.S_ISREG(st.st_mode)
 
 
+def _refuse_non_regular_leaf(name: str) -> None:
+    """Raise unless ``name`` is a regular file or absent, before any open.
+
+    Without ``O_NOFOLLOW`` an ``O_CREAT`` open follows a dangling link and
+    creates its target outside the project before any check on the
+    descriptor can run. (A separate function so a test can stand in for a
+    link swapped in just after this check.)
+    """
+    try:
+        before = os.lstat(name)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(before.st_mode):
+        raise OSError(errno.EINVAL, f"{name} is not a regular file")
+
+
 def open_regular(path: PathLike, flags: int = os.O_RDONLY, mode: int = 0o666) -> int:
     """Open ``path`` and return the descriptor only if it is a regular file there.
 
@@ -76,15 +92,8 @@ def open_regular(path: PathLike, flags: int = os.O_RDONLY, mode: int = 0o666) ->
     the check. Anything refused is closed and raised as ``OSError``.
     """
     name = str(path)
-    # Before the open as well as after it: without ``O_NOFOLLOW`` an
-    # ``O_CREAT`` open follows a dangling link and creates its target
-    # outside the project before any check on the descriptor can run.
-    try:
-        before = os.lstat(name)
-    except FileNotFoundError:
-        before = None
-    if before is not None and not stat.S_ISREG(before.st_mode):
-        raise OSError(errno.EINVAL, f"{name} is not a regular file")
+    _refuse_non_regular_leaf(name)
+    # ``O_NOFOLLOW`` and the checks below cover a name swapped after that.
     fd = os.open(name, flags | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY, mode)
     try:
         opened = os.fstat(fd)

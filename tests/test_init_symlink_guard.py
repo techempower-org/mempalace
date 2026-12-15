@@ -437,3 +437,33 @@ class TestOpenRegularWithoutNoFollow:
         with pytest.raises(OSError, match="not a regular file"):
             fsio.open_regular(project / ".gitignore", os.O_WRONLY | os.O_APPEND | os.O_CREAT)
         assert not target.exists()
+
+
+class TestOpenRegularAfterTheLeafCheck:
+    """A link swapped in after the pre-open lstat: O_NOFOLLOW refuses the
+    open itself, and without it the name/inode check refuses the descriptor."""
+
+    @pytest.fixture
+    def swapped(self, monkeypatch):
+        from mempalace import fsio
+
+        monkeypatch.setattr(fsio, "_refuse_non_regular_leaf", lambda _name: None)
+        return fsio
+
+    def test_o_nofollow_refuses_a_create_through_a_late_dangling_link(
+        self, swapped, project, tmp_path
+    ):
+        target = tmp_path / "home" / "created_by_init"
+        target.parent.mkdir(exist_ok=True)
+        _symlink(target, project / ".gitignore")
+        with pytest.raises(OSError):
+            swapped.open_regular(project / ".gitignore", os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        assert not target.exists()
+
+    def test_identity_check_refuses_a_late_link_without_o_nofollow(
+        self, swapped, project, victim, monkeypatch
+    ):
+        monkeypatch.setattr(swapped, "_O_NOFOLLOW", 0)
+        _symlink(victim, project / "notes.md")
+        with pytest.raises(OSError, match="not a regular file"):
+            swapped.open_regular(project / "notes.md")
