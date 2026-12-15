@@ -46,9 +46,17 @@ def _list(tmp_path: Path, code: str, report):
     _write(rep, report)
     out = tmp_path / "recheck.txt"
     out.write_text("stale line from an earlier run\n")
+    gh_out = tmp_path / "gh_output"
+    gh_out.write_text("")
     proc = subprocess.run(["bash", str(SCRIPT), "list", code, str(rep), str(out), "0"],
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "GITHUB_OUTPUT": str(gh_out)})
     return proc, out.read_text().splitlines()
+
+
+def _skips(tmp_path: Path) -> bool:
+    """Whether list told the workflow to skip the recheck (the only skip: an explicit recheck=no)."""
+    return "recheck=no" in (tmp_path / "gh_output").read_text().splitlines()
 
 
 def _verify(tmp_path: Path, code: str, listed, report):
@@ -72,6 +80,7 @@ def test_failed_and_timed_out_urls_listed_once_each(tmp_path):
     proc, lines = _list(tmp_path, "2", report)
     assert proc.returncode == 0, proc.stderr
     assert lines == ["https://a.example.test/x", "https://b.example.test/y", "https://c.example.test/slow"]
+    assert not _skips(tmp_path)
 
 
 def test_timeouts_alone_are_rechecked(tmp_path):
@@ -91,6 +100,7 @@ def test_first_run_passed_means_nothing_to_recheck(tmp_path):
     proc, lines = _list(tmp_path, "0", None)
     assert proc.returncode == 0, proc.stderr
     assert lines == []
+    assert _skips(tmp_path)
 
 
 @pytest.mark.parametrize("code", ["1", "3", "", "02"])
@@ -98,6 +108,7 @@ def test_a_lychee_error_that_is_not_a_link_failure_fails(tmp_path, code):
     proc, lines = _list(tmp_path, code, _report(error={"README.md": [_body("https://d.example.test/", 500)]}))
     assert proc.returncode != 0
     assert lines == []
+    assert not _skips(tmp_path)
 
 
 def test_a_failed_local_link_fails_without_a_recheck(tmp_path):
@@ -138,6 +149,7 @@ def test_link_failures_without_a_usable_list_fail_closed(tmp_path, report):
     proc, lines = _list(tmp_path, "2", report)
     assert proc.returncode != 0, proc.stdout
     assert lines == []
+    assert not _skips(tmp_path)
 
 
 # ── verify ────────────────────────────────────────────────────────────
@@ -227,11 +239,14 @@ def test_workflow_runs_first_pass_soft_then_rechecks_and_verifies():
     assert "output: lychee/out.json" in first and "format: json" in first
     assert "steps.lychee.outputs.exit_code" in listing
     assert "scripts/lychee-recheck.sh list" in listing and "lychee/recheck.txt" in listing
-    assert "if: steps.failed.outputs.count != '0'" in recheck
+    # The only skip signal is the helper's explicit recheck=no; the step itself publishes nothing (#719 r3: a
+    # `count=$(grep -c ... || true)` there published 0 on a grep error and skipped the recheck).
+    assert "GITHUB_OUTPUT" not in listing and "grep" not in listing
+    assert "if: steps.failed.outputs.recheck != 'no'" in recheck
     assert "id: recheck" in recheck and "lychee/recheck.txt" in recheck and "--verbose" in recheck
     assert "output: lychee/recheck.json" in recheck and "format: json" in recheck
     assert "--config lychee.toml" in recheck
-    assert "if: steps.failed.outputs.count != '0'" in verify
+    assert "if: steps.failed.outputs.recheck != 'no'" in verify
     assert "steps.recheck.outputs.exit_code" in verify
     assert "scripts/lychee-recheck.sh verify" in verify and "lychee/recheck.json" in verify
 

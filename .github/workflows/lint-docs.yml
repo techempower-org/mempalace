@@ -135,14 +135,13 @@ jobs:
           FIRST_EXIT: ${{ steps.lychee.outputs.exit_code }}
         run: |
           bash scripts/lychee-recheck.sh list "$FIRST_EXIT" lychee/out.json lychee/recheck.txt 120
-          echo "count=$(grep -c . lychee/recheck.txt || true)" >> "$GITHUB_OUTPUT"
 
       # --verbose fills the report's success_map, which the verify step
       # reads: every listed URL must be in it, so a URL the plaintext
       # extraction missed fails the job instead of passing unchecked.
       - name: Recheck the failed URLs once
         id: recheck
-        if: steps.failed.outputs.count != '0'
+        if: steps.failed.outputs.recheck != 'no'
         uses: lycheeverse/lychee-action@v2
         with:
           format: json
@@ -157,7 +156,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Fail unless every rechecked URL answered
-        if: steps.failed.outputs.count != '0'
+        if: steps.failed.outputs.recheck != 'no'
         env:
           RECHECK_EXIT: ${{ steps.recheck.outputs.exit_code }}
         run: bash scripts/lychee-recheck.sh verify "$RECHECK_EXIT" lychee/recheck.txt lychee/recheck.json

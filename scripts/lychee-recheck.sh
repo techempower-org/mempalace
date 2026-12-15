@@ -11,8 +11,10 @@
 # an unrelated PR's gate red; a broken link fails both runs and still does.
 #
 # `list`, by the first run's EXIT_CODE:
-#   0      nothing failed: an empty OUT_LIST, exit 0 (the recheck and verify steps are skipped)
+#   0      nothing failed: an empty OUT_LIST, `recheck=no` to $GITHUB_OUTPUT, exit 0
 #   2      link failures: the list above, from error_map and timeout_map (fail_map on lychee before 0.15)
+# The workflow skips the recheck and verify steps only on an explicit `recheck=no`, which only the EXIT_CODE 0 path
+# writes; any other outcome that lets the job go on runs them, and verify fails closed on an empty or missing list.
 #   other  lychee itself failed (1 runtime error, 3 config error): exit 1, no recheck
 # Every path below fails closed (exit 1, OUT_LIST left empty):
 #   - the report is unreadable or has no error map;
@@ -42,7 +44,10 @@ list() {
   local wait_s="${4:-120}" tmp n bad rc
   : > "$out" || die "cannot write $out"
   case "$code" in
-    0) echo "lychee-recheck: the first run passed; nothing to recheck"; return 0 ;;
+    0) if [ -n "${GITHUB_OUTPUT:-}" ]; then
+         echo "recheck=no" >> "$GITHUB_OUTPUT" || die "cannot write GITHUB_OUTPUT"
+       fi
+       echo "lychee-recheck: the first run passed; nothing to recheck"; return 0 ;;
     2) ;;
     *) die "the first run failed with exit '$code' (not a link failure); no recheck" ;;
   esac
