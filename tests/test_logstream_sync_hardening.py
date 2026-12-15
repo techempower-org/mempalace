@@ -912,7 +912,6 @@ class TestTransportReadsNoMoreThanDeclared:
         assert resp.tell() == 8
         assert all(0 < n <= 8 for n in reads)
 
-
     def test_a_reader_returning_more_than_asked_is_refused(self, monkeypatch):
         import io
 

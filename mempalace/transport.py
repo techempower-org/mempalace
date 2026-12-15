@@ -158,7 +158,9 @@ def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
         if not chunk:
             # read1 can return EOF without IncompleteRead: a short body that
             # happens to be valid JSON would otherwise pass as the reply.
-            raise TransportError(f"{url}: reply ended after {total} of its declared {declared} bytes")
+            raise TransportError(
+                f"{url}: reply ended after {total} of its declared {declared} bytes"
+            )
         if len(chunk) > asked:
             raise ReplyTooLarge(f"{url}: a read returned more than the {asked} bytes asked for")
         total += len(chunk)
