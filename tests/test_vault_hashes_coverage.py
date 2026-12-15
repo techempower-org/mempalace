@@ -482,6 +482,8 @@ def test_public_key_checks_scan_in_linear_time(scales_linearly):
     # CI runner (3.10, mempalace PR 709) while main and the other versions were green (fbc43bb9's pattern)
     scales_linearly(
         lambda n: "\n".join(f"{NATS_DOCS_USER} {RCPT} {FPR} {PORT}" for _ in range(n)),
-        lambda notes: VH.secret_fields([{"name": "n", "type": 2, "notes": notes, "fields": [_declared(PORT)]}]),
+        lambda notes: VH.secret_fields(
+            [{"name": "n", "type": 2, "notes": notes, "fields": [_declared(PORT)]}]
+        ),
         n=375,
     )
