@@ -1076,6 +1076,20 @@ def _sse_release_slot(httpd) -> None:
         httpd.sse_clients -= 1
 
 
+def _sse_event_id(value) -> str:
+    """One SSE ``id`` field for an event id.
+
+    A line break in an id (a remote event applied before ids were checked)
+    must not open another field, and a NUL makes an SSE client ignore the id
+    field altogether. Ids are checked for control characters on the way in,
+    so only a row stored before that check is rewritten. The rewrite is lossy
+    (``"evt\\nx"`` and ``"evt x"`` frame alike) and nothing maps it back to
+    the stored id, so such a legacy row is not a reliable ``Last-Event-ID``:
+    a client resuming from it may not resume where it left off.
+    """
+    return str(value).replace("\r", " ").replace("\n", " ").replace("\x00", " ")
+
+
 def _http_serve_logstream_stream(handler) -> None:
     """RFC 003 phase 5: live logstream tail over Server-Sent Events.
 
@@ -1160,8 +1174,9 @@ def _http_serve_logstream_stream(handler) -> None:
                 else _call_logstream(lambda ls: ls.list_events(limit=_SSE_BATCH_LIMIT, **filters))
             )
             for event in events:
+                event_id = _sse_event_id(event["id"])
                 frame = (
-                    f"id: {event['id']}\n"
+                    f"id: {event_id}\n"
                     f"event: logstream\n"
                     f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                 )

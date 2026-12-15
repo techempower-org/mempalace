@@ -209,7 +209,7 @@ author order. The anti-entropy pull unit.
 #### `apply_remote_event`
 
 ```python
-def apply_remote_event(self, event: dict) -> bool
+def apply_remote_event(self, event: dict, expected_origin: Optional[str] = None) -> bool
 ```
 
 Fold one remote op into the local log, idempotently.
@@ -221,6 +221,29 @@ applied (sync pulls artifacts first) so readers never see a dangling
 id, same invariant as append_event. Returns True if inserted, False
 if we already had it. Raises ValueError on malformed input or a
 missing artifact.
+
+A peer is trusted for what it relays, not for its shape: every field
+passes the same checks ``append_event`` applies to a local author
+(types, lengths, the body cap, no control characters in an id, an
+``origin_seq`` that is a positive integer), so a peer cannot plant
+an unbounded body, a non-numeric sequence number that stops every
+other replica's pull, or an id that breaks the SSE stream. With
+``expected_origin`` (the replica whose ops were asked for) an event
+stamped by any other replica is refused, so a page served for one
+origin cannot move another origin's cursor.
+
+#### `check_remote_event`
+
+```python
+def check_remote_event(self, event, expected_origin: Optional[str] = None)
+```
+
+Every check ``apply_remote_event`` makes, without storing anything.
+
+Returns the sanitized fields in insert order followed by the
+artifact ids, or None for our own op echoed back. The sync engine
+calls this before it fetches an event's artifacts, so an event that
+will be refused costs no request and stores no artifact.
 
 #### `has_artifact`
 
