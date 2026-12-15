@@ -1984,17 +1984,15 @@ def _value_span(text: str, key: re.Match):
 # anything else where a comma or the closing bracket belongs, leaves the value to the scalar rules (which leave
 # a list after ":"; the long-id shapes may still catch its items). A list cut off by the end of the text is
 # taken as far as it goes. After a tight "=" (``KEY=[…]``) the old rule stands: everything to the next blank.
-# One scan moves forward every turn, so it is linear in its list. Scans of different keys can overlap only where
-# a key sits inside a kept item of an earlier list; to bound that whatever the input (xreview r2 and r3 of #717),
-# every character a scan moves past (item, quotes, comma, blanks; a quote that never closes is charged to the end
-# of the text) is charged to one budget shared by every scan in the assignment pass, a few times the text's
-# length. Once it is spent, the remaining keys get the scalar rules alone, which is what they got before lists
-# were read. A turn is charged after it moves, so all the list scans of a pass move past at most the budget plus
-# the text's length. Each turn also reads a bounded amount it does not move past (a failed reference attempt reads
-# at most about 200 characters), so the work of all list scans in a pass is linear in the text, not bounded by
-# the budget exactly.
-_LIST_BUDGET_PER_CHAR = 4
-_LIST_BUDGET_FLOOR = 4096
+# One scan moves forward every turn, so it is linear in its list. Scans of different keys can overlap where a key
+# sits inside a kept item of an earlier list (xreview r2-r4 of #717): they then meet the same turn starts (a turn
+# starts after a comma and its blanks, wherever the scan began). What a scan does from a turn start depends only on
+# the text, so every scan in one assignment pass shares a memo of each turn start's outcome (its spans to the end
+# of the list, or None), and a scan that reaches a known start stops there. Every turn start is then scanned once
+# per pass, and each turn reads its own stretch plus a bounded look-ahead (a failed reference attempt, about 200
+# characters), so all the list scans of a pass are linear in the text. The outcome is the one an unshared scan
+# gets: unlike a budget (rounds 2-6), it does not depend on the text's length, so a later pass that shortens the
+# text cannot change a list's outcome on a second redact() (xreview r7).
 _LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
 _LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
 # A bare item kept as is: a reference or placeholder, including the bracketed forms _NOT_A_VALUE knows that
@@ -2003,27 +2001,34 @@ _LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
 _LIST_REFERENCE = re.compile(_LEADING_REFERENCE.pattern + r"|\[REDACTED-[A-Z0-9\-]{1,40}\]\**")
 
 
-def _list_spans(text: str, key: re.Match, budget: List[int]):
-    """Spans of the items of a flat list right after ``key``; None when no flat list starts there, or when
-    ``budget`` (characters left to scan in this pass, shared by every key) is spent before an item starts;
-    the turn that spends it still finishes, so a list can end with the budget below zero."""
+def _list_spans(
+    text: str, key: re.Match, memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]]
+):
+    """Spans of the items of a flat list right after ``key``; None when no flat list starts there. ``memo`` is
+    shared by every key of one assignment pass over ``text``: turn start -> (the outcome of the scan that passed
+    it, how many of its spans came before that start)."""
     at = key.end()
-    if key.group("sep") == "=" or not text.startswith("[", at) or budget[0] <= 0:
+    if key.group("sep") == "=" or not text.startswith("[", at):
         return None
-    i, spans = _LIST_BLANK.match(text, at + 1).end(), []
-    budget[0] -= i - at
+    i = _LIST_BLANK.match(text, at + 1).end()
     if text.startswith("]", i):
         return []
+    spans: List[Tuple[int, int]] = []
+    path: List[Tuple[int, int]] = []
     while True:  # each turn moves i forward, so one scan is linear in its list
-        if budget[0] <= 0:
-            return None
+        known = memo.get(i)
+        if known is not None:
+            tail, before = known
+            result = None if tail is None else spans + tail[before:]
+            break
+        path.append((i, len(spans)))
         if i >= len(text):
-            return spans  # cut off by the end of the text
-        start = i
+            result = spans  # cut off by the end of the text
+            break
         q = _quoted(text, i)
         if q is False:
-            budget[0] -= len(text) - i  # a failed quote search, charged conservatively to the end
-            return None
+            result = None
+            break
         if q is not None:
             s, e = q
             close = e + (2 if text.startswith('\\"', e) else 1)
@@ -2035,7 +2040,8 @@ def _list_spans(text: str, key: re.Match, budget: List[int]):
             ref = _LIST_REFERENCE.match(text, i)
             v = ref or _LIST_SCALAR.match(text, i)
             if v is None:
-                return None
+                result = None
+                break
             s, e = v.span()
             close = e
         if e > s and not _placeholder_value(text[s:e]):
@@ -2044,13 +2050,16 @@ def _list_spans(text: str, key: re.Match, budget: List[int]):
         comma = text.startswith(",", i)
         if comma:
             i = _LIST_BLANK.match(text, i + 1).end()
-        # Every character this turn moved past, the blanks after the comma included.
-        budget[0] -= i - start + 1
         if i >= len(text):
-            return spans
+            result = spans
+            break
         if comma and text[i] != "]":
             continue  # a trailing comma closes the list like the last item
-        return spans if text[i] == "]" else None
+        result = spans if text[i] == "]" else None
+        break
+    for pos, before in path:
+        memo[pos] = (result, before)
+    return result
 
 
 def _redact_url_passwords(text: str) -> str:
@@ -2295,14 +2304,14 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
         else []
     )
     out, pos = [], 0
-    budget = [_LIST_BUDGET_PER_CHAR * len(text) + _LIST_BUDGET_FLOOR]
+    memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]] = {}
     for k in _KEY.finditer(text):
         if k.start() < pos:
             continue
         name = k.group("name")
         secret = _SECRET_NAME.search(name) is not None
         if secret or _bw_notes(text, k, items, wide):
-            spans = _list_spans(text, k, budget) if secret else None
+            spans = _list_spans(text, k, memo) if secret else None
             if spans is None:
                 span = _value_span(text, k)
                 spans = [span] if span else []

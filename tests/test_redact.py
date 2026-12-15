@@ -3534,36 +3534,6 @@ def test_a_kept_item_that_holds_an_assignment_is_still_scanned():
     assert redact(out) == out
 
 
-def test_a_spent_list_budget_leaves_the_scalar_rules(monkeypatch):
-    """xreview r2 and r4 of #717: every list scan in one pass draws on a shared budget; once it is spent, a key
-    gets the scalar rules alone. With the budget at zero the list path never runs, and the whole redact() result
-    is main's (the expected strings below are main's output at 69d7dfd0 for these inputs)."""
-    import mempalace.redact as r
-
-    k = _aes(7)
-    text = f"'aesKey': ['{k}']"
-    assert k not in redact(text)
-    inner, inner2, long_ = "Abc" + "123xy", "Zz9" + "Yy8Xx7w", _rand_seg(_random.Random(9), 18)
-    main_cases = {
-        f"password: [<password={inner}>, 'short']": "password: [<password=[redacted assignment] 'short']",
-        f"password: ['{long_}', 'short'] tail": f"password: ['{_ph('quoted', long_)}', 'short'] tail",
-        f'api_key: ["$KEY", <secret={inner2}>] done': 'api_key: ["$KEY", <secret=[redacted assignment] done',
-    }
-    monkeypatch.setattr(r, "_LIST_BUDGET_PER_CHAR", 0)
-    monkeypatch.setattr(r, "_LIST_BUDGET_FLOOR", 0)
-    assert (
-        redact(text) == text
-    )  # main does not read a list after ":", and aesKey was no secret name there
-    for given, main_out in main_cases.items():
-        assert redact(given) == main_out
-    # A budget that runs out part way through a list leaves that list to the scalar rules too.
-    two = f"'aesKey': ['{k}', '{_aes(8)}']"
-    monkeypatch.setattr(r, "_LIST_BUDGET_FLOOR", 12)
-    assert redact(two) == two
-    for given, main_out in main_cases.items():
-        assert redact(given) == main_out
-
-
 @pytest.mark.parametrize(
     "build",
     [
@@ -3598,11 +3568,11 @@ def test_adversarial_list_nesting_stays_fast_and_idempotent(build):
     assert redact(out) == out
 
 
-def test_list_scans_read_at_most_the_budget_plus_the_text(monkeypatch):
-    """xreview r3 of #717: blanks after a comma were moved past but not charged, so many kept inner openers over
-    one long run of blanks read it once each (cubic work on quadratic text). This counts what the blank matcher
-    moves past, the part round 3 found uncharged; it bounds index movement, not every character a regex reads (a
-    failed reference attempt reads up to about 200 more per item: the adversarial test above covers that)."""
+def test_list_scans_visit_each_turn_start_once_per_pass(monkeypatch):
+    """xreview r3 and r4 of #717: kept inner openers over a long shared suffix (blanks, or failed reference
+    attempts) once made every inner scan read that suffix again. Scans share a memo of turn starts now, so one
+    assignment pass moves past each character of the text a bounded number of times; counted at the blank
+    matcher, which moves past the most."""
     import mempalace.redact as r
 
     real = r._LIST_BLANK
@@ -3615,41 +3585,64 @@ def test_list_scans_read_at_most_the_budget_plus_the_text(monkeypatch):
             return m
 
     monkeypatch.setattr(r, "_LIST_BLANK", Counting())
-    n = 20
-    text = (
+    n = 40
+    for text in (
         "password: ["
         + ", ".join(["<password: [>"] * n)
         + ", "
         + " " * (100 * n * n)
-        + "[redacted assignment]]"
-    )
-    out = redact(text)
-    assert redact(out) == out
-    # The repeated passes, the wide one, and the idempotence call's first.
-    passes = r._ASSIGNMENT_PASSES + 2
-    bound = r._LIST_BUDGET_PER_CHAR * len(text) + r._LIST_BUDGET_FLOOR + len(text)
-    assert read[0] <= passes * bound
-    read[0] = 0
-    r._redact_assignments(text)
-    assert read[0] <= bound
+        + "[redacted assignment]]",
+        "password: ["
+        + ", ".join(["<password: [>"] * n)
+        + ", "
+        + ", ".join(["<" + "g" * 99] * 1000)
+        + ", [",
+    ):
+        read[0] = 0
+        r._redact_assignments(text)
+        assert read[0] <= 2 * len(text)
+        out = redact(text)
+        assert redact(out) == out
 
 
-def test_list_scan_budget_accounting_is_conservative():
-    """xreview r5 of #717: the turn that spends the budget finishes (the list is still taken), and a failed
-    quote search is charged to the end of the text even when it stopped sooner."""
+def test_the_shared_memo_gives_every_key_the_outcome_of_its_own_scan():
+    """The memo only saves work: for every secret key in a text, the spans from a pass-wide memo equal the spans
+    from a fresh one, on lists that end, fail, are cut off, and nest openers in kept items."""
     import mempalace.redact as r
 
-    text = "api_key: [x]"
-    key = next(r._KEY.finditer(text))
-    budget = [2]
-    assert r._list_spans(text, key, budget) == [(10, 11)]
-    assert budget[0] < 0
-    assert r._list_spans(text, key, [0]) is None
-    bad = 'api_key: [\\"ab"xyz]'
-    key = next(r._KEY.finditer(bad))
-    budget = [1000]
-    assert r._list_spans(bad, key, budget) is None
-    assert budget[0] <= 1000 - (len(bad) - 10)
+    rnd = _random.Random(717)
+    items = [
+        "'a1B2c3D4e5F6g7H8'",
+        "<password: [>",
+        "[redacted assignment]",
+        "x",
+        "'",
+        "{",
+        "[",
+        "...",
+        "$K",
+    ]
+    for _ in range(300):
+        body = ", ".join(rnd.choice(items) for _ in range(rnd.randint(0, 8)))
+        text = "api_key: [" + body + rnd.choice(["]", "", ", [", "] tail", ","])
+        memo = {}
+        for k in r._KEY.finditer(text):
+            if r._SECRET_NAME.search(k.group("name")):
+                assert r._list_spans(text, k, memo) == r._list_spans(text, k, {}), text
+
+
+def test_a_later_pass_that_shortens_the_text_keeps_redact_a_fixed_point():
+    """xreview r7 of #717: with a length-scaled budget, a later pass (webhook ids) that shortened the text could let
+    a second redact() read a list the first skipped. The memo does not depend on length."""
+    text = (
+        "password: ["
+        + ", ".join(["<password: [>"] * 6)
+        + ", webhook_id="
+        + "1" * 10000
+        + ", [\npassword: ['short']"
+    )
+    once = redact(text)
+    assert redact(once) == once
 
 
 @pytest.mark.parametrize(
