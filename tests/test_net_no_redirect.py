@@ -138,33 +138,76 @@ PACKAGE = Path(__file__).resolve().parents[1] / "mempalace"
 REDIRECT_OK = {"update_awareness.py"}
 
 
-def _stdlib_http_calls(path: Path):
-    """(line, what) for each stdlib urlopen import or call and each opener
-    built without a no-redirect handler."""
+# The handlers an opener may be built with, by symbol (never by text): _net's,
+# and the Slack and Outline sources' own, each tested below to refuse.
+NO_REDIRECT_HANDLERS = {"NoRedirectHandler", "_NoRedirectHandler", "_NoRedirect"}
+# Clients the package must not use: they follow redirects by default
+# (requests, aiohttp, urllib3, httplib2, pycurl) or bypass every handler
+# (raw http.client connections). httpx is allowed; it follows none unless
+# told to, so follow_redirects=True is refused anywhere.
+FORBIDDEN_MODULES = {"requests", "aiohttp", "urllib3", "httplib2", "pycurl"}
+FORBIDDEN_ATTRS = {"HTTPConnection", "HTTPSConnection", "OpenerDirector", "install_opener"}
+STDLIB_ENTRY_POINTS = {"urlopen", "build_opener"}
+
+
+def _symbol(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _http_offences(path: Path):
+    """(line, what) for each way a module could send a request that follows a
+    redirect: a reference (called or not) to the stdlib urlopen, an opener
+    built without a no-redirect handler or referenced to be built later, a
+    forbidden client or raw connection, or follow_redirects=True."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found = []
+    checked_openers = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "urllib.request":
+        if isinstance(node, ast.Call) and _symbol(node.func) == "build_opener":
+            checked_openers.add(id(node.func))
+            handlers = {_symbol(a) for a in node.args}
+            if not handlers & NO_REDIRECT_HANDLERS:
+                found.append((node.lineno, "build_opener without a no-redirect handler"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name in ("urlopen", "build_opener"):
+                if alias.name.split(".")[0] in FORBIDDEN_MODULES:
+                    found.append((node.lineno, f"import {alias.name}"))
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod.split(".")[0] in FORBIDDEN_MODULES:
+                found.append((node.lineno, f"from {mod} import"))
+            for alias in node.names:
+                if mod == "urllib.request" and alias.name in STDLIB_ENTRY_POINTS | FORBIDDEN_ATTRS:
                     found.append((node.lineno, f"from urllib.request import {alias.name}"))
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            owner = (
-                func.value.id
-                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                else ""
-            )
-            # A bare urlopen() is whatever the module imported; a stdlib import
-            # is flagged above, so only attribute calls are judged here.
-            if name == "urlopen" and isinstance(func, ast.Attribute) and owner != "_net":
-                found.append((node.lineno, ast.unparse(func)))
-            if name == "build_opener":
-                args = " ".join(ast.unparse(a) for a in node.args)
-                if "NoRedirect" not in args:
-                    found.append((node.lineno, f"build_opener({args})"))
-    return found
+                if mod == "http.client" and alias.name in FORBIDDEN_ATTRS:
+                    found.append((node.lineno, f"from http.client import {alias.name}"))
+        elif isinstance(node, ast.Attribute):
+            owner = node.value.id if isinstance(node.value, ast.Name) else None
+            if node.attr == "urlopen" and owner != "_net":
+                found.append((node.lineno, f"reference to {ast.unparse(node)}"))
+            elif node.attr == "build_opener" and id(node) not in checked_openers:
+                found.append((node.lineno, f"reference to {ast.unparse(node)}"))
+            elif node.attr in FORBIDDEN_ATTRS:
+                found.append((node.lineno, f"reference to {ast.unparse(node)}"))
+        elif isinstance(node, ast.Call):
+            if (
+                _symbol(node.func) == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in STDLIB_ENTRY_POINTS | FORBIDDEN_ATTRS
+            ):
+                found.append((node.lineno, f"getattr(..., {node.args[1].value!r})"))
+            for kw in node.keywords:
+                if kw.arg == "follow_redirects" and not (
+                    isinstance(kw.value, ast.Constant) and kw.value.value is False
+                ):
+                    found.append((node.lineno, "follow_redirects not False"))
+    return sorted(set(found))
 
 
 def test_every_http_call_in_the_package_refuses_redirects():
@@ -173,19 +216,61 @@ def test_every_http_call_in_the_package_refuses_redirects():
         rel = path.relative_to(PACKAGE).as_posix()
         if rel in REDIRECT_OK or rel == "_net.py":
             continue
-        offenders += [f"{rel}:{line}: {what}" for line, what in _stdlib_http_calls(path)]
+        offenders += [f"{rel}:{line}: {what}" for line, what in _http_offences(path)]
     assert offenders == [], "a request that can follow a redirect:\n" + "\n".join(offenders)
 
 
-def test_the_guard_sees_a_stdlib_call(tmp_path):
-    """Positive control for the guard above."""
+_HOSTILE = [
+    "from urllib.request import urlopen",
+    "from urllib.request import urlopen as fetch",
+    "urllib.request.urlopen('x')",
+    "fetch = request.urlopen",  # xreview r1: an alias taken by reference
+    "f = getattr(urllib.request, 'urlopen')",
+    "urllib.request.build_opener(urllib.request.ProxyHandler({}))",
+    "build_opener(ProxyHandler({'http': 'http://NoRedirect.proxy:8080'}))",  # xreview r1
+    "make = urllib.request.build_opener",
+    "import requests",
+    "from aiohttp import ClientSession",
+    "import urllib3",
+    "http.client.HTTPSConnection('h')",
+    "from http.client import HTTPConnection",
+    "urllib.request.install_opener(o)",
+    "httpx.Client(follow_redirects=True)",
+    "httpx.get(u, follow_redirects=flag)",
+]
+
+
+@pytest.mark.parametrize("line", _HOSTILE)
+def test_the_guard_flags_each_way_round_it(tmp_path, line):
+    """Negative controls: each line alone is an offence."""
+    probe = tmp_path / "probe.py"
+    probe.write_text(line + "\n", encoding="utf-8")
+    assert _http_offences(probe), line
+
+
+def test_the_guard_passes_the_allowed_forms(tmp_path):
     probe = tmp_path / "probe.py"
     probe.write_text(
-        "import urllib.request\nfrom urllib.request import urlopen\n"
-        "urllib.request.urlopen('x')\nurllib.request.build_opener(urllib.request.ProxyHandler({}))\n",
+        "from . import _net\nfrom ._net import urlopen, NoRedirectHandler\n"
+        "_net.urlopen(r, timeout=5)\nurlopen(r)\n"
+        "urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler)\n"
+        "urllib.request.build_opener(_NoRedirect)\nhttpx.AsyncClient(timeout=5)\n"
+        "httpx.Client(follow_redirects=False)\nimport http.client\nhttp.client.HTTPException\n",
         encoding="utf-8",
     )
-    assert [line for line, _ in _stdlib_http_calls(probe)] == [2, 3, 4]
+    assert _http_offences(probe) == []
+
+
+@pytest.mark.parametrize("module", ["slack", "outline"])
+def test_the_sources_own_handlers_refuse_a_redirect(redirector, module):
+    """The guard trusts these two handlers by name; prove each refuses."""
+    import importlib
+
+    handler = importlib.import_module(f"mempalace.sources.{module}")._NoRedirect
+    opener = urllib.request.build_opener(handler)
+    with pytest.raises(HTTPError):
+        opener.open(_request(redirector), timeout=5)
+    assert _Sink.seen == []
 
 
 def test_auto_wake_refuses_a_redirect(redirector):
