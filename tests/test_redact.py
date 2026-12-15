@@ -3535,21 +3535,33 @@ def test_a_kept_item_that_holds_an_assignment_is_still_scanned():
 
 
 def test_a_spent_list_budget_leaves_the_scalar_rules(monkeypatch):
-    """xreview r2 of #717: every list scan in one pass draws on a shared budget; once it is spent, a key gets
-    the scalar rules alone (main's behaviour: a list after ":" is left), so no input can make the list scans
-    compound. With the budget at zero the new list path never runs."""
+    """xreview r2 and r4 of #717: every list scan in one pass draws on a shared budget; once it is spent, a key
+    gets the scalar rules alone. With the budget at zero the list path never runs, and the whole redact() result
+    is main's (the expected strings below are main's output at 69d7dfd0 for these inputs)."""
     import mempalace.redact as r
 
     k = _aes(7)
     text = f"'aesKey': ['{k}']"
     assert k not in redact(text)
+    inner, inner2, long_ = "Abc" + "123xy", "Zz9" + "Yy8Xx7w", _rand_seg(_random.Random(9), 18)
+    main_cases = {
+        f"password: [<password={inner}>, 'short']": "password: [<password=[redacted assignment] 'short']",
+        f"password: ['{long_}', 'short'] tail": f"password: ['{_ph('quoted', long_)}', 'short'] tail",
+        f'api_key: ["$KEY", <secret={inner2}>] done': 'api_key: ["$KEY", <secret=[redacted assignment] done',
+    }
     monkeypatch.setattr(r, "_LIST_BUDGET_PER_CHAR", 0)
     monkeypatch.setattr(r, "_LIST_BUDGET_FLOOR", 0)
-    assert redact(text) == text
-    # A budget that runs out part way through a list leaves that list whole too.
+    assert (
+        redact(text) == text
+    )  # main does not read a list after ":", and aesKey was no secret name there
+    for given, main_out in main_cases.items():
+        assert redact(given) == main_out
+    # A budget that runs out part way through a list leaves that list to the scalar rules too.
     two = f"'aesKey': ['{k}', '{_aes(8)}']"
     monkeypatch.setattr(r, "_LIST_BUDGET_FLOOR", 12)
     assert redact(two) == two
+    for given, main_out in main_cases.items():
+        assert redact(given) == main_out
 
 
 @pytest.mark.parametrize(
@@ -3563,6 +3575,14 @@ def test_a_spent_list_budget_leaves_the_scalar_rules(monkeypatch):
             + "]" * n
         ),
         lambda n: "password: [" + ", ".join(["'password: ['"] * n) + "!",
+        # xreview r4: kept openers over a long malformed suffix of failed reference attempts ("<" and 99 letters).
+        lambda n: (
+            "password: ["
+            + ", ".join(["<password: [>"] * 20)
+            + ", "
+            + ", ".join(["<" + "g" * 99] * n)
+            + ", ["
+        ),
     ],
 )
 def test_adversarial_list_nesting_stays_fast_and_idempotent(build):
@@ -3579,9 +3599,10 @@ def test_adversarial_list_nesting_stays_fast_and_idempotent(build):
 
 
 def test_list_scans_read_at_most_the_budget_plus_the_text(monkeypatch):
-    """xreview r3 of #717: blanks after a comma were scanned but not charged, so many kept inner openers over one
-    long run of blanks read it once each (cubic work on quadratic text). Every character a scan moves past is
-    charged now; counted here at the blank matcher, which moves past the most."""
+    """xreview r3 of #717: blanks after a comma were moved past but not charged, so many kept inner openers over
+    one long run of blanks read it once each (cubic work on quadratic text). This counts what the blank matcher
+    moves past, the part round 3 found uncharged; it bounds index movement, not every character a regex reads (a
+    failed reference attempt reads up to about 200 more per item: the adversarial test above covers that)."""
     import mempalace.redact as r
 
     real = r._LIST_BLANK
@@ -3604,9 +3625,8 @@ def test_list_scans_read_at_most_the_budget_plus_the_text(monkeypatch):
     )
     out = redact(text)
     assert redact(out) == out
-    passes = (
-        r._ASSIGNMENT_PASSES + 2
-    )  # the repeated passes, the wide one, and the idempotence call's first
+    # The repeated passes, the wide one, and the idempotence call's first.
+    passes = r._ASSIGNMENT_PASSES + 2
     bound = r._LIST_BUDGET_PER_CHAR * len(text) + r._LIST_BUDGET_FLOOR + len(text)
     assert read[0] <= passes * bound
     read[0] = 0

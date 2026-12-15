@@ -1989,8 +1989,10 @@ def _value_span(text: str, key: re.Match):
 # every character a scan moves past (item, quotes, comma, blanks; a quote that never closes is charged to the end
 # of the text) is charged to one budget shared by every scan in the assignment pass, a few times the text's
 # length. Once it is spent, the remaining keys get the scalar rules alone, which is what they got before lists
-# were read. A turn is charged after it moves, so all the list scans of a pass read at most the budget plus the
-# text's length.
+# were read. A turn is charged after it moves, so all the list scans of a pass move past at most the budget plus
+# the text's length. Each turn also reads a bounded amount it does not move past (a failed reference attempt reads
+# at most about 200 characters), so the work of all list scans in a pass is linear in the text, not bounded by
+# the budget exactly.
 _LIST_BUDGET_PER_CHAR = 4
 _LIST_BUDGET_FLOOR = 4096
 _LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
