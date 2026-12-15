@@ -57,10 +57,14 @@ it is ("is your Google verification code", "sign-in code is"), and only its
 digits are replaced. A JWT is caught only with a compact ``eyJ`` header. A short ``sk-`` key (LiteLLM's) is
 caught only when it holds two of upper case, lower case and digits, so a mixed-case name after
 ``sk-`` (``sk-ManagementDashboardOverview``) is over-redacted and a key of letters in one case passes.
-A quote that never closes leaves only its first word redacted. Embeddings passed in by
+A quote that never closes leaves only its first word redacted. A flat list after a secret name and ":" or a
+spaced "=" (``'aesKey': ['…']``) loses each item's value; a nested one, or one holding an unclosed quote, is
+left to the shapes. Embeddings passed in by
 the caller were computed from the text before redaction. Configured patterns
 are trusted like the rest of the config: one with nested quantifiers can
 backtrack badly on long text, so keep them to a prefix and a character class.
+A second ``redact()`` changes nothing under the built-in rules; a configured
+pattern that matches a placeholder breaks that, as it would on any rule's output.
 Metadata keys are not scanned, only values. A configured pattern is scanned
 inside a named group, so it must not use numbered group references, must scope
 any inline flag (``(?i:…)``, not ``(?i)``), and must not name a group
@@ -1604,21 +1608,36 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     # the cap fails closed: one wide pass judges by presence anywhere in the text, not distance,
     # which redacts a superset and is itself a fixed point. Either way a second redact() changes
     # nothing.
-    for _ in range(_ASSIGNMENT_PASSES):
-        again = _redact_assignments(clean)
-        if again == clean:
+    # The passes after the assignments (bare key values, webhook ids, shapes) can make a list the assignments
+    # rejected readable: a long reference shortened to a placeholder fits the reference form, an encoded run that
+    # broke a list item becomes a placeholder item (xreview r8 of #717). So when one of them changes the text, the
+    # assignments run again on the result, until a round in which the later passes change nothing: then the
+    # assignments are settled and so are they. Their placeholders hold no long run, no digit after a webhook label
+    # and no 28-character id, so a later round finds nothing new for them; two rounds settle it, and the cap is a
+    # backstop: were it reached, every rule has still run on the text, but a second redact() could take more.
+    # The fixed point is for the built-in rules. A configured pattern is matched first, once, and one written to
+    # match a placeholder (``password=\[redacted assignment\]``) takes it on a second call; that holds on the scalar
+    # rule as much as on lists (xreview r9 of #717), and is why configured patterns are kept to a credential's shape.
+    for _ in range(_LATE_ROUNDS):
+        for _ in range(_ASSIGNMENT_PASSES):
+            again = _redact_assignments(clean)
+            if again == clean:
+                break
+            clean = again
+        else:
+            clean = _redact_assignments(clean, wide=True)
+        settled = clean
+        clean = _redact_bare_key_values(clean)
+        clean = _redact_webhook_ids(clean)
+        if not skip_shapes:
+            clean = _redact_shapes(clean, skip_hex)
+        if clean == settled:
             break
-        clean = again
-    else:
-        clean = _redact_assignments(clean, wide=True)
-    clean = _redact_bare_key_values(clean)
-    clean = _redact_webhook_ids(clean)
-    if not skip_shapes:
-        clean = _redact_shapes(clean, skip_hex)
     return text if clean == text else clean
 
 
 _ASSIGNMENT_PASSES = 8
+_LATE_ROUNDS = 4
 
 # A bare ``key`` or ``access`` name is too common to be a secret name (``sort(key=…)``, ``key: value``
 # in prose), so _SECRET_NAME leaves it; but a long random-looking value right after one is a
@@ -1779,11 +1798,13 @@ def _redact_codes(text: str) -> str:
 # The key's last word names a secret: PASSWORD, NEXTAUTH_SECRET, apiKey, client_secret, DB_PASS,
 # GOOGLE_API_CREDENTIALS, CALENDSO_ENCRYPTION_KEY. The word starts the key, follows "_", "." or
 # "-", or starts a camelCase hump (case-sensitive), and ends it; so "bypass", "max_tokens" and
-# "SECRET_FILE" are not secret names.
+# "SECRET_FILE" are not secret names. An ``aesKey`` (2026-12-14: a smart-bulb library printed its
+# devices with ``'aesKey': ['<16 characters>']``, a local device key too short for the shapes; Flow
+# 8a2589a5) is one too.
 _SECRET_NAME = re.compile(
     r"(?:^|(?<=[_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
     r"(?i:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|t?otp|"
-    r"(?:api|access|private|secret|encryption|signing|auth|master|client)[_\-]?key)$"
+    r"(?:api|access|private|secret|encryption|signing|auth|master|client|aes)[_\-]?key)$"
 )
 
 # A key and its "=" or ":": KEY=, KEY: , "key": , key=', a JSON-escaped \"key\": in a raw JSONL
@@ -1970,6 +1991,92 @@ def _value_span(text: str, key: re.Match):
     if v.group("after") or _DOTTED_IDENTIFIER.match(value) or _placeholder_value(value):
         return None
     return v.span("v") if _mixed(value) else None
+
+
+# A flat list after a secret-named key and ":" or a spaced "=": ``'aesKey': ['…', '…']``,
+# ``"api_key": ["…"]``, ``aes_key = [a, b]`` (Flow 8a2589a5). Each item is a quoted string (plain or
+# JSON-escaped once) or a bare scalar, separated by commas and blanks (line breaks included). Each item's value
+# goes, a quoted one inside its own quotes; a placeholder, a reference or an ellipsis stays. The list is read
+# only when it is flat and well formed: an item that opens a list or an object, a quote that never closes, or
+# anything else where a comma or the closing bracket belongs, leaves the value to the scalar rules (which leave
+# a list after ":"; the long-id shapes may still catch its items). A list cut off by the end of the text is
+# taken as far as it goes. After a tight "=" (``KEY=[…]``) the old rule stands: everything to the next blank.
+# One scan moves forward every turn, so it is linear in its list. Scans of different keys can overlap where a key
+# sits inside a kept item of an earlier list (xreview r2-r4 of #717): they then meet the same turn starts (a turn
+# starts after a comma and its blanks, wherever the scan began). What a scan does from a turn start depends only on
+# the text, so every scan in one assignment pass shares a memo of each turn start's outcome (its spans to the end
+# of the list, or None), and a scan that reaches a known start stops there. Every turn start is then scanned once
+# per pass, and each turn reads its own stretch plus a bounded look-ahead (a failed reference attempt, about 200
+# characters), so all the list scans of a pass are linear in the text. The outcome is the one an unshared scan
+# gets: unlike a budget (rounds 2-6), it does not depend on the text's length, so a later pass that shortens the
+# text cannot change a list's outcome on a second redact() (xreview r7).
+_LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
+_LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
+# A bare item kept as is: a reference or placeholder, including the bracketed forms _NOT_A_VALUE knows that
+# _LEADING_REFERENCE does not ("[REDACTED-API-KEY]", with optional stars), so such an item does not make the list
+# fall back and leave its neighbours (CodeRabbit on #717).
+_LIST_REFERENCE = re.compile(_LEADING_REFERENCE.pattern + r"|\[REDACTED-[A-Z0-9\-]{1,40}\]\**")
+
+
+def _list_spans(
+    text: str, key: re.Match, memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]]
+):
+    """Spans of the items of a flat list right after ``key``; None when no flat list starts there. ``memo`` is
+    shared by every key of one assignment pass over ``text``: turn start -> (the outcome of the scan that passed
+    it, how many of its spans came before that start)."""
+    at = key.end()
+    if key.group("sep") == "=" or not text.startswith("[", at):
+        return None
+    i = _LIST_BLANK.match(text, at + 1).end()
+    if text.startswith("]", i):
+        return []
+    spans: List[Tuple[int, int]] = []
+    path: List[Tuple[int, int]] = []
+    while True:  # each turn moves i forward, so one scan is linear in its list
+        known = memo.get(i)
+        if known is not None:
+            tail, before = known
+            result = None if tail is None else spans + tail[before:]
+            break
+        path.append((i, len(spans)))
+        if i >= len(text):
+            result = spans  # cut off by the end of the text
+            break
+        q = _quoted(text, i)
+        if q is False:
+            result = None
+            break
+        if q is not None:
+            s, e = q
+            close = e + (2 if text.startswith('\\"', e) else 1)
+        elif text[i] in "\"'" or text.startswith('\\"', i):
+            s = e = close = i + (2 if text[i] == "\\" else 1)  # an empty string: nothing to take
+            close += 2 if text[i] == "\\" else 1
+        else:
+            # A bare placeholder or reference ("[redacted …]") is an item, kept.
+            ref = _LIST_REFERENCE.match(text, i)
+            v = ref or _LIST_SCALAR.match(text, i)
+            if v is None:
+                result = None
+                break
+            s, e = v.span()
+            close = e
+        if e > s and not _placeholder_value(text[s:e]):
+            spans.append((s, e))
+        i = _LIST_BLANK.match(text, close).end()
+        comma = text.startswith(",", i)
+        if comma:
+            i = _LIST_BLANK.match(text, i + 1).end()
+        if i >= len(text):
+            result = spans
+            break
+        if comma and text[i] != "]":
+            continue  # a trailing comma closes the list like the last item
+        result = spans if text[i] == "]" else None
+        break
+    for pos, before in path:
+        memo[pos] = (result, before)
+    return result
 
 
 def _redact_url_passwords(text: str) -> str:
@@ -2214,21 +2321,26 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
         else []
     )
     out, pos = [], 0
+    memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]] = {}
     for k in _KEY.finditer(text):
         if k.start() < pos:
             continue
         name = k.group("name")
-        if _SECRET_NAME.search(name) or _bw_notes(text, k, items, wide):
-            span = _value_span(text, k)
+        secret = _SECRET_NAME.search(name) is not None
+        if secret or _bw_notes(text, k, items, wide):
+            spans = _list_spans(text, k, memo) if secret else None
+            if spans is None:
+                span = _value_span(text, k)
+                spans = [span] if span else []
         elif _PIN_NAME.search(name):
             span = _pin_span(text, k)
+            spans = [span] if span else []
         else:
             continue
-        if span is None:
-            continue
-        out.append(text[pos : span[0]])
-        out.append(ASSIGNMENT_PLACEHOLDER)
-        pos = span[1]
+        for start, end in spans:
+            out.append(text[pos:start])
+            out.append(ASSIGNMENT_PLACEHOLDER)
+            pos = end
     if not out:
         return text
     out.append(text[pos:])

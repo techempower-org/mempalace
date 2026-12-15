@@ -3436,3 +3436,244 @@ def test_the_measurement_script_cuts_the_corpus_with_the_kinds_own_pattern(tmp_p
     names = ["CILinearToSRGBToneCurve", "XMLHttpRequestUploadTarget", "getUserIdFromSessionToken"]
     (tmp_path / "a.py").write_text(f"x={names[0]}\ny = '{names[1]}'\nz = \"\\n{names[2]}\"\n")
     assert mod.names([str(tmp_path)]) == set(names)
+
+
+# Flow 8a2589a5: a smart-bulb library printed its devices as Python reprs, ``'aesKey': ['<16 characters>']``. A
+# 16-character device key is too short for the shapes, and the assignment rule did not read a list, so a re-mine
+# brought the keys back. Each key is built at run time; the file holds none.
+def _aes(seed):
+    return _rand_seg(_random.Random(seed), 16)
+
+
+def test_a_bulb_aeskey_list_loses_its_key_and_keeps_its_neighbours():
+    k = _aes(1)
+    text = f"{{'name': 'Hall Bulb', 'aesKey': ['{k}'], 'mac': 'AA:BB:CC:DD:EE:FF', 'online': True}}"
+    out = redact(text)
+    assert k not in out
+    assert out == (
+        "{'name': 'Hall Bulb', 'aesKey': ['[redacted assignment]'], 'mac': 'AA:BB:CC:DD:EE:FF', 'online': True}"
+    )
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "fmt, want",
+    [
+        (
+            '"aesKey": ["{a}", "{b}"]',
+            '"aesKey": ["[redacted assignment]", "[redacted assignment]"]',
+        ),
+        (
+            "'aes_key': [\n    '{a}',\n    '{b}',\n]",
+            "'aes_key': [\n    '[redacted assignment]',\n    '[redacted assignment]',\n]",
+        ),
+        (
+            '{{\\"aesKey\\": [\\"{a}\\", \\"{b}\\"]}}',
+            '{{\\"aesKey\\": [\\"[redacted assignment]\\", \\"[redacted assignment]\\"]}}',
+        ),
+        (
+            "aes_key = [{a}, {b}] next",
+            "aes_key = [[redacted assignment], [redacted assignment]] next",
+        ),
+        ('"api_key": ["{a}"]', '"api_key": ["[redacted assignment]"]'),
+        ("'aesKey': ['{a}', '{b}'", "'aesKey': ['[redacted assignment]', '[redacted assignment]'"),
+        ("'aesKey': ['{a}', ", "'aesKey': ['[redacted assignment]', "),
+        (
+            "aes_key = [[redacted assignment], {a}]",
+            "aes_key = [[redacted assignment], [redacted assignment]]",
+        ),
+    ],
+)
+def test_every_item_of_a_flat_list_after_a_secret_name_goes(fmt, want):
+    a, b = _aes(2), _aes(3)
+    out = redact(fmt.format(a=a, b=b))
+    assert a not in out and b not in out
+    assert out == want.format()
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "'aesKey': [...]",
+        "'aesKey': []",
+        "'aesKey': [",
+        "'aesKey': [  ",
+        "'aesKey': ['[redacted assignment]']",
+        '"aesKey": ["$AES_KEY"]',
+        '"api_key": [{"id": 1}]',
+        "'keys': ['alpha', 'beta']",
+    ],
+)
+def test_a_list_with_nothing_to_take_is_left(text):
+    assert redact(text) == text
+
+
+def test_a_list_after_a_tight_equals_keeps_the_old_rule():
+    k = _aes(4)
+    assert redact(f"password=[{k}]tail done") == "password=[redacted assignment] done"
+    assert redact(f"AES_KEY=[{k}] done") == "AES_KEY=[redacted assignment] done"
+
+
+@pytest.mark.parametrize("n, tail", [(255, "]"), (256, "]"), (257, "]"), (300, ", "), (1000, "]")])
+def test_a_long_flat_list_loses_every_item(n, tail):
+    """xreview r1 of #717: a cap on the items read left a longer list whole; the scan is linear, so there is none."""
+    vals = [_aes(1000 + i) for i in range(n)]
+    out = redact("password: [" + ", ".join(f"'{v}'" for v in vals) + tail)
+    assert not any(v in out for v in vals)
+    assert out == "password: [" + ", ".join(["'[redacted assignment]'"] * n) + tail
+    assert redact(out) == out
+
+
+def test_a_kept_item_that_holds_an_assignment_is_still_scanned():
+    """xreview r1 of #717: an item kept as a reference must not hide a secret assignment inside it once a later
+    item is replaced; redact() repeats the assignment pass, which reaches it."""
+    k = _aes(5)
+    out = redact(f"api_key: [<password={k}>, '{_aes(6)}']")
+    assert k not in out and _aes(6) not in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda n: "password: [<" * n + "x>" + ", [redacted assignment]" * n + "]",
+        lambda n: "password: [${a password: [" * n + "x}" + ", [redacted assignment]" * n + "]",
+        lambda n: (
+            "".join(f"k{i}_password: [<r>, " for i in range(n))
+            + ", ".join(["[redacted assignment]"] * n)
+            + "]" * n
+        ),
+        lambda n: "password: [" + ", ".join(["'password: ['"] * n) + "!",
+        # xreview r4: kept openers over a long malformed suffix of failed reference attempts ("<" and 99 letters).
+        lambda n: (
+            "password: ["
+            + ", ".join(["<password: [>"] * 20)
+            + ", "
+            + ", ".join(["<" + "g" * 99] * n)
+            + ", ["
+        ),
+    ],
+)
+def test_adversarial_list_nesting_stays_fast_and_idempotent(build):
+    """xreview r2 of #717: many secret-list openers inside kept items, sharing one long suffix. Measured linear
+    (8,000 openers in about 0.3 s, as on main); the bound here is loose and only catches quadratic work."""
+    import time
+
+    redact("warm: up")
+    text = build(5000)
+    t0 = time.monotonic()
+    out = redact(text)
+    assert time.monotonic() - t0 < 10.0
+    assert redact(out) == out
+
+
+def test_list_scans_visit_each_turn_start_once_per_pass(monkeypatch):
+    """xreview r3 and r4 of #717: kept inner openers over a long shared suffix (blanks, or failed reference
+    attempts) once made every inner scan read that suffix again. Scans share a memo of turn starts now, so one
+    assignment pass moves past each character of the text a bounded number of times; counted at the blank
+    matcher, which moves past the most."""
+    import mempalace.redact as r
+
+    real = r._LIST_BLANK
+    read = [0]
+
+    class Counting:
+        def match(self, text, pos):
+            m = real.match(text, pos)
+            read[0] += m.end() - pos
+            return m
+
+    monkeypatch.setattr(r, "_LIST_BLANK", Counting())
+    n = 40
+    for text in (
+        "password: ["
+        + ", ".join(["<password: [>"] * n)
+        + ", "
+        + " " * (100 * n * n)
+        + "[redacted assignment]]",
+        "password: ["
+        + ", ".join(["<password: [>"] * n)
+        + ", "
+        + ", ".join(["<" + "g" * 99] * 1000)
+        + ", [",
+    ):
+        read[0] = 0
+        r._redact_assignments(text)
+        assert read[0] <= 2 * len(text)
+        out = redact(text)
+        assert redact(out) == out
+
+
+def test_the_shared_memo_gives_every_key_the_outcome_of_its_own_scan():
+    """The memo only saves work: for every secret key in a text, the spans from a pass-wide memo equal the spans
+    from a fresh one, on lists that end, fail, are cut off, and nest openers in kept items."""
+    import mempalace.redact as r
+
+    rnd = _random.Random(717)
+    items = [
+        "'a1B2c3D4e5F6g7H8'",
+        "<password: [>",
+        "[redacted assignment]",
+        "x",
+        "'",
+        "{",
+        "[",
+        "...",
+        "$K",
+    ]
+    for _ in range(300):
+        body = ", ".join(rnd.choice(items) for _ in range(rnd.randint(0, 8)))
+        text = "api_key: [" + body + rnd.choice(["]", "", ", [", "] tail", ","])
+        memo = {}
+        for k in r._KEY.finditer(text):
+            if r._SECRET_NAME.search(k.group("name")):
+                assert r._list_spans(text, k, memo) == r._list_spans(text, k, {}), text
+
+
+def test_a_later_pass_that_shortens_the_text_keeps_redact_a_fixed_point():
+    """xreview r7 of #717: with a length-scaled budget, a later pass (webhook ids) that shortened the text could let
+    a second redact() read a list the first skipped. The memo does not depend on length."""
+    text = (
+        "password: ["
+        + ", ".join(["<password: [>"] * 6)
+        + ", webhook_id="
+        + "1" * 10000
+        + ", [\npassword: ['short']"
+    )
+    once = redact(text)
+    assert redact(once) == once
+
+
+@pytest.mark.parametrize(
+    "ph", ["[REDACTED-API-KEY]", "[REDACTED-API-KEY]**", "[REDACTED]", "[redacted assignment]"]
+)
+def test_a_bracketed_placeholder_item_does_not_make_the_list_fall_back(ph):
+    """CodeRabbit on #717: a "[REDACTED-...]" item was not a kept reference, so the list fell back to the scalar
+    rules and the secret beside it stayed."""
+    k = _aes(10)
+    out = redact(f"api_key: [{ph}, '{k}']")
+    assert k not in out
+    assert out == f"api_key: [{ph}, '[redacted assignment]']"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        # xreview r8 of #717: a reference over the 100-character limit, shortened by the hex shape to fit it
+        lambda k: "password: [<your key " + "0123456789abcdef" * 8 + f">, '{k}']",
+        # an encoded run that broke a list item, replaced by the encoded shape
+        lambda k: "password: [abc\\/" + _rand_seg(_random.Random(11), 20) + f", '{k}']",
+        lambda k: (
+            f"api_key: [{_rand_seg(_random.Random(12), 10)}\\/{_rand_seg(_random.Random(13), 20)}, '{k}']"
+        ),
+    ],
+)
+def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
+    """xreview r8 of #717: the later passes (shapes, webhook ids) can turn a rejected list into a readable one; the
+    assignments then run again, so the first redact() takes the list and a second changes nothing."""
+    k = _aes(20)
+    once = redact(build(k))
+    assert k not in once
+    assert redact(once) == once
