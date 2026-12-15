@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from .. import _net
 from mempalace.auto_query import Decision, SessionState
 from mempalace.auto_query.decisions import append_decision, rotate_log
 from mempalace.auto_query.depth_cache import (
@@ -610,7 +611,7 @@ def _call_fast_search(query, wing, limit, config):
         timeout = deadline_timeout(2)
         if timeout is None:
             return None
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _net.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError):
         return None
@@ -680,7 +681,7 @@ def _call_mcp(tool_call, config):
     if timeout is None:
         return None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _net.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8")
             rpc_response = json.loads(body)
             return _extract_mcp_result(rpc_response)

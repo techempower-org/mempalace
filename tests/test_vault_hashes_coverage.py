@@ -322,13 +322,13 @@ def test_history_and_labelled_text_fields_reach_the_redactor(_config, monkeypatc
         assert v not in R.redact(f"mail from 2021: {v}")
 
 
-def test_a_long_note_scans_in_linear_time():
-    import time
-
-    notes = ("ab1:" * 20000) + "\n" + ("x" * 60 + "=\n") * 2000
-    t0 = time.monotonic()
-    VH.secret_fields([{"name": "n", "type": 2, "notes": notes}])
-    assert time.monotonic() - t0 < 2.0
+def test_a_long_note_scans_in_linear_time(scales_linearly):
+    # Growth from n to 8n in CPU time (8n is the old fixed note), not a 2 s wall clock (fbc43bb9's pattern)
+    scales_linearly(
+        lambda n: ("ab1:" * (8 * n)) + "\n" + ("x" * 60 + "=\n") * (4 * n // 5),
+        lambda notes: VH.secret_fields([{"name": "n", "type": 2, "notes": notes}]),
+        n=2_500,
+    )
 
 
 # 2026-12-13: public values in notes (an HP switch backup's port names, a signer's fingerprint, nkey public keys, age
@@ -477,10 +477,13 @@ def test_a_declaration_covers_only_note_tokens_of_its_own_item():
     assert _kinds([other]).get(FPR) == VH.FIXED  # another item's note is not covered
 
 
-def test_public_key_checks_scan_in_linear_time():
-    import time
-
-    notes = "\n".join(f"{NATS_DOCS_USER} {RCPT} {FPR} {PORT}" for _ in range(3000))
-    t0 = time.monotonic()
-    VH.secret_fields([{"name": "n", "type": 2, "notes": notes, "fields": [_declared(PORT)]}])
-    assert time.monotonic() - t0 < 5.0
+def test_public_key_checks_scan_in_linear_time(scales_linearly):
+    # Growth from n to 8n in CPU time (8n is the old 3000 lines), not a 5 s wall clock: it ran 5.66 s on a loaded
+    # CI runner (3.10, mempalace PR 709) while main and the other versions were green (fbc43bb9's pattern)
+    scales_linearly(
+        lambda n: "\n".join(f"{NATS_DOCS_USER} {RCPT} {FPR} {PORT}" for _ in range(n)),
+        lambda notes: VH.secret_fields(
+            [{"name": "n", "type": 2, "notes": notes, "fields": [_declared(PORT)]}]
+        ),
+        n=375,
+    )

@@ -15,7 +15,6 @@ import os
 import secrets
 import sqlite3
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -28,7 +27,12 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import parse_qs, urlparse
 
-from ._proc import pid_alive as _pid_alive
+from . import _net
+from ._proc import (
+    pid_alive as _pid_alive,
+    safe_child_env as _safe_child_env,
+    safe_module_argv as _safe_module_argv,
+)
 from .config import MempalaceConfig
 from .palace import (
     MineAlreadyRunning,
@@ -1067,7 +1071,9 @@ class DaemonClient:
         # timeout — on a CI runner with no network it can hang for tens of
         # seconds, which looks exactly like the daemon never came up. A no-proxy
         # opener is the correct production choice here and also removes that hang.
-        self._opener = urlrequest.build_opener(urlrequest.ProxyHandler({}))
+        # It follows no redirect either: the daemon token travels only to
+        # the daemon's own endpoint (upstream 951b14bf).
+        self._opener = _net.build_opener(proxies={})
 
     @property
     def base_url(self) -> str:
@@ -1496,17 +1502,12 @@ def start_daemon(
     _refuse_live_registration(palace_path)
 
     _remove_registration(palace_path)
-    cmd = [
-        sys.executable,
-        "-m",
-        "mempalace.daemon",
-        "serve",
-        "--palace",
-        palace_path,
-    ]
+    # Started from the caller's cwd, which may be an untrusted checkout: run
+    # the installed module, never one planted in the working directory.
+    cmd = _safe_module_argv("mempalace.daemon", "serve", "--palace", palace_path)
     if backend:
         cmd.extend(["--backend", backend])
-    env = os.environ.copy()
+    env = _safe_child_env()
     if STATE_ROOT_ENV in os.environ:
         env[STATE_ROOT_ENV] = os.environ[STATE_ROOT_ENV]
     kwargs = _detached_kwargs(sd / "daemon.log")

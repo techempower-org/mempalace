@@ -44,6 +44,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional
 
+from . import _net
+
 PEERS_FILENAME = "peers.json"
 
 _HTTP_TIMEOUT_S = 30
@@ -109,7 +111,9 @@ _READ_CHUNK = 64 * 1024
 
 
 def _open_peer(request, timeout):
-    return urllib.request.urlopen(request, timeout=timeout)
+    # The shared opener: a 3xx is refused, never followed, so the bearer
+    # token is never re-sent to wherever a peer points (PR 712).
+    return _net.urlopen(request, timeout=timeout)
 
 
 def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:

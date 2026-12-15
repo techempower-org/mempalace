@@ -9,6 +9,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 
 ### Top-level modules
 
+- [`mempalace._net`](./_net) — One ``urlopen`` for every request that carries a credential.
 - [`mempalace._proc`](./_proc) — Process liveness.
 - [`mempalace.auto_query`](./auto_query) — Auto-query integration for MemPalace.
 - [`mempalace.auto_wake`](./auto_wake) — Wake-on-demand for a sleeping palace host.
@@ -43,6 +44,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.exporter`](./exporter) — exporter.py — Export the palace as a browsable folder of markdown files.
 - [`mempalace.fact_checker`](./fact_checker) — fact_checker.py — Verify text against known facts in the palace.
 - [`mempalace.format_miner`](./format_miner) — format_miner.py — proposed for mempalace 3.3.6.
+- [`mempalace.fsio`](./fsio) — File publishing that never writes through a link it was not asked to follow.
 - [`mempalace.general_extractor`](./general_extractor) — general_extractor.py — Extract 5 types of memories from text.
 - [`mempalace.hallway_store`](./hallway_store) — Hallway persistence — JSON file (default) or a postgres table (opt-in).
 - [`mempalace.hallways`](./hallways) — Hallways — within-wing entity-to-entity connectors.

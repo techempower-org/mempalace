@@ -1445,7 +1445,7 @@ def test_post_daemon_mine_posts_correct_body(tmp_path):
     env = {"PALACE_DAEMON_URL": "http://daemon.example:8085", "PALACE_API_KEY": "k123"}
     with patch.dict("os.environ", env, clear=True):
         with patch("mempalace.hooks_cli.STATE_DIR", tmp_path):
-            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 ok = _post_daemon_mine("/home/u/.claude/projects/-x", wing="wing_x", mode="convos")
     assert ok is True
     assert captured["url"] == "http://daemon.example:8085/mine"
@@ -1471,7 +1471,7 @@ def test_post_daemon_mine_returns_false_on_error(tmp_path):
     with patch.dict("os.environ", env, clear=True):
         with patch("mempalace.hooks_cli.STATE_DIR", tmp_path):
             with patch("mempalace.pending_queue.PENDING_DIR", tmp_path / "pending"):
-                with patch("urllib.request.urlopen", side_effect=ConnectionError("boom")):
+                with patch("mempalace._net.urlopen", side_effect=ConnectionError("boom")):
                     ok = _post_daemon_mine("/some/dir", wing="wing_x")
     assert ok is False
     # Confirm queue captured the dropped request.
@@ -1487,7 +1487,7 @@ def test_post_daemon_mine_no_url_returns_false(tmp_path):
     """Without PALACE_DAEMON_URL, helper short-circuits to False without HTTP."""
     with patch.dict("os.environ", {}, clear=True):
         with patch("mempalace.hooks_cli.STATE_DIR", tmp_path):
-            with patch("urllib.request.urlopen") as mock_open:
+            with patch("mempalace._net.urlopen") as mock_open:
                 ok = _post_daemon_mine("/some/dir", wing="wing_x")
     mock_open.assert_not_called()
     assert ok is False

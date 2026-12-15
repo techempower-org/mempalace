@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
+from .. import _net
+
 INDEX_NAME = "MEMORY.md"
 INDEX_MAX_LINES = 200
 INDEX_MAX_BYTES = 25 * 1024
@@ -364,7 +366,7 @@ def daemon_embedder(url: Optional[str] = None, api_key: Optional[str] = None) ->
             headers={"Content-Type": "application/json", "X-API-Key": key},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=300) as resp:
+        with _net.urlopen(req, timeout=300) as resp:
             return json.load(resp)["embeddings"]
 
     return embed

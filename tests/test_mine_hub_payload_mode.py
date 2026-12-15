@@ -68,7 +68,7 @@ def hub(monkeypatch):
             bodies.append(json.loads(req.data.decode()))
         return _Resp()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("mempalace._net.urlopen", fake_urlopen)
     return bodies
 
 

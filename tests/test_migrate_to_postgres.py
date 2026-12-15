@@ -107,7 +107,7 @@ def test_preflight_refuses_when_daemon_reachable(tmp_path):
 
     with (
         patch.dict(os.environ, {"PALACE_DAEMON_URL": "http://disks:8085"}),
-        patch("urllib.request.urlopen", return_value=FakeResponse()),
+        patch("mempalace._net.urlopen", return_value=FakeResponse()),
     ):
         with pytest.raises(SystemExit) as excinfo:
             phase_0_preflight(str(palace), "postgresql://localhost/mempalace_test")

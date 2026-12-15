@@ -8,6 +8,53 @@
 # /status/fast route; falls back to the auto-query wing cache when the host is
 # asleep. Never blocks the session.
 set -u
+
+# Hooks run in the user's project directory, which may be an untrusted checkout.
+# `python -m` and `python -c` put that directory first on sys.path, so a
+# mempalace/ or mempalace.py there would run instead of the installed package
+# (upstream 6b828093). PYTHONSAFEPATH stops that on Python 3.11+ for this hook
+# and every child; the launcher also drops the empty entry `-c` adds, which
+# covers 3.10. It runs the module named by its first argument, with the rest
+# as that module's argv. The working directory itself stays put.
+export PYTHONSAFEPATH=1
+# PYTHONSAFEPATH covers only the entry Python adds itself: an empty or
+# relative PYTHONPATH component names the project directory too (an empty one
+# is resolved to the absolute cwd), and so does an absolute one that is the
+# cwd under another spelling (`$PWD`, a symlink). Python normalizes entries
+# lexically, so `$PWD/missing/..` is the cwd although `missing` does not
+# exist: a component with a `.` or `..` segment goes too. Keep only absolute,
+# dot-free components that are not the working directory.
+mempal_absolute_pythonpath() {
+    local kept="" part rest="${PYTHONPATH-}:"
+    while [ -n "$rest" ]; do
+        part="${rest%%:*}"
+        rest="${rest#*:}"
+        case "$part" in
+            */.|*/./*|*/..|*/../*) ;;
+            /*) [ "$part" -ef . ] || kept="${kept:+$kept:}$part" ;;
+        esac
+    done
+    if [ -n "$kept" ]; then export PYTHONPATH="$kept"; else unset PYTHONPATH; fi
+}
+mempal_absolute_pythonpath
+# MEMPALACE_DIR names the operator's deploy tree, which is trusted
+# configuration, but only as one existing absolute directory: a relative or
+# colon-separated value would put the project directory back on sys.path, and
+# the interpreter must be an absolute path for the same reason.
+mempal_trusted_dir() {
+    case "$1" in
+        *:*) return 1 ;;
+        /*) [ -d "$1" ] ;;
+        *) return 1 ;;
+    esac
+}
+mempal_absolute_path() {
+    case "$1" in /*) return 0 ;; *) return 1 ;; esac
+}
+MEMPAL_SAFE_RUN='import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import runpy
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
 INPUT=$(cat 2>/dev/null || true)
 CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null); [ -n "$CWD" ] || CWD=$PWD
 WING=$(basename "$CWD" | tr 'A-Z-' 'a-z_')
@@ -22,9 +69,13 @@ case "$WING" in jp|home) WING=jp;; esac
 # call: it prints the whole SessionStart payload, or nothing, and exits 0.
 if [ "$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)" = "compact" ]; then
   MP_DIR="${MEMPALACE_DIR:-/home/jp/Projects/memorypalace}"
-  RECOVERY=$(printf '%s' "$INPUT" | PYTHONPATH="$MP_DIR" \
-    "${MEMPALACE_PYTHON:-$MP_DIR/.venv/bin/python3}" -m mempalace.compact_recovery 2>/dev/null \
-    || true)
+  MP_PY="${MEMPALACE_PYTHON:-$MP_DIR/.venv/bin/python3}"
+  RECOVERY=""
+  if mempal_trusted_dir "$MP_DIR" && mempal_absolute_path "$MP_PY"; then
+    RECOVERY=$(printf '%s' "$INPUT" | PYTHONPATH="$MP_DIR" \
+      "$MP_PY" -c "$MEMPAL_SAFE_RUN" mempalace.compact_recovery 2>/dev/null \
+      || true)
+  fi
   if [ -n "$RECOVERY" ]; then printf '%s\n' "$RECOVERY"; exit 0; fi
 fi
 KEY="${PALACE_API_KEY:-}"

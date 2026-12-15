@@ -16,6 +16,53 @@ set -euo pipefail
 
 MEMPALACE_DIR="${MEMPALACE_DIR:-/home/jp/Projects/memorypalace}"
 MEMPALACE_PYTHON="${MEMPALACE_PYTHON:-${MEMPALACE_DIR}/.venv/bin/python3}"
+
+# Hooks run in the user's project directory, which may be an untrusted checkout.
+# `python -m` and `python -c` put that directory first on sys.path, so a
+# mempalace/ or mempalace.py there would run instead of the installed package
+# (upstream 6b828093). PYTHONSAFEPATH stops that on Python 3.11+ for this hook
+# and every child; the launcher also drops the empty entry `-c` adds, which
+# covers 3.10. It runs the module named by its first argument, with the rest
+# as that module's argv. The working directory itself stays put.
+export PYTHONSAFEPATH=1
+# PYTHONSAFEPATH covers only the entry Python adds itself: an empty or
+# relative PYTHONPATH component names the project directory too (an empty one
+# is resolved to the absolute cwd), and so does an absolute one that is the
+# cwd under another spelling (`$PWD`, a symlink). Python normalizes entries
+# lexically, so `$PWD/missing/..` is the cwd although `missing` does not
+# exist: a component with a `.` or `..` segment goes too. Keep only absolute,
+# dot-free components that are not the working directory.
+mempal_absolute_pythonpath() {
+    local kept="" part rest="${PYTHONPATH-}:"
+    while [ -n "$rest" ]; do
+        part="${rest%%:*}"
+        rest="${rest#*:}"
+        case "$part" in
+            */.|*/./*|*/..|*/../*) ;;
+            /*) [ "$part" -ef . ] || kept="${kept:+$kept:}$part" ;;
+        esac
+    done
+    if [ -n "$kept" ]; then export PYTHONPATH="$kept"; else unset PYTHONPATH; fi
+}
+mempal_absolute_pythonpath
+# MEMPALACE_DIR names the operator's deploy tree, which is trusted
+# configuration, but only as one existing absolute directory: a relative or
+# colon-separated value would put the project directory back on sys.path, and
+# the interpreter must be an absolute path for the same reason.
+mempal_trusted_dir() {
+    case "$1" in
+        *:*) return 1 ;;
+        /*) [ -d "$1" ] ;;
+        *) return 1 ;;
+    esac
+}
+mempal_absolute_path() {
+    case "$1" in /*) return 0 ;; *) return 1 ;; esac
+}
+MEMPAL_SAFE_RUN='import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import runpy
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)'
 LOG="${PALACE_AUTO_QUERY_LOG:-/tmp/palace-auto-query.log}"
 
 INPUT=$(cat)
@@ -76,7 +123,11 @@ fi
 # Run the classifier — stdout is the injection, stderr carries the receipt.
 ERRFILE=$(mktemp "${TMPDIR:-/tmp}/palace-aq-err.XXXXXX")
 trap 'rm -f "$ERRFILE"' EXIT
-INJECTION=$(PYTHONPATH="$MEMPALACE_DIR" "$MEMPALACE_PYTHON" -m mempalace.auto_query \
+if ! mempal_trusted_dir "$MEMPALACE_DIR" || ! mempal_absolute_path "$MEMPALACE_PYTHON"; then
+  echo "$(date -Iseconds) skip:untrusted-config MEMPALACE_DIR or MEMPALACE_PYTHON is not one absolute path" >> "$LOG" 2>/dev/null || true
+  exit 0
+fi
+INJECTION=$(PYTHONPATH="$MEMPALACE_DIR" "$MEMPALACE_PYTHON" -c "$MEMPAL_SAFE_RUN" mempalace.auto_query \
   --prompt "$PROMPT" \
   --wing "$PROJECT_WING" \
   --session-id "$SESSION_ID" \

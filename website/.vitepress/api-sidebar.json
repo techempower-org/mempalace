@@ -4,6 +4,10 @@
     "collapsed": true,
     "items": [
       {
+        "text": "mempalace._net",
+        "link": "/reference/python-api/_net"
+      },
+      {
         "text": "mempalace._proc",
         "link": "/reference/python-api/_proc"
       },
@@ -138,6 +142,10 @@
       {
         "text": "mempalace.format_miner",
         "link": "/reference/python-api/format_miner"
+      },
+      {
+        "text": "mempalace.fsio",
+        "link": "/reference/python-api/fsio"
       },
       {
         "text": "mempalace.general_extractor",

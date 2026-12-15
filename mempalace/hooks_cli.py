@@ -26,7 +26,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from mempalace._proc import pid_alive as _pid_alive
+from . import _net
+from mempalace._proc import pid_alive as _pid_alive, safe_child_env
 from mempalace.config import MempalaceConfig
 from mempalace.write_routing import (
     ResolvedWriteRoutingPolicy,
@@ -133,6 +134,25 @@ def _mempalace_python() -> str:
         if project_venv.is_file():
             return str(project_venv)
     return sys.executable
+
+
+# The children start in the user's project directory, which may be untrusted.
+# ``python -m`` would put that directory first on sys.path, so a project holding
+# mempalace/ or mempalace.py would run instead of the installed package. This
+# launcher drops the empty sys.path entry ``-c`` adds, leaving the working
+# directory itself (and every relative path) unchanged. Python 3.11+ honours
+# PYTHONSAFEPATH, which the hook wrappers export, and adds no entry at all.
+_SAFE_MAIN = (
+    "import sys\n"
+    "if sys.path and sys.path[0] == '': del sys.path[0]\n"
+    "import runpy\n"
+    "runpy.run_module('mempalace', run_name='__main__', alter_sys=True)\n"
+)
+
+
+def _mempalace_command(*args: str) -> list:
+    """Command line that runs ``mempalace <args>`` without importing from the cwd."""
+    return [_mempalace_python(), "-c", _SAFE_MAIN, *args]
 
 
 _RECENT_MSG_COUNT = 30  # how many recent user messages to summarize
@@ -488,7 +508,7 @@ def _spawn_mine(cmd: list) -> None:
     if pid_file is None:
         _log(f"Skipping mine: target already running ({' '.join(cmd[-3:])})")
         return
-    child_env = os.environ.copy()
+    child_env = safe_child_env()
     child_env[_MINE_PID_FILE_ENV] = str(pid_file)
     with open(log_path, "a") as log_f:
         try:
@@ -576,7 +596,7 @@ def _post_daemon_mine(
         api_key = os.environ.get("PALACE_API_KEY", "").strip()
         if api_key:
             req.add_header("x-api-key", api_key)
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with _net.urlopen(req, timeout=30) as resp:
             body = resp.read().decode("utf-8", errors="replace")
         _log(f"Daemon mine accepted: dir={directory} wing={wing} mode={mode} resp={body[:200]}")
         return True
@@ -932,7 +952,7 @@ def _maybe_auto_ingest():
                     # Daemon accepted context — don't fall back (would double-mine).
                     _log(f"Daemon mine submission failed: {exc}")
                 continue
-            _spawn_mine([_mempalace_python(), "-m", "mempalace", "mine", mine_dir, "--mode", mode])
+            _spawn_mine(_mempalace_command("mine", mine_dir, "--mode", mode))
         except OSError:
             pass
         except Exception as exc:
@@ -987,15 +1007,8 @@ def _mine_sync():
                 continue
             with open(log_path, "a") as log_f:
                 subprocess.run(
-                    [
-                        _mempalace_python(),
-                        "-m",
-                        "mempalace",
-                        "mine",
-                        mine_dir,
-                        "--mode",
-                        mode,
-                    ],
+                    _mempalace_command("mine", mine_dir, "--mode", mode),
+                    env=safe_child_env(),
                     stdout=log_f,
                     stderr=log_f,
                     timeout=60,
@@ -1331,19 +1344,7 @@ def _ingest_transcript(transcript_path: str):
         # Route through ``_spawn_mine`` so the per-target PID guard kicks
         # in here too — repeated Stop/PreCompact fires for the same
         # transcript should not stack up parallel ingest mines.
-        _spawn_mine(
-            [
-                _mempalace_python(),
-                "-m",
-                "mempalace",
-                "mine",
-                str(path),
-                "--mode",
-                "convos",
-                "--wing",
-                wing,
-            ]
-        )
+        _spawn_mine(_mempalace_command("mine", str(path), "--mode", "convos", "--wing", wing))
         _log(f"Transcript ingest started: {path.name} -> {wing}")
     except OSError:
         pass
@@ -1924,7 +1925,7 @@ def _daemon_health_ok(daemon_url: str) -> bool:
         import urllib.request
 
         req = urllib.request.Request(f"{daemon_url}/health", method="GET")
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
+        with _net.urlopen(req, timeout=1.0) as resp:
             if resp.status != 200:
                 return False
             body = resp.read().decode("utf-8", errors="replace")

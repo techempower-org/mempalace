@@ -22,6 +22,7 @@ import sys
 import urllib.error
 import urllib.request
 
+from .. import _net
 from mempalace.auto_query.runner import _api_key, run_auto_query
 from mempalace.config import MempalaceConfig
 
@@ -84,7 +85,7 @@ def _fetch_wings_from_daemon(config):
     if timeout is None:
         return set()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _net.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError):
         return set()

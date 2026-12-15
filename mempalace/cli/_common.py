@@ -86,14 +86,13 @@ def _gather_origin_samples(project_dir) -> list:
             break
         try:
             # ``scan_for_detection`` picks candidates by extension, so a FIFO
-            # named ``notes.md`` reaches this loop; opening one for reading
-            # blocks until a writer appears. ``is_file()`` stats instead.
-            # It belongs inside the try: it raises PermissionError on an
-            # unreadable directory, which the open below used to absorb.
-            if not filepath.is_file():
-                continue
-            with open(filepath, encoding="utf-8", errors="replace") as f:
-                content = f.read(_PASS_ZERO_PER_FILE_CAP)
+            # named ``notes.md`` reaches this loop, and so does a link: in a
+            # checkout the user did not author, ``notes.md`` linked at a file
+            # in their home would be sampled, and pass zero can send samples
+            # to an LLM provider. Only a regular file at the name is read.
+            from .. import fsio
+
+            content = fsio.read_regular_text(filepath, max_chars=_PASS_ZERO_PER_FILE_CAP)
         except OSError:
             continue
         if not content:
@@ -209,6 +208,13 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
     return wrapped
 
 
+def _open_no_follow(path, flags):
+    """``open(..., opener=)`` hook: a regular file at the name, or ``OSError``."""
+    from .. import fsio
+
+    return fsio.open_regular(path, flags, 0o666)
+
+
 def _ensure_mempalace_files_gitignored(project_dir) -> bool:
     """If project_dir is a git repo, ensure MemPalace's per-project files
     are listed in .gitignore so they don't get committed by accident.
@@ -225,24 +231,38 @@ def _ensure_mempalace_files_gitignored(project_dir) -> bool:
         return False
     gitignore = project_path / ".gitignore"
     # ``exists()`` is true for a FIFO, and both the read below and the append
-    # at the end of this function would block in the kernel on one. Decide by
-    # type instead: an absent file still yields "" as before, a regular one
-    # is read, and anything else is left untouched.
-    if gitignore.exists() and not gitignore.is_file():
+    # at the end of this function would block in the kernel on one. It also
+    # follows a symbolic link, and the project may be a checkout the user
+    # does not control: a ``.gitignore`` linked at a file in their home would
+    # be appended to through the link. Decide by ``lstat`` type instead: an
+    # absent file still yields "" as before, a regular one is read, and
+    # anything else is left untouched.
+    from .. import fsio
+
+    if not fsio.is_regular_or_absent(gitignore):
         return False
     # Force UTF-8: Windows defaults to GBK and chokes on non-ASCII .gitignore
     # comments, killing auto-init even though the file is valid UTF-8.
-    existing = (
-        gitignore.read_text(encoding="utf-8", errors="replace") if gitignore.is_file() else ""
-    )
+    try:
+        existing = fsio.read_regular_text(gitignore)
+    except FileNotFoundError:
+        existing = ""
+    except OSError:
+        return False
     existing_lines = {line.strip() for line in existing.splitlines()}
     missing = [p for p in _MEMPALACE_PROJECT_FILES if p not in existing_lines]
     if not missing:
         return False
     prefix = "" if not existing or existing.endswith("\n") else "\n"
     block = prefix + "\n# MemPalace per-project files (issue #185)\n" + "\n".join(missing) + "\n"
-    with open(gitignore, "a", encoding="utf-8") as f:
-        f.write(block)
+    # The check above is not the write: a link that appears after it (or a
+    # FIFO) must still not be appended through or block, so the open itself
+    # refuses a link and does not wait for a reader.
+    try:
+        with open(gitignore, "a", encoding="utf-8", opener=_open_no_follow) as f:
+            f.write(block)
+    except OSError:
+        return False
     print(f"  Added {', '.join(missing)} to {gitignore.name}")
     return True
 

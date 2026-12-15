@@ -129,6 +129,9 @@ def test_parse_pom_ignores_non_string_child_tags(tmp_path, monkeypatch):
             return [FakeChild(), ArtifactChild()]
 
     monkeypatch.setattr("mempalace.project_scanner.ET.parse", lambda _path: FakeTree())
+    # The file is read (as a regular file, never through a link) before the
+    # parse, so it has to exist; the stub above ignores its contents.
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
 
     assert _parse_pom(tmp_path / "pom.xml") == "safe-artifact"
 
