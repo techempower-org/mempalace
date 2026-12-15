@@ -488,3 +488,160 @@ class TestBudgetNeverStallsAnEvent:
             stats = self._run(ls_a, fake_get)
         assert stats["pulled_events"] == 1
         assert all(ls_a.has_artifact(a) for a in arts)
+
+
+# --- xreview round 2 on PR 714 ---------------------------------------------
+
+
+class _TrickleServer:
+    """A real HTTP server that sends its headers at once, then the body a
+    byte at a time, each well inside the socket timeout."""
+
+    def __init__(self, body: bytes, gap_s: float):
+        import http.server
+        import threading
+
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                import time as _t
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    for i in range(len(body)):
+                        if outer.stop.is_set():
+                            return
+                        self.wfile.write(body[i : i + 1])
+                        self.wfile.flush()
+                        _t.sleep(gap_s)
+                except OSError:
+                    return
+
+            def log_message(self, *args):
+                pass
+
+        self.stop = threading.Event()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class TestTransportBounds:
+    def test_a_trickled_body_is_refused_at_the_deadline(self):
+        import time
+
+        from mempalace import transport
+
+        server = _TrickleServer(b'{"version_vector": {}}' + b" " * 400, gap_s=0.02)
+        try:
+            t0 = time.monotonic()
+            with pytest.raises(transport.TransportError, match="deadline"):
+                transport.http_request(server.url, "", "/sync/version_vector", deadline_s=0.5)
+            assert time.monotonic() - t0 < 3.0
+        finally:
+            server.close()
+
+    def test_a_prompt_reply_is_read_whole(self):
+        from mempalace import transport
+
+        server = _TrickleServer(b'{"ok": 1}', gap_s=0.0)
+        try:
+            assert transport.http_request(server.url, "", "/x", deadline_s=5) == {"ok": 1}
+        finally:
+            server.close()
+
+    def test_too_many_objects_under_the_byte_cap_is_refused(self, monkeypatch):
+        import io
+
+        from mempalace import transport
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        body = b"[" + b",".join([b"{}"] * 50) + b"]"
+        monkeypatch.setattr(transport, "_open_peer", lambda request, timeout: _Resp(body))
+        with pytest.raises(transport.ReplyTooLarge, match="more than 10 JSON objects"):
+            transport.http_request("http://peer.invalid", "", "/x", max_objects=10)
+        assert len(transport.http_request("http://peer.invalid", "", "/x", max_objects=50)) == 50
+
+    def test_sync_endpoints_get_their_own_limits(self, monkeypatch):
+        seen = {}
+
+        def fake_http_request(base_url, token, path, params=None, **kw):
+            seen[path] = (kw.get("max_bytes"), kw.get("max_objects"))
+            return {}
+
+        monkeypatch.setattr(logsync, "http_request", fake_http_request)
+        for path in ("/sync/version_vector", "/sync/ops", "/sync/artifact"):
+            logsync._peer_get("http://peer.invalid", "", path, {})
+        assert seen == {path: logsync._ENDPOINT_LIMITS[path] for path in seen}
+        assert all(b <= 32 * 1024 * 1024 for b, _o in seen.values())
+
+
+class TestSyncRoundBounds:
+    _run = staticmethod(TestHostilePeer._run)
+
+    def test_an_oversized_page_is_asked_for_again_smaller(self, ls_a, ls_b):
+        from mempalace.transport import ReplyTooLarge
+
+        for _ in range(5):
+            _append(ls_b)
+        limits = []
+
+        def fake_get(base_url, token, path, params=None):
+            if path == "/sync/version_vector":
+                return {"replica_id": ls_b.replica_id, "version_vector": ls_b.version_vector()}
+            limits.append(int(params["limit"]))
+            if int(params["limit"]) > 2:
+                raise ReplyTooLarge("too big")
+            page = ls_b.list_ops(
+                params["origin"], after_seq=int(params["after"]), limit=int(params["limit"])
+            )
+            return {"events": page}
+
+        stats = self._run(ls_a, fake_get)
+        assert stats["pulled_events"] == 5
+        assert limits[0] == logsync._PULL_BATCH
+        assert all(b < a for a, b in zip(limits, limits[1:]) if a > 2)
+        assert all(n <= 2 for n in limits[-3:])
+
+    def test_a_page_too_large_even_at_one_event_fails_the_peer(self, ls_a, ls_b):
+        from mempalace.transport import ReplyTooLarge
+
+        _append(ls_b)
+
+        def fake_get(base_url, token, path, params=None):
+            if path == "/sync/version_vector":
+                return {"replica_id": ls_b.replica_id, "version_vector": ls_b.version_vector()}
+            raise ReplyTooLarge("too big")
+
+        with pytest.raises(ReplyTooLarge):
+            self._run(ls_a, fake_get)
+
+    def test_the_round_deadline_ends_the_round(self, ls_a, ls_b, monkeypatch):
+        _append(ls_b)
+        monkeypatch.setattr(logsync, "_MAX_ROUND_SECONDS", -1)
+        calls = []
+
+        def fake_get(base_url, token, path, params=None):
+            calls.append(path)
+            return {"replica_id": ls_b.replica_id, "version_vector": ls_b.version_vector()}
+
+        stats = self._run(ls_a, fake_get)
+        assert calls == ["/sync/version_vector"]
+        assert stats["budget_exhausted"] is True

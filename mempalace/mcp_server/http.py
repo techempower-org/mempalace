@@ -1082,8 +1082,10 @@ def _sse_event_id(value) -> str:
     A line break in an id (a remote event applied before ids were checked)
     must not open another field, and a NUL makes an SSE client ignore the id
     field altogether. Ids are checked for control characters on the way in,
-    so only a row stored before that check is rewritten, and its resume token
-    is then the rewritten form.
+    so only a row stored before that check is rewritten. The rewrite is lossy
+    (``"evt\\nx"`` and ``"evt x"`` frame alike) and nothing maps it back to
+    the stored id, so such a legacy row is not a reliable ``Last-Event-ID``:
+    a client resuming from it may not resume where it left off.
     """
     return str(value).replace("\r", " ").replace("\n", " ").replace("\x00", " ")
 

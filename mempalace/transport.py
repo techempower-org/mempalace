@@ -35,6 +35,7 @@ Two implementations are planned:
 
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,6 +50,10 @@ _HTTP_TIMEOUT_S = 30
 
 class TransportError(Exception):
     """A peer was unreachable or answered outside the protocol."""
+
+
+class ReplyTooLarge(TransportError):
+    """A reply passed the byte or object cap the caller set for it."""
 
 
 def _http_timeout_s() -> float:
@@ -88,32 +93,94 @@ def load_peers(palace_path: str) -> list[dict]:
     return peers
 
 
-# A peer's reply is read into memory whole, so its size is capped: a legit
-# page is at most 500 events of at most 256 KiB each (JSON-escaped), and an
-# artifact at most 4 MiB, both well under this. Past it the reply is refused
-# rather than read to the end.
+# Default limits for one reply; callers that know the endpoint pass tighter
+# ones (logsync does). The byte cap bounds what is read, the object cap what
+# JSON may build from it (a reply of ``[{},{},...]`` costs ~64 bytes of memory
+# per 3 bytes on the wire), and the deadline how long the body may take: the
+# socket timeout bounds each read, not their sum, so a peer that trickles a
+# byte at a time would otherwise hold the caller for ever.
 _MAX_RESPONSE_BYTES = 512 * 1024 * 1024
+_MAX_RESPONSE_OBJECTS = 1_000_000
+_READ_CHUNK = 64 * 1024
 
 
 def _open_peer(request, timeout):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
-def http_request(base_url: str, token: str, path: str, params: dict = None) -> dict:
-    """The HTTPS wire primitive: one bearer-authenticated GET, JSON back."""
+def _read_bounded(response, url: str, max_bytes: int, deadline: float) -> bytes:
+    """Read the body in chunks, refusing it past ``max_bytes`` or ``deadline``.
+
+    ``read1`` returns what one socket read brings, so the deadline is checked
+    between reads however slowly the peer sends.
+    """
+    reader = getattr(response, "read1", None) or response.read
+    chunks = []
+    total = 0
+    while True:
+        if time.monotonic() > deadline:
+            raise TransportError(f"{url}: reply not complete within the deadline")
+        chunk = reader(min(_READ_CHUNK, max_bytes + 1 - total))
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > max_bytes:
+            raise ReplyTooLarge(f"{url}: reply is more than {max_bytes} bytes")
+        chunks.append(chunk)
+
+
+def _loads_bounded(raw: bytes, url: str, max_objects: int):
+    count = 0
+
+    def pairs(items):
+        nonlocal count
+        count += 1
+        if count > max_objects:
+            raise ReplyTooLarge(f"{url}: reply holds more than {max_objects} JSON objects")
+        return dict(items)
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+
+
+def http_request(
+    base_url: str,
+    token: str,
+    path: str,
+    params: dict = None,
+    *,
+    max_bytes: Optional[int] = None,
+    max_objects: Optional[int] = None,
+    deadline_s: Optional[float] = None,
+) -> dict:
+    """The HTTPS wire primitive: one bearer-authenticated GET, JSON back.
+
+    ``max_bytes`` / ``max_objects`` / ``deadline_s`` bound the reply (see the
+    module limits above for the defaults). The deadline runs from the call
+    and covers the body. The status line and headers are read by
+    ``http.client`` under the socket timeout per read and its own size limits
+    (64 KiB a line, 100 headers); a peer trickling those is bounded in bytes,
+    not in total time, until a connection-level deadline lands with the
+    shared opener in ``mempalace._net``.
+    """
     url = base_url.rstrip("/") + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(url)
     if token:
         request.add_header("Authorization", f"Bearer {token}")
+    timeout = _http_timeout_s()
+    deadline = time.monotonic() + (deadline_s if deadline_s is not None else 4 * timeout)
     try:
-        with _open_peer(request, _http_timeout_s()) as response:
-            raw = response.read(_MAX_RESPONSE_BYTES + 1)
-        if len(raw) > _MAX_RESPONSE_BYTES:
-            raise TransportError(f"{url}: reply is more than {_MAX_RESPONSE_BYTES} bytes")
-        return json.loads(raw.decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        with _open_peer(request, timeout) as response:
+            raw = _read_bounded(
+                response, url, max_bytes if max_bytes is not None else _MAX_RESPONSE_BYTES, deadline
+            )
+        return _loads_bounded(
+            raw, url, max_objects if max_objects is not None else _MAX_RESPONSE_OBJECTS
+        )
+    except TransportError:
+        raise
+    except (urllib.error.URLError, OSError, ValueError, RecursionError) as exc:
         raise TransportError(f"{url}: {exc}") from None
 
 
