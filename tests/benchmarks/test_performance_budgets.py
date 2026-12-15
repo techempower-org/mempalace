@@ -53,8 +53,12 @@ def _measure_cold_import_ms(import_line: str, budget_ms: float, runs: int = COLD
     as much as the import (the CLI import read 220.8 ms, then a pass, then
     112.3 ms on a busy lane host, 2026-12-15; at load 8-10 on 8 cores the
     fastest of 5 runs still sat near 100 ms while the fastest of 15 read
-    62-77 ms). The fastest run is the import's own cost, and a regression
-    raises every run, the fastest included. A quiet host pays for one run.
+    62-77 ms). The fastest run is the closest to the import's own cost (CPU
+    frequency, file caching and scheduling still move it), and a regression
+    that costs every import raises every run, the fastest included; one that
+    costs only some imports can pass on a fast run. This is a warm-bytecode,
+    fresh-interpreter budget, not an end-to-end startup time. A quiet host
+    pays for one run.
 
     The children read bytecode from a cache of their own, written by one
     untimed run first: an installed package starts from its ``.pyc`` files,

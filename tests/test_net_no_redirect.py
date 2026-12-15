@@ -614,5 +614,7 @@ def test_concurrent_first_uses_build_one_opener(monkeypatch):
         w.start()
     for w in workers:
         w.join()
+    assert len(got) == 8  # every worker got an opener (one that raised would be missing here)
     assert len(built) == 1
     assert len({id(o) for o in got}) == 1
+    assert got[0] is not None
