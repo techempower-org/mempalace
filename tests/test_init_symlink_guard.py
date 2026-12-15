@@ -384,3 +384,56 @@ class TestOpenRegularCreates:
         fd = fsio.open_regular(project / "new.txt", os.O_WRONLY | os.O_CREAT)
         os.close(fd)
         assert (project / "new.txt").is_file()
+
+
+# --- xreview round 2 on PR 713 ---------------------------------------------
+
+
+class TestBackupDestination:
+    """A regular config that does not parse is backed up before it is
+    regenerated. Each backup candidate is created O_CREAT | O_EXCL, which
+    refuses any name already there (a link, dangling or not, or a FIFO), so
+    a planted backup name is skipped, never written through or blocked on."""
+
+    MALFORMED = "rooms: [unclosed\n"
+
+    def _malformed_config(self, project):
+        (project / "mempalace.yaml").write_text(self.MALFORMED, encoding="utf-8")
+
+    def test_skips_a_linked_backup_name(self, project, victim, capsys):
+        self._malformed_config(project)
+        _symlink(victim, project / "mempalace.yaml.bak")
+        save_config(str(project), "wing", ROOMS)
+        assert victim.read_text(encoding="utf-8") == "precious\n"
+        assert (project / "mempalace.yaml.bak").is_symlink()
+        backups = [p for p in project.glob("mempalace.yaml.bak.*") if not p.is_symlink()]
+        assert len(backups) == 1
+        assert backups[0].read_text(encoding="utf-8") == self.MALFORMED
+
+    def test_skips_a_dangling_backup_name(self, project, tmp_path):
+        self._malformed_config(project)
+        target = tmp_path / "home" / "created_by_init"
+        target.parent.mkdir(exist_ok=True)
+        _symlink(target, project / "mempalace.yaml.bak")
+        save_config(str(project), "wing", ROOMS)
+        assert not target.exists()
+
+    def test_skips_a_fifo_backup_name(self, project):
+        self._malformed_config(project)
+        os.mkfifo(str(project / "mempalace.yaml.bak"))
+        save_config(str(project), "wing", ROOMS)
+        backups = list(project.glob("mempalace.yaml.bak.*"))
+        assert len(backups) == 1 and backups[0].is_file()
+
+
+class TestOpenRegularWithoutNoFollow:
+    def test_create_through_a_dangling_link_creates_nothing(self, project, tmp_path, monkeypatch):
+        from mempalace import fsio
+
+        monkeypatch.setattr(fsio, "_O_NOFOLLOW", 0)
+        target = tmp_path / "home" / "created_by_init"
+        target.parent.mkdir(exist_ok=True)
+        _symlink(target, project / ".gitignore")
+        with pytest.raises(OSError, match="not a regular file"):
+            fsio.open_regular(project / ".gitignore", os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        assert not target.exists()

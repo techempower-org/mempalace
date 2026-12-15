@@ -76,6 +76,15 @@ def open_regular(path: PathLike, flags: int = os.O_RDONLY, mode: int = 0o666) ->
     the check. Anything refused is closed and raised as ``OSError``.
     """
     name = str(path)
+    # Before the open as well as after it: without ``O_NOFOLLOW`` an
+    # ``O_CREAT`` open follows a dangling link and creates its target
+    # outside the project before any check on the descriptor can run.
+    try:
+        before = os.lstat(name)
+    except FileNotFoundError:
+        before = None
+    if before is not None and not stat.S_ISREG(before.st_mode):
+        raise OSError(errno.EINVAL, f"{name} is not a regular file")
     fd = os.open(name, flags | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY, mode)
     try:
         opened = os.fstat(fd)
