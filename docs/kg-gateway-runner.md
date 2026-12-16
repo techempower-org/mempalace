@@ -83,7 +83,8 @@ off, or another runner holding the ledger · 3 auth or budget refused by the gat
   has no option that takes a key.
 - **Transport.** The endpoint must be HTTPS, or plain HTTP to a loopback host. Plain HTTP to any
   other host is refused unless `MEMPALACE_KG_GW_ALLOW_PLAINTEXT=1`, which is logged as a warning
-  at every start.
+  at every start. Set the override only for a LAN-only gateway, and record why in the env file,
+  on the line above it.
 - **What is logged.** Logs carry drawer fingerprints (sha256 of the id, 12 hex characters), counts
   and money. Drawer text, triples and gateway error bodies are never logged. Only the HTTP status
   and fixed local labels (`budget`, a transport exception class) are.
