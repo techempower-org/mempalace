@@ -1044,7 +1044,11 @@ class Runner:
             self._done(fp, "rejected:" + e.reason)
             return
         if not reply.parsed:
-            await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "parse_failed")
+            if not await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "parse_failed"):
+                # re-queued during the call: not remembered, so the new row is called again
+                self._done(fp, "claim_lost")
+                logger.info("drawer %s re-queued during the call; nothing remembered", fp)
+                return
             self.ledger.remember(id_sha, text_sha, 0, self.clock.now(), self.tag)
             self._done(fp, "parse_failed")
             logger.info("drawer %s parse failed twice; skipped, nothing written", fp)
