@@ -1132,8 +1132,17 @@ def test_a_symlinked_or_dotted_private_prefix_still_matches_resolved_paths(tmp_p
     )
 
 
-def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(caplog):
-    import psycopg
+def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(caplog, monkeypatch):
+    # no driver needed: the writer gets its error classes through its own loader hook
+    class OperationalError(Exception):
+        pass
+
+    class _Driver:
+        InterfaceError = type("InterfaceError", (Exception,), {})
+
+    _Driver.OperationalError = OperationalError
+    monkeypatch.setattr(kw, "_load_psycopg2", lambda: _Driver)
+    psycopg = _Driver
 
     class Conn:
         def cursor(self):
