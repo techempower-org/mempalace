@@ -138,6 +138,6 @@ kg --rollback-edges --commit   # refused (exit 2) while any runner still holds t
 ```
 
 The rollback deletes edges whose `extractor` equals the current tag, and nothing else. Entities
-stay, because other edges may share them. Queue rows keep their marks. It also clears the
-ledger's unchanged-text records for the drawers whose edges it removed, so a re-queued drawer is
-extracted again instead of skipped.
+stay, because other edges may share them. Queue rows keep their marks. It also clears every
+unchanged-text record the ledger holds under that tag (parse failures included), so any re-queued
+drawer is extracted again instead of skipped.

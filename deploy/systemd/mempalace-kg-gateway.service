@@ -10,6 +10,9 @@
 Description=MemPalace KG extraction via gateway (paced, capped)
 Documentation=https://github.com/techempower-org/mempalace/blob/main/docs/kg-gateway-runner.md
 After=network-online.target
+# At most 4 starts an hour (systemd reads these in [Unit] only).
+StartLimitIntervalSec=3600
+StartLimitBurst=4
 
 [Service]
 Type=simple
@@ -24,8 +27,6 @@ ExecStart=%h/.local/bin/mempalace-kg-gateway
 Restart=on-failure
 RestartSec=300
 RestartPreventExitStatus=2 3
-StartLimitIntervalSec=3600
-StartLimitBurst=4
 
 # It waits on the network; keep it out of the way of the palace's own work.
 Nice=15

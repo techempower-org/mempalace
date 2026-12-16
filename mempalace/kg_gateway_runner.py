@@ -50,6 +50,7 @@ import json
 import logging
 import math
 import os
+import re
 import socket
 import sqlite3
 import stat
@@ -128,8 +129,10 @@ def parse_reply(content: str) -> Tuple[bool, List[Triple]]:
     found; a parsed ``[]`` is a success with no triples."""
     raw = (content or "").strip()
     ok = False
+    strict_obj: Any = None
     try:
         strict = json.loads(raw)
+        strict_obj = strict
         if isinstance(strict, list):
             ok = True
         elif isinstance(strict, dict):
@@ -150,7 +153,12 @@ def parse_reply(content: str) -> Tuple[bool, List[Triple]]:
     if not ok:
         return False, []
     triples: List[Triple] = []
-    for item in _parse_json_blob(raw):
+    items = _parse_json_blob(raw)
+    if isinstance(strict_obj, dict) and all(
+        isinstance(strict_obj.get(k), str) for k in ("subject", "predicate", "object")
+    ):
+        items = [strict_obj]  # the shared parser keeps only three fields of a lone object
+    for item in items:
         t = _validate(item)
         if t is not None:
             triples.append(t)
@@ -257,11 +265,7 @@ class Config:
                 line = line.split("#", 1)[0].strip()
                 if line:
                     skip.add(line)
-        prefixes = tuple(
-            os.path.expanduser(p)
-            for p in (get("PRIVATE_PATH_PREFIXES", False, "") or "").split(":")
-            if p
-        )
+        prefixes = _private_prefixes(get("PRIVATE_PATH_PREFIXES", False, "") or "")
         return cls(
             endpoint=get("ENDPOINT"),  # type: ignore[arg-type]
             model=get("MODEL"),  # type: ignore[arg-type]
@@ -284,6 +288,20 @@ class Config:
             disable_thinking=(get("DISABLE_THINKING", False, "1") not in ("0", "false", "no")),
             allow_plaintext=(get("ALLOW_PLAINTEXT", False, "0") == "1"),
         )
+
+
+def _private_prefixes(spec: str) -> Tuple[str, ...]:
+    """Each prefix as given (``~`` expanded, normalised) and resolved through symlinks: the miner
+    stores resolved paths, so a symlinked or ``..`` prefix must still match them."""
+    out: List[str] = []
+    for p in spec.split(":"):
+        if not p.strip():
+            continue
+        given = os.path.normpath(os.path.expanduser(p.strip()))
+        for form in (given, os.path.realpath(given)):
+            if form not in out:
+                out.append(form)
+    return tuple(out)
 
 
 def state_paths(env: Optional[Dict[str, str]] = None) -> Tuple[Path, Path]:
@@ -493,10 +511,10 @@ class Ledger:
         )
 
     def forget_written(self, tag: str) -> int:
-        """After a committed rollback of ``tag``: drop the records of drawers that wrote edges under
-        it, so a re-queued drawer is extracted again. Zero-triple results (parse failures included)
-        wrote nothing, so they stay."""
-        cur = self.db.execute("DELETE FROM seen WHERE tag = ? AND triples > 0", (tag,))
+        """After a committed rollback of ``tag``: drop every record made under it (zero-triple and
+        parse-failure records too: a drawer's record holds only its latest text, so its earlier
+        edges cannot be told apart), and any re-queued drawer is extracted again."""
+        cur = self.db.execute("DELETE FROM seen WHERE tag = ?", (tag,))
         return int(cur.rowcount)
 
     def set_meta(self, k: str, v: str) -> None:
@@ -749,7 +767,7 @@ class PgStore:
         self.cfg = cfg
         self.worker_id = worker_id
         self.pool = pool or kw._SyncConnPool(dsn, min_size=1, max_size=cfg.concurrency + 2)
-        self.kg = kg or kw._KGHandle(pool=self.pool)
+        self.kg = kg or kw._KGHandle(pool=self.pool, log_safe=True)
 
     async def open(self) -> None:
         opener = getattr(self.pool, "open", None)
@@ -878,11 +896,13 @@ def exclusion(doc: str, meta: dict, wing: Optional[str], cfg: Config) -> Optiona
         return "judged_secret"
     src = str(meta.get("source_file") or "")
     if src:
-        expanded = os.path.expanduser(src)
+        expanded = os.path.normpath(os.path.expanduser(src))
+        forms = {expanded, os.path.realpath(expanded)}
         for prefix in cfg.private_path_prefixes:
-            root = prefix.rstrip("/")
-            if expanded == root or expanded.startswith(root + "/"):
-                return "private_path"
+            root = prefix.rstrip("/") or "/"
+            for form in forms:
+                if form == root or form.startswith(root.rstrip("/") + "/"):
+                    return "private_path"
     passes = R.patterns()
     if _strong_hits(doc, passes) or _strong_hits(
         json.dumps(meta, ensure_ascii=False, default=str), passes
@@ -918,6 +938,9 @@ def _usage_tokens(usage: Any) -> Optional[Tuple[int, int]]:
     return pin, pout
 
 
+_FRACTION = re.compile(r"\.(\d+)")
+
+
 def clean_temporal(value: Any, lenient: bool = False) -> Optional[str]:
     """A ``valid_from`` the graph's temporal contract accepts (``YYYY-MM-DD`` or
     ``YYYY-MM-DDTHH:MM:SSZ``), else None. ``lenient`` (the drawer's own authored time) also accepts
@@ -933,7 +956,9 @@ def clean_temporal(value: Any, lenient: bool = False) -> Optional[str]:
     if not lenient:
         return None
     try:
-        ts = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        # Python 3.10's fromisoformat takes only 3- or 6-digit fractions: pad or cut to 6.
+        iso = _FRACTION.sub(lambda m: "." + (m.group(1) + "000000")[:6], value.strip())
+        ts = datetime.fromisoformat(iso.replace("Z", "+00:00"))
     except ValueError:
         return None
     if ts.tzinfo is None:
