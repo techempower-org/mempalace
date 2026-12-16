@@ -1,0 +1,200 @@
+"""Live test of the gateway runner's Postgres path against a scratch AGE database.
+
+Gate: ``TEST_POSTGRES_DSN`` must point at a SCRATCH database with the ``age`` extension available.
+The test creates its own tables and graph and drops them at the end. The gateway is a stub: no
+network calls are made.
+
+It covers claiming (only rows at or after the cutoff, newest first, never a skip wing),
+ownership-guarded marks and releases, tagged AGE writes through the worker's write path, and a
+rollback that counts and then deletes only the tagged edges.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+DSN = os.environ.get("TEST_POSTGRES_DSN")
+pytestmark = pytest.mark.skipif(DSN is None, reason="set TEST_POSTGRES_DSN (scratch AGE database) to run")
+
+GRAPH = "mempalace_kg"
+
+
+def _sql(conn, sql, params=None):
+    with conn.cursor() as cur:
+        cur.execute(sql, params)
+        try:
+            return cur.fetchall()
+        except Exception:  # noqa: BLE001
+            return None
+
+
+@pytest.fixture()
+def scratch(tmp_path):
+    import psycopg
+
+    from mempalace.kg_writethrough import _ensure_extraction_queue_table
+
+    conn = psycopg.connect(DSN, autocommit=True)
+    _sql(conn, "CREATE EXTENSION IF NOT EXISTS age")
+    _sql(conn, "LOAD 'age'")
+    _sql(conn, 'SET search_path = ag_catalog, "$user", public')
+    exists = _sql(conn, "SELECT count(*) FROM ag_catalog.ag_graph WHERE name = %s", (GRAPH,))[0][0]
+    if exists:
+        pytest.skip("graph mempalace_kg already exists here: not a scratch database")
+    _sql(conn, f"SELECT create_graph('{GRAPH}')")
+    _sql(
+        conn,
+        "CREATE TABLE public.mempalace_drawers (id TEXT PRIMARY KEY, document TEXT, metadata JSONB, "
+        "wing TEXT, room TEXT)",
+    )
+    _ensure_extraction_queue_table(conn)
+    yield conn
+    _sql(conn, f"SELECT drop_graph('{GRAPH}', true)")
+    _sql(conn, "DROP TABLE IF EXISTS public.mempalace_kg_extraction_queue")
+    _sql(conn, "DROP TABLE IF EXISTS public.mempalace_drawers")
+    conn.close()
+
+
+def _seed(conn, cutoff: datetime):
+    rows = [
+        # id, wing, queued_at offset (s) from cutoff, doc, meta
+        ("old-1", "work", -3600, "Old backlog drawer about Alice.", {}),
+        ("new-1", "work", 60, "Alice works on Palace.", {"filed_at": "2026-12-16T15:01:00-08:00"}),
+        ("new-2", "work", 120, "Bob depends on Gateway.", {}),
+        ("new-3", "vault_wing", 180, "A private wing drawer.", {}),
+        ("new-4", "work", 240, "Carol created Runner.", {"judged_class": "secret"}),
+        ("new-5", "work", 300, "Dave uses Ledger.", {}),
+    ]
+    for did, wing, off, doc, meta in rows:
+        _sql(
+            conn,
+            "INSERT INTO public.mempalace_drawers (id, document, metadata, wing) VALUES (%s, %s, %s, %s)",
+            (did, doc, json.dumps(dict(meta, wing=wing)), wing),
+        )
+        _sql(
+            conn,
+            "INSERT INTO public.mempalace_kg_extraction_queue (drawer_id, wing, queued_at) VALUES (%s, %s, %s)",
+            (did, wing, cutoff + timedelta(seconds=off)),
+        )
+
+
+def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # built-in secret patterns only
+    (tmp_path / "home").mkdir()
+    from mempalace import kg_canonical_writepass as W
+    from mempalace.kg_canonical_vocab import CanonicalMapper
+
+    monkeypatch.setenv("PALACE_KG_CANONICAL_MAPPING", "1")
+    monkeypatch.setattr(W, "_mapper", CanonicalMapper(use_embeddings=False))
+    from mempalace import kg_gateway_runner as G
+    from mempalace import kg_triple_worker as kw
+
+    from test_kg_gateway_runner import FakeClock, FakeHTTP, make_cfg, ok
+
+    cutoff = datetime(2026, 12, 16, 23, 0, tzinfo=timezone.utc)
+    _seed(scratch, cutoff)
+    cfg = make_cfg(tmp_path, queued_since=cutoff, concurrency=1)
+
+    def reply_for(body):
+        text = body["messages"][0]["content"]
+        if "Bob depends on Gateway." in text:
+            return ok("not json")
+        for name, obj in (("Alice", "Palace"), ("Dave", "Ledger")):
+            if f"{name} " in text.split("Text:\n", 1)[1]:
+                return ok(json.dumps([{"subject": name, "predicate": "works_on", "object": obj}]))
+        return ok("[]")
+
+    class Stub(FakeHTTP):
+        async def post(self, url, json=None, headers=None, timeout=None):
+            self.calls.append({"body": json, "t": clock.t})
+            return reply_for(json)
+
+    clock = FakeClock()
+    ledger = G.Ledger(cfg.state_dir / "ledger.sqlite3", cfg.day_tz)
+    client = G.GatewayClient(cfg, "sk-stub", http=Stub())
+
+    async def go():
+        store = G.PgStore(DSN, cfg, "gw:test:1")
+        await store.open()
+        claim = store.claim
+
+        async def claim_then_stop(limit):
+            rows = await claim(limit)
+            if not rows:
+                cfg.stop_file.parent.mkdir(parents=True, exist_ok=True)
+                cfg.stop_file.touch()
+            return rows
+
+        store.claim = claim_then_stop
+        try:
+            code = await G.Runner(cfg, store, client, ledger, clock).run()
+            pending = await store.pending()
+        finally:
+            await store.close()
+        return code, pending
+
+    code, pending = asyncio.run(go())
+    assert code == 0
+
+    q = dict(
+        (r[0], (r[1], r[2], r[3]))
+        for r in _sql(
+            scratch,
+            "SELECT drawer_id, completed_at IS NOT NULL, triples_extracted, error "
+            "FROM public.mempalace_kg_extraction_queue",
+        )
+    )
+    assert q["old-1"] == (False, None, None)  # the backlog is never claimed
+    assert q["new-3"] == (False, None, None)  # a skip wing is never claimed
+    assert q["new-1"] == (True, 1, None)
+    assert q["new-2"] == (True, 0, "gw:parse_failed")
+    assert q["new-4"] == (True, 0, "gw:excluded:judged_secret")
+    assert q["new-5"] == (True, 1, None)
+    assert pending == 0  # what remains is the backlog and the skip wing, outside the count
+
+    # newest first: new-5 is sent before new-1; new-2 twice (retry); new-4 never
+    sent = [c["body"]["messages"][0]["content"].split("Text:\n", 1)[1] for c in client._http.calls]
+    order = [next(n for n in ("Dave", "Bob", "Alice") if n in s) for s in sent]
+    assert order == ["Dave", "Bob", "Bob", "Alice"]
+
+    # an untagged edge from the local worker's path must survive the rollback
+    async def local_write():
+        pool = kw._SyncConnPool(DSN, min_size=1, max_size=2)
+        await pool.open()
+        try:
+            await kw._KGHandle(pool=pool).add_triple("Erin", "uses", "Tool", source="drawer:x", context="drawer:x")
+        finally:
+            await pool.aclose()
+
+    asyncio.run(local_write())
+
+    tag = G.extractor_tag(cfg.model, G.vocab_prompt_template())
+    assert G.rollback(DSN, tag, commit=False) == {"tag": tag, "edges": 2, "deleted": False}
+    ctx = _sql(
+        scratch,
+        f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() WHERE r.extractor = '{tag}' "
+        "RETURN r.context $$) AS (c agtype)",
+    )
+    assert sorted(str(c[0]) for c in ctx) == ['"drawer:new-1"', '"drawer:new-5"']
+    assert G.rollback(DSN, tag, commit=True)["edges"] == 2
+    assert G.rollback(DSN, tag, commit=False)["edges"] == 0
+    left = _sql(scratch, f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() RETURN count(r) $$) AS (n agtype)")
+    assert int(str(left[0][0])) == 1
+
+    # release only touches rows this worker still owns and has not completed
+    async def release_check():
+        store = G.PgStore(DSN, cfg, "gw:test:2")
+        await store.open()
+        try:
+            await store.release("new-1")  # completed, owned by another id: untouched
+        finally:
+            await store.close()
+
+    asyncio.run(release_check())
+    assert _sql(scratch, "SELECT completed_at IS NOT NULL FROM public.mempalace_kg_extraction_queue "
+                "WHERE drawer_id = 'new-1'")[0][0] is True
