@@ -19,7 +19,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(DSN is None, reason="set TEST_POSTGRES_DSN (scratch AGE database) to run")
+pytestmark = pytest.mark.skipif(
+    DSN is None, reason="set TEST_POSTGRES_DSN (scratch AGE database) to run"
+)
 
 GRAPH = "mempalace_kg"
 
@@ -169,7 +171,9 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
         pool = kw._SyncConnPool(DSN, min_size=1, max_size=2)
         await pool.open()
         try:
-            await kw._KGHandle(pool=pool).add_triple("Erin", "uses", "Tool", source="drawer:x", context="drawer:x")
+            await kw._KGHandle(pool=pool).add_triple(
+                "Erin", "uses", "Tool", source="drawer:x", context="drawer:x"
+            )
         finally:
             await pool.aclose()
 
@@ -185,7 +189,10 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
     assert sorted(str(c[0]) for c in ctx) == ['"drawer:new-1"', '"drawer:new-5"']
     assert G.rollback(DSN, tag, commit=True)["edges"] == 2
     assert G.rollback(DSN, tag, commit=False)["edges"] == 0
-    left = _sql(scratch, f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() RETURN count(r) $$) AS (n agtype)")
+    left = _sql(
+        scratch,
+        f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() RETURN count(r) $$) AS (n agtype)",
+    )
     assert int(str(left[0][0])) == 1
 
     # release only touches rows this worker still owns and has not completed
@@ -198,5 +205,11 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
             await store.close()
 
     asyncio.run(release_check())
-    assert _sql(scratch, "SELECT completed_at IS NOT NULL FROM public.mempalace_kg_extraction_queue "
-                "WHERE drawer_id = 'new-1'")[0][0] is True
+    assert (
+        _sql(
+            scratch,
+            "SELECT completed_at IS NOT NULL FROM public.mempalace_kg_extraction_queue "
+            "WHERE drawer_id = 'new-1'",
+        )[0][0]
+        is True
+    )

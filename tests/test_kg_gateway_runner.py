@@ -59,7 +59,13 @@ def ok(content: str = GOOD, pin: int = 500, pout: int = 200, usage: bool = True)
 class FakeHTTP:
     """Replies from ``script`` (a list consumed in order, then ``default``)."""
 
-    def __init__(self, script: Optional[list] = None, default: Optional[Callable] = None, clock=None, hook=None):
+    def __init__(
+        self,
+        script: Optional[list] = None,
+        default: Optional[Callable] = None,
+        clock=None,
+        hook=None,
+    ):
         self.script = list(script or [])
         self.default = default or (lambda: ok())
         self.calls: List[dict] = []
@@ -67,7 +73,14 @@ class FakeHTTP:
         self.hook = hook
 
     async def post(self, url, json=None, headers=None, timeout=None):
-        self.calls.append({"url": url, "body": json, "headers": headers, "t": self.clock.t if self.clock else None})
+        self.calls.append(
+            {
+                "url": url,
+                "body": json,
+                "headers": headers,
+                "t": self.clock.t if self.clock else None,
+            }
+        )
         if self.hook:
             self.hook(len(self.calls))
         await asyncio.sleep(0)
@@ -117,7 +130,10 @@ class FakeStore:
 
 
 def drawer(i: int, doc: Optional[str] = None, meta: Optional[dict] = None, wing: str = "work"):
-    return (f"d{i:04d}", (doc if doc is not None else f"Alice works on Palace, note {i}.", meta or {}, wing))
+    return (
+        f"d{i:04d}",
+        (doc if doc is not None else f"Alice works on Palace, note {i}.", meta or {}, wing),
+    )
 
 
 def make_cfg(tmp_path: Path, **over) -> G.Config:
@@ -142,7 +158,9 @@ def make_cfg(tmp_path: Path, **over) -> G.Config:
 
 
 class Harness:
-    def __init__(self, tmp_path, drawers, script=None, default=None, hook=None, clock=None, **cfg_over):
+    def __init__(
+        self, tmp_path, drawers, script=None, default=None, hook=None, clock=None, **cfg_over
+    ):
         self.cfg = make_cfg(tmp_path, **cfg_over)
         self.clock = clock or FakeClock()
         self.ledger = G.Ledger(self.cfg.state_dir / "ledger.sqlite3", self.cfg.day_tz)
@@ -182,8 +200,17 @@ def _no_secret_config(monkeypatch, tmp_path):
 
 # ── config and key ────────────────────────────────────────────────────
 
-REQUIRED = ["ENDPOINT", "MODEL", "KEY_FILE", "PRICE_IN_PER_MTOK", "PRICE_OUT_PER_MTOK", "DAY_CAP_USD",
-            "TOTAL_CAP_USD", "DEADLINE", "QUEUED_SINCE"]
+REQUIRED = [
+    "ENDPOINT",
+    "MODEL",
+    "KEY_FILE",
+    "PRICE_IN_PER_MTOK",
+    "PRICE_OUT_PER_MTOK",
+    "DAY_CAP_USD",
+    "TOTAL_CAP_USD",
+    "DEADLINE",
+    "QUEUED_SINCE",
+]
 
 
 def full_env(tmp_path) -> dict:
@@ -217,8 +244,16 @@ def test_full_env_parses_and_defaults_to_the_ceilings(tmp_path):
     assert cfg.skip_wings == {"vault_wing", "diary"}
 
 
-@pytest.mark.parametrize("name,value", [("RATE_PER_MIN", "51"), ("CONCURRENCY", "3"), ("DEADLINE", "2027-01-06T12:00"),
-                                        ("DAY_CAP_USD", "400"), ("DAY_TZ", "Mars/Olympus")])
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("RATE_PER_MIN", "51"),
+        ("CONCURRENCY", "3"),
+        ("DEADLINE", "2027-01-06T12:00"),
+        ("DAY_CAP_USD", "400"),
+        ("DAY_TZ", "Mars/Olympus"),
+    ],
+)
 def test_config_above_the_ceilings_or_malformed_is_refused(tmp_path, name, value):
     env = full_env(tmp_path)
     env["MEMPALACE_KG_GW_" + name] = value
@@ -275,8 +310,13 @@ def test_total_cap_refuses_the_next_call(tmp_path):
 
 def test_total_cap_holds_with_two_calls_in_flight_and_no_usage(tmp_path):
     # replies without usage settle at the reservation (the worst case), so spend never passes the cap
-    h = Harness(tmp_path, [drawer(i) for i in range(400)], default=lambda: ok(usage=False),
-                total_cap_usd=0.05, day_cap_usd=0.05)
+    h = Harness(
+        tmp_path,
+        [drawer(i) for i in range(400)],
+        default=lambda: ok(usage=False),
+        total_cap_usd=0.05,
+        day_cap_usd=0.05,
+    )
     code = h.run(until_empty=False)
     assert code == 0 and h.ledger.get_meta("stop_reason") == "total_cap"
     assert 0 < h.ledger.spent_total() <= 0.05
@@ -289,7 +329,9 @@ def test_day_cap_pauses_until_the_next_local_day_then_resumes(tmp_path):
     code = h.run()
     assert code == 0
     days = {}
-    for r in h.ledger.db.execute("SELECT day, SUM(COALESCE(cost, reserved)) FROM calls GROUP BY day"):
+    for r in h.ledger.db.execute(
+        "SELECT day, SUM(COALESCE(cost, reserved)) FROM calls GROUP BY day"
+    ):
         days[r[0]] = r[1]
     assert len(days) >= 2, days
     assert all(v <= 0.005 + 1e-12 for v in days.values()), days
@@ -310,8 +352,12 @@ def test_deadline_stops_before_any_call(tmp_path):
 
 def test_deadline_passing_mid_run_stops_and_releases(tmp_path):
     clock = FakeClock()
-    h = Harness(tmp_path, [drawer(i) for i in range(200)], clock=clock,
-                deadline=datetime.fromtimestamp(T0 + 90, timezone.utc))
+    h = Harness(
+        tmp_path,
+        [drawer(i) for i in range(200)],
+        clock=clock,
+        deadline=datetime.fromtimestamp(T0 + 90, timezone.utc),
+    )
     assert h.run(until_empty=False) == 0
     assert h.ledger.get_meta("stop_reason") == "deadline"
     assert all(c["t"] < T0 + 90 for c in h.http.calls)
@@ -403,8 +449,12 @@ def test_parse_failure_is_retried_once_then_succeeds(tmp_path):
 
 
 def test_parse_failure_twice_skips_counts_and_writes_nothing(tmp_path):
-    h = Harness(tmp_path, [drawer(1), drawer(2)], script=[ok("garbage"), ok("{not json"), ok(GOOD)],
-                concurrency=1)
+    h = Harness(
+        tmp_path,
+        [drawer(1), drawer(2)],
+        script=[ok("garbage"), ok("{not json"), ok(GOOD)],
+        concurrency=1,
+    )
     assert h.run() == 0
     assert h.store.done["d0001"] == (0, "gw:parse_failed")
     assert [w[0] for w in h.store.writes] == ["d0002"]
@@ -422,7 +472,7 @@ def test_an_empty_array_is_a_parse_success_with_no_triples(tmp_path):
 def test_parse_reply_shapes():
     assert G.parse_reply(GOOD)[0]
     assert G.parse_reply('{"triples": []}') == (True, [])
-    assert G.parse_reply('Here:\n' + GOOD + '\nDone.')[0]
+    assert G.parse_reply("Here:\n" + GOOD + "\nDone.")[0]
     assert G.parse_reply('{"subject": "A", "predicate": "uses", "object": "B"}')[0]
     assert not G.parse_reply("no facts")[0]
     assert not G.parse_reply('{"answer": "none"}')[0]
@@ -442,7 +492,11 @@ def test_parse_reply_shapes():
     ],
 )
 def test_excluded_drawers_are_never_sent(tmp_path, doc, meta, wing, reason):
-    h = Harness(tmp_path, [("d0001", (doc, meta, wing))], private_path_prefixes=(os.path.expanduser("~/private"),))
+    h = Harness(
+        tmp_path,
+        [("d0001", (doc, meta, wing))],
+        private_path_prefixes=(os.path.expanduser("~/private"),),
+    )
     assert h.run() == 0
     assert h.http.calls == []
     assert h.store.done["d0001"] == (0, f"gw:excluded:{reason}")
@@ -463,7 +517,9 @@ def test_secret_patterns_unavailable_stops_instead_of_sending(tmp_path, monkeypa
     monkeypatch.setattr(R, "patterns", boom)
     h = Harness(tmp_path, [drawer(1)])
     assert h.run(until_empty=False) == 1
-    assert h.http.calls == [] and not h.store.claimed and not h.store.done  # stopped before any claim
+    assert (
+        h.http.calls == [] and not h.store.claimed and not h.store.done
+    )  # stopped before any claim
     assert h.ledger.get_meta("stop_reason").startswith("secret patterns unavailable")
 
 
@@ -482,31 +538,50 @@ def test_a_database_error_stops_with_exit_1_and_a_reason(tmp_path):
 
 
 def test_429_releases_and_backs_off_without_counting_spend(tmp_path):
-    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(429, {"error": {"type": "rate_limit"}}), ok()],
-                concurrency=1)
+    h = Harness(
+        tmp_path,
+        [drawer(1)],
+        script=[FakeResp(429, {"error": {"type": "rate_limit"}}), ok()],
+        concurrency=1,
+    )
     assert h.run() == 0
     assert h.store.released == ["d0001"] and h.store.done["d0001"] == (1, None)
     assert h.http.calls[1]["t"] - h.http.calls[0]["t"] >= G.BACKOFF_429_S
-    assert h.ledger.db.execute("SELECT cost FROM calls WHERE outcome='http_429'").fetchone()[0] == 0.0
+    assert (
+        h.ledger.db.execute("SELECT cost FROM calls WHERE outcome='http_429'").fetchone()[0] == 0.0
+    )
 
 
 def test_401_stops_with_exit_3_and_releases(tmp_path):
-    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(401, {"error": {"type": "auth_error", "message": SENTINEL_KEY}})],
-                concurrency=1)
+    h = Harness(
+        tmp_path,
+        [drawer(1)],
+        script=[FakeResp(401, {"error": {"type": "auth_error", "message": SENTINEL_KEY}})],
+        concurrency=1,
+    )
     assert h.run(until_empty=False) == 3
     assert h.store.released == ["d0001"] and h.ledger.get_meta("stop_reason").startswith("http_401")
 
 
 def test_budget_exceeded_stops_with_exit_3(tmp_path):
-    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(400, {"error": {"type": "budget_exceeded"}})])
+    h = Harness(
+        tmp_path, [drawer(1)], script=[FakeResp(400, {"error": {"type": "budget_exceeded"}})]
+    )
     assert h.run(until_empty=False) == 3
 
 
 def test_a_single_400_rejects_only_that_drawer(tmp_path):
-    h = Harness(tmp_path, [drawer(1), drawer(2)], script=[FakeResp(400, {"error": {"type": "invalid_request"}}), ok()],
-                concurrency=1)
+    h = Harness(
+        tmp_path,
+        [drawer(1), drawer(2)],
+        script=[FakeResp(400, {"error": {"type": "invalid_request"}}), ok()],
+        concurrency=1,
+    )
     assert h.run() == 0
-    assert h.store.done["d0001"] == (0, "gw:rejected:http_400") and h.store.done["d0002"] == (1, None)
+    assert h.store.done["d0001"] == (0, "gw:rejected:http_400") and h.store.done["d0002"] == (
+        1,
+        None,
+    )
 
 
 def test_three_400s_in_a_row_stop_the_run(tmp_path):
@@ -516,8 +591,13 @@ def test_three_400s_in_a_row_stop_the_run(tmp_path):
 
 
 def test_repeated_5xx_and_timeouts_keep_the_reservation_and_exit_1(tmp_path):
-    script = [FakeResp(502, {}), TimeoutError("read timed out"), FakeResp(503, {}), FakeResp(500, {}),
-              ConnectionError("refused")]
+    script = [
+        FakeResp(502, {}),
+        TimeoutError("read timed out"),
+        FakeResp(503, {}),
+        FakeResp(500, {}),
+        ConnectionError("refused"),
+    ]
     h = Harness(tmp_path, [drawer(1)], script=script, concurrency=1)
     assert h.run(until_empty=False) == 1
     costs = [r[0] for r in h.ledger.db.execute("SELECT cost - reserved FROM calls")]
@@ -529,10 +609,18 @@ def test_repeated_5xx_and_timeouts_keep_the_reservation_and_exit_1(tmp_path):
 
 def test_key_and_text_never_reach_logs_ledger_or_argv(tmp_path, caplog):
     caplog.set_level(logging.DEBUG)
-    docs = [drawer(1, doc=SENTINEL_TEXT + " Alice works on Palace."), drawer(2, doc=SENTINEL_TEXT + " garbage case"),
-            drawer(3, doc=SENTINEL_TEXT + " 401 case")]
-    script = [ok('[{"subject": "%s", "predicate": "uses", "object": "Bob"}]' % SENTINEL_TEXT), ok("nope"), ok("nope"),
-              TimeoutError(SENTINEL_KEY), FakeResp(401, {"error": {"type": "auth", "message": SENTINEL_KEY}})]
+    docs = [
+        drawer(1, doc=SENTINEL_TEXT + " Alice works on Palace."),
+        drawer(2, doc=SENTINEL_TEXT + " garbage case"),
+        drawer(3, doc=SENTINEL_TEXT + " 401 case"),
+    ]
+    script = [
+        ok('[{"subject": "%s", "predicate": "uses", "object": "Bob"}]' % SENTINEL_TEXT),
+        ok("nope"),
+        ok("nope"),
+        TimeoutError(SENTINEL_KEY),
+        FakeResp(401, {"error": {"type": "auth", "message": SENTINEL_KEY}}),
+    ]
     h = Harness(tmp_path, docs, script=script, concurrency=1)
     h.run(until_empty=False)
     assert h.http.calls[0]["headers"]["Authorization"] == "Bearer " + SENTINEL_KEY  # it is used...
@@ -550,10 +638,19 @@ def test_key_and_text_never_reach_logs_ledger_or_argv(tmp_path, caplog):
 
 
 def test_extractor_property_is_omitted_by_default_and_set_when_given():
-    plain = kw._add_triple_cypher("A", "uses", "B", source="drawer:x", valid_from=None, confidence=0.7)
+    plain = kw._add_triple_cypher(
+        "A", "uses", "B", source="drawer:x", valid_from=None, confidence=0.7
+    )
     assert "extractor" not in plain
-    tagged = kw._add_triple_cypher("A", "uses", "B", source="drawer:x", valid_from=None, confidence=0.7,
-                                   extractor="m/vocab-1234abcd")
+    tagged = kw._add_triple_cypher(
+        "A",
+        "uses",
+        "B",
+        source="drawer:x",
+        valid_from=None,
+        confidence=0.7,
+        extractor="m/vocab-1234abcd",
+    )
     assert "extractor: 'm/vocab-1234abcd'" in tagged
 
 
@@ -617,7 +714,11 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
     mixed = [
         {"subject": "Alice", "predicate": "works_on", "object": "Palace"},  # canonical as is
         {"subject": "Bob", "predicate": "Depends On", "object": "Gateway"},  # normalized, raw kept
-        {"subject": "Carol", "predicate": "zzqx_blorf", "object": "Thing"},  # maps to other: dropped
+        {
+            "subject": "Carol",
+            "predicate": "zzqx_blorf",
+            "object": "Thing",
+        },  # maps to other: dropped
         {"subject": "Dave", "predicate": "0x1f2e", "object": "Code"},  # mapper drops a code token
         {"subject": "Erin", "predicate": "uses", "object": "erin"},  # subject == object: invalid
         {"subject": "it", "predicate": "uses", "object": "Tool"},  # stopword: invalid
@@ -625,8 +726,12 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
         {"subject": "Gil", "predicate": "created_by", "object": "Hal", "valid_from": "2026-04"},
     ]
     meta = {"filed_at": "2026-12-16T15:00:00-08:00"}
-    h = Harness(tmp_path, [("d1", ("many facts", meta, "work")), ("d2", ("mixed facts", meta, "work"))],
-                script=[ok(json.dumps(many)), ok(json.dumps(mixed))], concurrency=1)
+    h = Harness(
+        tmp_path,
+        [("d1", ("many facts", meta, "work")), ("d2", ("mixed facts", meta, "work"))],
+        script=[ok(json.dumps(many)), ok(json.dumps(mixed))],
+        concurrency=1,
+    )
     h.store = PlanStore(h.store.drawers)
     h.runner.store = h.store
     assert h.run() == 0
@@ -637,7 +742,10 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
     assert h.store.done["d1"] == (10, None)
     d2 = by["drawer:d2"]
     assert [(k["subject"], k["predicate"], k["raw_relation_type"]) for k in d2] == [
-        ("Alice", "works_on", None), ("Bob", "depends_on", None), ("Gil", "created_by", None)]
+        ("Alice", "works_on", None),
+        ("Bob", "depends_on", None),
+        ("Gil", "created_by", None),
+    ]
     assert h.store.done["d2"] == (3, None)
     assert h.runner.stats.dropped_noncanonical == 1 and h.runner.stats.dropped == 1
     assert h.ledger.summary(h.clock.t)["dropped_noncanonical"] == 1
@@ -647,10 +755,17 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
         assert k["confidence"] == 0.7
         assert k["source"] == k["context"] and k["context"].startswith("drawer:")
         assert k["extractor"] == tag
-        cypher = kw._add_triple_cypher(k["subject"], k["predicate"], k["object_"], source=k["source"],
-                                       valid_from=k["valid_from"], confidence=k["confidence"],
-                                       raw_relation_type=k["raw_relation_type"], context=k["context"],
-                                       extractor=k["extractor"])
+        cypher = kw._add_triple_cypher(
+            k["subject"],
+            k["predicate"],
+            k["object_"],
+            source=k["source"],
+            valid_from=k["valid_from"],
+            confidence=k["confidence"],
+            raw_relation_type=k["raw_relation_type"],
+            context=k["context"],
+            extractor=k["extractor"],
+        )
         assert "CREATE (s)-[r:RELATION" in cypher and f"relation_type: '{k['predicate']}'" in cypher
     gil = next(k for k in d2 if k["subject"] == "Gil")
     assert gil["valid_from"] == "2026-04"  # the model's date wins
@@ -658,7 +773,9 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
 
 
 def test_a_mapped_predicate_keeps_its_raw_form():
-    outcome, kwargs = G.plan_write(G.Triple(subject="A", predicate="is_part_of", object="B"), "x", None, "tag")
+    outcome, kwargs = G.plan_write(
+        G.Triple(subject="A", predicate="is_part_of", object="B"), "x", None, "tag"
+    )
     assert outcome == "write"
     assert kwargs["predicate"] == "part_of" and kwargs["raw_relation_type"] == "is_part_of"
 
