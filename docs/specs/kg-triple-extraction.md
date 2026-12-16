@@ -3,7 +3,7 @@
 > **Status:** proposed 2026-05-25
 > **Owner:** JP
 > **Depends on:** AGE backfill (complete), kg_writethrough (shipping), `add_triple` API (exists)
-> **Updated 2026-12-16:** open questions 1, 3 and 4 decided or narrowed (Sen 12:11, palace-daemon#251):
+> **Updated 2026-12-16:** open questions 1, 3 and 4 decided or narrowed in techempower-org/palace-daemon#251:
 > the predicate rule is the closed canonical vocabulary; a gateway runner (`mempalace-kg-gateway`,
 > [kg-gateway-runner.md](../kg-gateway-runner.md)) implements this spec for a bounded window.
 
@@ -237,7 +237,7 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    produce lower-quality triples. Eval in Phase 6 decides.
    **2026-12-16:** for a bounded window (to 2027-01-06, with a spend cap), new drawers are
    extracted by a hosted model (Claude Haiku) through an OpenAI-compatible gateway. This is
-   the operators' decision for that window (Sen 12:11, palace-daemon#251). It sends drawer
+   the operators' decision for that window, made 2026-12-16 in techempower-org/palace-daemon#251. It sends drawer
    text off the host, with the exclusions in kg-gateway-runner.md. The local Phi-4-mini stays
    this spec's default whenever a local extractor runs.
 2. **Fan-out cap**: How many triples per drawer is reasonable? 10 cap
@@ -248,7 +248,7 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    canonical set, or let variety stand and normalize at query time?
    **Decided 2026-12-16: the canonical set.** The prompt's predicate rule is the closed list of
    `CANONICAL_RELATIONS`, and a fact that fits none is left out. Writes keep only the canonical
-   names (Sen 12:11, palace-daemon#251).
+   names (decided 2026-12-16 in techempower-org/palace-daemon#251).
 4. **Re-extraction on drawer update**: When a drawer is re-mined
    (content changes), should we invalidate its old triples and
    re-extract? Probably yes — re-queue on upsert.
