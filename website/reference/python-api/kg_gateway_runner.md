@@ -183,9 +183,9 @@ def remember(self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str
 def forget_written(self, tag: str) -> int
 ```
 
-After a committed rollback of ``tag``: drop the records of drawers that wrote edges under
-it, so a re-queued drawer is extracted again. Zero-triple results (parse failures included)
-wrote nothing, so they stay.
+After a committed rollback of ``tag``: drop every record made under it (zero-triple and
+parse-failure records too: a drawer's record holds only its latest text, so its earlier
+edges cannot be told apart), and any re-queued drawer is extracted again.
 
 #### `set_meta`
 
