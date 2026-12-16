@@ -799,6 +799,11 @@ def test_clean_temporal_follows_the_graph_contract():
     for bad in ("2026-04", "2026", "unknown", "", None, 5, "2026-02-30"):
         assert G.clean_temporal(bad) is None
     assert G.clean_temporal("2026-12-16T15:00:00.5-08:00", lenient=True) == "2026-12-16T23:00:00Z"
+    # 1- and 9-digit fractions: Python 3.10's fromisoformat takes only 3 or 6 digits
+    assert (
+        G.clean_temporal("2026-12-16T15:00:00.123456789-08:00", lenient=True)
+        == "2026-12-16T23:00:00Z"
+    )
     assert G.clean_temporal("2026-12-16T15:00:00", lenient=True) == "2026-12-16"
     assert G.clean_temporal("last week", lenient=True) is None
 
@@ -985,9 +990,10 @@ def test_seen_records_are_scoped_to_the_tag_and_cleared_by_a_rollback(tmp_path):
     texts = {d: hashlib.sha256(h.store.drawers[d][0].encode()).hexdigest() for d in ids}
     assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], tag) == 1
     assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], "other-model/vocab-x") is None
-    assert h.ledger.forget_written(tag) == 1  # d0001 wrote an edge; d0002 wrote none
+    # a committed rollback forgets every record under the tag, zero-triple ones too
+    assert h.ledger.forget_written(tag) == 2
     assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], tag) is None
-    assert h.ledger.seen_unchanged(ids["d0002"], texts["d0002"], tag) == 0
+    assert h.ledger.seen_unchanged(ids["d0002"], texts["d0002"], tag) is None
 
 
 def test_a_restart_clears_the_last_stop_reason(tmp_path):
@@ -1095,3 +1101,76 @@ def test_a_parse_failure_on_a_lost_claim_is_not_remembered(tmp_path):
     assert h.store.done["d0001"] == (0, "gw:parse_failed")
     drawers = h.ledger.summary(h.clock.t)["drawers"]
     assert drawers["claim_lost"] == 1 and drawers["parse_failed"] == 1
+
+
+# ── review round 3 ────────────────────────────────────────────────────
+
+
+def test_a_single_object_reply_keeps_its_valid_from():
+    parsed, triples = G.parse_reply(
+        '{"subject": "Alice", "predicate": "uses", "object": "Tool", "valid_from": "2026-04-02"}'
+    )
+    assert parsed and len(triples) == 1 and triples[0].valid_from == "2026-04-02"
+
+
+@pytest.mark.parametrize("form", ["symlink", "dotdot"])
+def test_a_symlinked_or_dotted_private_prefix_still_matches_resolved_paths(tmp_path, form):
+    real = tmp_path / "real" / "private"
+    real.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    prefix = {
+        "symlink": str(tmp_path / "link" / "private"),
+        "dotdot": str(tmp_path / "real" / "x" / ".." / "private"),
+    }[form]
+    env = full_env(tmp_path)
+    env["MEMPALACE_KG_GW_PRIVATE_PATH_PREFIXES"] = prefix
+    cfg = G.Config.from_env(env)
+    stored = str(real / "notes.md")  # the miner stores resolved paths
+    assert G.exclusion("t", {"source_file": stored}, "work", cfg) == "private_path"
+    assert (
+        G.exclusion("t", {"source_file": str(tmp_path / "real" / "public.md")}, "work", cfg) is None
+    )
+
+
+def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(caplog):
+    import psycopg
+
+    class Conn:
+        def cursor(self):
+            raise psycopg.OperationalError("SECRET-SQL-TEXT Alice uses Tool")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class Pool:
+        def conn(self):
+            return Conn()
+
+    async def go(safe):
+        with pytest.raises(psycopg.OperationalError):
+            await kw._execute_with_retry(
+                Pool(),
+                "SELECT 1",
+                drawer_hint="drawer:d-secret-id",
+                log_safe=safe,
+                max_attempts=2,
+                backoffs_s=(0,),
+            )
+
+    with caplog.at_level(logging.WARNING, logger=kw.logger.name):
+        asyncio.run(go(True))
+    assert "SECRET-SQL-TEXT" not in caplog.text and "d-secret-id" not in caplog.text
+    assert "fp:" + hashlib.sha256(b"d-secret-id").hexdigest()[:12] in caplog.text
+    assert "OperationalError" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=kw.logger.name):
+        asyncio.run(go(False))  # the local worker's lines are unchanged
+    assert "SECRET-SQL-TEXT" in caplog.text and "drawer:d-secret-id" in caplog.text
+
+
+def test_the_runner_writes_through_the_log_safe_writer(tmp_path):
+    store = G.PgStore("postgresql://u@127.0.0.1:1/none", make_cfg(tmp_path), "gw:t", pool=object())
+    assert store.kg.log_safe is True

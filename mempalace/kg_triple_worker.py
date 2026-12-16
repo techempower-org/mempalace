@@ -605,6 +605,9 @@ class _KGHandle:
     """
 
     pool: Any
+    # The gateway runner's logs carry drawer fingerprints and exception classes only; the local
+    # worker keeps its detailed retry lines (default).
+    log_safe: bool = False
 
     async def add_triple(
         self,
@@ -657,7 +660,7 @@ class _KGHandle:
             f"{_AGE_DQ_OPEN}{cypher_inlined}{_AGE_DQ_CLOSE}) "
             f"AS (ok agtype)"
         )
-        await _execute_with_retry(self.pool, sql, drawer_hint=source)
+        await _execute_with_retry(self.pool, sql, drawer_hint=source, log_safe=self.log_safe)
 
 
 async def _execute_with_retry(
@@ -665,6 +668,7 @@ async def _execute_with_retry(
     sql: str,
     *,
     drawer_hint: Optional[str] = None,
+    log_safe: bool = False,
     max_attempts: int = _ADD_TRIPLE_MAX_ATTEMPTS,
     backoffs_s: tuple = _ADD_TRIPLE_RETRY_BACKOFFS_S,
 ) -> None:
@@ -684,8 +688,17 @@ async def _execute_with_retry(
     when a drawer is fully abandoned. See techempower-org/mempalace#298.
 
     ``drawer_hint`` is forwarded into the retry log line so operators can
-    cross-reference which drawer's writes are bouncing.
+    cross-reference which drawer's writes are bouncing. With ``log_safe`` the
+    line carries a fingerprint of the hint and the exception class instead of
+    the raw hint and the exception message.
     """
+    if log_safe:
+        import hashlib
+
+        hint = (drawer_hint or "").split("drawer:", 1)[-1]
+        drawer_log = "fp:" + hashlib.sha256(hint.encode()).hexdigest()[:12]
+    else:
+        drawer_log = drawer_hint
     psycopg = _load_psycopg2()
     transient_errors = (psycopg.OperationalError, psycopg.InterfaceError)
     last_exc: Optional[BaseException] = None
@@ -703,8 +716,8 @@ async def _execute_with_retry(
                     "add_triple transient failure (final attempt %d/%d) drawer=%s: %s",
                     attempt + 1,
                     max_attempts,
-                    drawer_hint,
-                    e,
+                    drawer_log,
+                    type(e).__name__ if log_safe else e,
                 )
                 raise
             sleep_s = backoffs_s[min(attempt, len(backoffs_s) - 1)]
@@ -712,9 +725,9 @@ async def _execute_with_retry(
                 "add_triple transient failure (attempt %d/%d) drawer=%s, retrying in %.1fs: %s",
                 attempt + 1,
                 max_attempts,
-                drawer_hint,
+                drawer_log,
                 sleep_s,
-                e,
+                type(e).__name__ if log_safe else e,
             )
             await asyncio.sleep(sleep_s)
     # Unreachable — the loop either returns or raises.
