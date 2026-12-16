@@ -1167,8 +1167,14 @@ def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(capl
     assert "OperationalError" in caplog.text
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger=kw.logger.name):
-        asyncio.run(go(False))  # the local worker's lines are unchanged
-    assert "SECRET-SQL-TEXT" in caplog.text and "drawer:d-secret-id" in caplog.text
+        asyncio.run(go(False))
+    # the default (the local worker's) lines are exactly main's format, raw hint and message included
+    assert [r.getMessage() for r in caplog.records if r.name == kw.logger.name] == [
+        "add_triple transient failure (attempt 1/2) drawer=drawer:d-secret-id, retrying in 0.0s: "
+        "SECRET-SQL-TEXT Alice uses Tool",
+        "add_triple transient failure (final attempt 2/2) drawer=drawer:d-secret-id: "
+        "SECRET-SQL-TEXT Alice uses Tool",
+    ]
 
 
 def test_the_runner_writes_through_the_log_safe_writer(tmp_path):
