@@ -47,12 +47,14 @@ def scratch(tmp_path):
     if exists:
         pytest.skip("graph mempalace_kg already exists here: not a scratch database")
     _sql(conn, f"SELECT create_graph('{GRAPH}')")
+    _sql(conn, 'SET search_path = public, ag_catalog, "$user"')  # the queue table lives in public
     _sql(
         conn,
         "CREATE TABLE public.mempalace_drawers (id TEXT PRIMARY KEY, document TEXT, metadata JSONB, "
         "wing TEXT, room TEXT)",
     )
     _ensure_extraction_queue_table(conn)
+    _sql(conn, 'SET search_path = ag_catalog, "$user", public')
     yield conn
     _sql(conn, f"SELECT drop_graph('{GRAPH}', true)")
     _sql(conn, "DROP TABLE IF EXISTS public.mempalace_kg_extraction_queue")
