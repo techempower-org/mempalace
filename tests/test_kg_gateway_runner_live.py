@@ -36,32 +36,42 @@ def _sql(conn, sql, params=None):
 
 
 @pytest.fixture()
-def scratch(tmp_path):
+def scratch(tmp_path, request):
+    """Creates the graph and both tables, and drops exactly what it created. Refuses a database
+    that already has any of them: this fixture never reuses, and so never drops, existing data."""
     import psycopg
 
     from mempalace.kg_writethrough import _ensure_extraction_queue_table
 
     conn = psycopg.connect(DSN, autocommit=True)
+    request.addfinalizer(conn.close)
     _sql(conn, "CREATE EXTENSION IF NOT EXISTS age")
     _sql(conn, "LOAD 'age'")
     _sql(conn, 'SET search_path = ag_catalog, "$user", public')
-    exists = _sql(conn, "SELECT count(*) FROM ag_catalog.ag_graph WHERE name = %s", (GRAPH,))[0][0]
-    if exists:
-        pytest.skip("graph mempalace_kg already exists here: not a scratch database")
+    graph = _sql(conn, "SELECT count(*) FROM ag_catalog.ag_graph WHERE name = %s", (GRAPH,))[0][0]
+    tables = [
+        t
+        for t in ("mempalace_drawers", "mempalace_kg_extraction_queue")
+        if _sql(conn, "SELECT to_regclass(%s)", (f"public.{t}",))[0][0] is not None
+    ]
+    if graph or tables:
+        pytest.skip(f"not a scratch database (graph={bool(graph)}, tables={tables})")
+    # register each drop as its object is created, so a failure part-way still cleans up
     _sql(conn, f"SELECT create_graph('{GRAPH}')")
-    _sql(conn, 'SET search_path = public, ag_catalog, "$user"')  # the queue table lives in public
+    request.addfinalizer(lambda: _sql(conn, f"SELECT drop_graph('{GRAPH}', true)"))
     _sql(
         conn,
         "CREATE TABLE public.mempalace_drawers (id TEXT PRIMARY KEY, document TEXT, metadata JSONB, "
         "wing TEXT, room TEXT)",
     )
+    request.addfinalizer(lambda: _sql(conn, "DROP TABLE IF EXISTS public.mempalace_drawers"))
+    _sql(conn, 'SET search_path = public, ag_catalog, "$user"')  # the queue table lives in public
+    request.addfinalizer(
+        lambda: _sql(conn, "DROP TABLE IF EXISTS public.mempalace_kg_extraction_queue")
+    )
     _ensure_extraction_queue_table(conn)
     _sql(conn, 'SET search_path = ag_catalog, "$user", public')
-    yield conn
-    _sql(conn, f"SELECT drop_graph('{GRAPH}', true)")
-    _sql(conn, "DROP TABLE IF EXISTS public.mempalace_kg_extraction_queue")
-    _sql(conn, "DROP TABLE IF EXISTS public.mempalace_drawers")
-    conn.close()
+    return conn
 
 
 def _seed(conn, cutoff: datetime):
@@ -213,3 +223,37 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
         )[0][0]
         is True
     )
+
+    # A re-mine re-queues a claimed row (the write-through upsert clears worker_id): the claim is
+    # lost, so the runner sees it before writing, and a late mark_done reports it was not applied.
+    _sql(
+        scratch,
+        "INSERT INTO public.mempalace_kg_extraction_queue (drawer_id, wing, queued_at, started_at, "
+        "worker_id) VALUES ('new-6', 'work', NOW(), NOW(), 'gw:test:3')",
+    )
+
+    async def fence_check():
+        store = G.PgStore(DSN, cfg, "gw:test:3")
+        await store.open()
+        try:
+            before = await store.still_claimed("new-6")
+            # the same upsert as kg_writethrough's enqueue hook
+            _sql(
+                scratch,
+                "INSERT INTO public.mempalace_kg_extraction_queue (drawer_id, wing, room, queued_at) "
+                "VALUES ('new-6', 'work', NULL, NOW()) ON CONFLICT (drawer_id) DO UPDATE SET "
+                "wing = EXCLUDED.wing, room = EXCLUDED.room, queued_at = NOW(), started_at = NULL, "
+                "completed_at = NULL, error = NULL, worker_id = NULL",
+            )
+            after = await store.still_claimed("new-6")
+            marked = await store.mark_done("new-6", 1, None)
+            return before, after, marked
+        finally:
+            await store.close()
+
+    assert asyncio.run(fence_check()) == (True, False, False)
+    assert _sql(
+        scratch,
+        "SELECT completed_at IS NULL, worker_id IS NULL FROM public.mempalace_kg_extraction_queue "
+        "WHERE drawer_id = 'new-6'",
+    )[0] == (True, True)

@@ -48,6 +48,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import socket
 import sqlite3
@@ -194,6 +195,7 @@ class Config:
     skip_wings: frozenset = frozenset()
     private_path_prefixes: Tuple[str, ...] = ()
     disable_thinking: bool = True
+    allow_plaintext: bool = False
     poll_interval_s: float = 30.0
     timeout_s: float = 120.0
     claim_lease_s: int = 900
@@ -204,8 +206,13 @@ class Config:
         if not (0 < self.concurrency <= MAX_CONCURRENCY):
             raise ConfigError(f"CONCURRENCY must be 1..{MAX_CONCURRENCY}")
         for name in ("price_in_per_mtok", "price_out_per_mtok", "day_cap_usd", "total_cap_usd"):
-            if not getattr(self, name) > 0:
-                raise ConfigError(f"{name.upper()} must be > 0")
+            v = getattr(self, name)
+            # ``float()`` accepts inf and nan; either would switch a spend guard off.
+            if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
+                raise ConfigError(f"{name.upper()} must be a finite number > 0")
+        if not self.skip_wings:
+            raise ConfigError("SKIP_WINGS / SKIP_WINGS_FILE name no wings (exclusions fail closed)")
+        check_endpoint(self.endpoint, self.allow_plaintext)
         if self.day_cap_usd > self.total_cap_usd:
             raise ConfigError("DAY_CAP_USD is above TOTAL_CAP_USD")
         try:
@@ -233,8 +240,7 @@ class Config:
             except ValueError as e:
                 raise ConfigError(f"{ENV_PREFIX}{name} is not a number") from e
 
-        state_root = env.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
-        state_dir = Path(get("STATE_DIR", False, os.path.join(state_root, "mempalace/kg-gateway")))
+        state_dir, stop_file = state_paths(env)
         # Private wings are deployment config, never built in. At least one source is required, and a
         # named file must exist: exclusions fail closed.
         skip_list = get("SKIP_WINGS", False)
@@ -267,7 +273,7 @@ class Config:
             deadline=_parse_ts(get("DEADLINE"), "DEADLINE"),  # type: ignore[arg-type]
             queued_since=_parse_ts(get("QUEUED_SINCE"), "QUEUED_SINCE"),  # type: ignore[arg-type]
             state_dir=state_dir,
-            stop_file=Path(get("STOP_FILE", False, str(state_dir / "STOP"))),  # type: ignore[arg-type]
+            stop_file=stop_file,
             day_tz=get("DAY_TZ", False, "UTC"),  # type: ignore[arg-type]
             rate_per_min=int(num("RATE_PER_MIN"))
             if get("RATE_PER_MIN", False)
@@ -276,7 +282,39 @@ class Config:
             skip_wings=frozenset(skip),
             private_path_prefixes=prefixes,
             disable_thinking=(get("DISABLE_THINKING", False, "1") not in ("0", "false", "no")),
+            allow_plaintext=(get("ALLOW_PLAINTEXT", False, "0") == "1"),
         )
+
+
+def state_paths(env: Optional[Dict[str, str]] = None) -> Tuple[Path, Path]:
+    """``(state_dir, stop_file)`` from the environment: STOP_FILE, else STATE_DIR/STOP, else the
+    XDG default. The runner and ``--may-start`` (the unit's ExecCondition) share this one rule."""
+    env = dict(os.environ if env is None else env)
+    state_root = env.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    sd = (env.get(ENV_PREFIX + "STATE_DIR") or "").strip()
+    state_dir = Path(sd or os.path.join(state_root, "mempalace/kg-gateway"))
+    sf = (env.get(ENV_PREFIX + "STOP_FILE") or "").strip()
+    return state_dir, Path(sf) if sf else state_dir / "STOP"
+
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def check_endpoint(endpoint: str, allow_plaintext: bool) -> None:
+    """The key and drawer text go only over HTTPS, or plain HTTP to a loopback host. Plain HTTP
+    to any other host needs ALLOW_PLAINTEXT=1, an explicit operator choice that is logged at start."""
+    from urllib.parse import urlsplit
+
+    u = urlsplit(endpoint)
+    if u.scheme == "https" and u.hostname:
+        return
+    if u.scheme != "http" or not u.hostname:
+        raise ConfigError("ENDPOINT must be an http(s) URL")
+    if u.hostname in _LOOPBACK_HOSTS or allow_plaintext:
+        return
+    raise ConfigError(
+        f"ENDPOINT is plain HTTP to a non-loopback host; use HTTPS or set {ENV_PREFIX}ALLOW_PLAINTEXT=1"
+    )
 
 
 def read_key(path: Path) -> str:
@@ -365,7 +403,8 @@ CREATE TABLE IF NOT EXISTS seen (
     id_sha TEXT PRIMARY KEY,
     text_sha TEXT NOT NULL,
     triples INTEGER NOT NULL,
-    at REAL NOT NULL
+    at REAL NOT NULL,
+    tag TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -437,19 +476,28 @@ class Ledger:
             (ts, drawer_fp, outcome, triples),
         )
 
-    def seen_unchanged(self, id_sha: str, text_sha: str) -> Optional[int]:
-        """The triple count from the last extraction of this exact text, or None."""
+    def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[int]:
+        """The triple count from the last extraction of this exact text under this extractor tag
+        (model and prompt), or None. A new tag extracts again."""
         row = self.db.execute(
-            "SELECT text_sha, triples FROM seen WHERE id_sha = ?", (id_sha,)
+            "SELECT text_sha, triples, tag FROM seen WHERE id_sha = ?", (id_sha,)
         ).fetchone()
-        return int(row[1]) if row and row[0] == text_sha else None
+        return int(row[1]) if row and row[0] == text_sha and row[2] == tag else None
 
-    def remember(self, id_sha: str, text_sha: str, triples: int, ts: float) -> None:
+    def remember(self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str) -> None:
         self.db.execute(
-            "INSERT INTO seen (id_sha, text_sha, triples, at) VALUES (?, ?, ?, ?) ON CONFLICT(id_sha) DO UPDATE "
-            "SET text_sha = excluded.text_sha, triples = excluded.triples, at = excluded.at",
-            (id_sha, text_sha, triples, ts),
+            "INSERT INTO seen (id_sha, text_sha, triples, at, tag) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(id_sha) DO UPDATE SET text_sha = excluded.text_sha, "
+            "triples = excluded.triples, at = excluded.at, tag = excluded.tag",
+            (id_sha, text_sha, triples, ts, tag),
         )
+
+    def forget_written(self, tag: str) -> int:
+        """After a committed rollback of ``tag``: drop the records of drawers that wrote edges under
+        it, so a re-queued drawer is extracted again. Zero-triple results (parse failures included)
+        wrote nothing, so they stay."""
+        cur = self.db.execute("DELETE FROM seen WHERE tag = ? AND triples > 0", (tag,))
+        return int(cur.rowcount)
 
     def set_meta(self, k: str, v: str) -> None:
         self.db.execute(
@@ -557,11 +605,20 @@ class _Secret:
         return self._v
 
 
-def _error_class(body: Any) -> str:
+def _is_budget_error(body: Any) -> bool:
+    """True when the gateway says the key's budget is spent. Read, never recorded: the remote
+    error fields are free text, so only fixed local labels reach logs and the ledger."""
     err = body.get("error") if isinstance(body, dict) else None
-    if isinstance(err, dict):
-        return str(err.get("type") or err.get("code") or "unknown")[:60]
-    return "unknown"
+    if not isinstance(err, dict):
+        return False
+    return any("budget" in str(err.get(k) or "").lower() for k in ("type", "code"))
+
+
+def _transport_label(body: Any) -> str:
+    """The local exception class the client recorded for a transport failure (never remote text)."""
+    err = body.get("error") if isinstance(body, dict) else None
+    name = str(err.get("type") or "") if isinstance(err, dict) else ""
+    return name if name.isidentifier() and len(name) <= 40 else "error"
 
 
 @dataclass
@@ -641,7 +698,8 @@ def plan_write(
         "predicate": rel,
         "object_": t.object,
         "source": ctx,
-        "valid_from": t.valid_from or valid_from,
+        # The model's date only when it is a valid one; else the drawer's authored time.
+        "valid_from": clean_temporal(t.valid_from) or clean_temporal(valid_from, lenient=True),
         "confidence": kw.DEFAULT_TRIPLE_CONFIDENCE,
         "raw_relation_type": mapped.raw_relation_type,
         "context": ctx,
@@ -747,12 +805,25 @@ class PgStore:
                 meta = {}
         return row[0], meta if isinstance(meta, dict) else {}, row[2]
 
-    async def mark_done(self, drawer_id: str, triples: int, error: Optional[str]) -> None:
-        await self._exec(
+    async def mark_done(self, drawer_id: str, triples: int, error: Optional[str]) -> bool:
+        """True when this claim was still ours and is now complete; False when a re-mine re-queued
+        the row (the upsert clears ``worker_id``) or another worker owns it."""
+        row = await self._exec(
             "UPDATE mempalace_kg_extraction_queue SET completed_at = NOW(), triples_extracted = %s, error = %s "
-            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL",
+            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL RETURNING drawer_id",
             (triples, error, drawer_id, self.worker_id),
+            "one",
         )
+        return row is not None
+
+    async def still_claimed(self, drawer_id: str) -> bool:
+        row = await self._exec(
+            "SELECT 1 FROM mempalace_kg_extraction_queue "
+            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL",
+            (drawer_id, self.worker_id),
+            "one",
+        )
+        return row is not None
 
     async def release(self, drawer_id: str) -> None:
         await self._exec(
@@ -836,6 +907,40 @@ class RunStats:
         self.drawers[outcome] = self.drawers.get(outcome, 0) + n
 
 
+def _usage_tokens(usage: Any) -> Optional[Tuple[int, int]]:
+    """``(prompt, completion)`` when both are non-negative integers, else None (keep the reservation)."""
+    if not isinstance(usage, dict):
+        return None
+    pin, pout = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    for v in (pin, pout):
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None
+    return pin, pout
+
+
+def clean_temporal(value: Any, lenient: bool = False) -> Optional[str]:
+    """A ``valid_from`` the graph's temporal contract accepts (``YYYY-MM-DD`` or
+    ``YYYY-MM-DDTHH:MM:SSZ``), else None. ``lenient`` (the drawer's own authored time) also accepts
+    any ISO-8601 time: an aware one is normalised to UTC seconds, a naive one to its date."""
+    from .config import sanitize_iso_temporal
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return sanitize_iso_temporal(value, "valid_from") or None
+    except ValueError:
+        pass
+    if not lenient:
+        return None
+    try:
+        ts = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        return ts.date().isoformat()
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class Runner:
     def __init__(
         self,
@@ -864,40 +969,37 @@ class Runner:
             choices = payload.get("choices") if isinstance(payload, dict) else None
             content = ""
             if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                msg = choices[0].get("message") or {}
-                content = msg.get("content") if isinstance(msg.get("content"), str) else ""
+                msg = choices[0].get("message")
+                if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                    content = msg["content"]  # anything else is an empty reply: the parse retry
             pin = pout = 0
             cost: Optional[float] = None
-            if (
-                isinstance(usage, dict)
-                and "prompt_tokens" in usage
-                and "completion_tokens" in usage
-            ):
-                pin, pout = (
-                    int(usage.get("prompt_tokens") or 0),
-                    int(usage.get("completion_tokens") or 0),
-                )
+            tokens = _usage_tokens(usage)
+            if tokens is not None:  # else keep the reservation: the call may have been billed
+                pin, pout = tokens
                 cost = (pin * self.cfg.price_in_per_mtok + pout * self.cfg.price_out_per_mtok) / 1e6
             parsed, triples = parse_reply(content)
             self.ledger.settle(call_id, cost, "ok" if parsed else "parse_failed", pin, pout)
             self.consecutive_transient = self.consecutive_rejected = 0
             return Reply(parsed, triples, pin, pout)
-        cls = _error_class(payload)
         if status == 429:
             self.ledger.settle(call_id, 0.0, "http_429")
             raise Transient("http_429", BACKOFF_429_S)
         if 400 <= status < 500:
             self.ledger.settle(call_id, 0.0, f"http_{status}")
-            if status in (401, 403) or "budget" in cls.lower():
-                raise Fatal(f"http_{status} class={cls}")
+            if _is_budget_error(payload):
+                raise Fatal(f"http_{status} budget")
+            if status in (401, 403):
+                raise Fatal(f"http_{status}")
             self.consecutive_rejected += 1
             if self.consecutive_rejected >= MAX_CONSECUTIVE_REJECTED:
                 raise Fatal(
-                    f"{self.consecutive_rejected} rejected requests in a row (http_{status} class={cls})"
+                    f"{self.consecutive_rejected} rejected requests in a row (http_{status})"
                 )
             raise Rejected(f"http_{status}")
         # 5xx, transport errors and timeouts: the call may have been billed, keep the reservation.
-        self.ledger.settle(call_id, None, f"http_{status}" if status > 0 else f"transport_{cls}")
+        label = f"http_{status}" if status > 0 else f"transport_{_transport_label(payload)}"
+        self.ledger.settle(call_id, None, label)
         self.consecutive_transient += 1
         if self.consecutive_transient >= MAX_CONSECUTIVE_TRANSIENT:
             raise Fatal(f"{self.consecutive_transient} transient failures in a row", EXIT_TRANSIENT)
@@ -926,7 +1028,7 @@ class Runner:
             return
         id_sha = hashlib.sha256(row.drawer_id.encode()).hexdigest()
         text_sha = hashlib.sha256(doc.encode("utf-8", "surrogatepass")).hexdigest()
-        prior = self.ledger.seen_unchanged(id_sha, text_sha)
+        prior = self.ledger.seen_unchanged(id_sha, text_sha, self.tag)
         if prior is not None:
             # re-queued (a re-mine) with the same text: its triples are already in the graph
             await self.store.mark_done(row.drawer_id, prior, ERROR_PREFIX + "skipped_unchanged")
@@ -943,11 +1045,17 @@ class Runner:
             return
         if not reply.parsed:
             await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "parse_failed")
-            self.ledger.remember(id_sha, text_sha, 0, self.clock.now())
+            self.ledger.remember(id_sha, text_sha, 0, self.clock.now(), self.tag)
             self._done(fp, "parse_failed")
             logger.info("drawer %s parse failed twice; skipped, nothing written", fp)
             return
         valid_from = kw._derive_valid_from(meta)
+        if not await self.store.still_claimed(row.drawer_id):
+            # Re-queued (a re-mine) while the call was out: this text may be stale. Write nothing;
+            # the new queue row is extracted on its own claim. The call's spend stands.
+            self._done(fp, "claim_lost")
+            logger.info("drawer %s re-queued during the call; nothing written", fp)
+            return
         written = failed = noncanon = dropped = 0
         for t in reply.triples:
             try:
@@ -968,11 +1076,17 @@ class Runner:
             self.ledger.bump_meta("dropped_noncanonical", noncanon)
         if dropped:
             self.ledger.bump_meta("dropped_by_mapper", dropped)
-        await self.store.mark_done(
+        marked = await self.store.mark_done(
             row.drawer_id, written, ERROR_PREFIX + "partial_write" if failed else None
         )
+        if not marked:
+            # Re-queued between the check and the writes. The edges stand (they are tagged, so
+            # --rollback-edges reaches them); nothing is remembered, so the new row extracts again.
+            self._done(fp, "claim_lost", written)
+            logger.info("drawer %s re-queued during the writes; %d edges stand", fp, written)
+            return
         if not failed:
-            self.ledger.remember(id_sha, text_sha, written, self.clock.now())
+            self.ledger.remember(id_sha, text_sha, written, self.clock.now(), self.tag)
         self._done(fp, "partial_write" if failed else "ok", written)
 
     async def _sleep_guarded(self, seconds: float, until_ts: Optional[float] = None) -> None:
@@ -986,9 +1100,20 @@ class Runner:
             await self.clock.sleep(min(30.0, left))
 
     async def run(self) -> int:
+        # The previous stop is history now; --check reads this run's state.
+        prev = self.ledger.get_meta("stop_reason")
+        if prev and prev != "running":
+            self.ledger.set_meta("last_stop_reason", prev)
+            self.ledger.set_meta("last_stop_at", self.ledger.get_meta("stop_at") or "")
+        self.ledger.set_meta("stop_reason", "running")
+        self.ledger.set_meta("stop_at", "")
         self.ledger.set_meta(
             "run_started_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
         )
+        if self.cfg.allow_plaintext and not self.cfg.endpoint.startswith("https"):
+            logger.warning(
+                "ALLOW_PLAINTEXT=1: the key and drawer text go to the gateway unencrypted"
+            )
         logger.info(
             "start: tag=%s rate<=%d/min concurrency<=%d spent day=%.4f total=%.4f",
             self.tag,
@@ -1109,6 +1234,50 @@ def rollback(dsn: str, tag: str, commit: bool) -> dict:
     return {"tag": tag, "edges": n, "deleted": commit}
 
 
+# ── one writer per ledger ─────────────────────────────────────────────
+
+
+class LedgerBusy(Exception):
+    pass
+
+
+class LedgerLock:
+    """An exclusive, non-blocking lock beside the ledger, held for the writer's whole life. A
+    second runner on the same ledger is refused (its admissions would race this one's), and so
+    is ``--rollback-edges --commit`` while a runner holds it: a STOP file alone does not stop a
+    write already admitted, the lock is released only when the process has exited."""
+
+    def __init__(self, state_dir: Path):
+        self.path = state_dir / "runner.lock"
+        self._fd: Optional[int] = None
+
+    def acquire(self) -> "LedgerLock":
+        import fcntl
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise LedgerBusy("another runner holds this ledger") from None
+        self._fd = fd
+        return self
+
+    def release(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)  # closing the descriptor drops the flock
+            self._fd = None
+
+    def held_elsewhere(self) -> bool:
+        try:
+            self.acquire()
+        except LedgerBusy:
+            return True
+        self.release()
+        return False
+
+
 # ── CLI ───────────────────────────────────────────────────────────────
 
 
@@ -1125,7 +1294,7 @@ def check_line(summary: dict, pending: Optional[int], cfg: Config) -> Tuple[str,
         f"triples {summary['triples_written']} (noncanonical dropped {summary['dropped_noncanonical']}) · "
         f"last write {last} · stop {stop}"
     )
-    if stop not in ("-", "stopped", "kill_switch", "deadline", "total_cap"):
+    if stop not in ("-", "running", "stopped", "kill_switch", "deadline", "total_cap"):
         return line, 2
     if pr is not None and pr < 0.9:
         return line, 1
@@ -1148,6 +1317,11 @@ def _build_parser() -> argparse.ArgumentParser:
     g.add_argument(
         "--rollback-edges", action="store_true", help="count this runner's edges (dry run)"
     )
+    g.add_argument(
+        "--may-start",
+        action="store_true",
+        help="exit 1 if the kill-switch file exists, else 0 (the unit's ExecCondition)",
+    )
     p.add_argument("--commit", action="store_true", help="with --rollback-edges: delete them")
     p.add_argument("--log-level", default="INFO")
     return p
@@ -1160,6 +1334,10 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.may_start:
+        # Same path rule as the runner, and no other config needed: a missing setting must fail
+        # the start itself (exit 2), not skip it quietly here.
+        return 1 if state_paths()[1].exists() else 0
     try:
         cfg = Config.from_env()
     except ConfigError as e:
@@ -1183,6 +1361,8 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
                     pending = int(cur.fetchone()[0])
             except Exception as e:  # noqa: BLE001
                 logger.warning("pending count failed (%s)", type(e).__name__)
+        if summary["stop_reason"] == "running" and not LedgerLock(cfg.state_dir).held_elsewhere():
+            summary["stop_reason"] = "died"  # it says running, but no process holds the ledger
         if args.status:
             print(json.dumps(dict(summary, pending=pending, extractor=tag), indent=2))
             return 0
@@ -1195,12 +1375,34 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         return EXIT_CONFIG
 
     if args.rollback_edges:
-        print(json.dumps(rollback(dsn, tag, args.commit)))
+        if not args.commit:
+            print(json.dumps(rollback(dsn, tag, False)))
+            return 0
+        try:
+            lock = LedgerLock(cfg.state_dir).acquire()
+        except LedgerBusy:
+            print(
+                "rollback: a runner still holds the ledger; stop it and wait for it to exit",
+                file=sys.stderr,
+            )
+            return EXIT_CONFIG
+        try:
+            result = rollback(dsn, tag, True)
+            result["seen_cleared"] = ledger.forget_written(tag)
+        finally:
+            lock.release()
+        print(json.dumps(result))
         return 0
 
     try:
         key = read_key(cfg.key_file)
     except ConfigError as e:
+        print(f"config: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    try:
+        lock = LedgerLock(cfg.state_dir).acquire()
+    except LedgerBusy as e:
         print(f"config: {e}", file=sys.stderr)
         return EXIT_CONFIG
 
@@ -1219,6 +1421,8 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         return asyncio.run(go())
     except KeyboardInterrupt:
         return 130
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":  # pragma: no cover
