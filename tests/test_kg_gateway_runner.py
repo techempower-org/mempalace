@@ -1083,3 +1083,15 @@ def test_may_start_checks_the_same_stop_file_as_the_runner(tmp_path, monkeypatch
     stop.parent.mkdir(parents=True, exist_ok=True)
     stop.touch()
     assert G.cli_main(["--may-start"]) == 1
+
+
+def test_a_parse_failure_on_a_lost_claim_is_not_remembered(tmp_path):
+    # re-queued during the call, and both replies are garbage: the failure must not be remembered,
+    # or the re-queued row would be skipped as unchanged without a call
+    h = Harness(tmp_path, [drawer(1)], script=[ok("x"), ok("x"), ok("y"), ok("y")])
+    h.store.lost_before_mark.add("d0001")
+    assert h.run() == 0
+    assert len(h.http.calls) == 4  # the re-queued row was called again, not skipped
+    assert h.store.done["d0001"] == (0, "gw:parse_failed")
+    drawers = h.ledger.summary(h.clock.t)["drawers"]
+    assert drawers["claim_lost"] == 1 and drawers["parse_failed"] == 1
