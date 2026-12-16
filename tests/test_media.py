@@ -188,7 +188,7 @@ def test_store_media_asset_upserts_normalized_768d_vector_with_flat_metadata(tmp
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2"),
+        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -245,7 +245,7 @@ def test_store_media_asset_fails_before_storage_for_wrong_provider_or_modality(
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2"),
+        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     with pytest.raises(MediaAssetError, match="enable the audio encoder"):
@@ -266,7 +266,7 @@ def test_media_storage_honors_configured_matryoshka_dimension(tmp_path, monkeypa
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2"),
+        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -293,7 +293,7 @@ def test_media_reingest_preserves_original_filed_at(tmp_path, monkeypatch):
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2"),
+        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -350,7 +350,7 @@ def test_related_drawer_is_checked_before_media_embedding(tmp_path, monkeypatch)
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2"),
+        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -484,7 +484,7 @@ def test_store_media_asset_round_trips_through_sqlite_exact(tmp_path, monkeypatc
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2"),
+        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
