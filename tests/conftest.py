@@ -17,9 +17,18 @@ import re
 import shutil
 import tempfile
 
+# ── A temp root whose ancestors are private (tests/_private_tmp.py) ────
+# Asked here, before HOME is isolated below: its first candidate is the real
+# user cache. Only when TMPDIR's own chain would fail the checkpoint store's
+# rule do the session's HOME and pytest's basetemp move.
+from _private_tmp import header_line, private_tmp_root  # noqa: E402
+
+_PRIVATE_TMP_ROOT, _PRIVATE_TMP_STATE = private_tmp_root()
+_private_basetemp = None
+
 # ── Isolate HOME before any mempalace imports ──────────────────────────
 _original_env = {}
-_session_tmp = tempfile.mkdtemp(prefix="mempalace_session_")
+_session_tmp = tempfile.mkdtemp(prefix="mempalace_session_", dir=_PRIVATE_TMP_ROOT)
 
 for _var in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
     _original_env[_var] = os.environ.get(_var)
@@ -610,3 +619,25 @@ def assert_scales_linearly(
 def scales_linearly():
     """The linear-time check as a fixture: scales_linearly(make, run, n=...)."""
     return assert_scales_linearly
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """pytest's basetemp under the private root when TMPDIR's chain is not private (tests/_private_tmp.py). A fresh
+    0700 directory per run, so two runs never share one; never on an xdist worker (the controller's basetemp holds
+    the workers'), never over an explicit --basetemp."""
+    global _private_basetemp
+    if _PRIVATE_TMP_ROOT and config.option.basetemp is None and not hasattr(config, "workerinput"):
+        _private_basetemp = tempfile.mkdtemp(prefix="mempalace_pytest_", dir=_PRIVATE_TMP_ROOT)
+        config.option.basetemp = _private_basetemp
+
+
+def pytest_report_header(config):
+    """One line when the temp root moved, or when it could not: the reason, not the paths."""
+    return header_line(_PRIVATE_TMP_STATE)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """The private basetemp goes after a passing run; after a failing one it stays, like the failed tests' dirs."""
+    if _private_basetemp and exitstatus == 0 and not hasattr(session.config, "workerinput"):
+        shutil.rmtree(_private_basetemp, ignore_errors=True)
