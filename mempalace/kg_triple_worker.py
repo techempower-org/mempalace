@@ -533,6 +533,7 @@ def _add_triple_cypher(
     confidence: float,
     raw_relation_type: Optional[str] = None,
     context: Optional[str] = None,
+    extractor: Optional[str] = None,
 ) -> str:
     """Render the inlined Cypher source for a single ``add_triple`` write.
 
@@ -545,6 +546,11 @@ def _add_triple_cypher(
     ``context`` is the SPOC anchor (techempower-org/mempalace#161) — set
     by the worker to ``drawer:{drawer_id}`` on every auto-extracted
     triple so consumers can trace a fact back to its witnessing drawer.
+
+    ``extractor`` names the model and prompt that produced the edge. It is
+    omitted when None (the local worker's default), so that path renders
+    the same Cypher as before; the gateway runner sets it so its edges can
+    be counted and removed as a set (``kg_gateway_runner --rollback-edges``).
     """
     # Build the property map keys dynamically — a Cypher property map
     # rejects bare ``NULL`` as a value (``SyntaxError: a name constant is
@@ -573,6 +579,9 @@ def _add_triple_cypher(
     if context is not None:
         prop_pairs.append("context: $ctx")
         params["ctx"] = context
+    if extractor is not None:
+        prop_pairs.append("extractor: $ext")
+        params["ext"] = extractor
 
     cypher = f"""
         MERGE (s:Entity {{name: $subj}})
@@ -608,6 +617,7 @@ class _KGHandle:
         confidence: float = DEFAULT_TRIPLE_CONFIDENCE,
         raw_relation_type: Optional[str] = None,
         context: Optional[str] = None,
+        extractor: Optional[str] = None,
     ) -> None:
         # Defense in depth: reject any value carrying the AGE outer
         # dollar-quote tag before the inlining step. ``_cypher_literal``
@@ -624,6 +634,8 @@ class _KGHandle:
             _cypher_literal(raw_relation_type)
         if context is not None:
             _cypher_literal(context)
+        if extractor is not None:
+            _cypher_literal(extractor)
 
         cypher_inlined = _add_triple_cypher(
             subject,
@@ -634,6 +646,7 @@ class _KGHandle:
             confidence=confidence,
             raw_relation_type=raw_relation_type,
             context=context,
+            extractor=extractor,
         )
         # AGE expects cypher() first arg as a single-quoted string literal
         # ("name constant"). psycopg3 binds %s as a server-side $1 param
