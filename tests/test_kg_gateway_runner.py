@@ -1132,21 +1132,13 @@ def test_a_symlinked_or_dotted_private_prefix_still_matches_resolved_paths(tmp_p
     )
 
 
-def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(caplog, monkeypatch):
-    # no driver needed: the writer gets its error classes through its own loader hook
-    class OperationalError(Exception):
-        pass
-
-    class _Driver:
-        InterfaceError = type("InterfaceError", (Exception,), {})
-
-    _Driver.OperationalError = OperationalError
-    monkeypatch.setattr(kw, "_load_psycopg2", lambda: _Driver)
-    psycopg = _Driver
+def _check_writer_logs(caplog, error_cls):
+    """Safe mode logs a fingerprint and the class; the default logs main's exact lines."""
+    name = error_cls.__name__
 
     class Conn:
         def cursor(self):
-            raise psycopg.OperationalError("SECRET-SQL-TEXT Alice uses Tool")
+            raise error_cls("SECRET-SQL-TEXT Alice uses Tool")
 
         async def __aenter__(self):
             return self
@@ -1159,7 +1151,7 @@ def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(capl
             return Conn()
 
     async def go(safe):
-        with pytest.raises(psycopg.OperationalError):
+        with pytest.raises(error_cls):
             await kw._execute_with_retry(
                 Pool(),
                 "SELECT 1",
@@ -1172,8 +1164,11 @@ def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(capl
     with caplog.at_level(logging.WARNING, logger=kw.logger.name):
         asyncio.run(go(True))
     assert "SECRET-SQL-TEXT" not in caplog.text and "d-secret-id" not in caplog.text
-    assert "fp:" + hashlib.sha256(b"d-secret-id").hexdigest()[:12] in caplog.text
-    assert "OperationalError" in caplog.text
+    fp = "fp:" + hashlib.sha256(b"d-secret-id").hexdigest()[:12]
+    assert [r.getMessage() for r in caplog.records if r.name == kw.logger.name] == [
+        f"add_triple transient failure (attempt 1/2) drawer={fp}, retrying in 0.0s: {name}",
+        f"add_triple transient failure (final attempt 2/2) drawer={fp}: {name}",
+    ]
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger=kw.logger.name):
         asyncio.run(go(False))
@@ -1184,6 +1179,27 @@ def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(capl
         "add_triple transient failure (final attempt 2/2) drawer=drawer:d-secret-id: "
         "SECRET-SQL-TEXT Alice uses Tool",
     ]
+
+
+@pytest.mark.parametrize("name", ["OperationalError", "InterfaceError"])
+def test_the_shared_writer_logs_only_a_fingerprint_and_a_class_in_safe_mode(
+    caplog, monkeypatch, name
+):
+    # no driver needed: stand-in error classes through the writer's own loader hook
+    class _Driver:
+        OperationalError = type("OperationalError", (Exception,), {})
+        InterfaceError = type("InterfaceError", (Exception,), {})
+
+    monkeypatch.setattr(kw, "_load_psycopg2", lambda: _Driver)
+    _check_writer_logs(caplog, getattr(_Driver, name))
+
+
+@pytest.mark.parametrize("name", ["OperationalError", "InterfaceError"])
+def test_the_shared_writer_safe_mode_with_the_real_driver(caplog, name):
+    # the same check with the classes the writer really catches, wherever the driver is installed,
+    # so the stand-ins above cannot drift from them
+    psycopg = pytest.importorskip("psycopg")
+    _check_writer_logs(caplog, getattr(psycopg, name))
 
 
 def test_the_runner_writes_through_the_log_safe_writer(tmp_path):
