@@ -56,6 +56,13 @@ dependencies = [
     # _extract_content_date keeps working if upstream kubernetes drops the
     # dependency. Per PR #1584 review (Igor, 2026-05-22).
     "python-dateutil>=2.9",
+    # ONNX Runtime comes in through chromadb with no upper bound, and 1.29+ ships
+    # 1DS telemetry (see mempalace/__init__.py). Pinned to releases before it:
+    # 1.26.0 is the version reviewed in production; it has no Python 3.10 wheel,
+    # so 3.10 keeps 1.24.3. Raise either only after checking that the new
+    # version's telemetry stays off with ORT_DISABLE_TELEMETRY=1.
+    "onnxruntime==1.26.0; python_version >= '3.11'",
+    "onnxruntime==1.24.3; python_version < '3.11'",
 ]
 
 [project.urls]
