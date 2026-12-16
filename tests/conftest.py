@@ -621,6 +621,22 @@ def scales_linearly():
     return assert_scales_linearly
 
 
+@pytest.fixture(autouse=True)
+def _reset_backend_instances():
+    """Each test ends with the backend registry reset (row e6432ca0).
+
+    get_backend() keeps one instance per backend name for the whole process, and an instance keeps state between
+    calls (SQLiteExactBackend: open handles per palace path). A test that leaves one behind can turn the next test's
+    open into CollectionNotInitializedError: with the locked dependencies, fail_closed[mempalace_drawers] failed after
+    fail_closed[mempalace_assets], and lock_only_during_inference[sqlite_exact-code] after [sqlite_exact-search];
+    reset_backends() between them made both pairs pass. The registry asks tests that need isolation to call it.
+    """
+    yield
+    from mempalace.backends import reset_backends
+
+    reset_backends()
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     """pytest's basetemp under the private root when TMPDIR's chain is not private (tests/_private_tmp.py). A fresh
