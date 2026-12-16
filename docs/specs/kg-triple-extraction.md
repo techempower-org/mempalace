@@ -3,6 +3,9 @@
 > **Status:** proposed 2026-05-25
 > **Owner:** JP
 > **Depends on:** AGE backfill (complete), kg_writethrough (shipping), `add_triple` API (exists)
+> **Updated 2026-12-16:** open questions 1, 3 and 4 decided or narrowed (Sen 12:11, palace-daemon#251):
+> the predicate rule is the closed canonical vocabulary; a gateway runner (`mempalace-kg-gateway`,
+> [kg-gateway-runner.md](../kg-gateway-runner.md)) implements this spec for a bounded window.
 
 ## Problem
 
@@ -90,7 +93,7 @@ Each triple: {"subject": "...", "predicate": "...", "object": "..."}
 
 Rules:
 - subject and object are entity names (people, projects, tools, concepts)
-- predicate is a lowercase verb phrase (works_on, depends_on, created_by, migrated_from, etc.)
+- predicate MUST be exactly one of these names: <the 39 kg_canonical_vocab.CANONICAL_RELATIONS names, in source order>. Use the closest one; if none fits, leave that fact out.
 - Only extract facts explicitly stated, not inferred
 - Skip meta-observations about the conversation itself
 - Maximum 10 triples per text
@@ -100,6 +103,20 @@ Text:
 
 Triples (JSON array):
 ```
+
+The predicate rule is the closed canonical list (decided 2026-12-16, open question 3). The
+local worker's built-in prompt (`kg_llm_extractor.PROMPT_TEMPLATE`) still carries the older
+open rule and relies on the write-time canonical mapping instead; the gateway runner sends the
+closed list.
+
+**Output contract** (both write paths): a JSON array of `{subject, predicate, object}`, at most 10
+per drawer, validated as below. Each written RELATION edge carries `relation_type` from the 39
+canonical names. With `PALACE_KG_CANONICAL_MAPPING=1`, the original is kept as
+`raw_relation_type` when it differs. Each edge also carries `confidence` 0.7,
+`context = source = drawer:<id>`, and `valid_from` from the model or else from the drawer's
+authored time. The gateway runner requires the mapping, writes only the 39 names (a predicate
+that maps to `other` is dropped and counted), and tags its edges `extractor`. A test asserts
+this contract (`tests/test_kg_gateway_runner.py`).
 
 Model: Phi-4-mini Q4_K_M on the P102 GPU (10GB, currently idle).
 ~1-2s per drawer at Q4 quantization. Structured output via
@@ -182,8 +199,10 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
 
 ### Deduplication and quality
 
-- Same triple extracted from multiple drawers: `add_triple` uses MERGE,
-  so duplicates are idempotent.
+- Same triple extracted from multiple drawers: the write path MERGEs the
+  two entities but CREATEs the edge, so a repeated triple adds another edge
+  (one per witnessing drawer, each with its own `context`). It is not
+  idempotent, and a re-extracted drawer appends edges (open question 4).
 - Low-quality extractions: `confidence` field on RELATION edges. LLM
   extractions start at 0.7 (higher than regex MENTIONS at 0.5). Can
   be tuned after eval.
@@ -216,15 +235,28 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
 1. **Model choice**: Phi-4-mini (3.8B, fits P102 easily) vs Phi-4
    (14B, tighter fit). Smaller model = faster throughput, but may
    produce lower-quality triples. Eval in Phase 6 decides.
+   **2026-12-16:** for a bounded window (to 2027-01-06, with a spend cap), new drawers are
+   extracted by a hosted model (Claude Haiku) through an OpenAI-compatible gateway. This is
+   the operators' decision for that window (Sen 12:11, palace-daemon#251). It sends drawer
+   text off the host, with the exclusions in kg-gateway-runner.md. The local Phi-4-mini stays
+   this spec's default whenever a local extractor runs.
 2. **Fan-out cap**: How many triples per drawer is reasonable? 10 cap
    in prompt, but some drawers are session transcripts with dozens of
    facts. Consider splitting long drawers before extraction.
 3. **Predicate normalization**: LLMs produce varied predicates
    ("works_on", "is_working_on", "working_on"). Normalize to a
    canonical set, or let variety stand and normalize at query time?
+   **Decided 2026-12-16: the canonical set.** The prompt's predicate rule is the closed list of
+   `CANONICAL_RELATIONS`, and a fact that fits none is left out. Writes keep only the canonical
+   names (Sen 12:11, palace-daemon#251).
 4. **Re-extraction on drawer update**: When a drawer is re-mined
    (content changes), should we invalidate its old triples and
    re-extract? Probably yes — re-queue on upsert.
+   **State 2026-12-16:** the write-through does re-queue on upsert. The gateway runner keeps
+   a sha of each drawer's text and skips a re-queued drawer whose text is unchanged: no call,
+   no spend, counted as `skipped_unchanged`. A re-mine with **changed** text still appends a
+   new set of edges in both write paths, because old edges are not invalidated. That part is
+   still open.
 
 ## Success criteria
 
