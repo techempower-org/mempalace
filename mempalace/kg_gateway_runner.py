@@ -90,9 +90,7 @@ EXIT_STOP, EXIT_TRANSIENT, EXIT_CONFIG, EXIT_FATAL = 0, 1, 2, 3
 
 # ── prompt ────────────────────────────────────────────────────────────
 
-OLD_PREDICATE_RULE = (
-    "- predicate is a lowercase verb phrase (works_on, depends_on, created_by, migrated_from, etc.)\n"
-)
+OLD_PREDICATE_RULE = "- predicate is a lowercase verb phrase (works_on, depends_on, created_by, migrated_from, etc.)\n"
 
 
 def vocab_prompt_template() -> str:
@@ -111,7 +109,9 @@ def vocab_prompt_template() -> str:
 
 
 def build_messages(template: str, document: str) -> List[dict]:
-    return [{"role": "user", "content": template.replace(_DOCUMENT_PLACEHOLDER, _truncate(document))}]
+    return [
+        {"role": "user", "content": template.replace(_DOCUMENT_PLACEHOLDER, _truncate(document))}
+    ]
 
 
 def extractor_tag(model: str, template: str) -> str:
@@ -132,8 +132,13 @@ def parse_reply(content: str) -> Tuple[bool, List[Triple]]:
         if isinstance(strict, list):
             ok = True
         elif isinstance(strict, dict):
-            ok = any(isinstance(strict.get(k), list) for k in ("triples", "facts", "result", "results", "data"))
-            ok = ok or all(isinstance(strict.get(k), str) for k in ("subject", "predicate", "object"))
+            ok = any(
+                isinstance(strict.get(k), list)
+                for k in ("triples", "facts", "result", "results", "data")
+            )
+            ok = ok or all(
+                isinstance(strict.get(k), str) for k in ("subject", "predicate", "object")
+            )
     except ValueError:
         cand = _scan_balanced_array(raw)
         if cand is not None:
@@ -235,7 +240,9 @@ class Config:
         skip_list = get("SKIP_WINGS", False)
         skip_file = get("SKIP_WINGS_FILE", False)
         if not skip_list and not skip_file:
-            raise ConfigError(f"{ENV_PREFIX}SKIP_WINGS or {ENV_PREFIX}SKIP_WINGS_FILE is required (no default)")
+            raise ConfigError(
+                f"{ENV_PREFIX}SKIP_WINGS or {ENV_PREFIX}SKIP_WINGS_FILE is required (no default)"
+            )
         skip = {w.strip() for w in (skip_list or "").split(",") if w.strip()}
         if skip_file:
             if not Path(skip_file).is_file():
@@ -245,7 +252,9 @@ class Config:
                 if line:
                     skip.add(line)
         prefixes = tuple(
-            os.path.expanduser(p) for p in (get("PRIVATE_PATH_PREFIXES", False, "") or "").split(":") if p
+            os.path.expanduser(p)
+            for p in (get("PRIVATE_PATH_PREFIXES", False, "") or "").split(":")
+            if p
         )
         return cls(
             endpoint=get("ENDPOINT"),  # type: ignore[arg-type]
@@ -260,7 +269,9 @@ class Config:
             state_dir=state_dir,
             stop_file=Path(get("STOP_FILE", False, str(state_dir / "STOP"))),  # type: ignore[arg-type]
             day_tz=get("DAY_TZ", False, "UTC"),  # type: ignore[arg-type]
-            rate_per_min=int(num("RATE_PER_MIN")) if get("RATE_PER_MIN", False) else MAX_RATE_PER_MIN,
+            rate_per_min=int(num("RATE_PER_MIN"))
+            if get("RATE_PER_MIN", False)
+            else MAX_RATE_PER_MIN,
             concurrency=int(num("CONCURRENCY")) if get("CONCURRENCY", False) else MAX_CONCURRENCY,
             skip_wings=frozenset(skip),
             private_path_prefixes=prefixes,
@@ -384,7 +395,11 @@ class Ledger:
         return nxt.replace(tzinfo=self.tz)
 
     def spent_total(self) -> float:
-        return float(self.db.execute("SELECT COALESCE(SUM(COALESCE(cost, reserved)), 0) FROM calls").fetchone()[0])
+        return float(
+            self.db.execute(
+                "SELECT COALESCE(SUM(COALESCE(cost, reserved)), 0) FROM calls"
+            ).fetchone()[0]
+        )
 
     def spent_day(self, day: str) -> float:
         return float(
@@ -394,7 +409,10 @@ class Ledger:
         )
 
     def starts_since(self, ts: float) -> List[float]:
-        return [r[0] for r in self.db.execute("SELECT started_at FROM calls WHERE started_at > ?", (ts,))]
+        return [
+            r[0]
+            for r in self.db.execute("SELECT started_at FROM calls WHERE started_at > ?", (ts,))
+        ]
 
     def reserve(self, ts: float, amount: float, drawer_fp: str) -> int:
         cur = self.db.execute(
@@ -403,7 +421,9 @@ class Ledger:
         )
         return int(cur.lastrowid)
 
-    def settle(self, call_id: int, cost: Optional[float], outcome: str, pin: int = 0, pout: int = 0) -> None:
+    def settle(
+        self, call_id: int, cost: Optional[float], outcome: str, pin: int = 0, pout: int = 0
+    ) -> None:
         """``cost=None`` keeps the reservation as the cost (the call may have been billed)."""
         self.db.execute(
             "UPDATE calls SET cost = COALESCE(?, reserved), outcome = ?, prompt_tokens = ?, "
@@ -419,7 +439,9 @@ class Ledger:
 
     def seen_unchanged(self, id_sha: str, text_sha: str) -> Optional[int]:
         """The triple count from the last extraction of this exact text, or None."""
-        row = self.db.execute("SELECT text_sha, triples FROM seen WHERE id_sha = ?", (id_sha,)).fetchone()
+        row = self.db.execute(
+            "SELECT text_sha, triples FROM seen WHERE id_sha = ?", (id_sha,)
+        ).fetchone()
         return int(row[1]) if row and row[0] == text_sha else None
 
     def remember(self, id_sha: str, text_sha: str, triples: int, ts: float) -> None:
@@ -430,7 +452,10 @@ class Ledger:
         )
 
     def set_meta(self, k: str, v: str) -> None:
-        self.db.execute("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", (k, v))
+        self.db.execute(
+            "INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            (k, v),
+        )
 
     def bump_meta(self, k: str, n: int) -> None:
         self.set_meta(k, str(int(self.get_meta(k) or 0) + n))
@@ -441,7 +466,9 @@ class Ledger:
 
     def summary(self, now: float) -> dict:
         day = self.day_of(now)
-        calls = dict(self.db.execute("SELECT COALESCE(outcome, 'in_flight'), COUNT(*) FROM calls GROUP BY 1"))
+        calls = dict(
+            self.db.execute("SELECT COALESCE(outcome, 'in_flight'), COUNT(*) FROM calls GROUP BY 1")
+        )
         drawers = dict(self.db.execute("SELECT outcome, COUNT(*) FROM drawers GROUP BY 1"))
         triples = self.db.execute("SELECT COALESCE(SUM(triples), 0) FROM drawers").fetchone()[0]
         last_write = self.db.execute("SELECT MAX(at) FROM drawers WHERE triples > 0").fetchone()[0]
@@ -593,7 +620,9 @@ class GatewayClient:
 # ── write planning (canonical predicates only) ─────────────────────────
 
 
-def plan_write(t: Triple, drawer_id: str, valid_from: Optional[str], tag: str) -> Tuple[str, Optional[dict]]:
+def plan_write(
+    t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
+) -> Tuple[str, Optional[dict]]:
     """(outcome, add_triple kwargs). Outcomes: ``write``; ``dropped`` (the mapper calls it a code token or
     junk); ``noncanonical`` (it maps only to the ``other`` bucket). Only the 39 canonical relations are
     written, with the raw predicate kept as ``raw_relation_type`` when it differs."""
@@ -680,21 +709,33 @@ class PgStore:
         async with self.pool.conn() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(sql, params)
-                rows = await cur.fetchall() if fetch == "all" else (await cur.fetchone() if fetch == "one" else None)
+                rows = (
+                    await cur.fetchall()
+                    if fetch == "all"
+                    else (await cur.fetchone() if fetch == "one" else None)
+                )
             await conn.commit()
         return rows
 
     async def claim(self, limit: int) -> List[Claimed]:
         rows = await self._exec(
             _CLAIM_SQL,
-            (self.worker_id, self.cfg.claim_lease_s, self.cfg.queued_since, sorted(self.cfg.skip_wings), limit),
+            (
+                self.worker_id,
+                self.cfg.claim_lease_s,
+                self.cfg.queued_since,
+                sorted(self.cfg.skip_wings),
+                limit,
+            ),
             "all",
         )
         return [Claimed(r[0], r[1]) for r in rows]
 
     async def fetch(self, drawer_id: str) -> Tuple[Optional[str], dict, Optional[str]]:
         row = await self._exec(
-            "SELECT document, metadata, wing FROM mempalace_drawers WHERE id = %s LIMIT 1", (drawer_id,), "one"
+            "SELECT document, metadata, wing FROM mempalace_drawers WHERE id = %s LIMIT 1",
+            (drawer_id,),
+            "one",
         )
         if not row:
             return None, {}, None
@@ -720,7 +761,9 @@ class PgStore:
             (drawer_id, self.worker_id),
         )
 
-    async def write_triple(self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str) -> str:
+    async def write_triple(
+        self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
+    ) -> str:
         """The ``plan_write`` outcome; the triple is written only for ``write``. Raises on a write failure."""
         outcome, kwargs = plan_write(t, drawer_id, valid_from, tag)
         if kwargs is not None:
@@ -729,7 +772,9 @@ class PgStore:
         return outcome
 
     async def pending(self) -> int:
-        row = await self._exec(_PENDING_SQL, (self.cfg.queued_since, sorted(self.cfg.skip_wings)), "one")
+        row = await self._exec(
+            _PENDING_SQL, (self.cfg.queued_since, sorted(self.cfg.skip_wings)), "one"
+        )
         return int(row[0])
 
 
@@ -768,7 +813,9 @@ def exclusion(doc: str, meta: dict, wing: Optional[str], cfg: Config) -> Optiona
             if expanded == root or expanded.startswith(root + "/"):
                 return "private_path"
     passes = R.patterns()
-    if _strong_hits(doc, passes) or _strong_hits(json.dumps(meta, ensure_ascii=False, default=str), passes):
+    if _strong_hits(doc, passes) or _strong_hits(
+        json.dumps(meta, ensure_ascii=False, default=str), passes
+    ):
         return "secrets_strong_pass"
     if R.redact(doc) != doc:
         return "redact_changes_text"
@@ -790,7 +837,14 @@ class RunStats:
 
 
 class Runner:
-    def __init__(self, cfg: Config, store: Any, client: GatewayClient, ledger: Ledger, clock: Optional[Clock] = None):
+    def __init__(
+        self,
+        cfg: Config,
+        store: Any,
+        client: GatewayClient,
+        ledger: Ledger,
+        clock: Optional[Clock] = None,
+    ):
         self.cfg, self.store, self.client, self.ledger = cfg, store, client, ledger
         self.clock = clock or Clock()
         self.gate = Gate(cfg, ledger, self.clock)
@@ -814,8 +868,15 @@ class Runner:
                 content = msg.get("content") if isinstance(msg.get("content"), str) else ""
             pin = pout = 0
             cost: Optional[float] = None
-            if isinstance(usage, dict) and "prompt_tokens" in usage and "completion_tokens" in usage:
-                pin, pout = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+            if (
+                isinstance(usage, dict)
+                and "prompt_tokens" in usage
+                and "completion_tokens" in usage
+            ):
+                pin, pout = (
+                    int(usage.get("prompt_tokens") or 0),
+                    int(usage.get("completion_tokens") or 0),
+                )
                 cost = (pin * self.cfg.price_in_per_mtok + pout * self.cfg.price_out_per_mtok) / 1e6
             parsed, triples = parse_reply(content)
             self.ledger.settle(call_id, cost, "ok" if parsed else "parse_failed", pin, pout)
@@ -831,7 +892,9 @@ class Runner:
                 raise Fatal(f"http_{status} class={cls}")
             self.consecutive_rejected += 1
             if self.consecutive_rejected >= MAX_CONSECUTIVE_REJECTED:
-                raise Fatal(f"{self.consecutive_rejected} rejected requests in a row (http_{status} class={cls})")
+                raise Fatal(
+                    f"{self.consecutive_rejected} rejected requests in a row (http_{status} class={cls})"
+                )
             raise Rejected(f"http_{status}")
         # 5xx, transport errors and timeouts: the call may have been billed, keep the reservation.
         self.ledger.settle(call_id, None, f"http_{status}" if status > 0 else f"transport_{cls}")
@@ -905,7 +968,9 @@ class Runner:
             self.ledger.bump_meta("dropped_noncanonical", noncanon)
         if dropped:
             self.ledger.bump_meta("dropped_by_mapper", dropped)
-        await self.store.mark_done(row.drawer_id, written, ERROR_PREFIX + "partial_write" if failed else None)
+        await self.store.mark_done(
+            row.drawer_id, written, ERROR_PREFIX + "partial_write" if failed else None
+        )
         if not failed:
             self.ledger.remember(id_sha, text_sha, written, self.clock.now())
         self._done(fp, "partial_write" if failed else "ok", written)
@@ -921,7 +986,9 @@ class Runner:
             await self.clock.sleep(min(30.0, left))
 
     async def run(self) -> int:
-        self.ledger.set_meta("run_started_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        self.ledger.set_meta(
+            "run_started_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
+        )
         logger.info(
             "start: tag=%s rate<=%d/min concurrency<=%d spent day=%.4f total=%.4f",
             self.tag,
@@ -944,7 +1011,9 @@ class Runner:
             try:
                 R.patterns()
             except R.SecretPatternsUnavailable as e:
-                raise Fatal(f"secret patterns unavailable ({type(e).__name__})", EXIT_TRANSIENT) from None
+                raise Fatal(
+                    f"secret patterns unavailable ({type(e).__name__})", EXIT_TRANSIENT
+                ) from None
             while True:
                 self.gate.check_stop()
                 if self.ledger.spent_total() >= self.cfg.total_cap_usd:
@@ -953,7 +1022,9 @@ class Runner:
                 if not rows:
                     await self._sleep_guarded(self.cfg.poll_interval_s)
                     continue
-                results = await asyncio.gather(*(self.process(r) for r in rows), return_exceptions=True)
+                results = await asyncio.gather(
+                    *(self.process(r) for r in rows), return_exceptions=True
+                )
                 # Anything not marked done is released (the guards fire before the row is marked).
                 pause: Optional[BaseException] = None
                 for row, res in zip(rows, results):
@@ -986,7 +1057,9 @@ class Runner:
             reason, code = f"error:{type(e).__name__}", EXIT_TRANSIENT
         finally:
             self.ledger.set_meta("stop_reason", reason)
-            self.ledger.set_meta("stop_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            self.ledger.set_meta(
+                "stop_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
+            )
             logger.info(
                 "stop: %s (exit %d) drawers=%s triples=%d dropped_noncanonical=%d dropped=%d",
                 reason,
@@ -1066,9 +1139,15 @@ def _build_parser() -> argparse.ArgumentParser:
         f"All settings come from {ENV_PREFIX}* environment variables; the key only from a file.",
     )
     g = p.add_mutually_exclusive_group()
-    g.add_argument("--status", action="store_true", help="print the ledger summary as JSON and exit")
-    g.add_argument("--check", action="store_true", help="print one check line; exit 0 ok, 1 warn, 2 stopped")
-    g.add_argument("--rollback-edges", action="store_true", help="count this runner's edges (dry run)")
+    g.add_argument(
+        "--status", action="store_true", help="print the ledger summary as JSON and exit"
+    )
+    g.add_argument(
+        "--check", action="store_true", help="print one check line; exit 0 ok, 1 warn, 2 stopped"
+    )
+    g.add_argument(
+        "--rollback-edges", action="store_true", help="count this runner's edges (dry run)"
+    )
     p.add_argument("--commit", action="store_true", help="with --rollback-edges: delete them")
     p.add_argument("--log-level", default="INFO")
     return p
