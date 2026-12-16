@@ -78,10 +78,14 @@ CREATE INDEX idx_kg_extraction_pending
   WHERE completed_at IS NULL AND started_at IS NULL;
 ```
 
-The writethrough hook inserts a row on every drawer write (ON CONFLICT
-DO NOTHING — re-mines of the same drawer don't re-queue). The worker
-claims batches with `UPDATE ... SET started_at = NOW() WHERE
-started_at IS NULL ... LIMIT N RETURNING drawer_id`.
+The writethrough hook upserts a row on every drawer write. On conflict
+it bumps `queued_at` and clears `started_at`, `completed_at`, `error`
+and `worker_id`, so a re-mine **re-queues** the drawer: a row that
+comes back after completion is a re-mine, not a duplicate (open
+question 4). A worker claims batches with `UPDATE ... SET started_at =
+NOW() WHERE started_at IS NULL ... LIMIT N RETURNING drawer_id`; since
+the upsert clears `worker_id`, a worker whose claim was re-queued can
+tell before it marks the row done.
 
 ### LLM extractor
 
@@ -109,14 +113,20 @@ local worker's built-in prompt (`kg_llm_extractor.PROMPT_TEMPLATE`) still carrie
 open rule and relies on the write-time canonical mapping instead; the gateway runner sends the
 closed list.
 
-**Output contract** (both write paths): a JSON array of `{subject, predicate, object}`, at most 10
-per drawer, validated as below. Each written RELATION edge carries `relation_type` from the 39
-canonical names. With `PALACE_KG_CANONICAL_MAPPING=1`, the original is kept as
-`raw_relation_type` when it differs. Each edge also carries `confidence` 0.7,
-`context = source = drawer:<id>`, and `valid_from` from the model or else from the drawer's
-authored time. The gateway runner requires the mapping, writes only the 39 names (a predicate
-that maps to `other` is dropped and counted), and tags its edges `extractor`. A test asserts
-this contract (`tests/test_kg_gateway_runner.py`).
+**Output contract.** Both write paths parse a JSON array of `{subject, predicate, object}`, at
+most 10 per drawer, validated as below, and write each edge with `confidence` 0.7 and
+`context = source = drawer:<id>`. What `relation_type` holds differs by path:
+
+- **Local worker.** With `PALACE_KG_CANONICAL_MAPPING=0` it writes the model's raw predicate
+  (for example `migrated_from`). With the mapping on, it writes the mapped name, which can be the
+  long-tail bucket `other`, and keeps the original as `raw_relation_type` when it differs. Its
+  `valid_from` is the model's value, else the drawer's authored time, as given.
+- **Gateway runner.** It refuses to start unless the mapping is on, and writes **only** the 39
+  canonical names: a predicate that maps to `other` is dropped and counted
+  (`dropped_noncanonical`). Its `valid_from` is the model's value only when it is a valid
+  `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` (the graph's temporal contract, `sanitize_iso_temporal`),
+  else the drawer's authored time normalised to that form, else none. Its edges carry
+  `extractor`. A test asserts this (`tests/test_kg_gateway_runner.py`).
 
 Model: Phi-4-mini Q4_K_M on the P102 GPU (10GB, currently idle).
 ~1-2s per drawer at Q4 quantization. Structured output via
@@ -247,8 +257,9 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    ("works_on", "is_working_on", "working_on"). Normalize to a
    canonical set, or let variety stand and normalize at query time?
    **Decided 2026-12-16: the canonical set.** The prompt's predicate rule is the closed list of
-   `CANONICAL_RELATIONS`, and a fact that fits none is left out. Writes keep only the canonical
-   names (decided 2026-12-16 in techempower-org/palace-daemon#251).
+   `CANONICAL_RELATIONS`, and a fact that fits none is left out. The gateway runner writes only
+   the canonical names; the local worker's guarantee depends on its mapping flag (see the output
+   contract above). Decided 2026-12-16 in techempower-org/palace-daemon#251.
 4. **Re-extraction on drawer update**: When a drawer is re-mined
    (content changes), should we invalidate its old triples and
    re-extract? Probably yes — re-queue on upsert.

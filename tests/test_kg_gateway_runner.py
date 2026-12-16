@@ -8,6 +8,7 @@ scratch AGE database.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -99,6 +100,9 @@ class FakeStore:
         self.done: dict = {}
         self.released: List[str] = []
         self.writes: List[tuple] = []
+        # one-shot re-queues (a re-mine): the row loses its claim once and is claimable again
+        self.lost_before_write: set = set()  # while the call was out
+        self.lost_before_mark: set = set()  # between the check and the mark
 
     async def claim(self, limit: int):
         out = []
@@ -117,7 +121,18 @@ class FakeStore:
 
     async def mark_done(self, drawer_id, triples, error):
         self.claimed.discard(drawer_id)
+        if drawer_id in self.lost_before_mark:
+            self.lost_before_mark.discard(drawer_id)
+            return False
         self.done[drawer_id] = (triples, error)
+        return True
+
+    async def still_claimed(self, drawer_id):
+        if drawer_id in self.lost_before_write:
+            self.lost_before_write.discard(drawer_id)
+            self.claimed.discard(drawer_id)
+            return False
+        return True
 
     async def release(self, drawer_id):
         if drawer_id in self.claimed:
@@ -138,7 +153,7 @@ def drawer(i: int, doc: Optional[str] = None, meta: Optional[dict] = None, wing:
 
 def make_cfg(tmp_path: Path, **over) -> G.Config:
     base = dict(
-        endpoint="http://gateway.invalid:4000",
+        endpoint="https://gateway.invalid:4000",
         model="test-model",
         key_file=tmp_path / "key",
         price_in_per_mtok=0.50,
@@ -215,7 +230,7 @@ REQUIRED = [
 
 def full_env(tmp_path) -> dict:
     return {
-        "MEMPALACE_KG_GW_ENDPOINT": "http://gateway.invalid:4000",
+        "MEMPALACE_KG_GW_ENDPOINT": "https://gateway.invalid:4000",
         "MEMPALACE_KG_GW_MODEL": "m",
         "MEMPALACE_KG_GW_KEY_FILE": str(tmp_path / "key"),
         "MEMPALACE_KG_GW_PRICE_IN_PER_MTOK": "0.5",
@@ -723,7 +738,9 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
         {"subject": "Erin", "predicate": "uses", "object": "erin"},  # subject == object: invalid
         {"subject": "it", "predicate": "uses", "object": "Tool"},  # stopword: invalid
         {"subject": "Fay", "predicate": "", "object": "Tool"},  # empty predicate: invalid
-        {"subject": "Gil", "predicate": "created_by", "object": "Hal", "valid_from": "2026-04"},
+        {"subject": "Gil", "predicate": "created_by", "object": "Hal", "valid_from": "2026-04-02"},
+        {"subject": "Ivy", "predicate": "created_by", "object": "Jo", "valid_from": "2026-04"},
+        {"subject": "Kim", "predicate": "created_by", "object": "Lu", "valid_from": "unknown"},
     ]
     meta = {"filed_at": "2026-12-16T15:00:00-08:00"}
     h = Harness(
@@ -745,8 +762,10 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
         ("Alice", "works_on", None),
         ("Bob", "depends_on", None),
         ("Gil", "created_by", None),
+        ("Ivy", "created_by", None),
+        ("Kim", "created_by", None),
     ]
-    assert h.store.done["d2"] == (3, None)
+    assert h.store.done["d2"] == (5, None)
     assert h.runner.stats.dropped_noncanonical == 1 and h.runner.stats.dropped == 1
     assert h.ledger.summary(h.clock.t)["dropped_noncanonical"] == 1
     tag = G.extractor_tag("test-model", G.vocab_prompt_template())
@@ -767,9 +786,21 @@ def test_writes_conform_to_the_spec_and_the_canonical_vocabulary(tmp_path):
             extractor=k["extractor"],
         )
         assert "CREATE (s)-[r:RELATION" in cypher and f"relation_type: '{k['predicate']}'" in cypher
-    gil = next(k for k in d2 if k["subject"] == "Gil")
-    assert gil["valid_from"] == "2026-04"  # the model's date wins
-    assert by["drawer:d1"][0]["valid_from"] == meta["filed_at"]  # else the drawer's authored time
+    vf = {k["subject"]: k["valid_from"] for k in d2}
+    authored = "2026-12-16T23:00:00Z"  # the drawer's filed_at, normalised to UTC seconds
+    assert vf["Gil"] == "2026-04-02"  # a valid model date wins
+    assert vf["Ivy"] == authored and vf["Kim"] == authored  # partial or junk: the drawer's time
+    assert by["drawer:d1"][0]["valid_from"] == authored  # no model date: the drawer's time
+
+
+def test_clean_temporal_follows_the_graph_contract():
+    assert G.clean_temporal("2026-04-02") == "2026-04-02"
+    assert G.clean_temporal("2026-04-02T10:00:00+00:00") == "2026-04-02T10:00:00Z"
+    for bad in ("2026-04", "2026", "unknown", "", None, 5, "2026-02-30"):
+        assert G.clean_temporal(bad) is None
+    assert G.clean_temporal("2026-12-16T15:00:00.5-08:00", lenient=True) == "2026-12-16T23:00:00Z"
+    assert G.clean_temporal("2026-12-16T15:00:00", lenient=True) == "2026-12-16"
+    assert G.clean_temporal("last week", lenient=True) is None
 
 
 def test_a_mapped_predicate_keeps_its_raw_form():
@@ -813,3 +844,242 @@ def test_a_parse_failure_is_remembered_so_the_same_text_is_not_paid_for_twice(tm
     h.store.done.clear()
     assert h.run() == 0 and len(h.http.calls) == 2
     assert h.store.done["d0001"] == (0, "gw:skipped_unchanged")
+
+
+# ── review hardening ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["PRICE_IN_PER_MTOK", "DAY_CAP_USD", "TOTAL_CAP_USD"])
+@pytest.mark.parametrize("value", ["inf", "nan", "-1", "0"])
+def test_money_settings_must_be_finite_and_positive(tmp_path, name, value):
+    env = full_env(tmp_path)
+    env["MEMPALACE_KG_GW_" + name] = value
+    with pytest.raises(G.ConfigError):
+        G.Config.from_env(env)
+
+
+def test_a_skip_wings_file_with_no_wings_fails_closed(tmp_path):
+    f = tmp_path / "skip.txt"
+    f.write_text("# only a comment\n\n")
+    env = full_env(tmp_path)
+    del env["MEMPALACE_KG_GW_SKIP_WINGS"]
+    env["MEMPALACE_KG_GW_SKIP_WINGS_FILE"] = str(f)
+    with pytest.raises(G.ConfigError, match="no wings"):
+        G.Config.from_env(env)
+
+
+@pytest.mark.parametrize(
+    "endpoint, allow, ok_",
+    [
+        ("https://gw.invalid:4000", "0", True),
+        ("http://127.0.0.1:4000", "0", True),
+        ("http://localhost:4000", "0", True),
+        ("http://10.0.0.5:4000", "0", False),
+        ("http://gw.invalid:4000", "0", False),
+        ("http://gw.invalid:4000", "1", True),
+        ("ftp://gw.invalid", "1", False),
+        ("gw.invalid:4000", "1", False),
+    ],
+)
+def test_the_key_goes_only_over_https_or_loopback(tmp_path, endpoint, allow, ok_):
+    env = full_env(tmp_path)
+    env["MEMPALACE_KG_GW_ENDPOINT"] = endpoint
+    env["MEMPALACE_KG_GW_ALLOW_PLAINTEXT"] = allow
+    if ok_:
+        G.Config.from_env(env)
+    else:
+        with pytest.raises(G.ConfigError):
+            G.Config.from_env(env)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"choices": [{"message": "invalid"}]},
+        {"choices": [{"message": {"content": ["not", "text"]}}]},
+        {"choices": ["x"]},
+        {"choices": None},
+        ["not a dict"],
+    ],
+)
+def test_a_malformed_reply_takes_the_parse_retry_not_a_crash(tmp_path, payload):
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, payload), FakeResp(200, payload)])
+    assert h.run() == 0
+    assert len(h.http.calls) == 2 and h.store.done["d0001"] == (0, "gw:parse_failed")
+    assert h.store.writes == []
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"prompt_tokens": None, "completion_tokens": None},
+        {"prompt_tokens": -500, "completion_tokens": 10},
+        {"prompt_tokens": "500", "completion_tokens": 10},
+        {"prompt_tokens": 1.5, "completion_tokens": 10},
+        {"prompt_tokens": True, "completion_tokens": 10},
+        {"completion_tokens": 10},
+    ],
+)
+def test_invalid_usage_keeps_the_reservation(tmp_path, usage):
+    p = {"choices": [{"message": {"content": GOOD}}], "usage": usage}
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, p)])
+    assert h.run() == 0
+    reserved, cost = h.ledger.db.execute("SELECT reserved, cost FROM calls").fetchone()
+    assert cost == reserved > 0
+
+
+def test_zero_usage_is_valid(tmp_path):
+    h = Harness(tmp_path, [drawer(1)], script=[ok(pin=0, pout=0)])
+    assert h.run() == 0
+    assert h.ledger.db.execute("SELECT cost FROM calls").fetchone()[0] == 0
+
+
+def test_remote_error_text_never_reaches_the_ledger_or_logs(tmp_path, caplog):
+    junk = "SECRET-REMOTE-TEXT drawer says hello"
+    h = Harness(
+        tmp_path, [drawer(1)], script=[FakeResp(401, {"error": {"type": junk, "code": junk}})]
+    )
+    with caplog.at_level(logging.DEBUG):
+        assert h.run(until_empty=False) == 3
+    assert h.ledger.get_meta("stop_reason") == "http_401"
+    dump = "\n".join(h.ledger.db.iterdump())
+    assert "SECRET-REMOTE-TEXT" not in dump and "SECRET-REMOTE-TEXT" not in caplog.text
+
+
+def test_a_budget_code_is_still_fatal(tmp_path):
+    h = Harness(
+        tmp_path, [drawer(1)], script=[FakeResp(400, {"error": {"code": "BudgetExceeded"}})]
+    )
+    assert h.run(until_empty=False) == 3
+    assert h.ledger.get_meta("stop_reason") == "http_400 budget"
+
+
+def test_a_claim_lost_during_the_call_writes_nothing(tmp_path):
+    h = Harness(tmp_path, [drawer(1)])
+    h.store.lost_before_write.add("d0001")
+    assert h.run() == 0
+    # the stale claim wrote nothing; the re-queued row was claimed again and extracted once
+    assert len(h.http.calls) == 2 and len(h.store.writes) == 1
+    assert h.store.done["d0001"] == (1, None)
+    drawers = h.ledger.summary(h.clock.t)["drawers"]
+    assert drawers["claim_lost"] == 1 and drawers["ok"] == 1
+
+
+def test_a_claim_lost_before_the_mark_is_not_remembered(tmp_path):
+    h = Harness(tmp_path, [drawer(1)])
+    h.store.lost_before_mark.add("d0001")
+    assert h.run() == 0
+    # the first claim's edge stands (tagged, so rollback reaches it) and was not remembered, so the
+    # re-queued row was extracted again: changed text appends, as the spec's open question 4 says
+    assert len(h.http.calls) == 2 and len(h.store.writes) == 2
+    drawers = h.ledger.summary(h.clock.t)["drawers"]
+    assert drawers["claim_lost"] == 1 and drawers["ok"] == 1
+    assert h.store.done["d0001"] == (1, None)
+
+
+def test_seen_records_are_scoped_to_the_tag_and_cleared_by_a_rollback(tmp_path):
+    h = Harness(tmp_path, [drawer(1), drawer(2)], script=[ok(), ok("[]")], concurrency=1)
+    assert h.run() == 0
+    tag = h.runner.tag
+    ids = {d: hashlib.sha256(d.encode()).hexdigest() for d in ("d0001", "d0002")}
+    texts = {d: hashlib.sha256(h.store.drawers[d][0].encode()).hexdigest() for d in ids}
+    assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], tag) == 1
+    assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], "other-model/vocab-x") is None
+    assert h.ledger.forget_written(tag) == 1  # d0001 wrote an edge; d0002 wrote none
+    assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], tag) is None
+    assert h.ledger.seen_unchanged(ids["d0002"], texts["d0002"], tag) == 0
+
+
+def test_a_restart_clears_the_last_stop_reason(tmp_path):
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(401, {})])
+    assert h.run(until_empty=False) == 3
+    assert h.ledger.get_meta("stop_reason") == "http_401"
+    seen = []
+    orig = h.store.claim
+
+    async def claim(limit):
+        seen.append(h.ledger.get_meta("stop_reason"))
+        return await orig(limit)
+
+    h.store.claim = claim
+    h.http.default = lambda: ok()
+    assert h.run() == 0
+    assert seen[0] == "running" and h.ledger.get_meta("last_stop_reason") == "http_401"
+    line, code = G.check_line(dict(h.ledger.summary(h.clock.t), stop_reason="running"), 0, h.cfg)
+    assert code == 0
+
+
+def test_one_writer_per_ledger(tmp_path):
+    a = G.LedgerLock(tmp_path / "state").acquire()
+    try:
+        with pytest.raises(G.LedgerBusy):
+            G.LedgerLock(tmp_path / "state").acquire()
+        assert G.LedgerLock(tmp_path / "state").held_elsewhere()
+    finally:
+        a.release()
+    assert not G.LedgerLock(tmp_path / "state").held_elsewhere()
+
+
+def _cli_env(tmp_path, monkeypatch):
+    for k, v in full_env(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", "postgresql://u@127.0.0.1:1/none")
+    return G.state_paths()[0]
+
+
+def test_cli_refuses_a_second_runner_and_a_rollback_commit_while_one_holds_the_ledger(
+    tmp_path, monkeypatch, capsys
+):
+    sd = _cli_env(tmp_path, monkeypatch)
+    called = []
+    monkeypatch.setattr(G, "rollback", lambda *a: called.append(a) or {"edges": 0})
+    lock = G.LedgerLock(sd).acquire()
+    try:
+        assert G.cli_main(["--rollback-edges", "--commit"]) == G.EXIT_CONFIG
+        assert called == []
+        key = tmp_path / "key"
+        key.write_text("k")
+        key.chmod(0o600)
+        assert G.cli_main([]) == G.EXIT_CONFIG
+        assert "holds this ledger" in capsys.readouterr().err
+    finally:
+        lock.release()
+    assert G.cli_main(["--rollback-edges", "--commit"]) == 0 and len(called) == 1
+
+
+def test_check_reports_a_runner_that_died_mid_run(tmp_path, monkeypatch, capsys):
+    sd = _cli_env(tmp_path, monkeypatch)
+    led = G.Ledger(sd / "ledger.sqlite3", "UTC")
+    led.set_meta("stop_reason", "running")
+    assert G.cli_main(["--check"]) == 2
+    assert "stop died" in capsys.readouterr().out
+    lock = G.LedgerLock(sd).acquire()
+    try:
+        assert G.cli_main(["--check"]) == 0  # a live runner holds it
+    finally:
+        lock.release()
+
+
+@pytest.mark.parametrize(
+    "env, where",
+    [
+        ({}, "xdg/mempalace/kg-gateway/STOP"),
+        ({"MEMPALACE_KG_GW_STATE_DIR": "{t}/sd"}, "sd/STOP"),
+        ({"MEMPALACE_KG_GW_STATE_DIR": "{t}/sd", "MEMPALACE_KG_GW_STOP_FILE": "{t}/kill"}, "kill"),
+    ],
+)
+def test_may_start_checks_the_same_stop_file_as_the_runner(tmp_path, monkeypatch, env, where):
+    monkeypatch.delenv("MEMPALACE_KG_GW_STATE_DIR", raising=False)
+    monkeypatch.delenv("MEMPALACE_KG_GW_STOP_FILE", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    for k, v in env.items():
+        monkeypatch.setenv(k, v.format(t=tmp_path))
+    assert G.cli_main(["--may-start"]) == 0
+    stop = tmp_path / where
+    assert G.state_paths()[1] == stop
+    full = full_env(tmp_path)
+    full.update({k: v.format(t=tmp_path) for k, v in env.items()})
+    assert G.Config.from_env(full).stop_file == stop
+    stop.parent.mkdir(parents=True, exist_ok=True)
+    stop.touch()
+    assert G.cli_main(["--may-start"]) == 1

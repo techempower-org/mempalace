@@ -1,9 +1,11 @@
 # MemPalace KG extraction through an OpenAI-compatible gateway (opt-in; sends drawer text to the gateway).
 # A systemd USER unit. Install disabled; start it only after reading docs/kg-gateway-runner.md.
+#   mkdir -p ~/.config/systemd/user ~/.config/mempalace
 #   install -m 0644 mempalace-kg-gateway.service ~/.config/systemd/user/
 #   install -m 0600 kg-gateway.env.example ~/.config/mempalace/kg-gateway.env   # then edit
 #   systemctl --user daemon-reload          # do NOT enable until the operator has signed off
-# Stop at once, without systemctl:  touch "$XDG_STATE_HOME/mempalace/kg-gateway/STOP"
+# Stop at once, without systemctl: touch the STOP file (STOP_FILE, else STATE_DIR/STOP, else
+# ~/.local/state/mempalace/kg-gateway/STOP).
 [Unit]
 Description=MemPalace KG extraction via gateway (paced, capped)
 Documentation=https://github.com/techempower-org/mempalace/blob/main/docs/kg-gateway-runner.md
@@ -12,11 +14,13 @@ After=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=%h/.config/mempalace/kg-gateway.env
-# The kill switch also keeps it from starting (and from a restart loop).
-ExecCondition=/bin/sh -c 'test ! -e "${MEMPALACE_KG_GW_STOP_FILE:-%S/mempalace/kg-gateway/STOP}"'
+# The kill switch also keeps it from starting (and from a restart loop). --may-start resolves the
+# STOP path with the runner's own rule and exits 1 (skip, not a failure) while the file exists.
+ExecCondition=%h/.local/bin/mempalace-kg-gateway --may-start
 ExecStart=%h/.local/bin/mempalace-kg-gateway
 # 0 = deliberate stop (kill switch, deadline, total cap): stays down. 1 = repeated transient
-# failures: restart after 5 min. 2 = bad config, 3 = refused by the gateway: stay down.
+# failures: restart after 5 min. 2 = bad config or another runner holds the ledger,
+# 3 = refused by the gateway: stay down.
 Restart=on-failure
 RestartSec=300
 RestartPreventExitStatus=2 3
