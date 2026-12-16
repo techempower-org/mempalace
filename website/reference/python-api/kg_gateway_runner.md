@@ -165,16 +165,27 @@ def record_drawer(self, ts: float, drawer_fp: str, outcome: str, triples: int = 
 #### `seen_unchanged`
 
 ```python
-def seen_unchanged(self, id_sha: str, text_sha: str) -> Optional[int]
+def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[int]
 ```
 
-The triple count from the last extraction of this exact text, or None.
+The triple count from the last extraction of this exact text under this extractor tag
+(model and prompt), or None. A new tag extracts again.
 
 #### `remember`
 
 ```python
-def remember(self, id_sha: str, text_sha: str, triples: int, ts: float) -> None
+def remember(self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str) -> None
 ```
+
+#### `forget_written`
+
+```python
+def forget_written(self, tag: str) -> int
+```
+
+After a committed rollback of ``tag``: drop the records of drawers that wrote edges under
+it, so a re-queued drawer is extracted again. Zero-triple results (parse failures included)
+wrote nothing, so they stay.
 
 #### `set_meta`
 
@@ -303,7 +314,16 @@ async def fetch(self, drawer_id: str) -> Tuple[Optional[str], dict, Optional[str
 #### `mark_done`
 
 ```python
-async def mark_done(self, drawer_id: str, triples: int, error: Optional[str]) -> None
+async def mark_done(self, drawer_id: str, triples: int, error: Optional[str]) -> bool
+```
+
+True when this claim was still ours and is now complete; False when a re-mine re-queued
+the row (the upsert clears ``worker_id``) or another worker owns it.
+
+#### `still_claimed`
+
+```python
+async def still_claimed(self, drawer_id: str) -> bool
 ```
 
 #### `release`
@@ -362,6 +382,39 @@ async def process(self, row: Claimed) -> None
 async def run(self) -> int
 ```
 
+### `class LedgerBusy(Exception)`
+
+### `class LedgerLock`
+
+An exclusive, non-blocking lock beside the ledger, held for the writer's whole life. A
+second runner on the same ledger is refused (its admissions would race this one's), and so
+is ``--rollback-edges --commit`` while a runner holds it: a STOP file alone does not stop a
+write already admitted, the lock is released only when the process has exited.
+
+#### `__init__`
+
+```python
+def __init__(self, state_dir: Path)
+```
+
+#### `acquire`
+
+```python
+def acquire(self) -> 'LedgerLock'
+```
+
+#### `release`
+
+```python
+def release(self) -> None
+```
+
+#### `held_elsewhere`
+
+```python
+def held_elsewhere(self) -> bool
+```
+
 ## Functions
 
 ### `vocab_prompt_template`
@@ -399,6 +452,24 @@ def parse_reply(content: str) -> Tuple[bool, List[Triple]]
 (parsed, triples). Parsed means a JSON array (or a ``&#123;"triples": [...]}`` style object) was
 found; a parsed ``[]`` is a success with no triples.
 
+### `state_paths`
+
+```python
+def state_paths(env: Optional[Dict[str, str]] = None) -> Tuple[Path, Path]
+```
+
+``(state_dir, stop_file)`` from the environment: STOP_FILE, else STATE_DIR/STOP, else the
+XDG default. The runner and ``--may-start`` (the unit's ExecCondition) share this one rule.
+
+### `check_endpoint`
+
+```python
+def check_endpoint(endpoint: str, allow_plaintext: bool) -> None
+```
+
+The key and drawer text go only over HTTPS, or plain HTTP to a loopback host. Plain HTTP
+to any other host needs ALLOW_PLAINTEXT=1, an explicit operator choice that is logged at start.
+
 ### `read_key`
 
 ```python
@@ -425,6 +496,16 @@ def exclusion(doc: str, meta: dict, wing: Optional[str], cfg: Config) -> Optiona
 
 Why a drawer is not sent, or None. A reason name only, never a value. Raises
 ``SecretPatternsUnavailable`` when the secret patterns cannot load (fail closed).
+
+### `clean_temporal`
+
+```python
+def clean_temporal(value: Any, lenient: bool = False) -> Optional[str]
+```
+
+A ``valid_from`` the graph's temporal contract accepts (``YYYY-MM-DD`` or
+``YYYY-MM-DDTHH:MM:SSZ``), else None. ``lenient`` (the drawer's own authored time) also accepts
+any ISO-8601 time: an aware one is normalised to UTC seconds, a naive one to its date.
 
 ### `rollback_cypher`
 
