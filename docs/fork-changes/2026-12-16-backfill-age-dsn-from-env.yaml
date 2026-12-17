@@ -1,0 +1,18 @@
+seq: 228
+id: backfill-age-dsn-from-env
+date: '2026-12-16'
+bucket: Security
+commit: HEAD
+area: Knowledge graph
+summary: mempalace-backfill-age reads the Postgres DSN from MEMPALACE_POSTGRES_DSN, so a caller need not put it in argv
+body: |
+  A DSN in argv, password included, can be read by every local user through
+  /proc/<pid>/cmdline and ps. main() now takes it from MEMPALACE_POSTGRES_DSN
+  when --dsn is not given; --dsn still works and wins when given, for
+  compatibility. With neither (or a blank value) it is a usage error that
+  echoes nothing. The palace daemon's /backfill-age route will pass the DSN
+  this way.
+tests: 5 (test_backfill_age_dsn.py)
+files:
+- mempalace/backfill_age.py
+- tests/test_backfill_age_dsn.py

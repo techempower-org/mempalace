@@ -34,13 +34,17 @@ Three layers populated:
 
 CLI entry point (registered as ``mempalace-backfill-age``):
 
-    mempalace-backfill-age \
-        --dsn "$MEMPALACE_POSTGRES_DSN" \
+    MEMPALACE_POSTGRES_DSN=... mempalace-backfill-age \
         --table mempalace_drawers \
         [--wing &lt;name>]  \
         [--skip-palace] \
         [--skip-entities] \
         [--restart]
+
+The DSN comes from ``MEMPALACE_POSTGRES_DSN``. ``--dsn`` still works and wins
+when given, but a DSN in argv, password included, can be read by any local
+user through ``/proc/&lt;pid>/cmdline`` and ``ps``, so callers should use the
+environment.
 
 ## Functions
 

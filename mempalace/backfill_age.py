@@ -30,13 +30,17 @@ Three layers populated:
 
 CLI entry point (registered as ``mempalace-backfill-age``):
 
-    mempalace-backfill-age \\
-        --dsn "$MEMPALACE_POSTGRES_DSN" \\
+    MEMPALACE_POSTGRES_DSN=... mempalace-backfill-age \\
         --table mempalace_drawers \\
         [--wing <name>]  \\
         [--skip-palace] \\
         [--skip-entities] \\
         [--restart]
+
+The DSN comes from ``MEMPALACE_POSTGRES_DSN``. ``--dsn`` still works and wins
+when given, but a DSN in argv, password included, can be read by any local
+user through ``/proc/<pid>/cmdline`` and ``ps``, so callers should use the
+environment.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from typing import Optional
@@ -397,10 +402,18 @@ def backfill(
     return counters
 
 
+# Where main() reads the DSN when --dsn is not given. The palace daemon passes it here rather than in argv.
+DSN_ENV = "MEMPALACE_POSTGRES_DSN"
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description="Backfill AGE graph from drawer table")
-    parser.add_argument("--dsn", required=True, help="Postgres DSN")
+    parser.add_argument(
+        "--dsn",
+        default=None,
+        help="Postgres DSN. Prefer MEMPALACE_POSTGRES_DSN: argv is readable by every local user.",
+    )
     parser.add_argument("--table", default="mempalace_drawers", help="Drawer table name")
     parser.add_argument("--wing", default=None, help="Restrict to a single wing")
     parser.add_argument(
@@ -422,9 +435,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Batch KG commits every N drawers (default 100)",
     )
     args = parser.parse_args(argv)
+    dsn = args.dsn or os.environ.get(DSN_ENV, "").strip()
+    if not dsn:
+        parser.error(f"no DSN: set {DSN_ENV} (preferred) or pass --dsn")
 
     counters = backfill(
-        dsn=args.dsn,
+        dsn=dsn,
         table_name=args.table,
         wing_filter=args.wing,
         skip_palace=args.skip_palace,
