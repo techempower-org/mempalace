@@ -1,10 +1,10 @@
 seq: 228
 id: backfill-age-dsn-from-env
 date: '2026-12-16'
-bucket: Security
+bucket: Fixed
 commit: HEAD
-area: Knowledge graph
-summary: mempalace-backfill-age reads the Postgres DSN from MEMPALACE_POSTGRES_DSN, so a caller need not put it in argv
+area: CLI
+summary: backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv
 body: |
   A DSN in argv, password included, can be read by every local user through
   /proc/<pid>/cmdline and ps. main() now takes it from MEMPALACE_POSTGRES_DSN
