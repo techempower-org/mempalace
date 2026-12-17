@@ -42,14 +42,22 @@ when given (even when empty), but a DSN in argv, password included, can be read
 by any local user through ``/proc/<pid>/cmdline`` and ``ps``, so callers should
 use the environment.
 
-What is guaranteed, and only for a caller that passes the DSN through the
-environment alone: nothing here copies it into argv, and this process redacts
-the DSN and its password from its log records, from the traceback printed when
-the backfill fails, and from that failure's one-line summary. Some driver errors
-quote the connection string (a malformed percent-escape quotes the password),
-which is why the redaction is needed. Not covered: ``--dsn`` (the caller put the
-secret in argv), and another process of the same user reading this one's
-environment.
+What is guaranteed, for a caller that passes the DSN through the environment
+alone: nothing here copies it into argv, and nothing ``main()`` itself prints
+carries it. Some driver errors quote the connection string (psycopg quotes the
+password of a URI with a malformed percent-escape), so when the backfill fails,
+``main()`` prints one fixed line, the exception's class name and, for a psycopg
+error, its five-character SQLSTATE. It never prints the exception's message,
+arguments, chained causes or traceback. The exit status is 1; a
+``KeyboardInterrupt`` is raised again as a new, empty one with its context
+suppressed.
+
+Not covered: log records emitted by ``backfill()`` and the libraries it calls
+(including this module's own warning when a batch commit fails), and Python
+warnings. They go to the logging handlers and stderr unredacted; a caller that
+needs them secret-free must not log at those levels. Also not covered: ``--dsn``
+(the caller put the secret in argv), and another process of the same user
+reading this one's environment.
 """
 
 from __future__ import annotations
@@ -58,11 +66,8 @@ import argparse
 import json
 import logging
 import os
-import re
 import sys
 import time
-import traceback
-import urllib.parse
 from typing import Optional
 
 from .knowledge_graph_age import KnowledgeGraphAGE, _cypher_literal
@@ -417,81 +422,22 @@ def backfill(
 # Where main() reads the DSN when --dsn is not given. The palace daemon passes it here rather than in argv.
 DSN_ENV = "MEMPALACE_POSTGRES_DSN"
 
-_REDACTED = "[REDACTED]"
+_SQLSTATE = _re.compile(r"[0-9A-Z]{5}")
 
 
-def _dsn_secrets(dsn: str) -> list[str]:
-    """The strings to scrub from output: the DSN first, then every spelling of its password.
+def _failure_line(exc: BaseException) -> str:
+    """The one line printed when the backfill fails: the class name, and a psycopg error's SQLSTATE.
 
-    Parsed by hand rather than by the driver, because the DSN that most needs it is one the driver
-    cannot parse: a malformed percent-escape makes libpq quote the password, or part of it. Covered:
-    the URI userinfo (everything between ``user:`` and the last ``@``, which can only over-reach),
-    every ``password=`` in a URI query, and a key/value ``password=`` (quoted or bare). Each is kept
-    raw, percent-decoded and unescaped.
+    Never the message, args, cause or traceback: a driver error can quote the DSN. The SQLSTATE is
+    printed only when it has the five-character shape, so nothing else can ride on it.
     """
-    found: set[str] = set()
-    scheme = re.match(r"[a-z][a-z0-9+.-]*://", dsn, re.IGNORECASE)
-    if scheme:
-        rest = dsn[scheme.end() :]
-        if "@" in rest:
-            userinfo = rest.rsplit("@", 1)[0]
-            if ":" in userinfo:
-                found.add(userinfo.split(":", 1)[1])
-        found.update(re.findall(r"[?&]password=([^&#]*)", rest, re.IGNORECASE))
-    else:
-        for m in re.finditer(r"(?:^|\s)password\s*=\s*('(?:[^'\\]|\\.)*'|\S+)", dsn, re.IGNORECASE):
-            value = m.group(1)
-            if value.startswith("'") and value.endswith("'") and len(value) >= 2:
-                value = value[1:-1]
-            found.update({value, re.sub(r"\\(.)", r"\1", value)})
-    spellings = {s for raw in found if raw for s in (raw, urllib.parse.unquote(raw)) if s}
-    return [dsn, *sorted(spellings - {dsn}, key=len, reverse=True)]
-
-
-# A driver can quote only part of a malformed password, so any piece of it this long is scrubbed too.
-_MIN_SECRET_FRAGMENT = 4
-
-
-def _redact(text: str, secrets: list[str]) -> str:
-    """Replace the DSN and each password spelling, then any piece of a password at least
-    ``_MIN_SECRET_FRAGMENT`` characters long. ``secrets`` is ``_dsn_secrets``' list: the DSN first,
-    whose pieces are left alone (they include ordinary words such as the scheme and the host)."""
-    for secret in sorted(secrets, key=len, reverse=True):
-        text = text.replace(secret, _REDACTED)
-    for password in secrets[1:]:
-        if not any(
-            password[i : i + _MIN_SECRET_FRAGMENT] in text
-            for i in range(len(password) - _MIN_SECRET_FRAGMENT + 1)
-        ):
-            continue
-        for size in range(len(password) - 1, _MIN_SECRET_FRAGMENT - 1, -1):
-            for start in range(len(password) - size + 1):
-                piece = password[start : start + size]
-                if piece in text:
-                    text = text.replace(piece, _REDACTED)
-    return text
-
-
-class _RedactFilter(logging.Filter):
-    """Rewrites a record's message and traceback with the DSN and password removed."""
-
-    def __init__(self, secrets: list[str]):
-        super().__init__()
-        self._secrets = secrets
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        clean = _redact(message, self._secrets)
-        if clean != message:
-            record.msg, record.args = clean, None
-        if record.exc_info:
-            record.exc_text = _redact(
-                "".join(traceback.format_exception(*record.exc_info)).rstrip("\n"), self._secrets
-            )
-            record.exc_info = None
-        elif record.exc_text:
-            record.exc_text = _redact(record.exc_text, self._secrets)
-        return True
+    line = f"backfill-age failed: {type(exc).__name__}"
+    sqlstate = (
+        getattr(exc, "sqlstate", None) if type(exc).__module__.startswith("psycopg") else None
+    )
+    if isinstance(sqlstate, str) and _SQLSTATE.fullmatch(sqlstate):
+        line += f" (SQLSTATE {sqlstate})"
+    return line + " (details withheld: they can quote the DSN)"
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -500,8 +446,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--dsn",
         default=None,
-        help="Postgres DSN. Prefer MEMPALACE_POSTGRES_DSN: argv is readable by every local user, and "
-        "output is redacted only for a DSN given through the environment.",
+        help="Postgres DSN. Prefer MEMPALACE_POSTGRES_DSN: argv is readable by every local user.",
     )
     parser.add_argument("--table", default="mempalace_drawers", help="Drawer table name")
     parser.add_argument("--wing", default=None, help="Restrict to a single wing")
@@ -529,22 +474,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not dsn:
         parser.error(f"no DSN: set {DSN_ENV} (preferred) or pass --dsn")
 
-    secrets = _dsn_secrets(dsn)
-    redact = _RedactFilter(secrets)
-    handlers = list(logging.getLogger().handlers)
-    for handler in handlers:
-        handler.addFilter(redact)
     try:
         counters = _run_backfill(dsn, args)
-    except Exception as exc:  # noqa: BLE001 - reported redacted, then a non-zero exit
-        print(_redact("".join(traceback.format_exception(exc)), secrets), file=sys.stderr, end="")
-        print(
-            _redact(f"backfill-age failed: {type(exc).__name__}: {exc}", secrets), file=sys.stderr
-        )
+    except BaseException as exc:  # noqa: BLE001 - the boundary: a fixed line, then exit 1
+        print(_failure_line(exc), file=sys.stderr)
+        if isinstance(exc, KeyboardInterrupt):
+            # A fresh, empty one, with the context suppressed: the interpreter would otherwise
+            # print the original's message and any exception it interrupted.
+            raise KeyboardInterrupt from None
         return 1
-    finally:
-        for handler in handlers:
-            handler.removeFilter(redact)
     print(json.dumps(counters, indent=2))
     return 0
 
