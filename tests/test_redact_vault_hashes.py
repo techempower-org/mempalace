@@ -881,15 +881,21 @@ def test_the_digit_floor_is_nine(_config, monkeypatch):
 
 def test_non_ascii_digits_are_not_a_short_digit_run(_config, monkeypatch):
     arabic = "".join(chr(0x0660 + int(c)) for c in D6)  # the same number in Arabic-Indic digits
-    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": arabic}}], words=frozenset())
+    _build_with(
+        _config, monkeypatch, [{"name": "p", "login": {"password": arabic}}], words=frozenset()
+    )
     assert _cue_lines(_config) == []
     assert arabic not in R.redact(f"logged {arabic} rows")
 
 
-def test_a_short_digit_fixed_value_stays_strong_but_never_takes_a_typed_timestamp(_config, monkeypatch):
+def test_a_short_digit_fixed_value_stays_strong_but_never_takes_a_typed_timestamp(
+    _config, monkeypatch
+):
     # A 6-digit identity number is FIXED: never demoted, taken everywhere in text; a typed metadata value is still
     # out of the pass's reach.
-    _build_with(_config, monkeypatch, [{"name": "i", "identity": {"licenseNumber": D6}}], words=frozenset())
+    _build_with(
+        _config, monkeypatch, [{"name": "i", "identity": {"licenseNumber": D6}}], words=frozenset()
+    )
     assert _cue_lines(_config) == []
     assert D6 not in R.redact(f"logged {D6} rows")
     assert R.redact_metadatas({"filed_at": STAMP})["filed_at"] == STAMP
