@@ -1,10 +1,10 @@
 seq: 229
 id: hallways-replace-wing-diff
 date: '2026-12-16'
-bucket: Changed
+bucket: Performance
 commit: HEAD
 area: Performance
-summary: the hallway recompute after a mine writes only the pairs that changed, so an unchanged wing writes 0 rows
+summary: the hallway recompute writes only changed pairs; an unchanged wing writes 0 rows
 body: |
   compute_hallways_for_wing runs after every mine that files a drawer, and
   PostgresHallwayStore.replace_wing deleted the wing and re-inserted every

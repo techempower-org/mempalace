@@ -358,9 +358,11 @@ def test_live_an_identical_recompute_rewrites_no_tuple():
                     "label": f"{a} ↔ {b} ({n})",
                     "created_at": created_at,
                     "created_by": "auto",
-                    "strength": 0.5,
+                    # Dynamics carry over between recomputes (dynamics_for_wing), so they stay fixed
+                    # here; 0.1 + 0.2 checks a float that only round-trips through jsonb exactly.
+                    "strength": 0.1 + 0.2,
                     "stability": 1.0,
-                    "last_activated": created_at,
+                    "last_activated": "t0",
                     "access_count": 0,
                 }
             )
