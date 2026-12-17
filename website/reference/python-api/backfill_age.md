@@ -42,8 +42,17 @@ CLI entry point (registered as ``mempalace-backfill-age``):
         [--restart]
 
 The DSN comes from ``MEMPALACE_POSTGRES_DSN``. ``--dsn`` still works and wins
-when given, but a DSN in argv, password included, can be read by any local
-user through ``/proc/&lt;pid>/cmdline`` and ``ps``, so callers should use the
+when given (even when empty), but a DSN in argv, password included, can be read
+by any local user through ``/proc/&lt;pid>/cmdline`` and ``ps``, so callers should
+use the environment.
+
+What is guaranteed, and only for a caller that passes the DSN through the
+environment alone: nothing here copies it into argv, and this process redacts
+the DSN and its password from its log records, from the traceback printed when
+the backfill fails, and from that failure's one-line summary. Some driver errors
+quote the connection string (a malformed percent-escape quotes the password),
+which is why the redaction is needed. Not covered: ``--dsn`` (the caller put the
+secret in argv), and another process of the same user reading this one's
 environment.
 
 ## Functions

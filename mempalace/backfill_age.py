@@ -38,8 +38,17 @@ CLI entry point (registered as ``mempalace-backfill-age``):
         [--restart]
 
 The DSN comes from ``MEMPALACE_POSTGRES_DSN``. ``--dsn`` still works and wins
-when given, but a DSN in argv, password included, can be read by any local
-user through ``/proc/<pid>/cmdline`` and ``ps``, so callers should use the
+when given (even when empty), but a DSN in argv, password included, can be read
+by any local user through ``/proc/<pid>/cmdline`` and ``ps``, so callers should
+use the environment.
+
+What is guaranteed, and only for a caller that passes the DSN through the
+environment alone: nothing here copies it into argv, and this process redacts
+the DSN and its password from its log records, from the traceback printed when
+the backfill fails, and from that failure's one-line summary. Some driver errors
+quote the connection string (a malformed percent-escape quotes the password),
+which is why the redaction is needed. Not covered: ``--dsn`` (the caller put the
+secret in argv), and another process of the same user reading this one's
 environment.
 """
 
@@ -49,8 +58,11 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import time
+import traceback
+import urllib.parse
 from typing import Optional
 
 from .knowledge_graph_age import KnowledgeGraphAGE, _cypher_literal
@@ -405,6 +417,54 @@ def backfill(
 # Where main() reads the DSN when --dsn is not given. The palace daemon passes it here rather than in argv.
 DSN_ENV = "MEMPALACE_POSTGRES_DSN"
 
+_REDACTED = "[REDACTED]"
+
+
+def _dsn_secrets(dsn: str) -> list[str]:
+    """The strings to scrub from output: the DSN, and its password raw and percent-decoded.
+
+    Parsed by hand rather than by the driver, because the case that needs it most is a DSN the
+    driver cannot parse. Longest first, so the DSN is replaced before the password inside it.
+    """
+    found = {dsn}
+    for pattern in (
+        r"^[a-z][a-z0-9+.-]*://[^:/?#@]*:([^@/?#]*)@",
+        r"(?:^|\s)password\s*=\s*('(?:[^'\\]|\\.)*'|\S+)",
+    ):
+        m = re.search(pattern, dsn, re.IGNORECASE)
+        if m and m.group(1):
+            raw = m.group(1).strip("'")
+            found.update({raw, urllib.parse.unquote(raw)})
+    return sorted((x for x in found if x), key=len, reverse=True)
+
+
+def _redact(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, _REDACTED)
+    return text
+
+
+class _RedactFilter(logging.Filter):
+    """Rewrites a record's message and traceback with the DSN and password removed."""
+
+    def __init__(self, secrets: list[str]):
+        super().__init__()
+        self._secrets = secrets
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        clean = _redact(message, self._secrets)
+        if clean != message:
+            record.msg, record.args = clean, None
+        if record.exc_info:
+            record.exc_text = _redact(
+                "".join(traceback.format_exception(*record.exc_info)).rstrip("\n"), self._secrets
+            )
+            record.exc_info = None
+        elif record.exc_text:
+            record.exc_text = _redact(record.exc_text, self._secrets)
+        return True
+
 
 def main(argv: Optional[list[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -412,7 +472,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--dsn",
         default=None,
-        help="Postgres DSN. Prefer MEMPALACE_POSTGRES_DSN: argv is readable by every local user.",
+        help="Postgres DSN. Prefer MEMPALACE_POSTGRES_DSN: argv is readable by every local user, and "
+        "output is redacted only for a DSN given through the environment.",
     )
     parser.add_argument("--table", default="mempalace_drawers", help="Drawer table name")
     parser.add_argument("--wing", default=None, help="Restrict to a single wing")
@@ -435,11 +496,33 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Batch KG commits every N drawers (default 100)",
     )
     args = parser.parse_args(argv)
-    dsn = args.dsn or os.environ.get(DSN_ENV, "").strip()
+    # An explicit --dsn wins even when empty: falling back to the environment would hide the mistake.
+    dsn = (args.dsn if args.dsn is not None else os.environ.get(DSN_ENV, "")).strip()
     if not dsn:
         parser.error(f"no DSN: set {DSN_ENV} (preferred) or pass --dsn")
 
-    counters = backfill(
+    secrets = _dsn_secrets(dsn)
+    redact = _RedactFilter(secrets)
+    handlers = list(logging.getLogger().handlers)
+    for handler in handlers:
+        handler.addFilter(redact)
+    try:
+        counters = _run_backfill(dsn, args)
+    except Exception as exc:  # noqa: BLE001 - reported redacted, then a non-zero exit
+        print(_redact("".join(traceback.format_exception(exc)), secrets), file=sys.stderr, end="")
+        print(
+            _redact(f"backfill-age failed: {type(exc).__name__}: {exc}", secrets), file=sys.stderr
+        )
+        return 1
+    finally:
+        for handler in handlers:
+            handler.removeFilter(redact)
+    print(json.dumps(counters, indent=2))
+    return 0
+
+
+def _run_backfill(dsn: str, args: argparse.Namespace) -> dict:
+    return backfill(
         dsn=dsn,
         table_name=args.table,
         wing_filter=args.wing,
@@ -451,8 +534,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         log_every=args.log_every,
         commit_every=args.commit_every,
     )
-    print(json.dumps(counters, indent=2))
-    return 0
 
 
 if __name__ == "__main__":
