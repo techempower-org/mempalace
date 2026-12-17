@@ -18,6 +18,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-16]
+
+
+### Fixed
+
+
+- **backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv** ([`077e6e8`](https://github.com/techempower-org/mempalace/commit/077e6e8))
+  A DSN in argv, password included, can be read by every local user through
+  /proc/<pid>/cmdline and ps. main() now takes it from MEMPALACE_POSTGRES_DSN
+  when --dsn is not given. An explicit --dsn still wins, even when empty, so a
+  blank --dsn is a usage error rather than a silent fall back to the
+  environment; a blank or missing DSN echoes nothing. Some driver errors quote
+  the connection string (psycopg quotes the password of a URI with a malformed
+  percent-escape), so when the backfill fails main() prints one fixed line: the
+  class name only for a class that really belongs to builtins, psycopg or
+  mempalace (otherwise the label Exception), and a trusted psycopg error's
+  SQLSTATE when it is exactly five characters. A literal fallback line is printed
+  if building the line fails. It never prints the message, arguments, chained
+  causes or traceback, and exits 1; a KeyboardInterrupt is raised again as a new,
+  empty one. Not covered: log records from backfill() and the libraries it
+  calls, Python warnings, --dsn (the secret is in argv by design), and a
+  same-user process reading the environment. The palace daemon's /backfill-age
+  route will pass the DSN this way.
+
+  *Tests:* 48 cases in 19 functions (test_backfill_age_dsn.py; 5 run a child interpreter end to end, 2 run the real driver against a closed loopback port)
+  *Files:* `mempalace/backfill_age.py`, `tests/test_backfill_age_dsn.py`
+
+
 ## [2026-12-13]
 
 

@@ -2,7 +2,7 @@ seq: 228
 id: backfill-age-dsn-from-env
 date: '2026-12-16'
 bucket: Fixed
-commit: HEAD
+commit: 077e6e8
 area: CLI
 summary: backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv
 body: |

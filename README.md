@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv | — | [`077e6e8`](https://github.com/techempower-org/mempalace/commit/077e6e8) |
 | a re-mine of a growing Claude Code transcript reads only the bytes appended since the last mine | — | [`b4f2b3a`](https://github.com/techempower-org/mempalace/commit/b4f2b3a) |
 | the nightly KG delete sweep reads MEMPALACE_POSTGRES_DSN from the dream's --key-file | — | [`49fa2c9`](https://github.com/techempower-org/mempalace/commit/49fa2c9) |
 | a DigitalOcean, LiteLLM or base64-blob key right after a literal "%" is redacted again | — | [`081a46c`](https://github.com/techempower-org/mempalace/commit/081a46c) |
