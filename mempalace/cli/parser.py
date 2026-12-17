@@ -3493,6 +3493,39 @@ def _cli_leaf_paths(parser) -> list[str]:
     return out
 
 
+class _JsonPromptRefused(BaseException):
+    """input() called under the --json envelope. A BaseException so the prompts' own ``except EOFError`` (and any
+    ``except Exception``) cannot turn it into a default answer: init's "Mine this directory now? [Y/n]" takes an
+    empty line as yes."""
+
+    def __init__(self, prompt: str):
+        super().__init__(prompt)
+        self.prompt = prompt
+
+
+def _refuse_prompt(prompt=""):
+    raise _JsonPromptRefused(str(prompt).strip())
+
+
+@contextlib.contextmanager
+def _no_prompts():
+    """While an enveloped verb runs, input() refuses at once: stdout is captured, so a prompt would be invisible and
+    wait on stdin forever. Six enveloped verbs can ask (init, sync, purge, repair, migrate, migrate-wings), each
+    through input(); each has a flag that answers it."""
+    import builtins
+
+    saved = builtins.input
+    builtins.input = _refuse_prompt
+    try:
+        yield
+    finally:
+        builtins.input = saved
+
+
+# A prompt refused under --json exits 64, the bad-usage code (#44): the call lacked the flag that answers it.
+_JSON_PROMPT_EXIT = 64
+
+
 def _exit_code(code) -> int:
     if code is None:
         return 0
@@ -3518,11 +3551,18 @@ def main():
             state["verb"] = verb
             state["buf"] = io.StringIO()
             stack.enter_context(contextlib.redirect_stdout(state["buf"]))
+            stack.enter_context(_no_prompts())
 
     code, error = 0, None
     try:
         with stack:
             _main(on_parsed)
+    except _JsonPromptRefused as e:
+        code = _JSON_PROMPT_EXIT
+        error = (
+            f"{state['verb']} asked {e.prompt!r} under --json, where nothing can answer; it stopped at the question. "
+            "Pass the flag that answers it (--yes, --confirm, --auto-mine or --accept-external-llm; see --help)."
+        )
     except SystemExit as e:
         if "verb" not in state:
             raise

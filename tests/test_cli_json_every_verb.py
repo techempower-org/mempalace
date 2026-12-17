@@ -141,10 +141,11 @@ def test_every_leaf_takes_json(verb):
     assert args.json is True
 
 
-def _run(argv, monkeypatch, capsys, handler, stub):
+def _run(argv, monkeypatch, capsys, handler=None, stub=None):
     import mempalace.cli as cli
 
-    monkeypatch.setattr(cli, handler, stub)
+    if handler:
+        monkeypatch.setattr(cli, handler, stub)
     monkeypatch.setattr(sys, "argv", ["mempalace", *argv])
     code = 0
     try:
@@ -225,3 +226,144 @@ def test_without_json_the_text_is_unchanged(monkeypatch, capsys):
 def test_an_exempt_verb_is_not_wrapped(verb, handler, monkeypatch, capsys):
     code, out = _run([verb, "--json"], monkeypatch, capsys, handler, _prints_text)
     assert out.out == "line one\nline two\n"
+
+
+# ── prompts under --json ─────────────────────────────────────────────
+# Six enveloped verbs can ask on stdin, each through input(): init (entities, rooms, external LLM consent, "Mine this
+# directory now? [Y/n]"), sync, purge, repair, migrate (confirm_destructive_action) and migrate-wings. Under the
+# envelope stdout is captured, so a prompt would be invisible and wait forever; it fails fast instead.
+PROMPTING = {"init", "sync", "purge", "repair", "migrate", "migrate-wings"}
+
+
+@pytest.mark.parametrize("verb", sorted(PROMPTING))
+def test_a_prompt_under_json_fails_fast_without_reading_stdin(verb, monkeypatch, capsys):
+    import io
+
+    ran_past_the_question = []
+
+    def asks(args):
+        print("about to ask")
+        answer = input("  Continue? [y/N]: ")
+        ran_past_the_question.append(answer)
+
+    stdin = io.StringIO("y\n")
+    stdin.isatty = lambda: True
+    monkeypatch.setattr(sys, "stdin", stdin)
+    code, out = _run(_argv(verb, "--json"), monkeypatch, capsys, _handler(verb), asks)
+    assert code == 64
+    doc = json.loads(out.out)
+    assert doc["ok"] is False and doc["exit_code"] == 64 and doc["output"] == ["about to ask"]
+    assert "'Continue? [y/N]:'" in doc["error"] and "--yes" in doc["error"]
+    assert ran_past_the_question == []
+    assert stdin.read() == "y\n", "the answer on stdin was consumed"
+
+
+def test_a_prompt_that_catches_eoferror_or_exception_still_stops(monkeypatch, capsys):
+    """init's mine question takes an empty line as yes and EOF as no; neither may become the answer."""
+    ran = []
+
+    def asks(args):
+        try:
+            input("  Mine this directory now? [Y/n] ")
+        except EOFError:
+            ran.append("eof")
+        except Exception:
+            ran.append("exception")
+        ran.append("mined")
+
+    code, out = _run(_argv("init", "--json"), monkeypatch, capsys, "cmd_init", asks)
+    assert code == 64 and ran == []
+    assert "Mine this directory now?" in json.loads(out.out)["error"]
+
+
+def test_input_is_restored_after_an_enveloped_verb(monkeypatch, capsys):
+    import builtins
+
+    before = builtins.input
+    _run(["wake-up", "--json"], monkeypatch, capsys, "cmd_wakeup", _prints_text)
+    assert builtins.input is before
+
+
+def test_without_json_the_prompt_reads_stdin_as_before(monkeypatch, capsys):
+    import io
+
+    got = []
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    _run(
+        _argv("purge"),
+        monkeypatch,
+        capsys,
+        "cmd_purge",
+        lambda args: got.append(input("Continue? ")),
+    )
+    assert got == ["y"]
+
+
+def test_the_prompting_verbs_are_the_ones_the_source_shows():
+    """The six above, re-derived: every input() in mempalace/ by enclosing function, and the enveloped verb that
+    reaches it. A new input() fails here until it is placed (or is reached only by native/exempt verbs)."""
+    import ast
+    import pathlib
+
+    import mempalace
+
+    reached_by = {
+        # prompts reached by enveloped verbs
+        "_maybe_run_mine_after_init": "init",
+        "confirm_entities": "init",
+        "get_user_approval": "init",
+        "require_external_consent": "init",
+        "confirm_destructive_action": "sync purge repair migrate",
+        "migrate_wing_names": "migrate-wings",
+        # native verbs that already refuse under --json (want_json) before asking
+        "_bulk_move_confirm": None,
+        "_drawer_delete_confirm": None,
+        "cmd_hallway_delete": None,
+        "_kg_invalidate_confirmed": None,
+        # onboarding: reached by no CLI verb
+        "_ask": None,
+        "_ask_mode": None,
+        "_ask_people": None,
+        "_ask_projects": None,
+        "_ask_wings": None,
+        "_yn": None,
+        "run_onboarding": None,
+    }
+    found = set()
+    for f in pathlib.Path(mempalace.__file__).parent.rglob("*.py"):
+        tree = ast.parse(f.read_text())
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "input":
+                        found.add(fn.name)
+    assert found <= set(reached_by), (
+        f"an input() in an unplaced function: {sorted(found - set(reached_by))}"
+    )
+    verbs = {v for vs in reached_by.values() if vs for v in vs.split()}
+    assert verbs == PROMPTING
+    assert PROMPTING <= ENVELOPE
+
+
+def test_real_init_on_a_temp_dir_stops_at_its_first_question(tmp_path, monkeypatch, capsys):
+    """Not stubbed: init on a throwaway project and palace, with a terminal-like stdin holding a yes. It stops at its
+    first question, reads nothing, and mines nothing."""
+    import io
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "notes.md").write_text(
+        "# Notes\n\nAlice and Bob work on the Orion project in Lisbon.\n"
+    )
+    stdin = io.StringIO("y\n")
+    stdin.isatty = lambda: True
+    monkeypatch.setattr(sys, "stdin", stdin)
+    palace = tmp_path / "palace"
+    code, out = _run(
+        ["--palace", str(palace), "init", str(project), "--no-llm", "--json"], monkeypatch, capsys
+    )
+    doc = json.loads(out.out)
+    assert code == 64 and doc["exit_code"] == 64 and doc["ok"] is False
+    assert "asked" in doc["error"] and "--yes" in doc["error"]
+    assert stdin.read() == "y\n"
+    assert not (palace / "chroma.sqlite3").exists()
