@@ -34,13 +34,43 @@ Three layers populated:
 
 CLI entry point (registered as ``mempalace-backfill-age``):
 
-    mempalace-backfill-age \
-        --dsn "$MEMPALACE_POSTGRES_DSN" \
+    MEMPALACE_POSTGRES_DSN=... mempalace-backfill-age \
         --table mempalace_drawers \
         [--wing &lt;name>]  \
         [--skip-palace] \
         [--skip-entities] \
         [--restart]
+
+The DSN comes from ``MEMPALACE_POSTGRES_DSN``. ``--dsn`` still works and wins
+when given (even when empty), but a DSN in argv, password included, can be read
+by any local user through ``/proc/&lt;pid>/cmdline`` and ``ps``, so callers should
+use the environment.
+
+What is guaranteed, for a caller that passes the DSN through the environment
+alone: nothing here copies it into argv, and nothing ``main()`` itself prints
+carries it. Some driver errors quote the connection string (psycopg quotes the
+password of a URI with a malformed percent-escape), so when the backfill fails,
+``main()`` prints one fixed line. It names the exception's class only when the
+class is defined in builtins, psycopg or mempalace and really is that module's
+attribute, with a plain identifier for a name; any other class gets the label
+``Exception``. A trusted psycopg error adds its SQLSTATE when that is exactly a
+five-character string. If building the line fails at all, a literal fallback
+line is printed instead. It never prints the exception's message, arguments,
+chained causes or traceback, and nothing raised afterwards carries the original
+exception as context. The exit status is 1; a ``KeyboardInterrupt`` is raised
+again as a new, empty one.
+
+Logging: ``main()`` configures the root logger at INFO, and in the default
+configuration psycopg's connection-failure records are DEBUG, so they are not
+emitted. That is an observation about the defaults, not something this module
+enforces.
+
+Not covered: log records emitted by ``backfill()`` and the libraries it calls
+(including this module's own warning when a batch commit fails), and Python
+warnings. They go to the logging handlers and stderr unredacted; a caller that
+needs them secret-free must not log at those levels. Also not covered: ``--dsn``
+(the caller put the secret in argv), and another process of the same user
+reading this one's environment.
 
 ## Functions
 

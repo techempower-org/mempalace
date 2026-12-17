@@ -30,13 +30,43 @@ Three layers populated:
 
 CLI entry point (registered as ``mempalace-backfill-age``):
 
-    mempalace-backfill-age \\
-        --dsn "$MEMPALACE_POSTGRES_DSN" \\
+    MEMPALACE_POSTGRES_DSN=... mempalace-backfill-age \\
         --table mempalace_drawers \\
         [--wing <name>]  \\
         [--skip-palace] \\
         [--skip-entities] \\
         [--restart]
+
+The DSN comes from ``MEMPALACE_POSTGRES_DSN``. ``--dsn`` still works and wins
+when given (even when empty), but a DSN in argv, password included, can be read
+by any local user through ``/proc/<pid>/cmdline`` and ``ps``, so callers should
+use the environment.
+
+What is guaranteed, for a caller that passes the DSN through the environment
+alone: nothing here copies it into argv, and nothing ``main()`` itself prints
+carries it. Some driver errors quote the connection string (psycopg quotes the
+password of a URI with a malformed percent-escape), so when the backfill fails,
+``main()`` prints one fixed line. It names the exception's class only when the
+class is defined in builtins, psycopg or mempalace and really is that module's
+attribute, with a plain identifier for a name; any other class gets the label
+``Exception``. A trusted psycopg error adds its SQLSTATE when that is exactly a
+five-character string. If building the line fails at all, a literal fallback
+line is printed instead. It never prints the exception's message, arguments,
+chained causes or traceback, and nothing raised afterwards carries the original
+exception as context. The exit status is 1; a ``KeyboardInterrupt`` is raised
+again as a new, empty one.
+
+Logging: ``main()`` configures the root logger at INFO, and in the default
+configuration psycopg's connection-failure records are DEBUG, so they are not
+emitted. That is an observation about the defaults, not something this module
+enforces.
+
+Not covered: log records emitted by ``backfill()`` and the libraries it calls
+(including this module's own warning when a batch commit fails), and Python
+warnings. They go to the logging handlers and stderr unredacted; a caller that
+needs them secret-free must not log at those levels. Also not covered: ``--dsn``
+(the caller put the secret in argv), and another process of the same user
+reading this one's environment.
 """
 
 from __future__ import annotations
@@ -44,6 +74,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from typing import Optional
@@ -397,10 +428,65 @@ def backfill(
     return counters
 
 
+# Where main() reads the DSN when --dsn is not given. The palace daemon passes it here rather than in argv.
+DSN_ENV = "MEMPALACE_POSTGRES_DSN"
+
+_SQLSTATE = _re.compile(r"[0-9A-Z]{5}")
+_CLASS_NAME = _re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_FALLBACK_LINE = "backfill-age failed (details withheld)"
+
+
+def _in_namespace(module: str, package: str) -> bool:
+    return module == package or module.startswith(package + ".")
+
+
+def _trusted_class(cls: type) -> bool:
+    """Whether a class's own name is safe to print: it is defined in builtins, psycopg or mempalace, and
+    really is that module's attribute (so a ``__module__`` set by hand does not count), with a plain
+    identifier for a name. Anything else, such as a class built at run time, could carry data in its name."""
+    module = cls.__module__
+    if type(module) is not str:
+        return False
+    if module != "builtins" and not (
+        _in_namespace(module, "psycopg") or _in_namespace(module, "mempalace")
+    ):
+        return False
+    name = cls.__name__
+    if type(name) is not str or not _CLASS_NAME.fullmatch(name):
+        return False
+    return getattr(sys.modules.get(module), name, None) is cls
+
+
+def _failure_line(exc: BaseException) -> str:
+    """The one line printed when the backfill fails.
+
+    The class name when the class is trusted (``_trusted_class``), else the label ``Exception``; for a
+    trusted psycopg class, its SQLSTATE when that is a plain five-character string. Never the message,
+    args, cause or traceback: a driver error can quote the DSN. Any failure while building the line (a
+    ``sqlstate`` property that raises, say) gives the literal ``_FALLBACK_LINE`` instead, so nothing
+    raised here can carry the original exception out.
+    """
+    try:
+        cls = type(exc)
+        trusted = _trusted_class(cls)
+        line = f"backfill-age failed: {cls.__name__ if trusted else 'Exception'}"
+        if trusted and _in_namespace(cls.__module__, "psycopg"):
+            sqlstate = getattr(exc, "sqlstate", None)
+            if type(sqlstate) is str and _SQLSTATE.fullmatch(sqlstate):
+                line += f" (SQLSTATE {sqlstate})"
+        return line + " (details withheld: they can quote the DSN)"
+    except BaseException:  # noqa: BLE001 - fail closed: the literal line, nothing from exc
+        return _FALLBACK_LINE
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description="Backfill AGE graph from drawer table")
-    parser.add_argument("--dsn", required=True, help="Postgres DSN")
+    parser.add_argument(
+        "--dsn",
+        default=None,
+        help="Postgres DSN. Prefer MEMPALACE_POSTGRES_DSN: argv is readable by every local user.",
+    )
     parser.add_argument("--table", default="mempalace_drawers", help="Drawer table name")
     parser.add_argument("--wing", default=None, help="Restrict to a single wing")
     parser.add_argument(
@@ -422,9 +508,31 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Batch KG commits every N drawers (default 100)",
     )
     args = parser.parse_args(argv)
+    # An explicit --dsn wins even when empty: falling back to the environment would hide the mistake.
+    # Strip only to test for blank: trailing whitespace can be part of a key/value password.
+    dsn = args.dsn if args.dsn is not None else os.environ.get(DSN_ENV, "")
+    if not dsn.strip():
+        parser.error(f"no DSN: set {DSN_ENV} (preferred) or pass --dsn")
 
-    counters = backfill(
-        dsn=args.dsn,
+    try:
+        counters = _run_backfill(dsn, args)
+    except BaseException as exc:  # noqa: BLE001 - the boundary: a fixed line, then exit 1
+        line = _failure_line(exc)
+        interrupted = issubclass(type(exc), KeyboardInterrupt)
+    else:
+        print(json.dumps(counters, indent=2))
+        return 0
+    # Outside the except block: nothing raised from here on has the original exception as context.
+    print(line, file=sys.stderr)
+    if interrupted:
+        # A fresh, empty one: the interpreter prints its traceback, which holds no original message.
+        raise KeyboardInterrupt from None
+    return 1
+
+
+def _run_backfill(dsn: str, args: argparse.Namespace) -> dict:
+    return backfill(
+        dsn=dsn,
         table_name=args.table,
         wing_filter=args.wing,
         skip_palace=args.skip_palace,
@@ -435,8 +543,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         log_every=args.log_every,
         commit_every=args.commit_every,
     )
-    print(json.dumps(counters, indent=2))
-    return 0
 
 
 if __name__ == "__main__":
