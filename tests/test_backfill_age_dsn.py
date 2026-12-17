@@ -8,6 +8,7 @@ import os
 import secrets
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -130,18 +131,32 @@ def test_no_path_prints_the_environment_dsn(seen, monkeypatch, capsys, argv, cod
         result = exc.code
     assert result == code
     out = capsys.readouterr()
-    assert out.out or out.err, "each path prints something, so the absence below is not vacuous"
+    # A smoke check: these paths print independently of the DSN, so this shows only that none of them
+    # echoes it. The failure tests below are the ones that feed the secret to an output path.
+    assert out.out or out.err
     _assert_no_piece(_password(dsn), out.out + out.err)
 
 
-class _PsycopgLikeError(Exception):
-    """Stands in for a psycopg error: the module and a ``sqlstate`` attribute are what main() reads."""
+LINE_TAIL = " (details withheld: they can quote the DSN)"
+FALLBACK = "backfill-age failed (details withheld)"
 
-    __module__ = "psycopg.errors"
 
-    def __init__(self, message, sqlstate):
-        super().__init__(message)
-        self.sqlstate = sqlstate
+def _error_in(monkeypatch, module_name, *, name="DriverError", sqlstate=None, register=True):
+    """An exception class defined in ``module_name`` (a fake module put in sys.modules), with an optional
+    ``sqlstate``. ``register=False`` leaves it off the module, so only its ``__module__`` claims it."""
+    module = types.ModuleType(module_name)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    cls = type(name, (Exception,), {"__module__": module_name, "sqlstate": sqlstate})
+    if register:
+        setattr(module, name, cls)
+    return cls
+
+
+def _fail_with(monkeypatch, exc):
+    dsn = _fake_dsn()
+    monkeypatch.setattr(backfill_age, "backfill", lambda **kw: _raise(exc))
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
+    return dsn
 
 
 class _NotABackfillError(BaseException):
@@ -180,7 +195,8 @@ _FAILURES = {
         "RuntimeError",
     ),
     "system-exit": (lambda dsn, pw: _raise(SystemExit(f"giving up on {dsn}")), "SystemExit"),
-    "base-exception": (lambda dsn, pw: _raise(_NotABackfillError(pw)), "_NotABackfillError"),
+    # Defined in this test module, so its name is not trusted: the generic label is printed.
+    "base-exception": (lambda dsn, pw: _raise(_NotABackfillError(pw)), "Exception"),
 }
 
 
@@ -196,50 +212,123 @@ def test_a_failure_prints_only_its_class_name(monkeypatch, capsys, case):
 
     out = capsys.readouterr()
     assert out.out == ""
-    assert out.err == f"backfill-age failed: {name} (details withheld: they can quote the DSN)\n"
+    assert out.err == f"backfill-age failed: {name}{LINE_TAIL}\n"
     for secret in (password, password[::-1]):
         _assert_no_piece(secret, out.out + out.err)
 
 
 def test_a_psycopg_error_adds_its_sqlstate_and_nothing_else(monkeypatch, capsys):
-    dsn = _fake_dsn()
-    password = _password(dsn)
-    monkeypatch.setattr(
-        backfill_age,
-        "backfill",
-        lambda **kw: _raise(
-            _PsycopgLikeError(f'password authentication failed: "{password}"', "28P01")
-        ),
-    )
-    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
-
+    error = _error_in(monkeypatch, "psycopg.fake_errors", sqlstate="28P01")
+    dsn = _fail_with(monkeypatch, error(f"password authentication failed for {_fake_dsn()}"))
     assert backfill_age.main([]) == 1
-
     err = capsys.readouterr().err
-    assert err == (
-        "backfill-age failed: _PsycopgLikeError (SQLSTATE 28P01) (details withheld: they can quote the DSN)\n"
+    assert err == f"backfill-age failed: DriverError (SQLSTATE 28P01){LINE_TAIL}\n"
+    _assert_no_piece(_password(dsn), err)
+
+
+def test_a_real_psycopg_error_class_is_trusted(monkeypatch, capsys):
+    errors = pytest.importorskip("psycopg.errors")
+    _fail_with(monkeypatch, errors.InvalidPassword("FAKE-message"))
+    assert backfill_age.main([]) == 1
+    assert (
+        capsys.readouterr().err
+        == f"backfill-age failed: InvalidPassword (SQLSTATE 28P01){LINE_TAIL}\n"
     )
-    _assert_no_piece(password, err)
 
 
 @pytest.mark.parametrize(
-    "module, sqlstate",
-    [("psycopg.errors", None), ("psycopg.errors", "FAKE-not-a-sqlstate"), ("elsewhere", "28P01")],
-    ids=["no-sqlstate", "malformed-sqlstate", "not-psycopg"],
+    "sqlstate",
+    ["28P01secret", "28P01\n", "28p01", "2801", "28P011", "", 28501, b"28P01", None],
+    ids=["suffix", "newline", "lowercase", "short", "long", "empty", "int", "bytes", "none"],
 )
-def test_a_sqlstate_is_printed_only_from_psycopg_and_only_in_its_shape(
-    monkeypatch, capsys, module, sqlstate
+def test_a_sqlstate_is_printed_only_in_its_exact_shape(monkeypatch, capsys, sqlstate):
+    error = _error_in(monkeypatch, "psycopg.fake_errors", sqlstate=sqlstate)
+    _fail_with(monkeypatch, error("x"))
+    assert backfill_age.main([]) == 1
+    assert capsys.readouterr().err == f"backfill-age failed: DriverError{LINE_TAIL}\n"
+
+
+def test_only_a_psycopg_class_gets_a_sqlstate(monkeypatch, capsys):
+    error = _error_in(monkeypatch, "mempalace.fake_errors", sqlstate="28P01")
+    _fail_with(monkeypatch, error("x"))
+    assert backfill_age.main([]) == 1
+    assert capsys.readouterr().err == f"backfill-age failed: DriverError{LINE_TAIL}\n"
+
+
+def test_a_str_subclass_sqlstate_is_not_printed(monkeypatch, capsys):
+    class Shaped(str):
+        def __format__(self, spec):
+            return "FAKE-leaked"
+
+    error = _error_in(monkeypatch, "psycopg.fake_errors", sqlstate=Shaped("28P01"))
+    _fail_with(monkeypatch, error("x"))
+    assert backfill_age.main([]) == 1
+    assert capsys.readouterr().err == f"backfill-age failed: DriverError{LINE_TAIL}\n"
+
+
+@pytest.mark.parametrize(
+    "module_name, register",
+    [
+        ("psycopg_unrelated", True),  # a lookalike package, not psycopg's namespace
+        ("elsewhere.errors", True),
+        (
+            "psycopg.fake_errors",
+            False,
+        ),  # claims psycopg in __module__ but is not the module's attribute
+        ("builtins", False),  # claims builtins the same way
+    ],
+    ids=["lookalike-package", "other-package", "spoofed-psycopg", "spoofed-builtins"],
+)
+def test_an_untrusted_class_gets_the_generic_label_and_no_sqlstate(
+    monkeypatch, capsys, module_name, register
 ):
+    if module_name == "builtins":
+        cls = type("DriverError", (Exception,), {"__module__": "builtins", "sqlstate": "28P01"})
+    else:
+        cls = _error_in(monkeypatch, module_name, sqlstate="28P01", register=register)
+    _fail_with(monkeypatch, cls("x"))
+    assert backfill_age.main([]) == 1
+    assert capsys.readouterr().err == f"backfill-age failed: Exception{LINE_TAIL}\n"
+
+
+def test_a_class_whose_name_carries_the_password_is_not_named(monkeypatch, capsys):
     dsn = _fake_dsn()
-    error = _PsycopgLikeError(_password(dsn), sqlstate)
-    monkeypatch.setattr(type(error), "__module__", module)
-    monkeypatch.setattr(backfill_age, "backfill", lambda **kw: _raise(error))
+    password = _password(dsn)
+    failure = type("Failure_" + password.replace("-", "_"), (Exception,), {})
+    monkeypatch.setattr(backfill_age, "backfill", lambda **kw: _raise(failure("x")))
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
+    assert backfill_age.main([]) == 1
+    err = capsys.readouterr().err
+    assert err == f"backfill-age failed: Exception{LINE_TAIL}\n"
+    _assert_no_piece(password.replace("-", "_"), err)
+
+
+def test_a_trusted_module_attribute_with_an_odd_name_is_not_named(monkeypatch, capsys):
+    error = _error_in(monkeypatch, "mempalace.fake_errors", name="Driver Error\nFAKE")
+    _fail_with(monkeypatch, error("x"))
+    assert backfill_age.main([]) == 1
+    assert capsys.readouterr().err == f"backfill-age failed: Exception{LINE_TAIL}\n"
+
+
+def test_a_sqlstate_that_raises_gives_the_fallback_line(monkeypatch, capsys):
+    dsn = _fake_dsn()
+
+    class DriverError(Exception):
+        __module__ = "psycopg.fake_errors"
+
+        @property
+        def sqlstate(self):
+            raise RuntimeError(f"metadata unavailable for {dsn}")
+
+    module = types.ModuleType("psycopg.fake_errors")
+    module.DriverError = DriverError
+    monkeypatch.setitem(sys.modules, "psycopg.fake_errors", module)
+    monkeypatch.setattr(backfill_age, "backfill", lambda **kw: _raise(DriverError(kw["dsn"])))
     monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
 
     assert backfill_age.main([]) == 1
-
     err = capsys.readouterr().err
-    assert "SQLSTATE" not in err
+    assert err == FALLBACK + "\n"
     _assert_no_piece(_password(dsn), err)
 
 
@@ -270,11 +359,29 @@ def test_a_keyboard_interrupt_is_raised_again_empty_and_without_its_context(monk
 
 
 _CHILD = """
-import os, sys
+import os, sys, types
 from mempalace import backfill_age
+
+
+class DriverError(Exception):
+    __module__ = "psycopg.fake_errors"
+
+    @property
+    def sqlstate(self):
+        raise RuntimeError("metadata unavailable: " + os.environ["MEMPALACE_POSTGRES_DSN"])
+
+
+fake = types.ModuleType("psycopg.fake_errors")
+fake.DriverError = DriverError
+sys.modules["psycopg.fake_errors"] = fake
+
 
 def fail(**kw):
     kind = os.environ["FAIL_KIND"]
+    if kind == "raising-sqlstate":
+        raise DriverError(kw["dsn"])
+    if kind == "secret-class-name":
+        raise type("Failure_" + kw["dsn"].split(":")[2].split("@")[0].replace("-", "_"), (Exception,), {})("x")
     try:
         raise ValueError(kw["dsn"])
     except ValueError:
@@ -284,15 +391,27 @@ def fail(**kw):
             raise SystemExit(kw["dsn"])
         raise RuntimeError(kw["dsn"])
 
+
 backfill_age.backfill = fail
 sys.exit(backfill_age.main([]))
 """
 
+_TAIL = " (details withheld: they can quote the DSN)\n"
+# kind: (exact first stderr line, exit status). A KeyboardInterrupt ends the interpreter by SIGINT, which
+# the parent sees as -2; the interpreter then prints a traceback for the fresh, empty KeyboardInterrupt.
+_CHILD_CASES = {
+    "runtime-error": ("backfill-age failed: RuntimeError" + _TAIL, 1),
+    "system-exit": ("backfill-age failed: SystemExit" + _TAIL, 1),
+    "raising-sqlstate": ("backfill-age failed (details withheld)\n", 1),
+    "secret-class-name": ("backfill-age failed: Exception" + _TAIL, 1),
+    "keyboard-interrupt": ("backfill-age failed: KeyboardInterrupt" + _TAIL, -2),
+}
 
-@pytest.mark.parametrize("kind", ["runtime-error", "system-exit", "keyboard-interrupt"])
+
+@pytest.mark.parametrize("kind", sorted(_CHILD_CASES))
 def test_nothing_the_interpreter_prints_at_exit_carries_the_password(tmp_path, kind):
     """End to end, in a child interpreter: what the interpreter itself prints for an uncaught
-    exception (a re-raised KeyboardInterrupt) is checked as well as what main() prints."""
+    exception is checked as well as what main() prints."""
     dsn = _fake_dsn()
     script = tmp_path / "child.py"
     script.write_text(_CHILD)
@@ -312,12 +431,19 @@ def test_nothing_the_interpreter_prints_at_exit_carries_the_password(tmp_path, k
         check=False,
     )
 
-    assert done.returncode != 0
-    assert (
-        f"backfill-age failed: {'KeyboardInterrupt' if kind == 'keyboard-interrupt' else ''}"
-        in done.stderr
-    )
-    _assert_no_piece(_password(dsn), done.stdout + done.stderr)
+    line, status = _CHILD_CASES[kind]
+    assert done.returncode == status
+    assert done.stdout == ""
+    if kind == "keyboard-interrupt":
+        assert done.stderr.startswith(line)
+        assert done.stderr.rstrip().endswith("\nKeyboardInterrupt"), (
+            "a bare KeyboardInterrupt, no message"
+        )
+    else:
+        assert done.stderr == line
+    password = _password(dsn)
+    for secret in (password, password.replace("-", "_")):
+        _assert_no_piece(secret, done.stdout + done.stderr)
 
 
 @pytest.mark.parametrize("where", ["userinfo", "query"])

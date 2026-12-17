@@ -13,14 +13,16 @@ body: |
   environment; a blank or missing DSN echoes nothing. Some driver errors quote
   the connection string (psycopg quotes the password of a URI with a malformed
   percent-escape), so when the backfill fails main() prints one fixed line: the
-  exception's class name and, for a psycopg error, its SQLSTATE. It never prints
-  the message, arguments, chained causes or traceback, and exits 1; a
-  KeyboardInterrupt is raised again as a new, empty one with its context
-  suppressed. Not covered: log records from backfill() and the libraries it
+  class name only for a class that really belongs to builtins, psycopg or
+  mempalace (otherwise the label Exception), and a trusted psycopg error's
+  SQLSTATE when it is exactly five characters. A literal fallback line is printed
+  if building the line fails. It never prints the message, arguments, chained
+  causes or traceback, and exits 1; a KeyboardInterrupt is raised again as a new,
+  empty one. Not covered: log records from backfill() and the libraries it
   calls, Python warnings, --dsn (the secret is in argv by design), and a
   same-user process reading the environment. The palace daemon's /backfill-age
   route will pass the DSN this way.
-tests: 30 cases in 12 functions (test_backfill_age_dsn.py; 3 run a child interpreter end to end, 2 run the real driver against a closed loopback port)
+tests: 48 cases in 19 functions (test_backfill_age_dsn.py; 5 run a child interpreter end to end, 2 run the real driver against a closed loopback port)
 files:
 - mempalace/backfill_age.py
 - tests/test_backfill_age_dsn.py

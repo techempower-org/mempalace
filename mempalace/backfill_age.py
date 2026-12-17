@@ -46,11 +46,20 @@ What is guaranteed, for a caller that passes the DSN through the environment
 alone: nothing here copies it into argv, and nothing ``main()`` itself prints
 carries it. Some driver errors quote the connection string (psycopg quotes the
 password of a URI with a malformed percent-escape), so when the backfill fails,
-``main()`` prints one fixed line, the exception's class name and, for a psycopg
-error, its five-character SQLSTATE. It never prints the exception's message,
-arguments, chained causes or traceback. The exit status is 1; a
-``KeyboardInterrupt`` is raised again as a new, empty one with its context
-suppressed.
+``main()`` prints one fixed line. It names the exception's class only when the
+class is defined in builtins, psycopg or mempalace and really is that module's
+attribute, with a plain identifier for a name; any other class gets the label
+``Exception``. A trusted psycopg error adds its SQLSTATE when that is exactly a
+five-character string. If building the line fails at all, a literal fallback
+line is printed instead. It never prints the exception's message, arguments,
+chained causes or traceback, and nothing raised afterwards carries the original
+exception as context. The exit status is 1; a ``KeyboardInterrupt`` is raised
+again as a new, empty one.
+
+Logging: ``main()`` configures the root logger at INFO, and in the default
+configuration psycopg's connection-failure records are DEBUG, so they are not
+emitted. That is an observation about the defaults, not something this module
+enforces.
 
 Not covered: log records emitted by ``backfill()`` and the libraries it calls
 (including this module's own warning when a batch commit fails), and Python
@@ -423,21 +432,51 @@ def backfill(
 DSN_ENV = "MEMPALACE_POSTGRES_DSN"
 
 _SQLSTATE = _re.compile(r"[0-9A-Z]{5}")
+_CLASS_NAME = _re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_FALLBACK_LINE = "backfill-age failed (details withheld)"
+
+
+def _in_namespace(module: str, package: str) -> bool:
+    return module == package or module.startswith(package + ".")
+
+
+def _trusted_class(cls: type) -> bool:
+    """Whether a class's own name is safe to print: it is defined in builtins, psycopg or mempalace, and
+    really is that module's attribute (so a ``__module__`` set by hand does not count), with a plain
+    identifier for a name. Anything else, such as a class built at run time, could carry data in its name."""
+    module = cls.__module__
+    if type(module) is not str:
+        return False
+    if module != "builtins" and not (
+        _in_namespace(module, "psycopg") or _in_namespace(module, "mempalace")
+    ):
+        return False
+    name = cls.__name__
+    if type(name) is not str or not _CLASS_NAME.fullmatch(name):
+        return False
+    return getattr(sys.modules.get(module), name, None) is cls
 
 
 def _failure_line(exc: BaseException) -> str:
-    """The one line printed when the backfill fails: the class name, and a psycopg error's SQLSTATE.
+    """The one line printed when the backfill fails.
 
-    Never the message, args, cause or traceback: a driver error can quote the DSN. The SQLSTATE is
-    printed only when it has the five-character shape, so nothing else can ride on it.
+    The class name when the class is trusted (``_trusted_class``), else the label ``Exception``; for a
+    trusted psycopg class, its SQLSTATE when that is a plain five-character string. Never the message,
+    args, cause or traceback: a driver error can quote the DSN. Any failure while building the line (a
+    ``sqlstate`` property that raises, say) gives the literal ``_FALLBACK_LINE`` instead, so nothing
+    raised here can carry the original exception out.
     """
-    line = f"backfill-age failed: {type(exc).__name__}"
-    sqlstate = (
-        getattr(exc, "sqlstate", None) if type(exc).__module__.startswith("psycopg") else None
-    )
-    if isinstance(sqlstate, str) and _SQLSTATE.fullmatch(sqlstate):
-        line += f" (SQLSTATE {sqlstate})"
-    return line + " (details withheld: they can quote the DSN)"
+    try:
+        cls = type(exc)
+        trusted = _trusted_class(cls)
+        line = f"backfill-age failed: {cls.__name__ if trusted else 'Exception'}"
+        if trusted and _in_namespace(cls.__module__, "psycopg"):
+            sqlstate = getattr(exc, "sqlstate", None)
+            if type(sqlstate) is str and _SQLSTATE.fullmatch(sqlstate):
+                line += f" (SQLSTATE {sqlstate})"
+        return line + " (details withheld: they can quote the DSN)"
+    except BaseException:  # noqa: BLE001 - fail closed: the literal line, nothing from exc
+        return _FALLBACK_LINE
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -478,14 +517,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         counters = _run_backfill(dsn, args)
     except BaseException as exc:  # noqa: BLE001 - the boundary: a fixed line, then exit 1
-        print(_failure_line(exc), file=sys.stderr)
-        if isinstance(exc, KeyboardInterrupt):
-            # A fresh, empty one, with the context suppressed: the interpreter would otherwise
-            # print the original's message and any exception it interrupted.
-            raise KeyboardInterrupt from None
-        return 1
-    print(json.dumps(counters, indent=2))
-    return 0
+        line = _failure_line(exc)
+        interrupted = issubclass(type(exc), KeyboardInterrupt)
+    else:
+        print(json.dumps(counters, indent=2))
+        return 0
+    # Outside the except block: nothing raised from here on has the original exception as context.
+    print(line, file=sys.stderr)
+    if interrupted:
+        # A fresh, empty one: the interpreter prints its traceback, which holds no original message.
+        raise KeyboardInterrupt from None
+    return 1
 
 
 def _run_backfill(dsn: str, args: argparse.Namespace) -> dict:
