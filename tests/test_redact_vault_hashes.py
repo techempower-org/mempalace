@@ -815,3 +815,81 @@ def test_the_miss_cache_bound_holds_across_threads(_config, monkeypatch):
     for th in threads:
         th.join()
     assert set.__len__(hp._misses) <= 2
+
+
+# --- Row fe1e83a8 (2026-12-17): a short all-digit vault value took the microseconds of system timestamps ---------
+# Fake values, built at run time: a 6-digit "PIN", and the ISO timestamps a write stamps (datetime.isoformat()).
+D6 = "40" + "71" + "93"
+D8 = "52" + "08" + "16" + "37"
+D9 = "61" + "39" + "27" + "485"
+STAMP = "2026-12-16T08:15:06." + D6
+DIGEST = "ab" * 32  # a sha256 hex digest's shape
+
+
+def test_a_timestamp_whose_fraction_is_a_listed_value_is_unchanged_in_metadata(_config):
+    # The structural rule: listed STRONG (the list as it stood), the typed values still come through whole.
+    _write(_config, values=(PLAIN, D6))
+    meta = {"filed_at": STAMP, "last_modified": STAMP, "content_hash": DIGEST, "note": f"pin {D6}"}
+    out = R.redact_metadatas([meta])[0]
+    assert out["filed_at"] == STAMP and out["last_modified"] == STAMP, out
+    assert out["content_hash"] == DIGEST
+    assert out["note"] == f"pin {GONE}"  # control: the pass still runs on every other value
+    for t in (STAMP, "2026-12-16 08:15:06." + D6 + "+05:30", "2026-12-16T08:15:06." + D6 + "Z"):
+        assert R.redact_metadatas({"seen_at": t})["seen_at"] == t, t  # any key: the shape decides
+
+
+def test_a_content_hash_digest_list_is_typed_and_only_under_its_key(_config):
+    _write(_config, values=(DIGEST,))  # a listed 64-hex value, to see which values skip the pass
+    joined = DIGEST + "," + "cd" * 32
+    assert R.redact_metadatas({"content_hash": joined})["content_hash"] == joined
+    assert GONE in R.redact_metadatas({"body": DIGEST})["body"]  # another key: not typed
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("filed_at", STAMP + " extra"),  # anything more than the timestamp
+        ("filed_at", "at " + STAMP),
+        ("filed_at", "2026-13-40T08:15:06." + D6),  # no such date
+        ("filed_at", "2026-12-16T25:15:06." + D6),  # no such hour
+        ("filed_at", STAMP + "+24:00"),  # no such offset
+        ("content_hash", DIGEST.upper()),  # not a lower-case digest
+        ("content_hash", DIGEST[:-2] + " " + D6),  # not a digest list
+    ],
+)
+def test_a_value_that_only_looks_typed_still_goes_through_the_pass(_config, key, value):
+    _write(_config, values=(D6, DIGEST.upper()))
+    assert GONE in R.redact_metadatas({key: value})[key], value
+
+
+def test_a_short_digit_password_is_listed_context_only(_config, monkeypatch):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    assert len(_cue_lines(_config)) == 1
+    assert R.redact(STAMP) == STAMP  # in a document's text too: an uncued digit run is left
+    assert R.redact(f"logged {D6} rows") == f"logged {D6} rows"
+    for cued in (f"password: {D6}", f"pin {D6}", f"PIN={D6}"):
+        assert D6 not in R.redact(cued) and GONE in R.redact(cued), cued
+
+
+def test_the_digit_floor_is_nine(_config, monkeypatch):
+    items = [{"name": "a", "login": {"password": D8}}, {"name": "b", "login": {"password": D9}}]
+    _build_with(_config, monkeypatch, items, words=frozenset())
+    assert len(_cue_lines(_config)) == 1  # the 8-digit one
+    assert R.redact(f"logged {D8} rows") == f"logged {D8} rows"
+    assert D9 not in R.redact(f"logged {D9} rows")  # 9 digits: strong, everywhere
+
+
+def test_non_ascii_digits_are_not_a_short_digit_run(_config, monkeypatch):
+    arabic = "".join(chr(0x0660 + int(c)) for c in D6)  # the same number in Arabic-Indic digits
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": arabic}}], words=frozenset())
+    assert _cue_lines(_config) == []
+    assert arabic not in R.redact(f"logged {arabic} rows")
+
+
+def test_a_short_digit_fixed_value_stays_strong_but_never_takes_a_typed_timestamp(_config, monkeypatch):
+    # A 6-digit identity number is FIXED: never demoted, taken everywhere in text; a typed metadata value is still
+    # out of the pass's reach.
+    _build_with(_config, monkeypatch, [{"name": "i", "identity": {"licenseNumber": D6}}], words=frozenset())
+    assert _cue_lines(_config) == []
+    assert D6 not in R.redact(f"logged {D6} rows")
+    assert R.redact_metadatas({"filed_at": STAMP})["filed_at"] == STAMP
