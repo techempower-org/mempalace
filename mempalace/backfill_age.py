@@ -470,8 +470,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
     # An explicit --dsn wins even when empty: falling back to the environment would hide the mistake.
-    dsn = (args.dsn if args.dsn is not None else os.environ.get(DSN_ENV, "")).strip()
-    if not dsn:
+    # Strip only to test for blank: trailing whitespace can be part of a key/value password.
+    dsn = args.dsn if args.dsn is not None else os.environ.get(DSN_ENV, "")
+    if not dsn.strip():
         parser.error(f"no DSN: set {DSN_ENV} (preferred) or pass --dsn")
 
     try:

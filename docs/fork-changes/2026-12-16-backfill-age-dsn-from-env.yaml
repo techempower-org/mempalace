@@ -20,7 +20,7 @@ body: |
   calls, Python warnings, --dsn (the secret is in argv by design), and a
   same-user process reading the environment. The palace daemon's /backfill-age
   route will pass the DSN this way.
-tests: 28 cases in 11 functions (test_backfill_age_dsn.py; 3 run a child interpreter end to end, 2 run the real driver against a closed loopback port)
+tests: 30 cases in 12 functions (test_backfill_age_dsn.py; 3 run a child interpreter end to end, 2 run the real driver against a closed loopback port)
 files:
 - mempalace/backfill_age.py
 - tests/test_backfill_age_dsn.py

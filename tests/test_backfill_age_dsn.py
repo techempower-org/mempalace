@@ -46,6 +46,22 @@ def test_an_explicit_dsn_still_works_and_wins(seen, monkeypatch):
     assert seen["dsn"] == from_argv
 
 
+@pytest.mark.parametrize("source", ["environment", "argv"])
+def test_a_password_ending_in_an_escaped_space_reaches_backfill_unchanged(
+    seen, monkeypatch, source
+):
+    """Review: whitespace is stripped only to test for blank. In a key/value DSN a trailing
+    backslash-space is part of the password, so the value must reach backfill() byte for byte."""
+    dsn = f"host=h dbname=d user=u password=FAKE-{secrets.token_hex(6)}\\ "
+    if source == "environment":
+        monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
+        argv = []
+    else:
+        argv = ["--dsn", dsn]
+    assert backfill_age.main(argv) == 0
+    assert seen["dsn"] == dsn
+
+
 @pytest.mark.parametrize("value", [None, "", "   "])
 def test_no_dsn_anywhere_is_a_usage_error(seen, monkeypatch, capsys, value):
     if value is not None:
