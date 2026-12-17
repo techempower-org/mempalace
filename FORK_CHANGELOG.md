@@ -18,6 +18,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-17]
+
+
+### Fixed
+
+
+- **backfill-age failure-line tests cover non-Exception errors, long names, a broken stderr and Windows** ([`6e7cc1c`](https://github.com/techempower-org/mempalace/commit/6e7cc1c))
+  Follow-up to backfill-age-dsn-from-env, with no change in behaviour. The
+  module docstring now states the SQLSTATE rule exactly (an exact built-in str
+  matching [0-9A-Z]{5}) and that an ordinary caught failure returns 1 while a
+  KeyboardInterrupt is raised again rather than turned into a status. New tests:
+  - a sqlstate accessor raising a BaseException that is not an Exception still
+    gives the literal fallback line;
+  - a trusted class name of 65 characters gets the generic label, while 64 is
+    still named;
+  - a stderr whose write fails raises an error with no context or cause, so the
+    original exception (and the DSN it quotes) is not carried out;
+  - the re-raised KeyboardInterrupt has no context at all.
+  The SQLSTATE test now quotes the same fake DSN the backfill receives, so its
+  absence check is meaningful. The child-interpreter interrupt case expects the
+  platform's own status: -SIGINT on POSIX, STATUS_CONTROL_C_EXIT on Windows.
+
+  *Tests:* 52 cases in 23 functions (test_backfill_age_dsn.py)
+  *Files:* `mempalace/backfill_age.py`, `tests/test_backfill_age_dsn.py`
+
+
 ## [2026-12-16]
 
 

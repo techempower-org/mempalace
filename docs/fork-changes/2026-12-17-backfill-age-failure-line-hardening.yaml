@@ -2,7 +2,7 @@ seq: 229
 id: backfill-age-failure-line-hardening
 date: '2026-12-17'
 bucket: Fixed
-commit: HEAD
+commit: 6e7cc1c
 area: CLI
 summary: backfill-age failure-line tests cover non-Exception errors, long names, a broken stderr and Windows
 body: |
