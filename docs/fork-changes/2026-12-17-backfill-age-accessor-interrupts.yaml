@@ -4,7 +4,7 @@ date: '2026-12-17'
 bucket: Fixed
 commit: HEAD
 area: CLI
-summary: backfill-age documents and tests that an interrupt raised while reading the error still gives the fallback line
+summary: "backfill-age: an interrupt raised while reading the error still gives the fallback line"
 body: |
   Follow-up to backfill-age-failure-line-hardening, with no change in
   behaviour. The failure-line formatter catches BaseException, so a
