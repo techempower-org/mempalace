@@ -7,7 +7,9 @@ stays for compatibility and wins when given. The DSNs here are fakes built at ru
 import os
 import secrets
 import subprocess
+import signal
 import sys
+import traceback
 import types
 from pathlib import Path
 
@@ -152,8 +154,8 @@ def _error_in(monkeypatch, module_name, *, name="DriverError", sqlstate=None, re
     return cls
 
 
-def _fail_with(monkeypatch, exc):
-    dsn = _fake_dsn()
+def _fail_with(monkeypatch, exc, dsn=None):
+    dsn = dsn or _fake_dsn()
     monkeypatch.setattr(backfill_age, "backfill", lambda **kw: _raise(exc))
     monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
     return dsn
@@ -219,7 +221,9 @@ def test_a_failure_prints_only_its_class_name(monkeypatch, capsys, case):
 
 def test_a_psycopg_error_adds_its_sqlstate_and_nothing_else(monkeypatch, capsys):
     error = _error_in(monkeypatch, "psycopg.fake_errors", sqlstate="28P01")
-    dsn = _fail_with(monkeypatch, error(f"password authentication failed for {_fake_dsn()}"))
+    dsn = _fake_dsn()
+    # The DSN the backfill gets is the one the error quotes, so the absence check below means something.
+    _fail_with(monkeypatch, error(f"password authentication failed for {dsn}"), dsn=dsn)
     assert backfill_age.main([]) == 1
     err = capsys.readouterr().err
     assert err == f"backfill-age failed: DriverError (SQLSTATE 28P01){LINE_TAIL}\n"
@@ -332,6 +336,76 @@ def test_a_sqlstate_that_raises_gives_the_fallback_line(monkeypatch, capsys):
     _assert_no_piece(_password(dsn), err)
 
 
+class _NotAnException(BaseException):
+    """Not an Exception: a formatter guarded by ``except Exception`` would let it out."""
+
+
+def test_a_sqlstate_raising_a_non_exception_gives_the_fallback_line(monkeypatch, capsys):
+    dsn = _fake_dsn()
+
+    class DriverError(Exception):
+        __module__ = "psycopg.fake_errors"
+
+        @property
+        def sqlstate(self):
+            raise _NotAnException(f"metadata unavailable for {dsn}")
+
+    module = types.ModuleType("psycopg.fake_errors")
+    module.DriverError = DriverError
+    monkeypatch.setitem(sys.modules, "psycopg.fake_errors", module)
+    monkeypatch.setattr(backfill_age, "backfill", lambda **kw: _raise(DriverError(kw["dsn"])))
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
+
+    assert backfill_age.main([]) == 1
+    err = capsys.readouterr().err
+    assert err == FALLBACK + "\n"
+    _assert_no_piece(_password(dsn), err)
+
+
+def test_a_trusted_class_name_longer_than_64_characters_is_not_named(monkeypatch, capsys):
+    long_name = "DriverError" + "X" * 54  # 65 characters, a valid identifier
+    assert len(long_name) == 65
+    error = _error_in(monkeypatch, "mempalace.fake_errors", name=long_name)
+    _fail_with(monkeypatch, error("x"))
+    assert backfill_age.main([]) == 1
+    assert capsys.readouterr().err == f"backfill-age failed: Exception{LINE_TAIL}\n"
+
+
+def test_a_trusted_class_name_of_64_characters_is_named(monkeypatch, capsys):
+    name = "DriverError" + "X" * 53
+    assert len(name) == 64
+    error = _error_in(monkeypatch, "mempalace.fake_errors", name=name)
+    _fail_with(monkeypatch, error("x"))
+    assert backfill_age.main([]) == 1
+    assert capsys.readouterr().err == f"backfill-age failed: {name}{LINE_TAIL}\n"
+
+
+class _BrokenStderr:
+    def write(self, text):
+        raise OSError("stderr is gone")
+
+    def flush(self):
+        pass
+
+
+def test_a_failing_stderr_write_does_not_carry_the_original_out(monkeypatch):
+    """The line is printed outside the except block: an error from printing it has no context."""
+    dsn = _fake_dsn()
+    monkeypatch.setattr(
+        backfill_age, "backfill", lambda **kw: _raise(RuntimeError(f"connect to {kw['dsn']}"))
+    )
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
+    monkeypatch.setattr(sys, "stderr", _BrokenStderr())
+
+    with pytest.raises(OSError) as raised:
+        backfill_age.main([])
+
+    assert raised.value.__context__ is None
+    assert raised.value.__cause__ is None
+    rendered = "".join(traceback.format_exception(raised.value))
+    _assert_no_piece(_password(dsn), rendered)
+
+
 def test_a_keyboard_interrupt_is_raised_again_empty_and_without_its_context(monkeypatch, capsys):
     dsn = _fake_dsn()
     password = _password(dsn)
@@ -351,6 +425,8 @@ def test_a_keyboard_interrupt_is_raised_again_empty_and_without_its_context(monk
     assert raised.value.args == ()
     assert raised.value.__cause__ is None
     assert raised.value.__suppress_context__ is True
+    # Raised outside the except block, so there is no context to suppress in the first place.
+    assert raised.value.__context__ is None
     err = capsys.readouterr().err
     assert (
         err == "backfill-age failed: KeyboardInterrupt (details withheld: they can quote the DSN)\n"
@@ -397,14 +473,18 @@ sys.exit(backfill_age.main([]))
 """
 
 _TAIL = " (details withheld: they can quote the DSN)\n"
-# kind: (exact first stderr line, exit status). A KeyboardInterrupt ends the interpreter by SIGINT, which
-# the parent sees as -2; the interpreter then prints a traceback for the fresh, empty KeyboardInterrupt.
+# An uncaught KeyboardInterrupt ends the interpreter by SIGINT on POSIX, which the parent sees as
+# -SIGINT (-2). On Windows the interpreter exits with STATUS_CONTROL_C_EXIT (0xC000013A).
+_INTERRUPTED = 0xC000013A if sys.platform == "win32" else -signal.SIGINT
+
+# kind: (exact first stderr line, exit status). For a KeyboardInterrupt the interpreter then prints a
+# traceback for the fresh, empty KeyboardInterrupt.
 _CHILD_CASES = {
     "runtime-error": ("backfill-age failed: RuntimeError" + _TAIL, 1),
     "system-exit": ("backfill-age failed: SystemExit" + _TAIL, 1),
     "raising-sqlstate": ("backfill-age failed (details withheld)\n", 1),
     "secret-class-name": ("backfill-age failed: Exception" + _TAIL, 1),
-    "keyboard-interrupt": ("backfill-age failed: KeyboardInterrupt" + _TAIL, -2),
+    "keyboard-interrupt": ("backfill-age failed: KeyboardInterrupt" + _TAIL, _INTERRUPTED),
 }
 
 

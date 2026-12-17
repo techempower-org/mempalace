@@ -49,12 +49,13 @@ password of a URI with a malformed percent-escape), so when the backfill fails,
 ``main()`` prints one fixed line. It names the exception's class only when the
 class is defined in builtins, psycopg or mempalace and really is that module's
 attribute, with a plain identifier for a name; any other class gets the label
-``Exception``. A trusted psycopg error adds its SQLSTATE when that is exactly a
-five-character string. If building the line fails at all, a literal fallback
-line is printed instead. It never prints the exception's message, arguments,
-chained causes or traceback, and nothing raised afterwards carries the original
-exception as context. The exit status is 1; a ``KeyboardInterrupt`` is raised
-again as a new, empty one.
+``Exception``. A trusted psycopg error adds its SQLSTATE when that is an exact
+built-in ``str`` (not a subclass) matching ``[0-9A-Z]{5}``. If building the line
+fails at all, a literal fallback line is printed instead. It never prints the
+exception's message, arguments, chained causes or traceback, and nothing raised
+afterwards carries the original exception as context. An ordinary caught failure
+returns exit status 1; a ``KeyboardInterrupt`` is not turned into a status but
+raised again, as a new, empty one.
 
 Logging: ``main()`` configures the root logger at INFO, and in the default
 configuration psycopg's connection-failure records are DEBUG, so they are not
@@ -461,7 +462,7 @@ def _failure_line(exc: BaseException) -> str:
     """The one line printed when the backfill fails.
 
     The class name when the class is trusted (``_trusted_class``), else the label ``Exception``; for a
-    trusted psycopg class, its SQLSTATE when that is a plain five-character string. Never the message,
+    trusted psycopg class, its SQLSTATE when that is an exact ``str`` matching ``[0-9A-Z]{5}``. Never the message,
     args, cause or traceback: a driver error can quote the DSN. Any failure while building the line (a
     ``sqlstate`` property that raises, say) gives the literal ``_FALLBACK_LINE`` instead, so nothing
     raised here can carry the original exception out.
