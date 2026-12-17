@@ -196,25 +196,29 @@ def upsert_many(self, records, conn = None) -> int
 #### `replace_wing`
 
 ```python
-def replace_wing(self, wing: str, records: list[dict], conn = None) -> None
+def replace_wing(self, wing: str, records: list[dict], conn = None, batch_size: int = 2000) -> dict
 ```
 
-Swap one wing's rows in ONE transaction. Other wings are untouched.
+Make one wing's rows equal ``records`` in ONE transaction, writing only what changed.
 
-Both halves of that matter, and the JSON path had both: it preserved
-other wings (scope) *and* wrote a temp file then ``os.replace``d it
-(atomicity), so a wing could never be observed half-written. A DELETE
-followed by N autocommit INSERTs keeps the scope and quietly drops the
-atomicity -- a crash after the DELETE leaves the wing EMPTY, a crash
-midway leaves it partial, and the recompute that would repair it only
-runs on the next mine of that wing. So the whole swap commits or rolls
-back together.
+The recompute after a mine used to DELETE the wing and re-INSERT every pair, so an
+unchanged wing of 300K pairs rewrote 300K rows on every mine. Now the wing's stored rows
+are streamed through a server-side cursor, compared with ``records`` column by column
+(with the stored ``created_at`` kept), and only the difference is written:
 
-When the caller passes ``conn`` the caller's transaction governs.
+- a pair that is new is inserted;
+- a pair whose columns changed is updated and keeps its stored ``created_at``;
+- a pair that no longer appears is deleted;
+- an identical pair is not written at all, so an identical recompute writes 0 rows.
 
-The delete runs even when ``records`` is empty: a wing whose pairs all
-fell below ``min_count`` must end up with no rows, not with its
-previous snapshot left behind.
+Still one transaction, so a wing is never observed half-written, and other wings are never
+touched. A transaction-scoped advisory lock on the wing serializes two recomputes of the
+same wing. When the caller passes ``conn`` the caller's transaction governs. An empty
+``records`` still clears the wing: a wing whose pairs all fell below ``min_count`` must
+end up with no rows. The client holds the new records plus the difference, never the
+wing's stored rows.
+
+Returns ``&#123;"inserted", "updated", "deleted", "unchanged"}`` counts.
 
 #### `delete`
 
