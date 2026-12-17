@@ -1,0 +1,29 @@
+seq: 229
+id: hallways-replace-wing-diff
+date: '2026-12-16'
+bucket: Changed
+commit: HEAD
+area: Performance
+summary: the hallway recompute after a mine writes only the pairs that changed, so an unchanged wing writes 0 rows
+body: |
+  compute_hallways_for_wing runs after every mine that files a drawer, and
+  PostgresHallwayStore.replace_wing deleted the wing and re-inserted every
+  pair. The largest wing measured holds about 342K pairs, so a mine that
+  changed nothing rewrote 342K rows and their index entries. replace_wing
+  now streams the wing's stored rows through a server-side cursor, compares
+  each with the new record column by column, and writes only the
+  difference in the same single transaction: new pairs are inserted,
+  changed pairs are updated and keep their stored created_at, vanished
+  pairs are deleted by id, identical pairs are not written. A
+  transaction-scoped advisory lock on the wing serializes two recomputes of
+  one wing. An empty record list still clears the wing. The client holds
+  the new records plus the difference, never the stored rows. replace_wing
+  returns inserted/updated/deleted/unchanged counts. A stopgap: the
+  recompute itself still reads every drawer of the wing; an incremental
+  update is a separate design.
+tests: 11 (test_hallway_replace_wing_diff.py 11, of them 1 live postgres checked by xmin); test_hallway_store.py 6 updated to the new statement shape
+files:
+- mempalace/hallway_store.py
+- tests/test_hallway_replace_wing_diff.py
+- tests/test_hallway_store.py
+- .github/workflows/ci.yml
