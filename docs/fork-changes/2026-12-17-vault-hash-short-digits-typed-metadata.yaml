@@ -1,0 +1,27 @@
+seq: 230
+id: vault-hash-short-digits-typed-metadata
+date: '2026-12-17'
+bucket: Fixed
+commit: HEAD
+area: Privacy
+summary: a short all-digit vault value is context-only, and timestamps and content hashes in metadata skip the vault-hash pass
+body: |
+  A 6-digit vault value equalled the microsecond fraction of drawer timestamps,
+  so the vault-hash pass turned filed_at and last_modified values into
+  "...T08:15:06.[redacted vault listed]", which is no longer a timestamp.
+  - vault_hashes: a login password or hidden field of fewer than 9 ASCII digits
+    is listed context-only ("c <hex>"), taken only right after a credential cue.
+    Below 9 digits an exact match with an unrelated digit run (a timestamp's
+    fraction, a date, a count) is too likely over a whole palace. Card numbers,
+    identity numbers, TOTP seeds and note tokens keep their kind at any length.
+  - redact: a top-level metadata value that is wholly an ISO 8601 date-time
+    (any key, every field in range) or a content_hash list of sha256 digests
+    skips only the vault-hash pass; every other pass still runs on it. A value
+    with anything more than that shape is redacted in full.
+tests: 13 cases in 7 functions (test_redact_vault_hashes.py)
+files:
+- mempalace/redact.py
+- mempalace/vault_hashes.py
+- tests/test_redact_vault_hashes.py
+- website/reference/python-api/redact.md
+- website/reference/python-api/vault_hashes.md
