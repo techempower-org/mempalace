@@ -221,3 +221,78 @@ def test_a_logged_traceback_is_redacted_with_one_root_handler_as_in_production(m
     assert "invalid connection string near" in logged, "the traceback is still logged"
     assert password not in logged
     assert password not in "".join(capsys.readouterr())
+
+
+# ---------------------------------------------------------------------------
+# Review: the query-string password, and a driver that quotes only part of it
+# ---------------------------------------------------------------------------
+
+
+def _pieces(password: str, size: int = 4):
+    return {password[i : i + size] for i in range(len(password) - size + 1)}
+
+
+def _assert_no_piece(password: str, text: str):
+    leaked = sorted(p for p in _pieces(password) if p in text)
+    assert not leaked, f"{len(leaked)} four-character pieces of the password are in the output"
+
+
+def test_query_string_passwords_are_found_every_time_they_appear():
+    first, second = secrets.token_hex(6), secrets.token_hex(6)
+    found = backfill_age._dsn_secrets(
+        f"postgresql://u@h/db?password=FAKE-{first}&sslmode=x&password=FAKE%2D{second}"
+    )
+    assert f"FAKE-{first}" in found
+    assert f"FAKE%2D{second}" in found and f"FAKE-{second}" in found
+
+
+def test_a_password_with_reserved_characters_is_taken_up_to_the_last_at():
+    secret = secrets.token_hex(6)
+    assert f"FAKE/{secret}@x" in backfill_age._dsn_secrets(f"postgresql://u:FAKE/{secret}@x@h/db")
+
+
+def test_a_driver_message_quoting_only_part_of_the_password_is_scrubbed(
+    monkeypatch, capsys, caplog
+):
+    dsn = _fake_dsn()
+    password = _password(dsn)
+
+    def leaky_backfill(**kw):
+        logging_ = backfill_age.logging.getLogger("mempalace.backfill_age")
+        logging_.warning('invalid percent-encoded token: "%s"', password[7:])
+        raise RuntimeError(f'invalid percent-encoded token: "{password[3:15]}"')
+
+    monkeypatch.setattr(backfill_age, "backfill", leaky_backfill)
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
+
+    assert backfill_age.main([]) == 1
+    out = capsys.readouterr()
+    text = out.out + out.err + caplog.text
+    _assert_no_piece(password, text)
+    assert "invalid percent-encoded token" in text, "the diagnostic itself is kept"
+
+
+def test_pieces_of_the_dsn_outside_the_password_are_left_alone():
+    dsn = _fake_dsn()
+    text = "could not connect to postgresql server at host h"
+    assert backfill_age._redact(text, backfill_age._dsn_secrets(dsn)) == text
+
+
+@pytest.mark.parametrize(
+    "suffix", ["", "%zz"], ids=["query-closed-port", "query-malformed-percent-escape"]
+)
+def test_a_real_failing_connect_with_a_query_password_never_shows_it(
+    monkeypatch, capsys, caplog, suffix
+):
+    pytest.importorskip("psycopg")
+    password = f"FAKE-{secrets.token_hex(8)}{suffix}{secrets.token_hex(3)}"
+    dsn = f"postgresql://u@127.0.0.1:1/db?password={password}&connect_timeout=2"
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
+
+    assert backfill_age.main(["--skip-entities", "--skip-palace"]) == 1
+
+    out = capsys.readouterr()
+    assert "backfill-age failed:" in out.err
+    text = out.out + out.err + caplog.text
+    for spelling in (password, password.replace("%zz", "")):
+        _assert_no_piece(spelling, text)

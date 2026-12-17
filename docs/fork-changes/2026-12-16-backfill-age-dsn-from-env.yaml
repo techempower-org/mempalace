@@ -12,14 +12,16 @@ body: |
   blank --dsn is a usage error rather than a silent fall back to the
   environment; a blank or missing DSN echoes nothing. For a DSN given through
   the environment alone, the process redacts the DSN and its password (raw and
-  percent-decoded) from its log records (a filter on the root handlers for the
-  run), from the traceback printed on failure and from the one-line failure
+  percent-decoded; from the URI userinfo, every query password= and a
+  key/value password=; and any piece of it four or more characters long, since
+  a driver can quote only part) from its log records (a filter on the root
+  handlers for the run), from the traceback printed on failure and from the one-line failure
   summary, then exits 1. This is needed because some driver errors quote the
   connection string: a malformed percent-escape quotes the password. --dsn
   still exposes the secret in argv by design, and a same-user process can read
   the environment. The palace daemon's /backfill-age route will pass the DSN
   this way.
-tests: 18 cases in 11 functions (test_backfill_age_dsn.py; 2 cases run the real driver against a closed loopback port)
+tests: 24 cases in 16 functions (test_backfill_age_dsn.py; 4 cases run the real driver against a closed loopback port)
 files:
 - mempalace/backfill_age.py
 - tests/test_backfill_age_dsn.py
