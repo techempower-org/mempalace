@@ -717,7 +717,7 @@ def cmd_checkpoint(args):
         sys.exit(2)
 
 
-def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward dispatch; see #383 sync
+def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstream hub-forward dispatch; see #383 sync
     """CLI entry point for the ``mempalace`` console script.
 
     Side effect: pops ``PYTHONPATH`` from ``os.environ`` (see #1423) so
@@ -3146,6 +3146,33 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
                 help=argparse.SUPPRESS,
             )
 
+    # #617: the loop above stops at two-level parents, so their leaves get the same hidden flags here (``rooms list
+    # --json``, ``daemon status --json``). ``hook`` is left alone: its leaf speaks the hook protocol's own JSON.
+    for _sp_name, _sp in sub.choices.items():
+        if _sp_name == "hook":
+            continue
+        for _nested in [a for a in _sp._actions if isinstance(a, argparse._SubParsersAction)]:
+            for _leaf in _nested.choices.values():
+                _own = {o for a in _leaf._actions for o in a.option_strings}
+                if "--json" not in _own:
+                    _flags = ["--json"] + (["-j"] if "-j" not in _own else [])
+                    _leaf.add_argument(
+                        *_flags,
+                        dest="json",
+                        action="store_true",
+                        default=False,
+                        help=argparse.SUPPRESS,
+                    )
+                if "--quiet" not in _own:
+                    _flags = ["--quiet"] + (["-q"] if "-q" not in _own else [])
+                    _leaf.add_argument(
+                        *_flags,
+                        dest="quiet",
+                        action="store_true",
+                        default=False,
+                        help=argparse.SUPPRESS,
+                    )
+
     args = parser.parse_args()
     _apply_backend_arg(args)
 
@@ -3159,6 +3186,10 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         args.json = True
     if any(t in ("--quiet", "-q") for t in _argv_after_command):
         args.quiet = True
+
+    # #617: main() wraps the text-only verbs' output in one JSON document when --json is on.
+    if on_parsed is not None:
+        on_parsed(parser, args)
 
     if not args.command:
         parser.print_help()
@@ -3364,3 +3395,154 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
     rc = dispatch[args.command](args)
     if isinstance(rc, int) and not isinstance(rc, bool):
         sys.exit(rc)
+
+
+# ── --json on every verb (#617) ──────────────────────────────────────
+# Every leaf verb takes --json. A verb answers it in one of three ways, and every leaf is in exactly one set
+# (tests/test_cli_json_every_verb.py fails on a new verb until it is placed):
+#   native    its handler emits its own JSON document (status, search, drawer get, ...): untouched
+#   envelope  its handler prints text only: main() captures stdout and emits one document instead,
+#             {"command", "ok", "exit_code", "output": [lines]}; stderr is not captured. A structured payload for
+#             one of these replaces its envelope later by moving it to native.
+#   exempt    --json does not apply: ``hook run`` speaks the hook protocol's JSON; ``mcp`` and ``serve`` are
+#             long-running servers whose stdout is a protocol or a log, not a result.
+_JSON_EXEMPT = frozenset({"hook run", "mcp", "serve"})
+_JSON_ENVELOPE = frozenset(
+    {
+        # leaves that had no --json flag at all
+        "instructions init",
+        "instructions search",
+        "instructions mine",
+        "instructions help",
+        "instructions status",
+        "instructions audit",
+        "daemon start",
+        "daemon stop",
+        "daemon status",
+        "daemon jobs",
+        "daemon wait",
+        "rooms list",
+        "rooms add",
+        "rooms rename",
+        "rooms remove",
+        "rooms propose",
+        "rooms apply",
+        "update configure",
+        "update check",
+        "update plan",
+        "palace set-embedder",
+        "pending drain",
+        "tunnels propose",
+        "tunnels prune",
+        "wings split",
+        "kg normalize",
+        # verbs that accepted the global --json and printed text anyway
+        "init",
+        "mine",
+        "sweep",
+        "sync",
+        "split",
+        "export",
+        "wake-up",
+        "compress",
+        "rules",
+        "lookup-indexes",
+        "repair",
+        "repair-status",
+        "migrate",
+        "migrate-to-postgres",
+        "migrate-wings",
+        "purge",
+        "replay",
+    }
+)
+
+
+def _cli_verb_path(parser, args) -> str:
+    """The leaf verb ``args`` parsed to, as words (``"rooms list"``); a parent invoked bare gives its own name."""
+    words = []
+    node = parser
+    while True:
+        subs = [a for a in node._actions if isinstance(a, argparse._SubParsersAction)]
+        if not subs:
+            break
+        name = getattr(args, subs[0].dest, None) if subs[0].dest != argparse.SUPPRESS else None
+        if not name or name not in subs[0].choices:
+            break
+        words.append(name)
+        node = subs[0].choices[name]
+    return " ".join(words)
+
+
+def _cli_leaf_paths(parser) -> list[str]:
+    """Every leaf verb of ``parser``, and every parent that also runs bare (``wings``, ``tunnels``)."""
+    out = []
+
+    def walk(node, words):
+        subs = [a for a in node._actions if isinstance(a, argparse._SubParsersAction)]
+        if not subs:
+            out.append(" ".join(words))
+            return
+        if words and "--json" in {o for a in node._actions for o in a.option_strings}:
+            out.append(" ".join(words))
+        for s in subs:
+            for name, child in s.choices.items():
+                walk(child, words + [name])
+
+    walk(parser, [])
+    return out
+
+
+def _exit_code(code) -> int:
+    if code is None:
+        return 0
+    if isinstance(code, bool):
+        return int(code)
+    if isinstance(code, int):
+        return code
+    return 1
+
+
+def main():
+    """``mempalace`` entry point: ``_main`` plus the --json envelope for the text-only verbs (#617)."""
+    import io
+
+    state = {}
+    stack = contextlib.ExitStack()
+
+    def on_parsed(parser, args):
+        if not getattr(args, "json", False):
+            return
+        verb = _cli_verb_path(parser, args)
+        if verb in _JSON_ENVELOPE:
+            state["verb"] = verb
+            state["buf"] = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(state["buf"]))
+
+    code, error = 0, None
+    try:
+        with stack:
+            _main(on_parsed)
+    except SystemExit as e:
+        if "verb" not in state:
+            raise
+        code = _exit_code(e.code)
+        if not isinstance(e.code, (int, type(None))):
+            error = str(e.code)
+    except Exception as e:  # noqa: BLE001 — the envelope reports it, then exits 1
+        if "verb" not in state:
+            raise
+        code, error = 1, f"{type(e).__name__}: {e}"
+    if "verb" not in state:
+        return
+    payload = {
+        "command": state["verb"],
+        "ok": code == 0,
+        "exit_code": code,
+        "output": state["buf"].getvalue().splitlines(),
+    }
+    if error is not None:
+        payload["error"] = error
+    _emit_json(payload)
+    if code:
+        sys.exit(code)

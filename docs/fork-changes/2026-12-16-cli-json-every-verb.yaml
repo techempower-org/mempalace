@@ -1,0 +1,41 @@
+seq: 228
+id: cli-json-every-verb
+date: '2026-12-16'
+bucket: Added
+commit: HEAD
+area: CLI
+summary: --json on every CLI verb; text-only verbs answer it with one JSON envelope
+body: |
+  Every leaf verb now takes ``--json`` / ``-j`` (and ``--quiet`` / ``-q``),
+  before or after the verb. Before this, 26 leaves under two-level parents
+  (``daemon status``, ``rooms list``, ``update check``, ``instructions …``,
+  ``kg normalize`` …) rejected the flag, and 17 verbs accepted the global
+  copy but printed text anyway (``wake-up``, ``repair-status``, ``mine``,
+  ``init``, ``export`` …).
+
+  A verb answers ``--json`` in one of three ways, and every leaf is in
+  exactly one set (``_JSON_EXEMPT`` / ``_JSON_ENVELOPE`` in
+  ``mempalace/cli/parser.py``; native is the rest):
+
+  - **native**: the handler emits its own JSON document (``status``,
+    ``search``, ``drawer get`` …), unchanged.
+  - **envelope**: the handler prints text only, so ``main()`` captures
+    stdout and emits one document instead:
+    ``{"command": "rooms list", "ok": true, "exit_code": 0,
+    "output": ["…", "…"]}``, plus ``"error"`` when the handler raised.
+    stderr is not captured. The process exit code is the handler's. A
+    structured payload for one of these verbs replaces its envelope by
+    moving it to native.
+  - **exempt**: ``hook run`` (the hook protocol's own JSON), ``mcp`` and
+    ``serve`` (long-running servers whose stdout is a protocol or a log).
+
+  A verb that asks for confirmation still reads it from stdin; under
+  ``--json`` pass its ``--yes`` / ``--confirm`` flag. Tracks
+  techempower-org/mempalace#617.
+tests: 147 in tests/test_cli_json_every_verb.py (one per leaf for the flag, one per envelope verb for the document, placement, exit code, exception, native, exempt, no-flag); 3 source-reading dispatch tests now read _main
+files:
+- mempalace/cli/parser.py
+- tests/test_cli_json_every_verb.py
+- tests/test_cli_palace_exit_codes.py
+- tests/test_cli_pending_drain.py
+- tests/test_cli_window_source.py
