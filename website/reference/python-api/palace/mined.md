@@ -59,7 +59,7 @@ exactly as before.
 ### `prefetch_mined_set`
 
 ```python
-def prefetch_mined_set(collection, extract_mode: Optional[str] = None, source_files: Optional[Iterable[str]] = None) -> dict[str, Optional[float]]
+def prefetch_mined_set(collection, extract_mode: Optional[str] = None, source_files: Optional[Iterable[str]] = None, seen: Optional[set] = None) -> dict[str, Optional[float]]
 ```
 
 Pre-fetch source_file -> stored source_mtime for files already mined
@@ -109,6 +109,12 @@ was the rest, and it stays unscoped because a stored hash can be several
 comma-joined values. Above the threshold, or when source_files is
 omitted, the behaviour is unchanged: a bulk sweep still benefits more
 from one full scan than from many filtered queries.
+
+``seen``, when given, receives every source that has any row in the
+extract-mode scope, current or not: an older normalize or chunker
+version, a partial pass short of ``chunk_total``, or a manifest row. It
+lets a reader tell "never mined" from "mined, but not by a complete
+current pass" from the same single read, without a second query.
 
 ### `prefetch_complete_mtimes`
 
