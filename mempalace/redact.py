@@ -72,9 +72,10 @@ starting ``_mpr``; one that breaks these fails closed.
 
 A webhook id beside its label is replaced (#692). Its limits:
 
-- JSON (a line, or the whole text, that parses as a JSON object or array): every string and number at any
-  depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
-  when spelled with ``\\u`` escapes) is replaced; ``true``, ``false`` and ``null`` there are kept. A string that is
+- JSON (a line, or the whole text, that parses as a JSON object or array): every key, string and number at
+  any depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
+  when spelled with ``\\u`` escapes) is replaced, keys too (a key may be an id; duplicate placeholder keys are kept, since the output is
+  redacted text, not data read back); ``true``, ``false``, ``null`` and ``""`` there are kept. A string that is
   itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
   through the text rules below, decoded. A line is written back only when something changed: duplicate keys,
   key order and the text of every number are kept, but the changed line loses its original inner whitespace
@@ -1793,7 +1794,7 @@ def _scan_webhook_ids(text: str) -> str:
 # JSON first. The text rules above read a JSON value only as far as its first bracket, quote or escape, and
 # every edge of that (nested lists, \" inside strings, JSON stored in a string) took a round of patches on the parked
 # branch feat/redact-webhook-json-scan. A real parse has none of those edges: a line (or the whole text) that parses
-# as a JSON object or array is walked, every string and number under a webhook key is replaced, and the unit is
+# as a JSON object or array is walked, every key, string and number under a webhook key is replaced, and the unit is
 # written back only when something changed. Whatever does not parse, or passes a cap, goes to the text rules, so no
 # input fares worse than with the text rules alone.
 # a key that ends in a webhook label ("Device with webhook id"), with the text rules' left boundary, so the JSON path
@@ -1864,19 +1865,28 @@ def _webhook_json_string(value: str, depth: int, level: int) -> Tuple[str, bool]
     return clean, clean != value
 
 
+def _webhook_id_leaf(value: Any) -> Tuple[Any, bool]:
+    """A key, string or number under a webhook key: (the placeholder, True). One that already is the placeholder is
+    not a change, so a redacted unit stays byte-identical; true, false, null and "" are not ids and are kept."""
+    if value == ASSIGNMENT_PLACEHOLDER:
+        return value, False
+    if isinstance(value, _JsonNumber) or (isinstance(value, str) and value):
+        return ASSIGNMENT_PLACEHOLDER, True
+    return value, False
+
+
 def _webhook_json_walk(value: Any, under_key: bool, depth: int, level: int) -> Tuple[Any, bool]:
-    """(value with every string and number under a webhook key replaced, whether anything changed)."""
+    """(value with every key, string and number under a webhook key replaced, whether anything changed)."""
     if depth > _WEBHOOK_JSON_DEPTH:
         raise _TooDeep
     if isinstance(value, _JsonObject):
         pairs, changed = _JsonObject(), False
         for k, v in value:
-            nk = k
-            if not under_key:
-                nk, c = _webhook_json_string(
-                    k, depth, _WEBHOOK_JSON_LEVELS
-                )  # a key: text rules, never parsed
-                changed = changed or c
+            if under_key:  # a key under a webhook key is replaced like a value; duplicate placeholder keys are kept
+                nk, c = _webhook_id_leaf(k)
+            else:  # any other key: text rules, never parsed
+                nk, c = _webhook_json_string(k, depth, _WEBHOOK_JSON_LEVELS)
+            changed = changed or c
             nv, c = _webhook_json_walk(
                 v, under_key or _WEBHOOK_KEY.search(k) is not None, depth + 1, level
             )
@@ -1891,9 +1901,7 @@ def _webhook_json_walk(value: Any, under_key: bool, depth: int, level: int) -> T
             changed = changed or c
         return (items if changed else value), changed
     if under_key:
-        if isinstance(value, _JsonNumber) or (isinstance(value, str) and value):
-            return ASSIGNMENT_PLACEHOLDER, True
-        return value, False  # true, false, null and "" are not ids
+        return _webhook_id_leaf(value)
     if isinstance(value, str) and not isinstance(value, _JsonNumber):
         return _webhook_json_string(value, depth, level)
     return value, False

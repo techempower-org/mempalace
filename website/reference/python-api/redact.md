@@ -76,9 +76,10 @@ starting ``_mpr``; one that breaks these fails closed.
 
 A webhook id beside its label is replaced (#692). Its limits:
 
-- JSON (a line, or the whole text, that parses as a JSON object or array): every string and number at any
-  depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
-  when spelled with ``\u`` escapes) is replaced; ``true``, ``false`` and ``null`` there are kept. A string that is
+- JSON (a line, or the whole text, that parses as a JSON object or array): every key, string and number at
+  any depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
+  when spelled with ``\u`` escapes) is replaced, keys too (a key may be an id; duplicate placeholder keys are kept, since the output is
+  redacted text, not data read back); ``true``, ``false``, ``null`` and ``""`` there are kept. A string that is
   itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
   through the text rules below, decoded. A line is written back only when something changed: duplicate keys,
   key order and the text of every number are kept, but the changed line loses its original inner whitespace

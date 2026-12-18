@@ -3395,7 +3395,9 @@ def test_a_pretty_printed_document_is_parsed_whole():
     text = json.dumps({"webhook_ids": {"b": _WH_ID, "c": [_WH_ID]}, "n": 3}, indent=2)
     out = redact(text)
     assert _WH_ID not in out
-    assert json.loads(out) == {"webhook_ids": {"b": _ASSIGN, "c": [_ASSIGN]}, "n": 3}
+    # both keys under the webhook key are replaced too; the duplicate placeholder keys stay in the text
+    assert "\n" not in out and out.count('"' + _ASSIGN + '":') == 2
+    assert json.loads(out) == {"webhook_ids": {_ASSIGN: [_ASSIGN]}, "n": 3}
 
 
 def test_a_line_that_does_not_parse_goes_to_the_text_scanner():
@@ -3460,6 +3462,49 @@ def test_a_rewritten_unit_goes_through_every_pass_again(_config):
     assert "acme_12345678" not in out and _WH_ID not in out
     assert json.loads(out)["note"] == "[redacted custom]"
     assert redact(out) == out
+
+
+@pytest.mark.parametrize("outer", ["Device with webhook ids", "webhook_ids"])
+def test_a_labelled_key_under_a_webhook_key_is_replaced(outer):
+    # review of 1e7d478: keys under a webhook key were skipped; the text rules on main redact these
+    out = redact(json.dumps({outer: {"webhook id " + _WH_ID: True}, "n": 1}))
+    assert _WH_ID not in out
+    doc = json.loads(out)
+    assert doc["n"] == 1 and list(doc[outer].values()) == [True]
+
+
+def test_an_id_as_a_key_under_a_webhook_key_is_replaced():
+    # pre-existing: main's text rules leave this key too; every key under a webhook key is now replaced
+    out = redact(json.dumps({"webhook_ids": {_WH_ID: "name"}}))
+    assert _WH_ID not in out
+    assert json.loads(out) == {"webhook_ids": {_ASSIGN: _ASSIGN}}
+
+
+def test_a_nested_object_whose_keys_are_ids_loses_every_key():
+    ids = ["abcd" + str(1000 + i) for i in range(3)]
+    out = redact(json.dumps({"webhook_ids": {"group": {ids[0]: 1, ids[1]: [ids[2]]}}, "n": 2}))
+    assert not any(i in out for i in ids)
+    assert out.count('"' + _ASSIGN + '":') == 3  # duplicate placeholder keys are kept in the text
+    assert json.loads(out)["n"] == 2
+
+
+def test_keys_outside_a_webhook_key_are_kept():
+    text = json.dumps({"settings": {"primary": "on", "backup": "off"}, "webhook_id": _WH_ID})
+    out = redact(text)
+    assert _WH_ID not in out
+    assert json.loads(out)["settings"] == {"primary": "on", "backup": "off"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"webhook_id": "' + _ASSIGN + '",  "n" :1}',
+        '{ "webhook_ids" : { "' + _ASSIGN + '" :  "' + _ASSIGN + '" } }',
+    ],
+)
+def test_a_placeholder_already_present_with_odd_spacing_is_byte_identical(text):
+    # review of 1e7d478: a placeholder counted as a change, so the line's whitespace was rewritten
+    assert redact(text) == text
 
 
 def test_the_rewrite_cap_keeps_the_latest_result_and_logs_without_text(monkeypatch, caplog):
