@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| backfill-age: an interrupt raised while reading the error still gives the fallback line | — | [`3882d06`](https://github.com/techempower-org/mempalace/commit/3882d06) |
 | backfill-age failure-line tests cover non-Exception errors, long names, a broken stderr and Windows | — | [`6e7cc1c`](https://github.com/techempower-org/mempalace/commit/6e7cc1c) |
 | backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv | — | [`077e6e8`](https://github.com/techempower-org/mempalace/commit/077e6e8) |
 | a re-mine of a growing Claude Code transcript reads only the bytes appended since the last mine | — | [`b4f2b3a`](https://github.com/techempower-org/mempalace/commit/b4f2b3a) |

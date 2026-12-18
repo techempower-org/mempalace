@@ -2,9 +2,9 @@ seq: 230
 id: backfill-age-accessor-interrupts
 date: '2026-12-17'
 bucket: Fixed
-commit: HEAD
+commit: 3882d06
 area: CLI
-summary: "backfill-age: an interrupt raised while reading the error still gives the fallback line"
+summary: 'backfill-age: an interrupt raised while reading the error still gives the fallback line'
 body: |
   Follow-up to backfill-age-failure-line-hardening, with no change in
   behaviour. The failure-line formatter catches BaseException, so a

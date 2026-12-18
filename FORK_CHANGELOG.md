@@ -24,6 +24,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **backfill-age: an interrupt raised while reading the error still gives the fallback line** ([`3882d06`](https://github.com/techempower-org/mempalace/commit/3882d06))
+  Follow-up to backfill-age-failure-line-hardening, with no change in
+  behaviour. The failure-line formatter catches BaseException, so a
+  KeyboardInterrupt or SystemExit raised inside a sqlstate accessor is
+  swallowed and the literal fallback line is printed with status 1 (fail
+  closed); only an interrupt from the backfill itself is raised again. The
+  docstring now says so, and the accessor test is parametrized over a
+  non-Exception BaseException, KeyboardInterrupt and SystemExit, catching
+  anything that escapes main() so an escaped interrupt fails the test instead
+  of stopping the run. The class-name rule now states its bound (a plain
+  identifier of at most 64 characters), and the Windows exit status in the
+  child-interpreter test is marked as CPython's own behaviour.
+
+  *Tests:* 54 cases in 23 functions (test_backfill_age_dsn.py)
+  *Files:* `mempalace/backfill_age.py`, `tests/test_backfill_age_dsn.py`
+
+
 - **backfill-age failure-line tests cover non-Exception errors, long names, a broken stderr and Windows** ([`6e7cc1c`](https://github.com/techempower-org/mempalace/commit/6e7cc1c))
   Follow-up to backfill-age-dsn-from-env, with no change in behaviour. The
   module docstring now states the SQLSTATE rule exactly (an exact built-in str
