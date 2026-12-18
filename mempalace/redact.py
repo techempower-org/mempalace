@@ -1804,8 +1804,9 @@ _WEBHOOK_KEY = re.compile(
 _WEBHOOK_JSON_MAX = 4 * 1024 * 1024  # characters in one parsed unit
 _WEBHOOK_JSON_DEPTH = 64  # containers, counted through JSON stored in strings
 _WEBHOOK_JSON_LEVELS = 4  # JSON in a string in a string ...
-# any run of backslashes before "u": inside JSON in a string the escape is escaped again ("\\\\u0077")
-_JSON_U_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+# any run of backslashes before "u": inside JSON in a string the escape is escaped again ("\\\\u0077"); it starts only at
+# the first backslash of a run, so a long run without a "u" is scanned once, not once per backslash
+_JSON_U_ESCAPE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
 
 
 class _JsonNumber(str):
