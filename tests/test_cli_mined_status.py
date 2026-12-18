@@ -443,7 +443,7 @@ class TestTheDaemonRouteNeverSaysCurrent:
         assert rows == {"a": "unverified", "b": "stale", "c": "never"}
         assert code == 2
 
-    def test_a_daemon_refusal_is_unverified_so_64_stays_usage_only(self, tmp_path, capsys):
+    def test_a_daemon_refusal_is_unverified(self, tmp_path, capsys):
         a = _session(tmp_path / "a.jsonl", "A")
         refused = cli.DaemonRequestError("refused credential", status=403)
         with (
@@ -483,10 +483,10 @@ def test_the_subcommand_is_wired(capsys):
         ["mined-status", "x.jsonl", "--extract-mode", "nope"],  # a bad choice
     ],
 )
-def test_a_usage_error_exits_64_not_2(argv, capsys):
-    """2 means unverified for this verb, so a usage error must not read as one."""
+def test_a_usage_error_exits_2_and_fails_closed(argv, capsys):
+    """The repo contract's 2: the verb could not run, so nothing reads current (0) or merely negative (1)."""
     with patch("sys.argv", ["mempalace", *argv]):
         with pytest.raises(SystemExit) as exc:
             cli.main()
-    assert exc.value.code == 64
+    assert exc.value.code == 2
     assert "error" in capsys.readouterr().err

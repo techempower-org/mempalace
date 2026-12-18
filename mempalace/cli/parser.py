@@ -717,29 +717,6 @@ def cmd_checkpoint(args):
         sys.exit(2)
 
 
-def _usage_errors_exit(parser, code: int) -> None:
-    """Make ``parser`` (a subcommand) exit ``code``, not argparse's 2, on a usage error.
-
-    For a verb whose exit codes are a contract where 2 means something else.
-    Unrecognized arguments are rejected by the subcommand itself, because the
-    top-level parser would otherwise report them and exit 2.
-    """
-    base_parse = parser.parse_known_args
-
-    def error(message):
-        parser.print_usage(sys.stderr)
-        parser.exit(code, f"{parser.prog}: error: {message}\n")
-
-    def parse_known_args(args=None, namespace=None):
-        namespace, extras = base_parse(args, namespace)
-        if extras:
-            error("unrecognized arguments: " + " ".join(extras))
-        return namespace, extras
-
-    parser.error = error
-    parser.parse_known_args = parse_known_args
-
-
 def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward dispatch; see #383 sync
     """CLI entry point for the ``mempalace`` console script.
 
@@ -2269,8 +2246,8 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         "mined-status",
         help=(
             "Per session .jsonl: current, stale, never mined, or unverified against the mined "
-            "ledger (exit 0 all current, 1 any stale or never, 2 any unverified or the palace "
-            "could not be read, 64 usage)"
+            "ledger (exit 0 all current, 1 any stale or never, 2 any unverified, the palace "
+            "could not be read, or a usage error)"
         ),
         description=(
             "Say per session transcript whether the palace holds a complete, current mine of it. "
@@ -2279,8 +2256,8 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
             "palace's own copy, PROJECTS_ROOT/PROJECT/SESSION.jsonl, and reads current only when "
             "that copy is current and the share file's bytes are a prefix of it. On a client that "
             "routes to a daemon, pass --palace: the daemon reports mtimes only, so without it no "
-            "file can read current. Exit 0 all current, 1 any stale or never, 2 any unverified "
-            "or the palace could not be read, 64 usage error."
+            "file can read current. Exit 0 all current, 1 any stale or never, 2 any unverified, "
+            "the palace could not be read, or a usage error."
         ),
     )
     p_mined_status.add_argument(
@@ -2304,7 +2281,6 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         help="Where the palace's own session copies live, as PROJECT/SESSION.jsonl "
         "(default: ~/.claude/projects; used with --share-root)",
     )
-    _usage_errors_exit(p_mined_status, 64)
 
     # stats — palace analytics dashboard (#191)
     p_stats = sub.add_parser(
