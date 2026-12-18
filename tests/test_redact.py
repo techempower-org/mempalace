@@ -3140,9 +3140,7 @@ _WH_VALUES = [
     "-" + "1234567",
     "0." + "12345678",
     "4217",  # r5
-    "true",
-    "null",  # not ids, still gone: over-redaction is fine here
-]
+]  # true, false and null under a webhook key are not ids and are kept (test_a_json_literal_under_a_webhook_key_is_kept)
 
 
 def _wh_json(value, compact):
@@ -3198,12 +3196,42 @@ def test_an_unquoted_assigned_list_takes_every_digit_bearing_item(first, later):
     assert out == "webhook ids: " + _ASSIGN + " done"
 
 
-@pytest.mark.parametrize("value", ['["abcd' + '1234"]', '{"a": "abcd' + '1234"}', '[[1], ["x"]]'])
-def test_a_list_or_object_value_is_left_to_the_other_rules_and_json_stays_valid(value):
-    # the documented limit: rule A does not read a value that opens "[" or "{" (branch feat/redact-webhook-json-scan)
-    text = '{"webhook_ids": ' + value + ', "n": 3}'
+# A JSON line is parsed: every string and number at any depth under a webhook key is replaced, and the
+# line is written back only when something changed. Values that held the parked text-scanner branch's edge cases.
+_WH_ID = "abcd" + "1234"
+_WH_NESTED = [
+    '["' + _WH_ID + '"]',
+    '{"a": "' + _WH_ID + '"}',
+    '[[1, 2], ["' + _WH_ID + '"]]',
+    '{"a": {}, "b": "' + _WH_ID + '"}',
+    '{"x": "}]\\"", "b": "' + _WH_ID + '"}',  # brackets and an escaped quote inside a string
+    "[" + "4" + "8213907561" + ', {"deep": [["' + _WH_ID + '"]]}]',
+]
+
+
+def _leaves(value):
+    if isinstance(value, dict):
+        return [x for v in value.values() for x in _leaves(v)]
+    if isinstance(value, list):
+        return [x for v in value for x in _leaves(v)]
+    return [value]
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("value", _WH_NESTED)
+def test_a_list_or_object_under_a_webhook_key_loses_every_id_and_stays_valid(compact, value):
+    text = (
+        '{"webhook_ids":'
+        + ("" if compact else " ")
+        + value
+        + (',"n":3}' if compact else ', "n": 3}')
+    )
     out = redact(text)
-    assert json.loads(out)["n"] == 3
+    data = json.loads(out)
+    assert data["n"] == 3
+    assert _WH_ID not in out and "8213907561" not in out
+    assert all(leaf == _ASSIGN for leaf in _leaves(data["webhook_ids"])), data
+    assert redact(out) == out
 
 
 def test_the_r3_id_is_gone_unquoted_and_in_prose():
@@ -3300,6 +3328,120 @@ def test_text_the_webhook_rule_must_leave(text):
 def test_the_fragment_was_the_gap():
     """The 22-hex fragment alone (no name beside it) is still passed by every other rule: the name is what tells."""
     assert redact("x " + _WH_FRAG + " y") == "x " + _WH_FRAG + " y"
+
+
+@pytest.mark.parametrize("literal", ["true", "false", "null"])
+def test_a_json_literal_under_a_webhook_key_is_kept(literal):
+    # not an id; the line is unchanged, byte for byte
+    text = '{"webhook_id": ' + literal + ',  "n" :1}'
+    assert redact(text) == text
+
+
+def test_an_unchanged_json_line_is_byte_identical():
+    for text in (
+        '{ "webhook_id" : true ,"note":"webhook ids are not registered",  "n":1.50 }',
+        '[{"webhook_ids": []}, {"webhook_ids": {}}]',
+    ):
+        assert redact(text) == text
+
+
+@pytest.mark.parametrize("levels", [1, 2, 4])
+def test_escaped_json_in_a_string_is_parsed_and_redacted(levels):
+    inner = {"webhook_ids": [12345678, _WH_ID, {"k": _WH_ID}], "n": 2}
+    doc = inner
+    for _ in range(levels):
+        doc = {"log": json.dumps(doc)}
+    out = redact(json.dumps(doc))
+    assert _WH_ID not in out and "12345678" not in out
+    for _ in range(levels):
+        out = json.loads(out)["log"] if isinstance(out, str) else out["log"]
+    data = json.loads(out) if isinstance(out, str) else out
+    assert data["n"] == 2 and all(leaf == _ASSIGN for leaf in _leaves(data["webhook_ids"]))
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "\\u0077ebhook_id",  # the first letter as a JSON unicode escape
+        "webhook\\u005fid",  # the underscore
+        "\\u0057\\u0045BHOOK_ID",  # escapes and capitals
+        "WEBHOOK_ID",
+        "WebhookIds",
+        "webhookId",
+    ],
+)
+def test_a_webhook_key_spelled_with_escapes_or_in_any_case_is_found(key):
+    text = '{"' + key + '":"' + _WH_ID + '","n":1}'
+    out = redact(text)
+    assert _WH_ID not in out
+    assert json.loads(out)["n"] == 1
+
+
+def test_duplicate_keys_and_number_texts_survive_a_rewrite():
+    text = '{"a":1,"a":2,"x":1.0e5,"big":' + "1234567890" * 3 + ',"webhook_id":"' + _WH_ID + '"}'
+    out = redact(text)
+    assert _WH_ID not in out
+    assert out.startswith('{"a":1,"a":2,"x":1.0e5,"big":' + "1234567890" * 3 + ',"webhook_id":')
+
+
+def test_a_json_lines_text_is_redacted_line_by_line():
+    lines = [json.dumps({"webhook_id": _WH_ID, "i": i}) for i in range(3)]
+    out = redact("\n".join(lines) + "\n")
+    assert out.endswith("\n") and _WH_ID not in out
+    assert [json.loads(ln)["i"] for ln in out.splitlines()] == [0, 1, 2]
+
+
+def test_a_pretty_printed_document_is_parsed_whole():
+    text = json.dumps({"webhook_ids": {"b": _WH_ID, "c": [_WH_ID]}, "n": 3}, indent=2)
+    out = redact(text)
+    assert _WH_ID not in out
+    assert json.loads(out) == {"webhook_ids": {"b": _ASSIGN, "c": [_ASSIGN]}, "n": 3}
+
+
+def test_a_line_that_does_not_parse_goes_to_the_text_scanner():
+    from mempalace.redact import _redact_webhook_ids, _scan_webhook_ids
+
+    for text in ('{"webhook_id": "' + _WH_ID + '", ', '{"webhook_id": "' + _WH_ID + '"} trailing'):
+        assert _redact_webhook_ids(text) == _scan_webhook_ids(text) != text
+
+
+def test_a_document_past_the_depth_cap_goes_to_the_text_scanner():
+    from mempalace.redact import _WEBHOOK_JSON_DEPTH, _redact_webhook_ids, _scan_webhook_ids
+
+    deep = (
+        '{"webhook_ids": '
+        + "[" * (_WEBHOOK_JSON_DEPTH + 2)
+        + '"'
+        + _WH_ID
+        + '"'
+        + "]" * (_WEBHOOK_JSON_DEPTH + 2)
+        + "}"
+    )
+    assert _redact_webhook_ids(deep) == _scan_webhook_ids(deep)
+    shallow = '{"webhook_ids": ' + "[" * 8 + '"' + _WH_ID + '"' + "]" * 8 + "}"
+    assert _WH_ID not in _redact_webhook_ids(shallow)
+
+
+def test_a_line_past_the_size_cap_goes_to_the_text_scanner():
+    from mempalace.redact import _WEBHOOK_JSON_MAX, _redact_webhook_ids, _scan_webhook_ids
+
+    text = '{"webhook_ids": ["' + _WH_ID + '"], "pad": "' + "x" * _WEBHOOK_JSON_MAX + '"}'
+    assert _redact_webhook_ids(text) == _scan_webhook_ids(text)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: '{"webhook_ids": [' + '"abcd1234", ' * n + "1]}",
+        lambda n: ('{"webhook_id": "abcd1234", "s": "\\u00e9"}\n') * (n // 8),
+        lambda n: '{"log": "' + "\\u0077ebhook " * n + '"}',
+        lambda n: "[" * n + "]" * n + " webhook",
+    ],
+)
+def test_the_json_path_scales_linearly(make, scales_linearly):
+    from mempalace.redact import _redact_webhook_ids
+
+    scales_linearly(make, _redact_webhook_ids, n=1_250)
 
 
 # Flow a249396b: a bare key with no digit and no "+", "/" or "=" (the residual measured above). Keys are random,

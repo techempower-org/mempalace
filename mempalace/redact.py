@@ -72,11 +72,18 @@ starting ``_mpr``; one that breaks these fails closed.
 
 A webhook id beside its label is replaced (#692). Its limits:
 
+- JSON (a line, or the whole text, that parses as a JSON object or array): every string and number at any
+  depth under a webhook key (the label set, matched whole and case-insensitively, also when the key is
+  spelled with ``\\u`` escapes) is replaced; ``true``, ``false`` and ``null`` there are kept. A string that is
+  itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
+  through the text rules below, decoded. A line is written back only when something changed: duplicate keys,
+  key order and the text of every number are kept, but the changed line loses its original inner whitespace
+  (one separator style, sniffed from the line; a pretty-printed document comes back on one line). That is
+  accepted. A unit past 4 MiB, nested past 64 levels, or that is not valid JSON goes through the text rules.
 - An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
   unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
-  values that hold a digit. A value that opens a list or an object (``[`` or ``{``), or starts on the next
-  line, is not read by this rule; the long-id shapes above may still catch the ids in it. Nested and
-  escaped-JSON values are design work on branch ``feat/redact-webhook-json-scan``.
+  values that hold a digit. Outside a JSON unit, a value that opens a list or an object (``[`` or ``{``), or
+  starts on the next line, is not read by this rule; the long-id shapes above may still catch the ids in it.
 - Inside a JSON string (the quote written ``\\"``), a quoted value ends at its first escaped quote.
 - In prose (the label, then blanks): the next token, and any comma-separated tokens after it, that hold a
   digit. ``webhook id(s) are not registered`` passes.
@@ -88,6 +95,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import itertools
+import json
 import logging
 import os
 import re
@@ -1668,8 +1676,8 @@ def _redact_bare_key_values(text: str) -> str:
 # A webhook id beside the words that name it (2026-12-13: Home Assistant's "Device(s) with webhook id(s) <id>"
 # error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
 # hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
-# Two rules (#692, narrowed by the lead after nine review rounds; values nested in lists, objects or escaped JSON are
-# design work on branch feat/redact-webhook-json-scan, Flow d9e1df03):
+# Two text rules (#692, narrowed by the lead after nine review rounds); JSON is parsed first (_redact_webhook_ids,
+# below), and these rules run on what is not JSON and on the decoded strings inside JSON:
 # (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
 #     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
 #     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
@@ -1732,7 +1740,8 @@ def _webhook_prose_end(text: str, i: int) -> int:
     return end
 
 
-def _redact_webhook_ids(text: str) -> str:
+def _scan_webhook_ids(text: str) -> str:
+    """The two text rules on ``text`` (no JSON parse); see above."""
     if "webhook" not in text.lower():
         return text
     out, pos = [], 0
@@ -1755,6 +1764,173 @@ def _redact_webhook_ids(text: str) -> str:
         pos = end
     out.append(text[pos:])
     return "".join(out)
+
+
+# JSON first. The text rules above read a JSON value only as far as its first bracket, quote or escape, and
+# every edge of that (nested lists, \" inside strings, JSON stored in a string) took a round of patches on the parked
+# branch feat/redact-webhook-json-scan. A real parse has none of those edges: a line (or the whole text) that parses
+# as a JSON object or array is walked, every string and number under a webhook key is replaced, and the unit is
+# written back only when something changed. Whatever does not parse, or passes a cap, goes to the text rules, so no
+# input fares worse than with the text rules alone.
+_WEBHOOK_KEY = re.compile(r"(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)")
+_WEBHOOK_JSON_MAX = 4 * 1024 * 1024  # characters in one parsed unit
+_WEBHOOK_JSON_DEPTH = 64  # containers, counted through JSON stored in strings
+_WEBHOOK_JSON_LEVELS = 4  # JSON in a string in a string ...
+_JSON_U_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+class _JsonNumber(str):
+    """A JSON number kept as its own text, so a rewrite never re-rounds or re-spells it."""
+
+
+class _JsonObject(list):
+    """A JSON object as its (key, value) pairs: duplicate keys and their order survive a rewrite."""
+
+
+class _TooDeep(Exception):
+    pass
+
+
+def _refuse_json_constant(name: str) -> Any:
+    raise ValueError(name)  # NaN and Infinity are not JSON: such a unit goes to the text rules
+
+
+def _json_parse(text: str) -> Any:
+    """The JSON object or array ``text`` holds, or None (not one, invalid, too big, or nested past the parser)."""
+    if len(text) > _WEBHOOK_JSON_MAX or text.strip()[:1] not in ("{", "["):
+        return None
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=_JsonObject,
+            parse_int=_JsonNumber,
+            parse_float=_JsonNumber,
+            parse_constant=_refuse_json_constant,
+        )
+    except (ValueError, RecursionError):
+        return None
+
+
+def _mentions_webhook(text: str) -> bool:
+    """Whether ``text`` says webhook, in any case, also when spelled with JSON \\u escapes ("\\u0077ebhook_id")."""
+    if "webhook" in text.lower():
+        return True
+    return (
+        "\\u" in text
+        and "webhook" in _JSON_U_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text).lower()
+    )
+
+
+def _webhook_json_string(value: str, depth: int, level: int) -> Tuple[str, bool]:
+    """A string outside any webhook key: JSON in it is walked, anything else goes through the text rules."""
+    if not _mentions_webhook(value):
+        return value, False
+    if level < _WEBHOOK_JSON_LEVELS:
+        inner = _json_parse(value)
+        if inner is not None:
+            walked, changed = _webhook_json_walk(inner, False, depth + 1, level + 1)
+            return (_json_dump(walked, *_json_separators(value)) if changed else value), changed
+    clean = _scan_webhook_ids(value)
+    return clean, clean != value
+
+
+def _webhook_json_walk(value: Any, under_key: bool, depth: int, level: int) -> Tuple[Any, bool]:
+    """(value with every string and number under a webhook key replaced, whether anything changed)."""
+    if depth > _WEBHOOK_JSON_DEPTH:
+        raise _TooDeep
+    if isinstance(value, _JsonObject):
+        pairs, changed = _JsonObject(), False
+        for k, v in value:
+            nk = k
+            if not under_key:
+                nk, c = _webhook_json_string(
+                    k, depth, _WEBHOOK_JSON_LEVELS
+                )  # a key: text rules, never parsed
+                changed = changed or c
+            nv, c = _webhook_json_walk(
+                v, under_key or bool(_WEBHOOK_KEY.fullmatch(k)), depth + 1, level
+            )
+            pairs.append((nk, nv))
+            changed = changed or c
+        return (pairs if changed else value), changed
+    if isinstance(value, list):
+        items, changed = [], False
+        for v in value:
+            nv, c = _webhook_json_walk(v, under_key, depth + 1, level)
+            items.append(nv)
+            changed = changed or c
+        return (items if changed else value), changed
+    if under_key:
+        if isinstance(value, _JsonNumber) or (isinstance(value, str) and value):
+            return ASSIGNMENT_PLACEHOLDER, True
+        return value, False  # true, false, null and "" are not ids
+    if isinstance(value, str) and not isinstance(value, _JsonNumber):
+        return _webhook_json_string(value, depth, level)
+    return value, False
+
+
+def _json_separators(text: str) -> Tuple[str, str]:
+    """The item and key separators of the unit, sniffed: spaced when it writes '": ', compact otherwise."""
+    return (", ", ": ") if '": ' in text else (",", ":")
+
+
+def _json_str(value: str) -> str:
+    out = json.dumps(value, ensure_ascii=False)
+    try:
+        out.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate (from a "\\ud800" escape) stays escaped
+        out = json.dumps(value)
+    return out
+
+
+def _json_dump(value: Any, item_sep: str, key_sep: str) -> str:
+    if isinstance(value, _JsonObject):
+        return (
+            "{"
+            + item_sep.join(
+                _json_str(k) + key_sep + _json_dump(v, item_sep, key_sep) for k, v in value
+            )
+            + "}"
+        )
+    if isinstance(value, list):
+        return "[" + item_sep.join(_json_dump(v, item_sep, key_sep) for v in value) + "]"
+    if isinstance(value, _JsonNumber):
+        return str.__str__(value)
+    if isinstance(value, str):
+        return _json_str(value)
+    return "true" if value is True else "false" if value is False else "null"
+
+
+def _webhook_json_unit(text: str) -> Optional[str]:
+    """``text`` redacted through a JSON parse; None when the text rules must take it (not JSON, or past a cap)."""
+    value = _json_parse(text)
+    if value is None:
+        return None
+    try:
+        walked, changed = _webhook_json_walk(value, False, 0, 0)
+    except _TooDeep:
+        return None
+    if not changed:
+        return text
+    body = text.strip()
+    head, tail = text[: text.index(body[0])], text[text.rindex(body[-1]) + 1 :]
+    return head + _json_dump(walked, *_json_separators(text)) + tail
+
+
+def _redact_webhook_ids(text: str) -> str:
+    if not _mentions_webhook(text):
+        return text
+    if "\n" in text.strip():
+        whole = _webhook_json_unit(text)  # one document over several lines (pretty-printed)
+        if whole is not None:
+            return whole
+    out = []
+    for line in text.split("\n"):
+        if _mentions_webhook(line):
+            done = _webhook_json_unit(line)
+            line = _scan_webhook_ids(line) if done is None else done
+        out.append(line)
+    return "\n".join(out)
 
 
 # A one-time code beside the words that say what it is, either way round: "G-482913 is your Google
