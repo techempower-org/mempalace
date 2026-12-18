@@ -25,6 +25,7 @@ from .palace import (
     get_collection,
     mine_palace_lock,
 )
+from .compressed_source import physical_source
 from .source_identity import directory_identity
 
 
@@ -189,9 +190,13 @@ def _source_state(src: Path) -> Literal["present", "not_there", "unknown"]:
 
     ``unknown`` is every other failure: a path that could not be walked at
     all, which says nothing whatever about the leaf.
+
+    A ``<session>.jsonl`` whose bytes now live in ``<session>.jsonl.zst``
+    (a transcript retention job compressed it) is the ``.zst``'s to answer
+    for: its drawers stay while the compressed copy is there.
     """
     try:
-        os.stat(src)
+        os.stat(physical_source(src))
     except FileNotFoundError:
         return _STATE_NOT_THERE
     except (OSError, ValueError):
@@ -214,12 +219,15 @@ def _is_a_present_file(src: Path) -> bool:
     stores whatever string its caller passed, so those spellings reach a
     real palace without anything being corrupt.
 
+    A ``<session>.jsonl`` compressed to ``<session>.jsonl.zst`` answers
+    through the ``.zst``, as it does in :func:`_source_state`.
+
     Three answers collapse to ``False`` here on purpose: not a file, not
     there, and could not be read. Only the first of them corroborates a
     removal, so anything else has to keep the drawer.
     """
     try:
-        return stat_module.S_ISREG(os.stat(src).st_mode)
+        return stat_module.S_ISREG(os.stat(physical_source(src)).st_mode)
     except (OSError, ValueError):
         return False
 
