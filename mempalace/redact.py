@@ -2376,10 +2376,33 @@ _ID_FIELD = re.compile(
 )  # \Z, not $: "$" also matches before a final newline ("content_hash\n" is not this key)
 
 
-def _redact_value(value, skip_hex: bool = False):
-    """``value`` with its strings redacted, at any depth; the same object when nothing changed."""
+# A metadata key that names a credential (password, pin, secret, token, dbPassword, ...: the cue set of _HASH_CRED_CUE)
+# cues its value, at any depth: the nearest such key up the tree. Without it a context-only vault value (a short
+# all-digit password, a dictionary word) was kept under "password", because a value is redacted without its key.
+def _credential_key(key) -> bool:
+    return isinstance(key, str) and _HASH_CRED_CUE.search(key + ": ") is not None
+
+
+def _redact_cued(cue: str, value: str, skip_hex: bool = False) -> str:
+    """``value`` judged as ``"<cue>: <value>"``, so the key cues it. Fails closed: when the key's own text does not come
+    back unchanged, the split is not guessed and the whole value is replaced. The value part then goes through
+    ``redact`` alone as well, so nothing the plain pass takes is lost to the prefix."""
+    prefix = f"{cue}: "
+    clean = redact(prefix + value, skip_hex=skip_hex)
+    if not clean.startswith(prefix):
+        return _placeholder(HASH_KIND, value)
+    return redact(clean[len(prefix) :], skip_hex=skip_hex)
+
+
+def _redact_value(value, skip_hex: bool = False, cue=None):
+    """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``cue``: the nearest
+    credential-named key above it (see ``_credential_key``)."""
     if isinstance(value, str):
-        clean = redact(value, skip_hex=skip_hex)
+        clean = (
+            redact(value, skip_hex=skip_hex)
+            if cue is None
+            else _redact_cued(cue, value, skip_hex=skip_hex)
+        )
         return value if clean == value else clean
     if isinstance(value, dict):
         out = {
@@ -2389,12 +2412,13 @@ def _redact_value(value, skip_hex: bool = False):
                 and bool(_ID_FIELD.search(k))
                 and isinstance(v, str)
                 and bool(_WHOLE_HEX.fullmatch(v)),
+                k if _credential_key(k) else cue,
             )
             for k, v in value.items()
         }
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
-        out = [_redact_value(v) for v in value]
+        out = [_redact_value(v, cue=cue) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
@@ -2463,16 +2487,17 @@ def _redact_metadata(meta):
         return meta
     out = {}
     for k, v in meta.items():
-        if (
+        # The typed check comes first: a timestamp under an identity key ("id") is typed like under any other key.
+        if _typed_value(k, v):
+            clean = redact(v, skip_hex=k == "content_hash", skip_vault_hash=True)
+            out[k] = v if clean == v else clean
+        elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
             and isinstance(v, str)
             and _ONE_IDENTIFIER.fullmatch(v)
         ):
             out[k] = redact(v, skip_shapes=True)
-        elif _typed_value(k, v):
-            clean = redact(v, skip_hex=k == "content_hash", skip_vault_hash=True)
-            out[k] = v if clean == v else clean
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out

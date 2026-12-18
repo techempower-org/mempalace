@@ -946,3 +946,70 @@ def test_a_short_digit_fixed_value_stays_strong_but_never_takes_a_typed_timestam
     assert _cue_lines(_config) == []
     assert D6 not in R.redact(f"logged {D6} rows")
     assert R.redact_metadatas({"filed_at": STAMP})["filed_at"] == STAMP
+
+
+# A metadata key that names a credential cues its value (review of 6a33ecd): a short-digit value is listed context-only,
+# and a metadata value is redacted without its key, so before this "password": <the value> was kept. The key is now
+# the cue, at the top level and below it (the nearest credential-named key up the tree).
+CUED_METADATA = {
+    "password": lambda v: {"password": v},
+    "pin": lambda v: {"pin": v},
+    "secret": lambda v: {"secret": v},
+    "token": lambda v: {"token": v},
+    "camel-case": lambda v: {"dbPassword": v},
+    "nested-dict": lambda v: {"account": {"password": v}},
+    "nested-list": lambda v: {"pin_codes": [v, "x"]},
+    "nearest-cue-up-the-tree": lambda v: {"secret": {"history": {"rows": [v]}}},
+}
+
+
+def _free_short_digits(_config, monkeypatch):
+    _build_with(
+        _config,
+        monkeypatch,
+        [{"name": "p", "login": {"password": D6}}, {"name": "q", "login": {"password": PLAIN}}],
+        words=frozenset(),
+    )
+    assert len(_cue_lines(_config)) == 1  # D6 context-only, PLAIN strong
+
+
+@pytest.mark.parametrize("shape", list(CUED_METADATA.values()), ids=list(CUED_METADATA))
+def test_a_short_digit_value_under_a_credential_key_in_metadata_is_redacted(
+    _config, monkeypatch, shape
+):
+    _free_short_digits(_config, monkeypatch)
+    out = R.redact_metadatas(shape(D6))
+    assert D6 not in json.dumps(out) and GONE in json.dumps(out), out
+
+
+PLAIN_METADATA = {
+    "note": lambda v: {"note": v},
+    "count": lambda v: {"count": v},
+    "rows": lambda v: {"rows": v},
+    "nested": lambda v: {"stats": {"rows": [v]}},
+}
+
+
+@pytest.mark.parametrize("shape", list(PLAIN_METADATA.values()), ids=list(PLAIN_METADATA))
+def test_the_same_digits_under_a_key_that_names_no_credential_are_kept(_config, monkeypatch, shape):
+    _free_short_digits(_config, monkeypatch)
+    assert R.redact_metadatas(shape(D6)) == shape(D6)
+
+
+def test_a_credential_key_whose_own_text_is_redacted_takes_the_whole_value(_config, monkeypatch):
+    # The value is judged as "<key>: <value>". When the key's own text changes (here it holds a listed value), the split
+    # back into the value is not guessed: the whole value is replaced.
+    _free_short_digits(_config, monkeypatch)
+    key = PLAIN + " password"
+    out = R.redact_metadatas({key: D6 + " and more"})
+    assert out == {key: GONE}, out
+
+
+def test_a_timestamp_under_an_identity_key_is_typed(_config):
+    # The typed check runs before the identity branch, so a timestamp under "id" keeps its fraction like under any key.
+    _write(_config, values=(PLAIN, D6))
+    for key in ("id", "ids", "drawer_id"):
+        assert R.redact_metadatas({key: STAMP}) == {key: STAMP}, key
+    assert (
+        D6 not in R.redact_metadatas({"id": "x " + STAMP})["id"]
+    )  # control: not typed, the pass runs
