@@ -73,13 +73,14 @@ starting ``_mpr``; one that breaks these fails closed.
 A webhook id beside its label is replaced (#692). Its limits:
 
 - JSON (a line, or the whole text, that parses as a JSON object or array): every string and number at any
-  depth under a webhook key (the label set, matched whole and case-insensitively, also when the key is
-  spelled with ``\\u`` escapes) is replaced; ``true``, ``false`` and ``null`` there are kept. A string that is
+  depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
+  when spelled with ``\\u`` escapes) is replaced; ``true``, ``false`` and ``null`` there are kept. A string that is
   itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
   through the text rules below, decoded. A line is written back only when something changed: duplicate keys,
   key order and the text of every number are kept, but the changed line loses its original inner whitespace
   (one separator style, sniffed from the line; a pretty-printed document comes back on one line). That is
-  accepted. A unit past 4 MiB, nested past 64 levels, or that is not valid JSON goes through the text rules.
+  accepted. A written-back unit spells its strings decoded, so it goes through every pass again. A unit past
+  4 MiB, nested past 64 levels, or that is not valid JSON goes through the text rules.
 - An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
   unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
   values that hold a digit. Outside a JSON unit, a value that opens a list or an object (``[`` or ``{``), or
@@ -1596,10 +1597,26 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     names a digest or an id (a content hash for dedup); every other rule still applies.
     ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else; it is
     used only for one identifier in an identity metadata field (``_redact_metadata``)."""
-    passes = patterns()
     if not text:
         return text
     clean = text
+    # A JSON unit the webhook pass wrote back spells its strings decoded, after the passes before it saw them escaped
+    # ("acme_\\u00312345678" comes back as "acme_12345678"), so the result goes through every pass again. A second
+    # round writes nothing back (its ids are placeholders already); the cap is a backstop.
+    for _ in range(_REWRITE_ROUNDS):
+        clean, rewrote = _redact_once(clean, skip_hex, skip_shapes)
+        if not rewrote:
+            break
+    return text if clean == text else clean
+
+
+_REWRITE_ROUNDS = 3
+
+
+def _redact_once(text: str, skip_hex: bool, skip_shapes: bool) -> Tuple[str, bool]:
+    """One run of every pass: (the text, whether the webhook pass wrote a JSON unit back)."""
+    passes = patterns()
+    clean, rewrote = text, False
     for combined, kinds in passes:
 
         def replace(m: re.Match, kinds=kinds) -> str:
@@ -1636,12 +1653,13 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
             clean = _redact_assignments(clean, wide=True)
         settled = clean
         clean = _redact_bare_key_values(clean)
-        clean = _redact_webhook_ids(clean)
+        clean, rw = _redact_webhook_json(clean)
+        rewrote = rewrote or rw
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex)
         if clean == settled:
             break
-    return text if clean == text else clean
+    return clean, rewrote
 
 
 _ASSIGNMENT_PASSES = 8
@@ -1772,11 +1790,16 @@ def _scan_webhook_ids(text: str) -> str:
 # as a JSON object or array is walked, every string and number under a webhook key is replaced, and the unit is
 # written back only when something changed. Whatever does not parse, or passes a cap, goes to the text rules, so no
 # input fares worse than with the text rules alone.
-_WEBHOOK_KEY = re.compile(r"(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)")
+# a key that ends in a webhook label ("Device with webhook id"), with the text rules' left boundary, so the JSON path
+# takes every value the text rules took after such a key, and "not-webhook_id" or "webhook_id_suffix" stay out
+_WEBHOOK_KEY = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)\Z"
+)
 _WEBHOOK_JSON_MAX = 4 * 1024 * 1024  # characters in one parsed unit
 _WEBHOOK_JSON_DEPTH = 64  # containers, counted through JSON stored in strings
 _WEBHOOK_JSON_LEVELS = 4  # JSON in a string in a string ...
-_JSON_U_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+# any run of backslashes before "u": inside JSON in a string the escape is escaped again ("\\\\u0077")
+_JSON_U_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
 
 
 class _JsonNumber(str):
@@ -1848,7 +1871,7 @@ def _webhook_json_walk(value: Any, under_key: bool, depth: int, level: int) -> T
                 )  # a key: text rules, never parsed
                 changed = changed or c
             nv, c = _webhook_json_walk(
-                v, under_key or bool(_WEBHOOK_KEY.fullmatch(k)), depth + 1, level
+                v, under_key or _WEBHOOK_KEY.search(k) is not None, depth + 1, level
             )
             pairs.append((nk, nv))
             changed = changed or c
@@ -1917,20 +1940,30 @@ def _webhook_json_unit(text: str) -> Optional[str]:
     return head + _json_dump(walked, *_json_separators(text)) + tail
 
 
-def _redact_webhook_ids(text: str) -> str:
+def _redact_webhook_json(text: str) -> Tuple[str, bool]:
+    """(``text`` with its webhook ids replaced, whether a JSON unit was written back). A written-back unit spells every
+    string decoded ("\\u0031" comes back as "1"), so redact() runs every pass over it once more."""
     if not _mentions_webhook(text):
-        return text
+        return text, False
     if "\n" in text.strip():
         whole = _webhook_json_unit(text)  # one document over several lines (pretty-printed)
         if whole is not None:
-            return whole
-    out = []
+            return whole, whole != text
+    out, rewrote = [], False
     for line in text.split("\n"):
         if _mentions_webhook(line):
             done = _webhook_json_unit(line)
-            line = _scan_webhook_ids(line) if done is None else done
+            if done is None:
+                line = _scan_webhook_ids(line)
+            else:
+                rewrote = rewrote or done != line
+                line = done
         out.append(line)
-    return "\n".join(out)
+    return "\n".join(out), rewrote
+
+
+def _redact_webhook_ids(text: str) -> str:
+    return _redact_webhook_json(text)[0]
 
 
 # A one-time code beside the words that say what it is, either way round: "G-482913 is your Google

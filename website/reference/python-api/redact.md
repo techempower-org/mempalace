@@ -77,13 +77,14 @@ starting ``_mpr``; one that breaks these fails closed.
 A webhook id beside its label is replaced (#692). Its limits:
 
 - JSON (a line, or the whole text, that parses as a JSON object or array): every string and number at any
-  depth under a webhook key (the label set, matched whole and case-insensitively, also when the key is
-  spelled with ``\u`` escapes) is replaced; ``true``, ``false`` and ``null`` there are kept. A string that is
+  depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
+  when spelled with ``\u`` escapes) is replaced; ``true``, ``false`` and ``null`` there are kept. A string that is
   itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
   through the text rules below, decoded. A line is written back only when something changed: duplicate keys,
   key order and the text of every number are kept, but the changed line loses its original inner whitespace
   (one separator style, sniffed from the line; a pretty-printed document comes back on one line). That is
-  accepted. A unit past 4 MiB, nested past 64 levels, or that is not valid JSON goes through the text rules.
+  accepted. A written-back unit spells its strings decoded, so it goes through every pass again. A unit past
+  4 MiB, nested past 64 levels, or that is not valid JSON goes through the text rules.
 - An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
   unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
   values that hold a digit. Outside a JSON unit, a value that opens a list or an object (``[`` or ``&#123;``), or

@@ -3429,6 +3429,46 @@ def test_a_line_past_the_size_cap_goes_to_the_text_scanner():
     assert _redact_webhook_ids(text) == _scan_webhook_ids(text)
 
 
+def test_a_key_escaped_inside_json_in_a_string_passes_the_prefilter():
+    # review of 305287e: the outer escape of an inner \u escape ("\\u0077") left a backslash inside "webhook"
+    inner = '{"\\u0077\\u0065bhook_id":"' + _WH_ID + '","n":2}'
+    out = redact(json.dumps({"log": inner}))
+    assert _WH_ID not in out
+    assert json.loads(json.loads(out)["log"])["n"] == 2
+
+
+@pytest.mark.parametrize("key", ["Device with webhook id", "the webhook ids", "local webhook"])
+def test_a_key_that_ends_in_a_webhook_label_names_its_value(key):
+    # review of 305287e: the text rules took the value after such a key; the JSON path must too
+    out = redact(json.dumps({key: _WH_ID, "n": 1}))
+    assert _WH_ID not in out and json.loads(out)["n"] == 1
+
+
+@pytest.mark.parametrize(
+    "key", ["not-webhook_id", "x.webhook_id", "webhook_id_suffix", "mywebhook_id"]
+)
+def test_a_key_that_only_contains_a_label_does_not(key):
+    text = json.dumps({key: _WH_ID})
+    assert redact(text) == text
+
+
+def test_a_rewritten_unit_goes_through_every_pass_again(_config):
+    # review of 305287e: a rewrite writes "1" as "1", after the configured pass already ran on the escaped spelling
+    (_config / "config.json").write_text('{"secret_patterns": ["acme_[0-9]{8}"]}')
+    text = '{"webhook_id":"' + _WH_ID + '","note":"acme_\\u0031' + "2345678" + '"}'
+    out = redact(text)
+    assert "acme_12345678" not in out and _WH_ID not in out
+    assert json.loads(out)["note"] == "[redacted custom]"
+    assert redact(out) == out
+
+
+def test_a_placeholder_under_a_webhook_key_is_not_a_change():
+    from mempalace.redact import _redact_webhook_json
+
+    out = redact(json.dumps({"webhook_ids": [_WH_ID, {"a": _WH_ID}], "n": 1}))
+    assert _redact_webhook_json(out) == (out, False)
+
+
 @pytest.mark.parametrize(
     "make",
     [
