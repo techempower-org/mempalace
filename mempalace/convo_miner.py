@@ -1617,7 +1617,11 @@ def mine_sessions(
             # Parse JSONL transcript (Claude Code shape), streamed; a .jsonl.zst decompressed.
             with open_transcript_text(filepath, JSONL_STREAM_MAX_BYTES, "replace") as f:
                 fields = _session_manifest_fields(f)
-        except (OSError, CompressedSourceError):
+        except CompressedSourceError as exc:
+            print(f"  ! {filepath.name[:50]:50} not read: {exc}", file=sys.stderr)
+            skipped += 1
+            continue
+        except OSError:
             skipped += 1
             continue
         first_user_msg = fields["first_user_msg"]

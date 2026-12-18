@@ -36,7 +36,9 @@ later mine instead.
 def is_compressed(path) -> bool
 ```
 
-Whether ``path`` names a compressed session transcript.
+Whether ``path`` names a compressed session transcript: exactly ``.jsonl.zst``, as the ``zstd`` tool writes it.
+
+Case-sensitive, so that every name this accepts is one :func:`physical_source` finds again.
 
 ### `logical_source`
 
