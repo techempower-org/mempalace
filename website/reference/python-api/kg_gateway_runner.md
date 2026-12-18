@@ -94,6 +94,16 @@ The gateway refused this one request (a 4xx that is not auth or budget): skip th
 def __init__(self, reason: str)
 ```
 
+### `class ExcludedBeforeSend(Exception)`
+
+The drawer failed the exclusions (or its text changed) when checked again right before a send.
+
+#### `__init__`
+
+```python
+def __init__(self, reason: str)
+```
+
 ### `class Transient(Exception)`
 
 #### `__init__`
@@ -365,10 +375,15 @@ def __init__(self, cfg: Config, store: Any, client: GatewayClient, ledger: Ledge
 #### `call`
 
 ```python
-async def call(self, messages: List[dict], fp: str) -> Reply
+async def call(self, messages: List[dict], fp: str, recheck: Optional[Callable[[], Awaitable[Optional[str]]]] = None) -> Reply
 ```
 
-One guarded call: admit (guards + reservation), send, settle.
+One guarded call: admit (guards + reservation), check the drawer again, send, settle.
+
+``recheck`` runs after the admission (the pacer wait included) and right before the send, so a
+drawer judged secret, moved to a skip wing or private path, or edited while it waited is not sent
+from the text fetched earlier. It returns a reason or None; a reason, or a failure, releases the
+reservation (nothing went out).
 
 #### `process`
 
