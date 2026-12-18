@@ -340,7 +340,12 @@ class _NotAnException(BaseException):
     """Not an Exception: a formatter guarded by ``except Exception`` would let it out."""
 
 
-def test_a_sqlstate_raising_a_non_exception_gives_the_fallback_line(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "raised", [_NotAnException, KeyboardInterrupt, SystemExit], ids=lambda c: c.__name__
+)
+def test_a_sqlstate_raising_a_non_exception_gives_the_fallback_line(monkeypatch, capsys, raised):
+    """Fail closed: even a KeyboardInterrupt or SystemExit raised while reading the error gives the literal
+    line and status 1. Only an interrupt from the backfill itself is raised again."""
     dsn = _fake_dsn()
 
     class DriverError(Exception):
@@ -348,7 +353,7 @@ def test_a_sqlstate_raising_a_non_exception_gives_the_fallback_line(monkeypatch,
 
         @property
         def sqlstate(self):
-            raise _NotAnException(f"metadata unavailable for {dsn}")
+            raise raised(f"metadata unavailable for {dsn}")
 
     module = types.ModuleType("psycopg.fake_errors")
     module.DriverError = DriverError
@@ -356,7 +361,11 @@ def test_a_sqlstate_raising_a_non_exception_gives_the_fallback_line(monkeypatch,
     monkeypatch.setattr(backfill_age, "backfill", lambda **kw: _raise(DriverError(kw["dsn"])))
     monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", dsn)
 
-    assert backfill_age.main([]) == 1
+    try:
+        status = backfill_age.main([])
+    except BaseException as escaped:  # noqa: BLE001 - an escaped KeyboardInterrupt would stop pytest itself
+        pytest.fail(f"{type(escaped).__name__} escaped main()")
+    assert status == 1
     err = capsys.readouterr().err
     assert err == FALLBACK + "\n"
     _assert_no_piece(_password(dsn), err)
@@ -474,7 +483,8 @@ sys.exit(backfill_age.main([]))
 
 _TAIL = " (details withheld: they can quote the DSN)\n"
 # An uncaught KeyboardInterrupt ends the interpreter by SIGINT on POSIX, which the parent sees as
-# -SIGINT (-2). On Windows the interpreter exits with STATUS_CONTROL_C_EXIT (0xC000013A).
+# -SIGINT (-2). On Windows, CPython exits with STATUS_CONTROL_C_EXIT (0xC000013A): CPython's own
+# behaviour (since 3.8), not something this module sets, and not run here (the Windows job is dispatch-only).
 _INTERRUPTED = 0xC000013A if sys.platform == "win32" else -signal.SIGINT
 
 # kind: (exact first stderr line, exit status). For a KeyboardInterrupt the interpreter then prints a
