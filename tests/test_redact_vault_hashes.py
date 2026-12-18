@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 
 import pytest
 
@@ -918,9 +917,9 @@ def test_a_timestamp_with_non_ascii_digits_is_not_typed_and_goes_through_the_pas
     seen = []
     spans = R._HashPass.spans
 
-    def spy(self, text):
+    def spy(self, text, *a):
         seen.append(text)
-        return spans(self, text)
+        return spans(self, text, *a)
 
     monkeypatch.setattr(R._HashPass, "spans", spy)
     R.redact_metadatas({"filed_at": stamp})
@@ -965,6 +964,14 @@ CUED_METADATA = {
     "long-key": lambda v: {"password_" + "x" * 50: v},
     "long-camel-case-key": lambda v: {"dbPasswordFor" + "x" * 50: v},
     "long-nested-key": lambda v: {"account": {"pin_" + "y" * 60: [v]}},
+    # the whole value is credential context: no cue window, and not only the first token (review of e7c0569)
+    "leading-whitespace": lambda v: {"password": " " * 50 + v},
+    "leading-whitespace-in-a-list": lambda v: {"password": [" " * 50 + v]},
+    "leading-whitespace-in-a-tuple": lambda v: {"secret": {"a": (" " * 50 + v,)}},
+    "not-the-first-token": lambda v: {"password": "old one " + v},
+    "long-prose": lambda v: {
+        "password": "the old garage code we used for years and years was " + v
+    },
 }
 
 
@@ -1001,27 +1008,16 @@ def test_the_same_digits_under_a_key_that_names_no_credential_are_kept(_config, 
     assert R.redact_metadatas(shape(D6)) == shape(D6)
 
 
-def test_a_credential_key_whose_cue_word_comes_back_changed_takes_the_whole_value(
-    _config, monkeypatch
-):
-    # The value is judged as "<cue word>: <value>". When that prefix does not come back unchanged (here the cue word is
-    # itself a listed value), the split back into the value is not guessed: the whole value is replaced.
-    word = "pass" + "phrase"
-    _build_with(
-        _config,
-        monkeypatch,
-        [{"name": "p", "login": {"password": D6}}, {"name": "q", "login": {"password": word}}],
-        words=frozenset(),
-    )
-    out = R.redact_metadatas({"my_" + word: "kept " + "text"})
-    assert out == {"my_" + word: GONE}, out
-
-
-def test_a_credential_key_with_no_cue_word_takes_the_whole_value(_config, monkeypatch):
-    # Every key the cue set accepts holds a cue word today; should one ever not, the value is replaced, not guessed.
-    _free_short_digits(_config, monkeypatch)
-    monkeypatch.setattr(R, "_CUE_WORD", re.compile(r"(?!)"))
-    assert R.redact_metadatas({"password": "kept " + "text"}) == {"password": GONE}
+def test_a_dictionary_word_password_under_a_credential_key_is_redacted(_config, monkeypatch):
+    # A dictionary-word password is context-only too: under a credential-named key it is taken anywhere in the value;
+    # under a plain key, as in prose, it is kept.
+    _build_with(_config, monkeypatch, [{"name": "w", "login": {"password": WORDY}}])
+    assert len(_cue_lines(_config)) == 1
+    out = R.redact_metadatas({"password": "it was " + WORDY + " then"})
+    assert WORDY not in json.dumps(out) and GONE in json.dumps(out), out
+    assert R.redact_metadatas({"note": "it was " + WORDY + " then"}) == {
+        "note": "it was " + WORDY + " then"
+    }
 
 
 def test_a_timestamp_under_an_identity_key_is_typed(_config):

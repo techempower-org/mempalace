@@ -911,7 +911,9 @@ class _HashPass:
             )
         return cache[start]
 
-    def spans(self, text: str) -> List[Tuple[int, int]]:
+    def spans(self, text: str, all_cued: bool = False) -> List[Tuple[int, int]]:
+        # all_cued: the whole text is credential context (a value under a credential-named metadata key), so a
+        # context-only value is taken anywhere in it, with no cue to look back for.
         # Two views of the text, each the same length as it, so every span maps straight back; existing
         # placeholders are blanked in both and never looked into. The first also blanks JSON escapes, so a
         # "\n" never glues an "n" onto the next token. The second keeps them (a backslash is a delimiter of
@@ -938,7 +940,9 @@ class _HashPass:
                     if cand not in seen:
                         seen[cand] = self._tier(cand)
                     tier = seen[cand]
-                    hit = tier == "always" or (tier == "cue" and self._cued(raw, m.start(), cued))
+                    hit = tier == "always" or (
+                        tier == "cue" and (all_cued or self._cued(raw, m.start(), cued))
+                    )
                     if hit:
                         hits.append((m.start(), end - k))
                         break
@@ -950,8 +954,8 @@ class _HashPass:
                 merged.append((s, e))
         return merged
 
-    def sub(self, repl: Any, text: str) -> str:
-        spans = self.spans(text)
+    def sub(self, repl: Any, text: str, all_cued: bool = False) -> str:
+        spans = self.spans(text, all_cued)
         if not spans:
             return text
         out, pos = [], 0
@@ -1583,7 +1587,11 @@ def _placeholder(kind: str, value: str) -> str:
 
 
 def redact(
-    text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_vault_hash: bool = False
+    text: str,
+    skip_hex: bool = False,
+    skip_shapes: bool = False,
+    skip_vault_hash: bool = False,
+    cued: bool = False,
 ) -> str:
     """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
     only the #619 ``hex`` shape, and is used only for a whole-hex value under a metadata key that
@@ -1591,7 +1599,9 @@ def redact(
     ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else; it is
     used only for one identifier in an identity metadata field (``_redact_metadata``).
     ``skip_vault_hash=True`` skips only the vault-hash pass; it is used only for a typed metadata
-    value (``_typed_value``: a timestamp, a content hash)."""
+    value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the whole text credential context for
+    the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
+    credential-named metadata key (``_credential_key``)."""
     passes = patterns()
     if not text:
         return text
@@ -1606,7 +1616,10 @@ def redact(
             kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
             return _placeholder(kind, m.group(0))
 
-        clean = combined.sub(replace, clean)
+        if cued and isinstance(combined, _HashPass):
+            clean = combined.sub(replace, clean, all_cued=True)
+        else:
+            clean = combined.sub(replace, clean)
     clean = _redact_codes(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
@@ -2377,40 +2390,19 @@ _ID_FIELD = re.compile(
 
 
 # A metadata key that names a credential (password, pin, secret, token, dbPassword, ...: the cue set of _HASH_CRED_CUE)
-# cues its value, at any depth: the nearest such key up the tree. Without it a context-only vault value (a short
-# all-digit password, a dictionary word) was kept under "password", because a value is redacted without its key.
+# makes its whole value credential context, at any depth: every string under it, through dicts, lists and tuples. A
+# context-only vault value (a short all-digit password, a dictionary word) is then taken anywhere in that value, with
+# no window and no prefix; without it, such a value was kept under "password", because a value is redacted without
+# its key. Over-redaction there is the safe direction. Document text keeps the cue rule (only right after a cue).
 def _credential_key(key) -> bool:
     return isinstance(key, str) and _HASH_CRED_CUE.search(key + ": ") is not None
 
 
-_CUE_WORD = re.compile(r"(?i)(?:" + _CUE_ASSIGN + r")")
-
-
-def _redact_cued(cue: str, value: str, skip_hex: bool = False) -> str:
-    """``value`` judged as ``"<cue word>: <value>"``, the cue word being the one the key names (``password`` in
-    ``db_password_main``), so the key cues it at any length: the vault-hash pass looks back only _HASH_CUE_WINDOW
-    characters for its cue, which a long key would overrun. Fails closed: with no cue word in the key, or when the
-    prefix does not come back unchanged, the split is not guessed and the whole value is replaced. The value part then
-    goes through ``redact`` alone as well, so nothing the plain pass takes is lost to the prefix."""
-    word = _CUE_WORD.search(cue)
-    if word is None:
-        return _placeholder(HASH_KIND, value)
-    prefix = f"{word.group(0)}: "
-    clean = redact(prefix + value, skip_hex=skip_hex)
-    if not clean.startswith(prefix):
-        return _placeholder(HASH_KIND, value)
-    return redact(clean[len(prefix) :], skip_hex=skip_hex)
-
-
-def _redact_value(value, skip_hex: bool = False, cue=None):
-    """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``cue``: the nearest
-    credential-named key above it (see ``_credential_key``)."""
+def _redact_value(value, skip_hex: bool = False, cued: bool = False):
+    """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``cued``: a
+    credential-named key is above it (see ``_credential_key``)."""
     if isinstance(value, str):
-        clean = (
-            redact(value, skip_hex=skip_hex)
-            if cue is None
-            else _redact_cued(cue, value, skip_hex=skip_hex)
-        )
+        clean = redact(value, skip_hex=skip_hex, cued=cued)
         return value if clean == value else clean
     if isinstance(value, dict):
         out = {
@@ -2420,13 +2412,13 @@ def _redact_value(value, skip_hex: bool = False, cue=None):
                 and bool(_ID_FIELD.search(k))
                 and isinstance(v, str)
                 and bool(_WHOLE_HEX.fullmatch(v)),
-                k if _credential_key(k) else cue,
+                cued or _credential_key(k),
             )
             for k, v in value.items()
         }
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
-        out = [_redact_value(v, cue=cue) for v in value]
+        out = [_redact_value(v, cued=cued) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
