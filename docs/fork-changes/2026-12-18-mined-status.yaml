@@ -28,12 +28,11 @@ body: |
   current. One prefetch_mined_set read covers every file; it gains an
   optional seen set so never and stale come from that same read. Exit 0
   when every file is current, 1 when any is stale or never, 2 when any is
-  unverified or the palace cannot be opened, 64 on a usage error.
+  unverified, the palace cannot be opened, or on a usage error.
 tests: 32 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
 files:
 - mempalace/palace/mined.py
 - mempalace/cli/cmd_query.py
-- mempalace/cli/__init__.py
 - mempalace/cli/parser.py
 - mempalace/compressed_source.py
 - pyproject.toml

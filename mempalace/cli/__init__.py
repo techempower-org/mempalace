@@ -91,9 +91,7 @@ from ..version import __version__
 #      group named without an action)
 #   64 the daemon answered and REJECTED a well-formed request (a 4xx —
 #      an unknown room filter, a refused credential, a read-only /cypher
-#      write). Nothing else uses 64, with one exception: `mined-status`,
-#      whose 2 means "unverified" to a retention gate, exits 64 on its own
-#      usage errors, and there a daemon refusal reads unverified (2).
+#      write). Nothing else uses 64.
 #
 # 2 vs 64 on a 4xx is decided by WHO could not proceed, not by the status
 # number (#518):
