@@ -25,6 +25,7 @@ from .palace import (
     get_collection,
     mine_palace_lock,
 )
+from .compressed_source import physical_source
 from .source_identity import directory_identity
 
 
@@ -189,9 +190,13 @@ def _source_state(src: Path) -> Literal["present", "not_there", "unknown"]:
 
     ``unknown`` is every other failure: a path that could not be walked at
     all, which says nothing whatever about the leaf.
+
+    A ``<session>.jsonl`` whose bytes now live in ``<session>.jsonl.zst``
+    (a transcript retention job compressed it) is the ``.zst``'s to answer
+    for: its drawers stay while the compressed copy is there.
     """
     try:
-        os.stat(src)
+        os.stat(physical_source(src))
     except FileNotFoundError:
         return _STATE_NOT_THERE
     except (OSError, ValueError):
