@@ -1,0 +1,1503 @@
+"""Paced, capped KG triple extraction through an OpenAI-compatible gateway.
+
+Opt-in. Nothing here runs unless an operator installs and starts it with a full config. It sends
+drawer text to the configured endpoint, which may be a hosted model, so it is for operators who
+have chosen that trade. The default extraction path stays the local worker
+(``kg_triple_worker``), and that path is unchanged apart from the optional ``extractor`` edge
+property, which is omitted when None.
+
+What it does: it drains ``mempalace_kg_extraction_queue``, but only rows queued at or after a
+configured cutoff, newest first, so an old backlog is never claimed. Each drawer gets one chat
+call, using the write-through prompt with the predicate rule closed to the canonical
+vocabulary. Its triples go to AGE with the same mapping, ``valid_from`` and ``drawer:<id>``
+context as the local worker, plus ``extractor=<tag>``.
+
+The guards. Each is checked before every call, retries included:
+
+  1. kill switch: the stop file exists, so release the claimed rows and exit 0;
+  2. deadline: exit 0;
+  3. total cap: spent + reserved + this call's worst case > the cap, so exit 0;
+  4. day cap: the same per calendar day in ``DAY_TZ``, so release and sleep to the next day;
+  5. pacer: at most ``RATE_PER_MIN`` call starts in any trailing 60 s (ceiling 50), at most
+     ``CONCURRENCY`` calls in flight (ceiling 2).
+
+The spend ledger (SQLite) reserves each call's worst case before it is sent. The worst case is
+every prompt byte as one input token plus ``max_tokens`` out, at the configured price. When the
+response comes back, the call settles at the price applied to the response's ``usage``. A
+timeout, a transport error, a 5xx or a missing ``usage`` settles at the reservation, because the
+call may have been billed. The caps therefore hold with calls in flight and across restarts.
+
+A reply that does not parse as a JSON array is retried once. A second failure marks the row done
+with ``error='gw:parse_failed'`` and writes no triples. Excluded drawers are never sent; they are
+marked ``error='gw:excluded:<reason>'``. The exclusions are skip wings, a ``secret`` judgement,
+a private source path, a secret-pattern hit, and text that redaction would change.
+
+The key is read from a file that only its owner can read. It goes into the Authorization header
+and nowhere else: never into argv, logs, the ledger, or error text. Logs carry drawer
+fingerprints, counts and money, never drawer text or triples.
+
+Exit status: 0 for a deliberate stop (kill switch, deadline, total cap), 1 for repeated
+transient failures (systemd may restart), 2 for bad config, 3 for an auth or request failure
+from the gateway (do not restart).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import socket
+import sqlite3
+import stat
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+
+from .kg_llm_extractor import (
+    _DOCUMENT_PLACEHOLDER,
+    MAX_TRIPLES,
+    PROMPT_TEMPLATE,
+    Triple,
+    _parse_json_blob,
+    _scan_balanced_array,
+    _truncate,
+    _validate,
+)
+
+logger = logging.getLogger("mempalace.kg_gateway_runner")
+
+ENV_PREFIX = "MEMPALACE_KG_GW_"
+MAX_RATE_PER_MIN = 50  # hard ceiling; config above it is refused
+MAX_CONCURRENCY = 2  # hard ceiling; config above it is refused
+MAX_TOKENS = 1024
+PACER_WINDOW_S = 60.0
+BACKOFF_429_S = 60.0
+BACKOFF_TRANSIENT_S = 30.0
+MAX_CONSECUTIVE_TRANSIENT = 5
+MAX_CONSECUTIVE_REJECTED = 3
+TOKEN_OVERHEAD = 64  # chat framing tokens on top of the prompt bytes, for the worst case
+ERROR_PREFIX = "gw:"
+
+EXIT_STOP, EXIT_TRANSIENT, EXIT_CONFIG, EXIT_FATAL = 0, 1, 2, 3
+
+
+# ── prompt ────────────────────────────────────────────────────────────
+
+OLD_PREDICATE_RULE = "- predicate is a lowercase verb phrase (works_on, depends_on, created_by, migrated_from, etc.)\n"
+
+
+def vocab_prompt_template() -> str:
+    """The write-through prompt with the predicate rule closed to the canonical relations."""
+    from .kg_canonical_vocab import CANONICAL_RELATIONS
+
+    names = [c.name for c in CANONICAL_RELATIONS]
+    new_rule = (
+        "- predicate MUST be exactly one of these names: "
+        + ", ".join(names)
+        + ". Use the closest one; if none fits, leave that fact out.\n"
+    )
+    if PROMPT_TEMPLATE.count(OLD_PREDICATE_RULE) != 1:
+        raise RuntimeError("the write-through prompt's predicate rule moved; update the runner")
+    return PROMPT_TEMPLATE.replace(OLD_PREDICATE_RULE, new_rule)
+
+
+def build_messages(template: str, document: str) -> List[dict]:
+    return [
+        {"role": "user", "content": template.replace(_DOCUMENT_PLACEHOLDER, _truncate(document))}
+    ]
+
+
+def extractor_tag(model: str, template: str) -> str:
+    return f"{model}/vocab-{hashlib.sha256(template.encode()).hexdigest()[:8]}"
+
+
+def fingerprint(drawer_id: str) -> str:
+    return hashlib.sha256(drawer_id.encode()).hexdigest()[:12]
+
+
+def parse_reply(content: str) -> Tuple[bool, List[Triple]]:
+    """(parsed, triples). Parsed means a JSON array (or a ``{"triples": [...]}`` style object) was
+    found; a parsed ``[]`` is a success with no triples."""
+    raw = (content or "").strip()
+    ok = False
+    strict_obj: Any = None
+    try:
+        strict = json.loads(raw)
+        strict_obj = strict
+        if isinstance(strict, list):
+            ok = True
+        elif isinstance(strict, dict):
+            ok = any(
+                isinstance(strict.get(k), list)
+                for k in ("triples", "facts", "result", "results", "data")
+            )
+            ok = ok or all(
+                isinstance(strict.get(k), str) for k in ("subject", "predicate", "object")
+            )
+    except ValueError:
+        cand = _scan_balanced_array(raw)
+        if cand is not None:
+            try:
+                ok = isinstance(json.loads(cand), list)
+            except ValueError:
+                ok = False
+    if not ok:
+        return False, []
+    triples: List[Triple] = []
+    items = _parse_json_blob(raw)
+    if isinstance(strict_obj, dict) and all(
+        isinstance(strict_obj.get(k), str) for k in ("subject", "predicate", "object")
+    ):
+        items = [strict_obj]  # the shared parser keeps only three fields of a lone object
+    for item in items:
+        t = _validate(item)
+        if t is not None:
+            triples.append(t)
+        if len(triples) >= MAX_TRIPLES:
+            break
+    return True, triples
+
+
+# ── config ────────────────────────────────────────────────────────────
+
+
+class ConfigError(Exception):
+    pass
+
+
+def _parse_ts(value: str, name: str) -> datetime:
+    try:
+        ts = datetime.fromisoformat(value)
+    except ValueError as e:
+        raise ConfigError(f"{name} is not an ISO-8601 time") from e
+    if ts.tzinfo is None:
+        raise ConfigError(f"{name} needs a UTC offset")
+    return ts
+
+
+@dataclass
+class Config:
+    endpoint: str
+    model: str
+    key_file: Path
+    price_in_per_mtok: float
+    price_out_per_mtok: float
+    day_cap_usd: float
+    total_cap_usd: float
+    deadline: datetime
+    queued_since: datetime
+    state_dir: Path
+    stop_file: Path
+    day_tz: str = "UTC"
+    rate_per_min: int = MAX_RATE_PER_MIN
+    concurrency: int = MAX_CONCURRENCY
+    skip_wings: frozenset = frozenset()
+    private_path_prefixes: Tuple[str, ...] = ()
+    disable_thinking: bool = True
+    allow_plaintext: bool = False
+    poll_interval_s: float = 30.0
+    timeout_s: float = 120.0
+    claim_lease_s: int = 900
+
+    def __post_init__(self) -> None:
+        if not (0 < self.rate_per_min <= MAX_RATE_PER_MIN):
+            raise ConfigError(f"RATE_PER_MIN must be 1..{MAX_RATE_PER_MIN}")
+        if not (0 < self.concurrency <= MAX_CONCURRENCY):
+            raise ConfigError(f"CONCURRENCY must be 1..{MAX_CONCURRENCY}")
+        for name in ("price_in_per_mtok", "price_out_per_mtok", "day_cap_usd", "total_cap_usd"):
+            v = getattr(self, name)
+            # ``float()`` accepts inf and nan; either would switch a spend guard off.
+            if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
+                raise ConfigError(f"{name.upper()} must be a finite number > 0")
+        if not self.skip_wings:
+            raise ConfigError("SKIP_WINGS / SKIP_WINGS_FILE name no wings (exclusions fail closed)")
+        check_endpoint(self.endpoint, self.allow_plaintext)
+        if self.day_cap_usd > self.total_cap_usd:
+            raise ConfigError("DAY_CAP_USD is above TOTAL_CAP_USD")
+        try:
+            from zoneinfo import ZoneInfo
+
+            ZoneInfo(self.day_tz)
+        except Exception as e:  # noqa: BLE001
+            raise ConfigError("DAY_TZ is not a known time zone") from e
+
+    @classmethod
+    def from_env(cls, env: Optional[Dict[str, str]] = None) -> "Config":
+        env = dict(os.environ if env is None else env)
+
+        def get(name: str, required: bool = True, default: Optional[str] = None) -> Optional[str]:
+            v = env.get(ENV_PREFIX + name)
+            if v is None or v.strip() == "":
+                if required:
+                    raise ConfigError(f"{ENV_PREFIX}{name} is required (no default)")
+                return default
+            return v.strip()
+
+        def num(name: str) -> float:
+            try:
+                return float(get(name))  # type: ignore[arg-type]
+            except ValueError as e:
+                raise ConfigError(f"{ENV_PREFIX}{name} is not a number") from e
+
+        state_dir, stop_file = state_paths(env)
+        # Private wings are deployment config, never built in. At least one source is required, and a
+        # named file must exist: exclusions fail closed.
+        skip_list = get("SKIP_WINGS", False)
+        skip_file = get("SKIP_WINGS_FILE", False)
+        if not skip_list and not skip_file:
+            raise ConfigError(
+                f"{ENV_PREFIX}SKIP_WINGS or {ENV_PREFIX}SKIP_WINGS_FILE is required (no default)"
+            )
+        skip = {w.strip() for w in (skip_list or "").split(",") if w.strip()}
+        if skip_file:
+            if not Path(skip_file).is_file():
+                raise ConfigError(f"{ENV_PREFIX}SKIP_WINGS_FILE does not exist")
+            for line in Path(skip_file).read_text().splitlines():
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    skip.add(line)
+        prefixes = _private_prefixes(get("PRIVATE_PATH_PREFIXES", False, "") or "")
+        return cls(
+            endpoint=get("ENDPOINT"),  # type: ignore[arg-type]
+            model=get("MODEL"),  # type: ignore[arg-type]
+            key_file=Path(get("KEY_FILE")),  # type: ignore[arg-type]
+            price_in_per_mtok=num("PRICE_IN_PER_MTOK"),
+            price_out_per_mtok=num("PRICE_OUT_PER_MTOK"),
+            day_cap_usd=num("DAY_CAP_USD"),
+            total_cap_usd=num("TOTAL_CAP_USD"),
+            deadline=_parse_ts(get("DEADLINE"), "DEADLINE"),  # type: ignore[arg-type]
+            queued_since=_parse_ts(get("QUEUED_SINCE"), "QUEUED_SINCE"),  # type: ignore[arg-type]
+            state_dir=state_dir,
+            stop_file=stop_file,
+            day_tz=get("DAY_TZ", False, "UTC"),  # type: ignore[arg-type]
+            rate_per_min=int(num("RATE_PER_MIN"))
+            if get("RATE_PER_MIN", False)
+            else MAX_RATE_PER_MIN,
+            concurrency=int(num("CONCURRENCY")) if get("CONCURRENCY", False) else MAX_CONCURRENCY,
+            skip_wings=frozenset(skip),
+            private_path_prefixes=prefixes,
+            disable_thinking=(get("DISABLE_THINKING", False, "1") not in ("0", "false", "no")),
+            allow_plaintext=(get("ALLOW_PLAINTEXT", False, "0") == "1"),
+        )
+
+
+def _private_prefixes(spec: str) -> Tuple[str, ...]:
+    """Each prefix as given (``~`` expanded, normalised) and resolved through symlinks: the miner
+    stores resolved paths, so a symlinked or ``..`` prefix must still match them."""
+    out: List[str] = []
+    for p in spec.split(":"):
+        if not p.strip():
+            continue
+        given = os.path.normpath(os.path.expanduser(p.strip()))
+        for form in (given, os.path.realpath(given)):
+            if form not in out:
+                out.append(form)
+    return tuple(out)
+
+
+def state_paths(env: Optional[Dict[str, str]] = None) -> Tuple[Path, Path]:
+    """``(state_dir, stop_file)`` from the environment: STOP_FILE, else STATE_DIR/STOP, else the
+    XDG default. The runner and ``--may-start`` (the unit's ExecCondition) share this one rule."""
+    env = dict(os.environ if env is None else env)
+    state_root = env.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    sd = (env.get(ENV_PREFIX + "STATE_DIR") or "").strip()
+    state_dir = Path(sd or os.path.join(state_root, "mempalace/kg-gateway"))
+    sf = (env.get(ENV_PREFIX + "STOP_FILE") or "").strip()
+    return state_dir, Path(sf) if sf else state_dir / "STOP"
+
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def check_endpoint(endpoint: str, allow_plaintext: bool) -> None:
+    """The key and drawer text go only over HTTPS, or plain HTTP to a loopback host. Plain HTTP
+    to any other host needs ALLOW_PLAINTEXT=1, an explicit operator choice that is logged at start."""
+    from urllib.parse import urlsplit
+
+    u = urlsplit(endpoint)
+    if u.scheme == "https" and u.hostname:
+        return
+    if u.scheme != "http" or not u.hostname:
+        raise ConfigError("ENDPOINT must be an http(s) URL")
+    if u.hostname in _LOOPBACK_HOSTS or allow_plaintext:
+        return
+    raise ConfigError(
+        f"ENDPOINT is plain HTTP to a non-loopback host; use HTTPS or set {ENV_PREFIX}ALLOW_PLAINTEXT=1"
+    )
+
+
+def read_key(path: Path) -> str:
+    """The key, from a regular file owned by this user and unreadable by group and others."""
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        raise ConfigError("key file is not readable") from e
+    if not stat.S_ISREG(st.st_mode):
+        raise ConfigError("key file is not a regular file")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise ConfigError("key file is not owned by this user")
+    if st.st_mode & 0o077:
+        raise ConfigError("key file is readable by group or others (want 0600 or 0400)")
+    key = path.read_text().strip()
+    if not key:
+        raise ConfigError("key file is empty")
+    return key
+
+
+# ── ledger ────────────────────────────────────────────────────────────
+
+
+class StopRun(Exception):
+    """A deliberate stop (kill switch, deadline, total cap): release and exit 0."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class DayCapped(Exception):
+    def __init__(self, until: datetime):
+        super().__init__("day_cap")
+        self.until = until
+
+
+class Fatal(Exception):
+    """The gateway refused the request or the key: release and exit 3."""
+
+    def __init__(self, reason: str, code: int = EXIT_FATAL):
+        super().__init__(reason)
+        self.reason = reason
+        self.code = code
+
+
+class Rejected(Exception):
+    """The gateway refused this one request (a 4xx that is not auth or budget): skip the drawer."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ExcludedBeforeSend(Exception):
+    """The drawer failed the exclusions (or its text changed) when checked again right before a send."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Transient(Exception):
+    def __init__(self, reason: str, backoff_s: float):
+        super().__init__(reason)
+        self.reason = reason
+        self.backoff_s = backoff_s
+
+
+_LEDGER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS calls (
+    id INTEGER PRIMARY KEY,
+    started_at REAL NOT NULL,
+    day TEXT NOT NULL,
+    reserved REAL NOT NULL,
+    cost REAL,
+    outcome TEXT,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    drawer_fp TEXT
+);
+CREATE INDEX IF NOT EXISTS calls_day ON calls(day);
+CREATE INDEX IF NOT EXISTS calls_started ON calls(started_at);
+CREATE TABLE IF NOT EXISTS drawers (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    drawer_fp TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    triples INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS drawers_at ON drawers(at);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS seen (
+    id_sha TEXT PRIMARY KEY,
+    text_sha TEXT NOT NULL,
+    triples INTEGER NOT NULL,
+    at REAL NOT NULL,
+    tag TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+class Ledger:
+    """Spend and outcome ledger. Money is the reservation until a call settles."""
+
+    def __init__(self, path: Path, day_tz: str):
+        from zoneinfo import ZoneInfo
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        self.tz = ZoneInfo(day_tz)
+        self.db = sqlite3.connect(str(path), isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(_LEDGER_SCHEMA)
+
+    def day_of(self, ts: float) -> str:
+        return datetime.fromtimestamp(ts, self.tz).strftime("%Y-%m-%d")
+
+    def next_day_start(self, ts: float) -> datetime:
+        local = datetime.fromtimestamp(ts, self.tz)
+        nxt = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return nxt.replace(tzinfo=self.tz)
+
+    def spent_total(self) -> float:
+        return float(
+            self.db.execute(
+                "SELECT COALESCE(SUM(COALESCE(cost, reserved)), 0) FROM calls"
+            ).fetchone()[0]
+        )
+
+    def spent_day(self, day: str) -> float:
+        return float(
+            self.db.execute(
+                "SELECT COALESCE(SUM(COALESCE(cost, reserved)), 0) FROM calls WHERE day = ?", (day,)
+            ).fetchone()[0]
+        )
+
+    def starts_since(self, ts: float) -> List[float]:
+        return [
+            r[0]
+            for r in self.db.execute("SELECT started_at FROM calls WHERE started_at > ?", (ts,))
+        ]
+
+    def reserve(self, ts: float, amount: float, drawer_fp: str) -> int:
+        cur = self.db.execute(
+            "INSERT INTO calls (started_at, day, reserved, drawer_fp) VALUES (?, ?, ?, ?)",
+            (ts, self.day_of(ts), amount, drawer_fp),
+        )
+        return int(cur.lastrowid)
+
+    def settle(
+        self, call_id: int, cost: Optional[float], outcome: str, pin: int = 0, pout: int = 0
+    ) -> None:
+        """``cost=None`` keeps the reservation as the cost (the call may have been billed)."""
+        self.db.execute(
+            "UPDATE calls SET cost = COALESCE(?, reserved), outcome = ?, prompt_tokens = ?, "
+            "completion_tokens = ? WHERE id = ?",
+            (cost, outcome, pin, pout, call_id),
+        )
+
+    def record_drawer(self, ts: float, drawer_fp: str, outcome: str, triples: int = 0) -> None:
+        self.db.execute(
+            "INSERT INTO drawers (at, drawer_fp, outcome, triples) VALUES (?, ?, ?, ?)",
+            (ts, drawer_fp, outcome, triples),
+        )
+
+    def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[int]:
+        """The triple count from the last extraction of this exact text under this extractor tag
+        (model and prompt), or None. A new tag extracts again."""
+        row = self.db.execute(
+            "SELECT text_sha, triples, tag FROM seen WHERE id_sha = ?", (id_sha,)
+        ).fetchone()
+        return int(row[1]) if row and row[0] == text_sha and row[2] == tag else None
+
+    def remember(self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str) -> None:
+        self.db.execute(
+            "INSERT INTO seen (id_sha, text_sha, triples, at, tag) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(id_sha) DO UPDATE SET text_sha = excluded.text_sha, "
+            "triples = excluded.triples, at = excluded.at, tag = excluded.tag",
+            (id_sha, text_sha, triples, ts, tag),
+        )
+
+    def forget_written(self, tag: str) -> int:
+        """After a committed rollback of ``tag``: drop every record made under it (zero-triple and
+        parse-failure records too: a drawer's record holds only its latest text, so its earlier
+        edges cannot be told apart), and any re-queued drawer is extracted again."""
+        cur = self.db.execute("DELETE FROM seen WHERE tag = ?", (tag,))
+        return int(cur.rowcount)
+
+    def set_meta(self, k: str, v: str) -> None:
+        self.db.execute(
+            "INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            (k, v),
+        )
+
+    def bump_meta(self, k: str, n: int) -> None:
+        self.set_meta(k, str(int(self.get_meta(k) or 0) + n))
+
+    def get_meta(self, k: str) -> Optional[str]:
+        row = self.db.execute("SELECT v FROM meta WHERE k = ?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def summary(self, now: float) -> dict:
+        day = self.day_of(now)
+        calls = dict(
+            self.db.execute("SELECT COALESCE(outcome, 'in_flight'), COUNT(*) FROM calls GROUP BY 1")
+        )
+        drawers = dict(self.db.execute("SELECT outcome, COUNT(*) FROM drawers GROUP BY 1"))
+        triples = self.db.execute("SELECT COALESCE(SUM(triples), 0) FROM drawers").fetchone()[0]
+        last_write = self.db.execute("SELECT MAX(at) FROM drawers WHERE triples > 0").fetchone()[0]
+        parsed = calls.get("ok", 0)
+        replies = parsed + calls.get("parse_failed", 0)
+        return {
+            "day": day,
+            "spend_day_usd": round(self.spent_day(day), 4),
+            "spend_total_usd": round(self.spent_total(), 4),
+            "calls": calls,
+            "drawers": drawers,
+            "triples_written": int(triples),
+            "parse_rate": round(parsed / replies, 4) if replies else None,
+            "last_write_at": last_write,
+            "dropped_noncanonical": int(self.get_meta("dropped_noncanonical") or 0),
+            "dropped_by_mapper": int(self.get_meta("dropped_by_mapper") or 0),
+            "stop_reason": self.get_meta("stop_reason"),
+            "stop_at": self.get_meta("stop_at"),
+        }
+
+
+# ── gate: kill switch, deadline, caps, pacer ──────────────────────────
+
+
+@dataclass
+class Clock:
+    now: Callable[[], float] = time.time
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+
+
+class Gate:
+    """Checks every guard and reserves the call's worst case in one step (no await in between)."""
+
+    def __init__(self, cfg: Config, ledger: Ledger, clock: Clock):
+        self.cfg, self.ledger, self.clock = cfg, ledger, clock
+
+    def worst_case(self, prompt: str) -> float:
+        pin = len(prompt.encode("utf-8")) + TOKEN_OVERHEAD
+        return (pin * self.cfg.price_in_per_mtok + MAX_TOKENS * self.cfg.price_out_per_mtok) / 1e6
+
+    def check_stop(self) -> None:
+        """Guards 1 and 2. Also used between drawers and while sleeping."""
+        if self.cfg.stop_file.exists():
+            raise StopRun("kill_switch")
+        if self.clock.now() >= self.cfg.deadline.timestamp():
+            raise StopRun("deadline")
+
+    def try_admit(self, prompt: str, drawer_fp: str) -> Tuple[Optional[int], float, float]:
+        """(call_id, reserved, wait_s). call_id None means wait ``wait_s`` then try again."""
+        self.check_stop()
+        now = self.clock.now()
+        worst = self.worst_case(prompt)
+        if self.ledger.spent_total() + worst > self.cfg.total_cap_usd:
+            raise StopRun("total_cap")
+        if self.ledger.spent_day(self.ledger.day_of(now)) + worst > self.cfg.day_cap_usd:
+            raise DayCapped(self.ledger.next_day_start(now))
+        starts = sorted(self.ledger.starts_since(now - PACER_WINDOW_S))
+        if len(starts) >= self.cfg.rate_per_min:
+            oldest = starts[len(starts) - self.cfg.rate_per_min]
+            return None, worst, max(0.05, oldest + PACER_WINDOW_S - now + 0.01)
+        return self.ledger.reserve(now, worst, drawer_fp), worst, 0.0
+
+    async def admit(self, prompt: str, drawer_fp: str) -> Tuple[int, float]:
+        while True:
+            call_id, worst, wait_s = self.try_admit(prompt, drawer_fp)
+            if call_id is not None:
+                return call_id, worst
+            await self.clock.sleep(wait_s)
+
+
+# ── gateway client ────────────────────────────────────────────────────
+
+
+class _Secret:
+    __slots__ = ("_v",)
+
+    def __init__(self, v: str):
+        self._v = v
+
+    def __repr__(self) -> str:
+        return "<secret>"
+
+    __str__ = __repr__
+
+    def reveal(self) -> str:
+        return self._v
+
+
+def _is_budget_error(body: Any) -> bool:
+    """True when the gateway says the key's budget is spent. Read, never recorded: the remote
+    error fields are free text, so only fixed local labels reach logs and the ledger."""
+    err = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(err, dict):
+        return False
+    return any("budget" in str(err.get(k) or "").lower() for k in ("type", "code"))
+
+
+def _transport_label(body: Any) -> str:
+    """The local exception class the client recorded for a transport failure (never remote text)."""
+    err = body.get("error") if isinstance(body, dict) else None
+    name = str(err.get("type") or "") if isinstance(err, dict) else ""
+    return name if name.isidentifier() and len(name) <= 40 else "error"
+
+
+@dataclass
+class Reply:
+    parsed: bool
+    triples: List[Triple]
+    prompt_tokens: int
+    completion_tokens: int
+
+
+class GatewayClient:
+    """One chat call. Never logs headers, bodies or error text; status and error class only."""
+
+    def __init__(self, cfg: Config, key: str, http: Any = None):
+        self.cfg = cfg
+        self._key = _Secret(key)
+        self._http = http
+        url = cfg.endpoint.rstrip("/")
+        if not url.endswith("/chat/completions"):
+            url = url + ("/chat/completions" if url.endswith("/v1") else "/v1/chat/completions")
+        self.url = url
+
+    async def _client(self):
+        if self._http is None:
+            import httpx
+
+            self._http = httpx.AsyncClient(timeout=self.cfg.timeout_s)
+        return self._http
+
+    async def aclose(self) -> None:
+        close = getattr(self._http, "aclose", None)
+        if close:
+            await close()
+
+    async def chat(self, messages: List[dict]) -> Tuple[int, Any]:
+        body: dict = {"model": self.cfg.model, "max_tokens": MAX_TOKENS, "messages": messages}
+        if self.cfg.disable_thinking:
+            body["thinking"] = {"type": "disabled"}
+        client = await self._client()
+        try:
+            resp = await client.post(
+                self.url,
+                json=body,
+                headers={"Authorization": "Bearer " + self._key.reveal()},
+                timeout=self.cfg.timeout_s,
+            )
+        except Exception as e:  # noqa: BLE001  — transport error or timeout; class name only
+            return -1, {"error": {"type": type(e).__name__}}
+        try:
+            payload = resp.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        return int(getattr(resp, "status_code", 0)), payload
+
+
+# ── write planning (canonical predicates only) ─────────────────────────
+
+
+def plan_write(
+    t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
+) -> Tuple[str, Optional[dict]]:
+    """(outcome, add_triple kwargs). Outcomes: ``write``; ``dropped`` (the mapper calls it a code token or
+    junk); ``noncanonical`` (it maps only to the ``other`` bucket). Only the 39 canonical relations are
+    written, with the raw predicate kept as ``raw_relation_type`` when it differs."""
+    from . import kg_triple_worker as kw
+    from .kg_canonical_vocab import CANONICAL_RELATIONS
+
+    mapped = kw.map_for_write(t.predicate)
+    if mapped.dropped:
+        return "dropped", None
+    rel = mapped.relation_type or t.predicate
+    if rel not in {c.name for c in CANONICAL_RELATIONS}:
+        return "noncanonical", None
+    ctx = f"drawer:{drawer_id}"
+    return "write", {
+        "subject": t.subject,
+        "predicate": rel,
+        "object_": t.object,
+        "source": ctx,
+        # The model's date only when it is a valid one; else the drawer's authored time.
+        "valid_from": clean_temporal(t.valid_from) or clean_temporal(valid_from, lenient=True),
+        "confidence": kw.DEFAULT_TRIPLE_CONFIDENCE,
+        "raw_relation_type": mapped.raw_relation_type,
+        "context": ctx,
+        "extractor": tag,
+    }
+
+
+# ── queue store (postgres) ────────────────────────────────────────────
+
+
+@dataclass
+class Claimed:
+    drawer_id: str
+    wing: Optional[str]
+
+
+_CLAIM_SQL = """
+    UPDATE mempalace_kg_extraction_queue q
+    SET started_at = NOW(), worker_id = %s
+    FROM (
+        SELECT drawer_id FROM mempalace_kg_extraction_queue
+        WHERE completed_at IS NULL
+          AND (started_at IS NULL OR started_at < NOW() - make_interval(secs => %s))
+          AND queued_at >= %s
+          AND (wing IS NULL OR NOT (wing = ANY(%s)))
+        ORDER BY queued_at DESC
+        LIMIT %s
+        FOR UPDATE SKIP LOCKED
+    ) sub
+    WHERE q.drawer_id = sub.drawer_id
+    RETURNING q.drawer_id, q.wing
+"""
+
+_PENDING_SQL = """
+    SELECT COUNT(*) FROM mempalace_kg_extraction_queue
+    WHERE completed_at IS NULL AND queued_at >= %s AND (wing IS NULL OR NOT (wing = ANY(%s)))
+"""
+
+
+class PgStore:
+    """Queue claims and marks, drawer reads, and AGE writes, on the worker's pool and write path."""
+
+    def __init__(self, dsn: str, cfg: Config, worker_id: str, pool: Any = None, kg: Any = None):
+        from . import kg_triple_worker as kw
+
+        self.kw = kw
+        self.cfg = cfg
+        self.worker_id = worker_id
+        self.pool = pool or kw._SyncConnPool(dsn, min_size=1, max_size=cfg.concurrency + 2)
+        self.kg = kg or kw._KGHandle(pool=self.pool, log_safe=True)
+
+    async def open(self) -> None:
+        opener = getattr(self.pool, "open", None)
+        if opener:
+            r = opener()
+            if asyncio.iscoroutine(r):
+                await r
+
+    async def close(self) -> None:
+        closer = getattr(self.pool, "aclose", None)
+        if closer:
+            await closer()
+
+    async def _exec(self, sql: str, params: tuple, fetch: str = "") -> Any:
+        async with self.pool.conn() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(sql, params)
+                rows = (
+                    await cur.fetchall()
+                    if fetch == "all"
+                    else (await cur.fetchone() if fetch == "one" else None)
+                )
+            await conn.commit()
+        return rows
+
+    async def claim(self, limit: int) -> List[Claimed]:
+        rows = await self._exec(
+            _CLAIM_SQL,
+            (
+                self.worker_id,
+                self.cfg.claim_lease_s,
+                self.cfg.queued_since,
+                sorted(self.cfg.skip_wings),
+                limit,
+            ),
+            "all",
+        )
+        return [Claimed(r[0], r[1]) for r in rows]
+
+    async def fetch(self, drawer_id: str) -> Tuple[Optional[str], dict, Optional[str]]:
+        row = await self._exec(
+            "SELECT document, metadata, wing FROM mempalace_drawers WHERE id = %s LIMIT 1",
+            (drawer_id,),
+            "one",
+        )
+        if not row:
+            return None, {}, None
+        meta = row[1]
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta) if meta else {}
+            except ValueError:
+                meta = {}
+        return row[0], meta if isinstance(meta, dict) else {}, row[2]
+
+    async def mark_done(self, drawer_id: str, triples: int, error: Optional[str]) -> bool:
+        """True when this claim was still ours and is now complete; False when a re-mine re-queued
+        the row (the upsert clears ``worker_id``) or another worker owns it."""
+        row = await self._exec(
+            "UPDATE mempalace_kg_extraction_queue SET completed_at = NOW(), triples_extracted = %s, error = %s "
+            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL RETURNING drawer_id",
+            (triples, error, drawer_id, self.worker_id),
+            "one",
+        )
+        return row is not None
+
+    async def still_claimed(self, drawer_id: str) -> bool:
+        row = await self._exec(
+            "SELECT 1 FROM mempalace_kg_extraction_queue "
+            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL",
+            (drawer_id, self.worker_id),
+            "one",
+        )
+        return row is not None
+
+    async def release(self, drawer_id: str) -> None:
+        await self._exec(
+            "UPDATE mempalace_kg_extraction_queue SET started_at = NULL, worker_id = NULL "
+            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL",
+            (drawer_id, self.worker_id),
+        )
+
+    async def write_triple(
+        self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
+    ) -> str:
+        """The ``plan_write`` outcome; the triple is written only for ``write``. Raises on a write failure."""
+        outcome, kwargs = plan_write(t, drawer_id, valid_from, tag)
+        if kwargs is not None:
+            k = dict(kwargs)
+            await self.kg.add_triple(k.pop("subject"), k.pop("predicate"), k.pop("object_"), **k)
+        return outcome
+
+    async def pending(self) -> int:
+        row = await self._exec(
+            _PENDING_SQL, (self.cfg.queued_since, sorted(self.cfg.skip_wings)), "one"
+        )
+        return int(row[0])
+
+
+# ── exclusions ────────────────────────────────────────────────────────
+
+
+def _strong_hits(text: str, passes: Sequence) -> int:
+    n = 0
+    if not text:
+        return 0
+    for p in passes:
+        if not (isinstance(p, tuple) and hasattr(p[0], "finditer")):
+            continue
+        for m in p[0].finditer(text):
+            if m.group("_mprkeep") is None:
+                n += 1
+    return n
+
+
+def exclusion(doc: str, meta: dict, wing: Optional[str], cfg: Config) -> Optional[str]:
+    """Why a drawer is not sent, or None. A reason name only, never a value. Raises
+    ``SecretPatternsUnavailable`` when the secret patterns cannot load (fail closed)."""
+    from . import redact as R
+
+    if wing and wing in cfg.skip_wings:
+        return "skip_wing"
+    if str(meta.get("wing") or "") in cfg.skip_wings:
+        return "skip_wing"
+    if str(meta.get("judged_class") or "") == "secret":
+        return "judged_secret"
+    src = str(meta.get("source_file") or "")
+    if src:
+        expanded = os.path.normpath(os.path.expanduser(src))
+        forms = {expanded, os.path.realpath(expanded)}
+        for prefix in cfg.private_path_prefixes:
+            root = prefix.rstrip("/") or "/"
+            for form in forms:
+                if form == root or form.startswith(root.rstrip("/") + "/"):
+                    return "private_path"
+    passes = R.patterns()
+    if _strong_hits(doc, passes) or _strong_hits(
+        json.dumps(meta, ensure_ascii=False, default=str), passes
+    ):
+        return "secrets_strong_pass"
+    if R.redact(doc) != doc:
+        return "redact_changes_text"
+    return None
+
+
+# ── runner ────────────────────────────────────────────────────────────
+
+
+@dataclass
+class RunStats:
+    drawers: Dict[str, int] = field(default_factory=dict)
+    triples: int = 0
+    dropped: int = 0
+    dropped_noncanonical: int = 0
+
+    def bump(self, outcome: str, n: int = 1) -> None:
+        self.drawers[outcome] = self.drawers.get(outcome, 0) + n
+
+
+def _usage_tokens(usage: Any) -> Optional[Tuple[int, int]]:
+    """``(prompt, completion)`` when both are non-negative integers, else None (keep the reservation)."""
+    if not isinstance(usage, dict):
+        return None
+    pin, pout = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    for v in (pin, pout):
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None
+    return pin, pout
+
+
+_FRACTION = re.compile(r"\.(\d+)")
+
+
+def clean_temporal(value: Any, lenient: bool = False) -> Optional[str]:
+    """A ``valid_from`` the graph's temporal contract accepts (``YYYY-MM-DD`` or
+    ``YYYY-MM-DDTHH:MM:SSZ``), else None. ``lenient`` (the drawer's own authored time) also accepts
+    any ISO-8601 time: an aware one is normalised to UTC seconds, a naive one to its date."""
+    from .config import sanitize_iso_temporal
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return sanitize_iso_temporal(value, "valid_from") or None
+    except ValueError:
+        pass
+    if not lenient:
+        return None
+    try:
+        # Python 3.10's fromisoformat takes only 3- or 6-digit fractions: pad or cut to 6.
+        iso = _FRACTION.sub(lambda m: "." + (m.group(1) + "000000")[:6], value.strip())
+        ts = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        return ts.date().isoformat()
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Runner:
+    def __init__(
+        self,
+        cfg: Config,
+        store: Any,
+        client: GatewayClient,
+        ledger: Ledger,
+        clock: Optional[Clock] = None,
+    ):
+        self.cfg, self.store, self.client, self.ledger = cfg, store, client, ledger
+        self.clock = clock or Clock()
+        self.gate = Gate(cfg, ledger, self.clock)
+        self.template = vocab_prompt_template()
+        self.tag = extractor_tag(cfg.model, self.template)
+        self.stats = RunStats()
+        self.consecutive_transient = 0
+        self.consecutive_rejected = 0
+
+    async def call(
+        self,
+        messages: List[dict],
+        fp: str,
+        recheck: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
+    ) -> Reply:
+        """One guarded call: admit (guards + reservation), check the drawer again, send, settle.
+
+        ``recheck`` runs after the admission (the pacer wait included) and right before the send, so a
+        drawer judged secret, moved to a skip wing or private path, or edited while it waited is not sent
+        from the text fetched earlier. It returns a reason or None; a reason, or a failure, releases the
+        reservation (nothing went out)."""
+        prompt = messages[0]["content"]
+        call_id, _worst = await self.gate.admit(prompt, fp)
+        if recheck is not None:
+            try:
+                why = await recheck()
+            except BaseException:
+                self.ledger.settle(call_id, 0.0, "not_sent")
+                raise
+            if why:
+                self.ledger.settle(call_id, 0.0, "excluded_before_send")
+                raise ExcludedBeforeSend(why)
+        status, payload = await self.client.chat(messages)
+        if status == 200:
+            usage = payload.get("usage") if isinstance(payload, dict) else None
+            choices = payload.get("choices") if isinstance(payload, dict) else None
+            content = ""
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                msg = choices[0].get("message")
+                if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                    content = msg["content"]  # anything else is an empty reply: the parse retry
+            pin = pout = 0
+            cost: Optional[float] = None
+            tokens = _usage_tokens(usage)
+            if tokens is not None:  # else keep the reservation: the call may have been billed
+                pin, pout = tokens
+                cost = (pin * self.cfg.price_in_per_mtok + pout * self.cfg.price_out_per_mtok) / 1e6
+            parsed, triples = parse_reply(content)
+            self.ledger.settle(call_id, cost, "ok" if parsed else "parse_failed", pin, pout)
+            self.consecutive_transient = self.consecutive_rejected = 0
+            return Reply(parsed, triples, pin, pout)
+        if status == 429:
+            self.ledger.settle(call_id, 0.0, "http_429")
+            raise Transient("http_429", BACKOFF_429_S)
+        if 400 <= status < 500:
+            self.ledger.settle(call_id, 0.0, f"http_{status}")
+            if _is_budget_error(payload):
+                raise Fatal(f"http_{status} budget")
+            if status in (401, 403):
+                raise Fatal(f"http_{status}")
+            self.consecutive_rejected += 1
+            if self.consecutive_rejected >= MAX_CONSECUTIVE_REJECTED:
+                raise Fatal(
+                    f"{self.consecutive_rejected} rejected requests in a row (http_{status})"
+                )
+            raise Rejected(f"http_{status}")
+        # 5xx, transport errors and timeouts: the call may have been billed, keep the reservation.
+        label = f"http_{status}" if status > 0 else f"transport_{_transport_label(payload)}"
+        self.ledger.settle(call_id, None, label)
+        self.consecutive_transient += 1
+        if self.consecutive_transient >= MAX_CONSECUTIVE_TRANSIENT:
+            raise Fatal(f"{self.consecutive_transient} transient failures in a row", EXIT_TRANSIENT)
+        raise Transient(f"http_{status}" if status > 0 else "transport", BACKOFF_TRANSIENT_S)
+
+    def _done(self, fp: str, outcome: str, triples: int = 0) -> None:
+        self.stats.bump(outcome)
+        self.stats.triples += triples
+        self.ledger.record_drawer(self.clock.now(), fp, outcome, triples)
+
+    async def process(self, row: Claimed) -> None:
+        from . import kg_triple_worker as kw
+
+        fp = fingerprint(row.drawer_id)
+        self.gate.check_stop()
+        doc, meta, wing = await self.store.fetch(row.drawer_id)
+        if doc is None or not doc.strip():
+            await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "empty_or_missing")
+            self._done(fp, "empty")
+            return
+        why = exclusion(doc, meta, wing or row.wing, self.cfg)
+        if why:
+            await self.store.mark_done(row.drawer_id, 0, f"{ERROR_PREFIX}excluded:{why}")
+            self._done(fp, f"excluded:{why}")
+            logger.info("drawer %s excluded (%s)", fp, why)
+            return
+        id_sha = hashlib.sha256(row.drawer_id.encode()).hexdigest()
+        text_sha = hashlib.sha256(doc.encode("utf-8", "surrogatepass")).hexdigest()
+        prior = self.ledger.seen_unchanged(id_sha, text_sha, self.tag)
+        if prior is not None:
+            # re-queued (a re-mine) with the same text: its triples are already in the graph
+            await self.store.mark_done(row.drawer_id, prior, ERROR_PREFIX + "skipped_unchanged")
+            self._done(fp, "skipped_unchanged")
+            return
+        messages = build_messages(self.template, doc)
+
+        async def recheck() -> Optional[str]:
+            """The drawer as it is now: the same text, and still allowed (judged class, wings, source
+            path, secret patterns). Runs right before each send, the parse retry's included."""
+            doc_now, meta_now, wing_now = await self.store.fetch(row.drawer_id)
+            if (
+                doc_now is None
+                or hashlib.sha256(doc_now.encode("utf-8", "surrogatepass")).hexdigest() != text_sha
+            ):
+                return "changed_before_send"
+            return exclusion(doc_now, meta_now, wing_now or row.wing, self.cfg)
+
+        try:
+            reply = await self.call(messages, fp, recheck)
+            if not reply.parsed:
+                # retry once; the gate and the recheck run again first
+                reply = await self.call(messages, fp, recheck)
+        except Rejected as e:
+            await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "rejected:" + e.reason)
+            self._done(fp, "rejected:" + e.reason)
+            return
+        except ExcludedBeforeSend as e:
+            await self.store.mark_done(row.drawer_id, 0, f"{ERROR_PREFIX}excluded:{e.reason}")
+            self._done(fp, f"excluded:{e.reason}")
+            logger.info("drawer %s excluded right before the send (%s)", fp, e.reason)
+            return
+        if not reply.parsed:
+            if not await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "parse_failed"):
+                # re-queued during the call: not remembered, so the new row is called again
+                self._done(fp, "claim_lost")
+                logger.info("drawer %s re-queued during the call; nothing remembered", fp)
+                return
+            self.ledger.remember(id_sha, text_sha, 0, self.clock.now(), self.tag)
+            self._done(fp, "parse_failed")
+            logger.info("drawer %s parse failed twice; skipped, nothing written", fp)
+            return
+        valid_from = kw._derive_valid_from(meta)
+        if not await self.store.still_claimed(row.drawer_id):
+            # Re-queued (a re-mine) while the call was out: this text may be stale. Write nothing;
+            # the new queue row is extracted on its own claim. The call's spend stands.
+            self._done(fp, "claim_lost")
+            logger.info("drawer %s re-queued during the call; nothing written", fp)
+            return
+        written = failed = noncanon = dropped = 0
+        for t in reply.triples:
+            try:
+                outcome = await self.store.write_triple(t, row.drawer_id, valid_from, self.tag)
+            except Exception as e:  # noqa: BLE001 — class name only; the message can carry triple text
+                failed += 1
+                logger.warning("drawer %s triple write failed (%s)", fp, type(e).__name__)
+                continue
+            if outcome == "write":
+                written += 1
+            elif outcome == "noncanonical":
+                noncanon += 1
+            else:
+                dropped += 1
+        self.stats.dropped += dropped
+        self.stats.dropped_noncanonical += noncanon
+        if noncanon:
+            self.ledger.bump_meta("dropped_noncanonical", noncanon)
+        if dropped:
+            self.ledger.bump_meta("dropped_by_mapper", dropped)
+        marked = await self.store.mark_done(
+            row.drawer_id, written, ERROR_PREFIX + "partial_write" if failed else None
+        )
+        if not marked:
+            # Re-queued between the check and the writes. The edges stand (they are tagged, so
+            # --rollback-edges reaches them); nothing is remembered, so the new row extracts again.
+            self._done(fp, "claim_lost", written)
+            logger.info("drawer %s re-queued during the writes; %d edges stand", fp, written)
+            return
+        if not failed:
+            self.ledger.remember(id_sha, text_sha, written, self.clock.now(), self.tag)
+        self._done(fp, "partial_write" if failed else "ok", written)
+
+    async def _sleep_guarded(self, seconds: float, until_ts: Optional[float] = None) -> None:
+        """Sleep in short steps so the kill switch and the deadline still stop the run."""
+        end = until_ts if until_ts is not None else self.clock.now() + seconds
+        while True:
+            self.gate.check_stop()
+            left = end - self.clock.now()
+            if left <= 0:
+                return
+            await self.clock.sleep(min(30.0, left))
+
+    async def run(self) -> int:
+        # The previous stop is history now; --check reads this run's state.
+        prev = self.ledger.get_meta("stop_reason")
+        if prev and prev != "running":
+            self.ledger.set_meta("last_stop_reason", prev)
+            self.ledger.set_meta("last_stop_at", self.ledger.get_meta("stop_at") or "")
+        self.ledger.set_meta("stop_reason", "running")
+        self.ledger.set_meta("stop_at", "")
+        self.ledger.set_meta(
+            "run_started_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
+        )
+        if self.cfg.allow_plaintext and not self.cfg.endpoint.startswith("https"):
+            logger.warning(
+                "ALLOW_PLAINTEXT=1: the key and drawer text go to the gateway unencrypted"
+            )
+        logger.info(
+            "start: tag=%s rate<=%d/min concurrency<=%d spent day=%.4f total=%.4f",
+            self.tag,
+            self.cfg.rate_per_min,
+            self.cfg.concurrency,
+            self.ledger.spent_day(self.ledger.day_of(self.clock.now())),
+            self.ledger.spent_total(),
+        )
+        code = EXIT_STOP
+        reason = "stopped"
+        try:
+            # Canonical predicates are part of the output contract (docs/specs/kg-triple-extraction.md).
+            from .kg_canonical_writepass import mapping_enabled
+
+            if not mapping_enabled():
+                raise Fatal("PALACE_KG_CANONICAL_MAPPING must be on", EXIT_CONFIG)
+            # Fail fast, before any claim, if the secret patterns cannot load here (fail closed).
+            from . import redact as R
+
+            try:
+                R.patterns()
+            except R.SecretPatternsUnavailable as e:
+                raise Fatal(
+                    f"secret patterns unavailable ({type(e).__name__})", EXIT_TRANSIENT
+                ) from None
+            while True:
+                self.gate.check_stop()
+                if self.ledger.spent_total() >= self.cfg.total_cap_usd:
+                    raise StopRun("total_cap")
+                rows = await self.store.claim(self.cfg.concurrency)
+                if not rows:
+                    await self._sleep_guarded(self.cfg.poll_interval_s)
+                    continue
+                results = await asyncio.gather(
+                    *(self.process(r) for r in rows), return_exceptions=True
+                )
+                # Anything not marked done is released (the guards fire before the row is marked).
+                pause: Optional[BaseException] = None
+                for row, res in zip(rows, results):
+                    if isinstance(res, BaseException):
+                        await self.store.release(row.drawer_id)
+                        if pause is None or isinstance(res, (StopRun, Fatal)):
+                            pause = res
+                if pause is None:
+                    continue
+                if isinstance(pause, (StopRun, Fatal)):
+                    raise pause
+                if isinstance(pause, DayCapped):
+                    logger.info("day cap reached; sleeping until %s", pause.until.isoformat())
+                    await self._sleep_guarded(0, pause.until.timestamp())
+                    continue
+                if isinstance(pause, Transient):
+                    logger.warning("transient %s; backing off %.0fs", pause.reason, pause.backoff_s)
+                    await self._sleep_guarded(pause.backoff_s)
+                    continue
+                from .redact import SecretPatternsUnavailable
+
+                if isinstance(pause, SecretPatternsUnavailable):
+                    raise Fatal("secret patterns unavailable", EXIT_TRANSIENT)
+                raise Fatal(f"unexpected {type(pause).__name__}", EXIT_TRANSIENT)
+        except StopRun as e:
+            reason, code = e.reason, EXIT_STOP
+        except Fatal as e:
+            reason, code = e.reason, e.code
+        except Exception as e:  # noqa: BLE001 — e.g. the database is down; class name only
+            reason, code = f"error:{type(e).__name__}", EXIT_TRANSIENT
+        finally:
+            self.ledger.set_meta("stop_reason", reason)
+            self.ledger.set_meta(
+                "stop_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
+            )
+            logger.info(
+                "stop: %s (exit %d) drawers=%s triples=%d dropped_noncanonical=%d dropped=%d",
+                reason,
+                code,
+                self.stats.drawers,
+                self.stats.triples,
+                self.stats.dropped_noncanonical,
+                self.stats.dropped,
+            )
+        return code
+
+
+# ── rollback ──────────────────────────────────────────────────────────
+
+
+def rollback_cypher(tag: str, commit: bool) -> str:
+    """Count (or delete) exactly the edges this runner wrote under ``tag``."""
+    from .knowledge_graph_age import _cypher_literal
+
+    lit = _cypher_literal(tag)
+    if commit:
+        return f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} DELETE r RETURN count(*)"
+    return f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} RETURN count(r)"
+
+
+def rollback(dsn: str, tag: str, commit: bool) -> dict:
+    """Edges tagged ``tag``: counted (default), or deleted with ``commit``. Entities stay, since
+    other edges may share them. Queue rows are left as they are."""
+    import psycopg
+
+    from .kg_triple_worker import _AGE_DQ_CLOSE, _AGE_DQ_OPEN, AGE_GRAPH_NAME
+
+    sql = (
+        f"SELECT * FROM cypher('{AGE_GRAPH_NAME}', {_AGE_DQ_OPEN}{rollback_cypher(tag, commit)}{_AGE_DQ_CLOSE}) "
+        "AS (n agtype)"
+    )
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        cur = conn.cursor()
+        cur.execute("LOAD 'age'")
+        cur.execute('SET search_path = ag_catalog, "$user", public')
+        with conn.transaction(force_rollback=not commit):
+            if not commit:
+                cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute(sql)
+            row = cur.fetchone()
+            n = int(str(row[0])) if row else 0
+    return {"tag": tag, "edges": n, "deleted": commit}
+
+
+# ── one writer per ledger ─────────────────────────────────────────────
+
+
+class LedgerBusy(Exception):
+    pass
+
+
+class LedgerLock:
+    """An exclusive, non-blocking lock beside the ledger, held for the writer's whole life. A
+    second runner on the same ledger is refused (its admissions would race this one's), and so
+    is ``--rollback-edges --commit`` while a runner holds it: a STOP file alone does not stop a
+    write already admitted, the lock is released only when the process has exited."""
+
+    def __init__(self, state_dir: Path):
+        self.path = state_dir / "runner.lock"
+        self._fd: Optional[int] = None
+
+    def acquire(self) -> "LedgerLock":
+        import fcntl
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise LedgerBusy("another runner holds this ledger") from None
+        self._fd = fd
+        return self
+
+    def release(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)  # closing the descriptor drops the flock
+            self._fd = None
+
+    def held_elsewhere(self) -> bool:
+        try:
+            self.acquire()
+        except LedgerBusy:
+            return True
+        self.release()
+        return False
+
+
+# ── CLI ───────────────────────────────────────────────────────────────
+
+
+def check_line(summary: dict, pending: Optional[int], cfg: Config) -> Tuple[str, int]:
+    """One line for a daily check, and its status: 0 ok, 1 warn, 2 stopped by a failure."""
+    pr = summary["parse_rate"]
+    lw = summary["last_write_at"]
+    last = datetime.fromtimestamp(lw, timezone.utc).strftime("%Y-%m-%d %H:%MZ") if lw else "never"
+    stop = summary["stop_reason"] or "-"
+    line = (
+        f"kg-gateway: spend today ${summary['spend_day_usd']:.2f}/{cfg.day_cap_usd:g} "
+        f"total ${summary['spend_total_usd']:.2f}/{cfg.total_cap_usd:g} · parse "
+        f"{'-' if pr is None else f'{pr * 100:.1f}%'} · pending {'?' if pending is None else pending} · "
+        f"triples {summary['triples_written']} (noncanonical dropped {summary['dropped_noncanonical']}) · "
+        f"last write {last} · stop {stop}"
+    )
+    if stop not in ("-", "running", "stopped", "kill_switch", "deadline", "total_cap"):
+        return line, 2
+    if pr is not None and pr < 0.9:
+        return line, 1
+    return line, 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="mempalace-kg-gateway",
+        description="Paced, capped KG extraction through an OpenAI-compatible gateway (opt-in). "
+        f"All settings come from {ENV_PREFIX}* environment variables; the key only from a file.",
+    )
+    g = p.add_mutually_exclusive_group()
+    g.add_argument(
+        "--status", action="store_true", help="print the ledger summary as JSON and exit"
+    )
+    g.add_argument(
+        "--check", action="store_true", help="print one check line; exit 0 ok, 1 warn, 2 stopped"
+    )
+    g.add_argument(
+        "--rollback-edges", action="store_true", help="count this runner's edges (dry run)"
+    )
+    g.add_argument(
+        "--may-start",
+        action="store_true",
+        help="exit 1 if the kill-switch file exists, else 0 (the unit's ExecCondition)",
+    )
+    p.add_argument("--commit", action="store_true", help="with --rollback-edges: delete them")
+    p.add_argument("--log-level", default="INFO")
+    return p
+
+
+def cli_main(argv: Optional[List[str]] = None) -> int:
+    args = _build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.may_start:
+        # Same path rule as the runner, and no other config needed: a missing setting must fail
+        # the start itself (exit 2), not skip it quietly here.
+        return 1 if state_paths()[1].exists() else 0
+    try:
+        cfg = Config.from_env()
+    except ConfigError as e:
+        print(f"config: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    dsn = os.environ.get("MEMPALACE_POSTGRES_DSN")
+    ledger = Ledger(cfg.state_dir / "ledger.sqlite3", cfg.day_tz)
+    template = vocab_prompt_template()
+    tag = extractor_tag(cfg.model, template)
+
+    if args.status or args.check:
+        summary = ledger.summary(time.time())
+        pending = None
+        if dsn:
+            try:
+                import psycopg
+
+                with psycopg.connect(dsn) as conn:
+                    cur = conn.cursor()
+                    cur.execute(_PENDING_SQL, (cfg.queued_since, sorted(cfg.skip_wings)))
+                    pending = int(cur.fetchone()[0])
+            except Exception as e:  # noqa: BLE001
+                logger.warning("pending count failed (%s)", type(e).__name__)
+        if summary["stop_reason"] == "running" and not LedgerLock(cfg.state_dir).held_elsewhere():
+            summary["stop_reason"] = "died"  # it says running, but no process holds the ledger
+        if args.status:
+            print(json.dumps(dict(summary, pending=pending, extractor=tag), indent=2))
+            return 0
+        line, code = check_line(summary, pending, cfg)
+        print(line)
+        return code
+
+    if not dsn:
+        print("config: MEMPALACE_POSTGRES_DSN is required", file=sys.stderr)
+        return EXIT_CONFIG
+
+    if args.rollback_edges:
+        if not args.commit:
+            print(json.dumps(rollback(dsn, tag, False)))
+            return 0
+        try:
+            lock = LedgerLock(cfg.state_dir).acquire()
+        except LedgerBusy:
+            print(
+                "rollback: a runner still holds the ledger; stop it and wait for it to exit",
+                file=sys.stderr,
+            )
+            return EXIT_CONFIG
+        try:
+            result = rollback(dsn, tag, True)
+            result["seen_cleared"] = ledger.forget_written(tag)
+        finally:
+            lock.release()
+        print(json.dumps(result))
+        return 0
+
+    try:
+        key = read_key(cfg.key_file)
+    except ConfigError as e:
+        print(f"config: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    try:
+        lock = LedgerLock(cfg.state_dir).acquire()
+    except LedgerBusy as e:
+        print(f"config: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    async def go() -> int:
+        worker_id = f"gw:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        store = PgStore(dsn, cfg, worker_id)
+        client = GatewayClient(cfg, key)
+        await store.open()
+        try:
+            return await Runner(cfg, store, client, ledger).run()
+        finally:
+            await client.aclose()
+            await store.close()
+
+    try:
+        return asyncio.run(go())
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        lock.release()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(cli_main())

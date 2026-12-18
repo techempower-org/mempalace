@@ -1,0 +1,155 @@
+# KG extraction through a gateway (opt-in)
+
+`mempalace-kg-gateway` (`mempalace/kg_gateway_runner.py`) extracts knowledge-graph triples for new
+drawers by calling an OpenAI-compatible gateway instead of a local model. It is **opt-in** and
+**sends drawer text to that gateway**, which may serve a hosted model. The default path is still
+the local worker (`mempalace-kg-extract`, [kg-extraction.md](kg-extraction.md)), and nothing here
+changes that path.
+
+## What it does
+
+- **What it claims.** It takes rows from `mempalace_kg_extraction_queue` that were queued at or after
+  `MEMPALACE_KG_GW_QUEUED_SINCE`, **newest first**. Rows queued earlier (an old backlog) are never
+  claimed. Rows in skip wings are not claimed either. The write-through hook fills the queue when
+  `MEMPALACE_KG_EXTRACTION_QUEUE=1`.
+- **The call.** One chat call per drawer, using the write-through prompt with one change: the
+  predicate rule is closed to the 39 canonical relations (`kg_canonical_vocab`). It uses the same
+  6,000-character tail, parser and validator, and `max_tokens` 1024. It sends no temperature and
+  no `response_format`, with thinking disabled. If the gateway rejects that field, set
+  `MEMPALACE_KG_GW_DISABLE_THINKING=0`.
+- **What it writes.** Triples go to AGE through the local worker's write path, with
+  `context = drawer:<id>` and a `valid_from` that fits the graph's temporal contract
+  (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`). That is the model's date when it gives a valid one,
+  else the drawer's authored time normalised to that form. The runner also sets a new edge property,
+  `extractor = <model>/vocab-<sha8 of the prompt>`. Edges written by the local worker carry no
+  `extractor`. The output follows [the extraction spec](specs/kg-triple-extraction.md)'s
+  contract. It **refuses to start unless `PALACE_KG_CANONICAL_MAPPING=1`**, writes only the 39
+  canonical relation names, and drops and counts a triple that maps to `other`
+  (`dropped_noncanonical`).
+- **Re-queued drawers.** A drawer is re-queued when it is re-mined. If its text is unchanged
+  (the runner keeps a sha per drawer in the ledger), it is skipped: no call, no spend,
+  `gw:skipped_unchanged`, and its earlier triple count is kept. Changed text is extracted again,
+  and its edges are added to the old ones (spec open question 4). If a re-mine re-queues a row
+  while its call is out, the stale result is not written (`claim_lost`) and the new row is
+  extracted on its own claim. The skip is scoped to the extractor tag, so a new model or prompt
+  extracts again, and a committed rollback clears it for the drawers whose edges it removed.
+
+## Guards (checked before every call, retries included)
+
+| guard | effect |
+|---|---|
+| kill switch: `MEMPALACE_KG_GW_STOP_FILE`, else `$STATE_DIR/STOP`, exists | claimed rows released, exit 0; the unit will not start while it exists (`--may-start`) |
+| `DEADLINE` passed | exit 0 |
+| total spend + this call's worst case > `TOTAL_CAP_USD` | exit 0 |
+| today's spend (in `DAY_TZ`) + worst case > `DAY_CAP_USD` | rows released, sleeps to the next day |
+| more than `RATE_PER_MIN` call starts in the trailing 60 s (ceiling 50) | waits |
+| in flight | at most `CONCURRENCY` calls (ceiling 2) |
+| one runner per ledger | a lock beside the ledger; a second runner exits 2 |
+
+**Spend** is metered at the configured gateway price, from each response's `usage`. Before each call
+is sent, the ledger (`$STATE_DIR/ledger.sqlite3`) reserves that call's worst case: every prompt
+byte counted as one input token, plus 1,024 output tokens. The call then settles to its real
+cost. A timeout, a transport error, a 5xx, or a `usage` without two non-negative integer token
+counts keeps the reservation, because the call may have been billed. Prices and caps must be
+finite and above 0. A 429 or another 4xx settles at 0. Because of the reservation, the caps
+hold with calls in flight and across restarts.
+
+- **Bound: the settled cost is what `usage` reports.** A call settles to `prompt_tokens` and
+  `completion_tokens` at the configured prices. If a gateway bills tokens it leaves out of those two
+  counts (reasoning tokens, say), the ledger undercounts by that much and the caps can be passed by it;
+  the worst-case reservation holds only until the call settles.
+- **Bound: spend counts against the day the call was admitted** (in `DAY_TZ`). A call admitted just
+  before midnight and billed after it counts against the earlier day, so the spend a gateway bills on one
+  calendar day can exceed `DAY_CAP_USD` by the calls in flight at midnight (at most `CONCURRENCY`, each
+  at most its worst case). `TOTAL_CAP_USD` is not affected.
+
+**Outcomes** (queue `error` column; all prefixed `gw:`):
+
+- A **parse failure** is retried once. If it fails again, the row is marked done with
+  `gw:parse_failed`, and nothing is written.
+- **Excluded** rows are marked `gw:excluded:<reason>`, and nothing is sent. The exclusions run when the
+  row is fetched and again right before each send (after the pacer wait, and before the parse retry), on
+  the row as it is then; a row that fails the second check releases its reservation. The reasons:
+  - `skip_wing`: `SKIP_WINGS` and/or `SKIP_WINGS_FILE`, which together must name at least one wing (a named file that is missing fails closed);
+  - `judged_secret`;
+  - `private_path`: the source file is under `PRIVATE_PATH_PREFIXES`;
+  - `secrets_strong_pass`: a secret pattern matches the text or the metadata;
+  - `redact_changes_text`;
+  - `changed_before_send`: the text changed between the fetch and the send.
+- A **single rejected request** (a 4xx other than auth or budget) gives `gw:rejected:http_<n>`.
+  Three in a row stop the runner.
+- **Missing or empty text** gives `gw:empty_or_missing`.
+- **Unchanged text** on a re-queued drawer gives `gw:skipped_unchanged`.
+- A **failed write** gives `gw:partial_write`. The count of triples written is kept.
+- A **lost claim** (re-queued by a re-mine during the call or the writes) is counted as
+  `claim_lost` in the ledger; the queue row is the new one and is extracted again.
+
+**Exit status:** 0 deliberate stop · 1 repeated transient failures, secret patterns unavailable,
+or a database error (the unit restarts after 5 min) · 2 bad config, including canonical mapping
+off, or another runner holding the ledger · 3 auth or budget refused by the gateway (it stays down).
+
+## Key and privacy
+
+- **The key file.** The key comes only from `MEMPALACE_KG_GW_KEY_FILE`: a regular file, owned by
+  the user, mode 0600 or 0400. It is placed in the Authorization header and nowhere else. The CLI
+  has no option that takes a key.
+- **Transport.** The endpoint must be HTTPS, or plain HTTP to a loopback host. Plain HTTP to any
+  other host is refused unless `MEMPALACE_KG_GW_ALLOW_PLAINTEXT=1`, which is logged as a warning
+  at every start. Set the override only for a LAN-only gateway, and record why in the env file,
+  on the line above it.
+- **What is logged.** Logs carry drawer fingerprints (sha256 of the id, 12 hex characters), counts
+  and money. Drawer text, triples and gateway error bodies are never logged. Only the HTTP status
+  and fixed local labels (`budget`, a transport exception class) are.
+- **What is read.** `mempalace_private_drawers` is never read.
+
+## Install (disabled until signed off)
+
+```bash
+mkdir -p ~/.config/systemd/user ~/.config/mempalace
+install -m 0644 deploy/systemd/mempalace-kg-gateway.service ~/.config/systemd/user/
+install -m 0600 deploy/systemd/kg-gateway.env.example ~/.config/mempalace/kg-gateway.env  # edit every CHANGE_ME
+systemctl --user daemon-reload
+```
+
+The CLI reads its settings from the environment, as the unit does from its `EnvironmentFile`. To
+run it by hand with the same settings, load the file in a subshell:
+
+```bash
+kg() { ( set -a; . ~/.config/mempalace/kg-gateway.env; set +a; mempalace-kg-gateway "$@" ); }
+kg --check        # reads config + ledger; makes no call
+```
+
+The env file holds no secret (the key is in its own file), so the subshell's environment carries
+nothing sensitive beyond the database DSN.
+
+Every limit is required (no defaults): price in/out, day cap, total cap, deadline, cutoff and the skip wings. The
+unit runs with `Nice=15`, `IOSchedulingClass=idle`, `CPUQuota=50%` and `MemoryMax=1G`. The memory
+limit leaves room for the embedding model the canonical mapper loads when
+`PALACE_KG_CANONICAL_MAPPING=1`.
+
+## Observe, stop, roll back
+
+```bash
+kg --check     # one line: spend today/total, parse rate, pending, triples, last write, stop reason
+kg --status    # the same as JSON (calls and drawers by outcome)
+touch ~/.local/state/mempalace/kg-gateway/STOP   # stop now (or your STOP_FILE / STATE_DIR/STOP); rm to allow a start
+kg --rollback-edges            # count this runner's edges (read-only)
+```
+
+`--check` exits 0 when everything is ok. It exits 1 (warn) when the parse rate is below 90 %, and
+2 when the last stop was a failure, or when the ledger says a run is in progress but no process
+holds it (`stop died`).
+
+**Rolling back.** The STOP file stops new calls, but a call already admitted can still write. Stop
+the writer and make sure it has exited before deleting:
+
+```bash
+touch ~/.local/state/mempalace/kg-gateway/STOP
+systemctl --user stop mempalace-kg-gateway     # returns once the process has exited
+kg --rollback-edges --commit   # refused (exit 2) while any runner still holds the ledger
+```
+
+The rollback deletes edges whose `extractor` equals the current tag, and nothing else. Entities
+stay, because other edges may share them. Queue rows keep their marks. It also clears every
+unchanged-text record the ledger holds under that tag (parse failures included), so any re-queued
+drawer is extracted again instead of skipped.
