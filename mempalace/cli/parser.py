@@ -717,6 +717,29 @@ def cmd_checkpoint(args):
         sys.exit(2)
 
 
+def _usage_errors_exit(parser, code: int) -> None:
+    """Make ``parser`` (a subcommand) exit ``code``, not argparse's 2, on a usage error.
+
+    For a verb whose exit codes are a contract where 2 means something else.
+    Unrecognized arguments are rejected by the subcommand itself, because the
+    top-level parser would otherwise report them and exit 2.
+    """
+    base_parse = parser.parse_known_args
+
+    def error(message):
+        parser.print_usage(sys.stderr)
+        parser.exit(code, f"{parser.prog}: error: {message}\n")
+
+    def parse_known_args(args=None, namespace=None):
+        namespace, extras = base_parse(args, namespace)
+        if extras:
+            error("unrecognized arguments: " + " ".join(extras))
+        return namespace, extras
+
+    parser.error = error
+    parser.parse_known_args = parse_known_args
+
+
 def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward dispatch; see #383 sync
     """CLI entry point for the ``mempalace`` console script.
 
@@ -2241,6 +2264,48 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         help="Show at most this many sources per wing (default 50; 0 means show all)",
     )
 
+    # mined-status — per session transcript, is the palace's mine of it complete and current?
+    p_mined_status = sub.add_parser(
+        "mined-status",
+        help=(
+            "Per session .jsonl: current, stale, never mined, or unverified against the mined "
+            "ledger (exit 0 all current, 1 any stale or never, 2 any unverified or the palace "
+            "could not be read, 64 usage)"
+        ),
+        description=(
+            "Say per session transcript whether the palace holds a complete, current mine of it. "
+            "With --share-root, each path is a copy on a transcript share laid out as "
+            "SHARE_ROOT/HOST/PROJECT/SESSION.jsonl (or .jsonl.zst); it is checked against the "
+            "palace's own copy, PROJECTS_ROOT/PROJECT/SESSION.jsonl, and reads current only when "
+            "that copy is current and the share file's bytes are a prefix of it. On a client that "
+            "routes to a daemon, pass --palace: the daemon reports mtimes only, so without it no "
+            "file can read current. Exit 0 all current, 1 any stale or never, 2 any unverified "
+            "or the palace could not be read, 64 usage error."
+        ),
+    )
+    p_mined_status.add_argument(
+        "paths", nargs="+", help="Session .jsonl files, or directories to walk for them"
+    )
+    p_mined_status.add_argument(
+        "--extract-mode",
+        choices=["exchange", "general"],
+        default="exchange",
+        help="The convo miner's extraction mode to check against (default: exchange, as mine uses)",
+    )
+    p_mined_status.add_argument(
+        "--share-root",
+        default=None,
+        help="Root of a transcript share laid out HOST/PROJECT/SESSION.jsonl[.zst]: the paths are "
+        "share copies, checked against the palace's copies under --projects-root",
+    )
+    p_mined_status.add_argument(
+        "--projects-root",
+        default=None,
+        help="Where the palace's own session copies live, as PROJECT/SESSION.jsonl "
+        "(default: ~/.claude/projects; used with --share-root)",
+    )
+    _usage_errors_exit(p_mined_status, 64)
+
     # stats — palace analytics dashboard (#191)
     p_stats = sub.add_parser(
         "stats",
@@ -3285,6 +3350,7 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         "why": cmd_why,
         "tunnels": cmd_tunnels,
         "mined": cmd_mined,
+        "mined-status": cmd_mined_status,
         "reconcile-docs": cmd_reconcile_docs,
         "pending": cmd_pending,
         "replay": cmd_replay,
