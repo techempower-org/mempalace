@@ -120,9 +120,15 @@ dev = [
     "hypothesis>=6.0",
     "pre-commit>=3.0",
     "mypy>=1.0",
+    # Tests for session transcripts read as <session>.jsonl.zst (the zstd extra below).
+    "zstandard>=0.22",
 ]
 postgres = ["psycopg[binary]>=3.2,<4", "psycopg-pool>=3.2,<4"]
 spellcheck = ["autocorrect>=2.0"]
+# Read session transcripts a retention job compressed to <session>.jsonl.zst
+# (mempalace.compressed_source). Without it such a file is reported and skipped,
+# never recorded as mined.
+zstd = ["zstandard>=0.22"]
 # Opt-in Milvus backend. Defaults to per-palace Milvus Lite
 # (`<palace>/milvus.db`); set MEMPALACE_MILVUS_URI and
 # MEMPALACE_MILVUS_TOKEN to point at Milvus server or Zilliz Cloud.

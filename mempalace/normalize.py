@@ -27,6 +27,8 @@ import stat
 from pathlib import Path
 from typing import Optional
 
+from .compressed_source import is_compressed, logical_source, open_decompressed
+
 
 class UnparsedCodexTranscriptError(ValueError):
     """A recognized Codex rollout did not yield a supported conversation."""
@@ -158,6 +160,12 @@ def _open_transcript_file(filepath: str, max_bytes: int, binary: bool = False):
             raise IOError("not a regular file")
         if file_stat.st_size > max_bytes:
             raise IOError(f"file too large ({file_stat.st_size // (1024 * 1024)} MB)")
+        if is_compressed(filepath):
+            # A session transcript moved to .zst: the same bytes, decompressed, under the same bound. A stream that
+            # cannot be read in full raises CompressedSourceError, which is not an IOError: see compressed_source.
+            f = os.fdopen(fd, "rb")
+            fd = -1
+            return open_decompressed(f, filepath, max_bytes, binary)
         if binary:
             f = os.fdopen(fd, "rb")
         else:
@@ -206,7 +214,7 @@ def normalize(filepath: str, verbatim: bool = False) -> str:
     # Try JSON normalization. strip_noise is applied inside the Claude Code
     # JSONL parser (the only format that injects system tags/hook chrome);
     # other formats pass through verbatim.
-    ext = Path(filepath).suffix.lower()
+    ext = Path(logical_source(filepath)).suffix.lower()
     if ext in (".json", ".jsonl") or content.strip()[:1] in ("{", "["):
         normalized = _try_normalize_json(content, verbatim=verbatim)
         if normalized:
@@ -242,7 +250,7 @@ def normalize_conversations(filepath: str, verbatim: bool = False) -> list:
     # None falls through to that path untouched (which keeps its 500 MB cap).
     # The open carries the same guards as the eager read, with the larger
     # streaming bound.
-    if Path(filepath).suffix.lower() == ".jsonl":
+    if Path(logical_source(filepath)).suffix.lower() == ".jsonl":
         try:
             with _open_transcript_file(filepath, JSONL_STREAM_MAX_BYTES) as _fh:
                 _streamed = _try_claude_code_jsonl_lines(_fh, verbatim=verbatim)
@@ -260,7 +268,7 @@ def normalize_conversations(filepath: str, verbatim: bool = False) -> list:
     if sum(1 for line in lines if line.strip().startswith(">")) >= 3:
         return [content]
 
-    ext = Path(filepath).suffix.lower()
+    ext = Path(logical_source(filepath)).suffix.lower()
     if ext in (".json", ".jsonl") or content.strip()[:1] in ("{", "["):
         split = _try_normalize_json_split(content, verbatim=verbatim)
         if split:
