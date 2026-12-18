@@ -1,4 +1,4 @@
-seq: 228
+seq: 231
 id: kg-gateway-runner
 date: '2026-12-16'
 bucket: Added
@@ -22,7 +22,9 @@ body: |
   across restarts. A parse failure is retried once, then the drawer is
   skipped and counted, with nothing written. Exclusions:
   skip wings, a secret judgement, private source paths, secret-pattern hits
-  and text that redaction changes. These drawers are never sent. The key
+  and text that redaction changes. These drawers are never sent; the
+  exclusions run again on the row right before each send, the parse retry
+  included, and a drawer whose text changed meanwhile is not sent. The key
   comes only from a private file; logs carry fingerprints and counts. Ships
   with a disabled user unit, an example env, --check/--status for a daily
   check, and --rollback-edges (counts only unless --commit) to remove exactly

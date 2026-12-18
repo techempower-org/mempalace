@@ -54,16 +54,28 @@ counts keeps the reservation, because the call may have been billed. Prices and 
 finite and above 0. A 429 or another 4xx settles at 0. Because of the reservation, the caps
 hold with calls in flight and across restarts.
 
+- **Bound: the settled cost is what `usage` reports.** A call settles to `prompt_tokens` and
+  `completion_tokens` at the configured prices. If a gateway bills tokens it leaves out of those two
+  counts (reasoning tokens, say), the ledger undercounts by that much and the caps can be passed by it;
+  the worst-case reservation holds only until the call settles.
+- **Bound: spend counts against the day the call was admitted** (in `DAY_TZ`). A call admitted just
+  before midnight and billed after it counts against the earlier day, so the spend a gateway bills on one
+  calendar day can exceed `DAY_CAP_USD` by the calls in flight at midnight (at most `CONCURRENCY`, each
+  at most its worst case). `TOTAL_CAP_USD` is not affected.
+
 **Outcomes** (queue `error` column; all prefixed `gw:`):
 
 - A **parse failure** is retried once. If it fails again, the row is marked done with
   `gw:parse_failed`, and nothing is written.
-- **Excluded** rows are marked `gw:excluded:<reason>`, and nothing is sent. The reasons:
+- **Excluded** rows are marked `gw:excluded:<reason>`, and nothing is sent. The exclusions run when the
+  row is fetched and again right before each send (after the pacer wait, and before the parse retry), on
+  the row as it is then; a row that fails the second check releases its reservation. The reasons:
   - `skip_wing`: `SKIP_WINGS` and/or `SKIP_WINGS_FILE`, which together must name at least one wing (a named file that is missing fails closed);
   - `judged_secret`;
   - `private_path`: the source file is under `PRIVATE_PATH_PREFIXES`;
   - `secrets_strong_pass`: a secret pattern matches the text or the metadata;
-  - `redact_changes_text`.
+  - `redact_changes_text`;
+  - `changed_before_send`: the text changed between the fetch and the send.
 - A **single rejected request** (a 4xx other than auth or budget) gives `gw:rejected:http_<n>`.
   Three in a row stop the runner.
 - **Missing or empty text** gives `gw:empty_or_missing`.

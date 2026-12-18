@@ -257,3 +257,81 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
         "SELECT completed_at IS NULL, worker_id IS NULL FROM public.mempalace_kg_extraction_queue "
         "WHERE drawer_id = 'new-6'",
     )[0] == (True, True)
+
+
+def test_live_recheck_reads_the_row_again_before_the_retry(scratch, tmp_path, monkeypatch):
+    """Review round 1 (3), against the database: the drawer is judged secret while its first call is
+    out; the parse retry checks the row again through PgStore.fetch and is not sent."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    from mempalace import kg_canonical_writepass as W
+    from mempalace.kg_canonical_vocab import CanonicalMapper
+
+    monkeypatch.setenv("PALACE_KG_CANONICAL_MAPPING", "1")
+    monkeypatch.setattr(W, "_mapper", CanonicalMapper(use_embeddings=False))
+    from mempalace import kg_gateway_runner as G
+
+    from test_kg_gateway_runner import FakeClock, FakeHTTP, make_cfg, ok
+
+    cutoff = datetime(2026, 12, 16, 23, 0, tzinfo=timezone.utc)
+    for did, off, doc in (
+        ("rc-1", 60, "Bob depends on Gateway."),
+        ("rc-2", 120, "Dave uses Ledger."),
+    ):
+        _sql(
+            scratch,
+            "INSERT INTO public.mempalace_drawers (id, document, metadata, wing) VALUES (%s, %s, %s, %s)",
+            (did, doc, json.dumps({"wing": "work"}), "work"),
+        )
+        _sql(
+            scratch,
+            "INSERT INTO public.mempalace_kg_extraction_queue (drawer_id, wing, queued_at) VALUES (%s, %s, %s)",
+            (did, "work", cutoff + timedelta(seconds=off)),
+        )
+    cfg = make_cfg(tmp_path, queued_since=cutoff, concurrency=1)
+
+    class Stub(FakeHTTP):
+        async def post(self, url, json=None, headers=None, timeout=None):
+            text = json["messages"][0]["content"].split("Text:\n", 1)[1]
+            self.calls.append({"text": text})
+            if "Bob" in text:  # judged secret while this call is out; the reply does not parse
+                _sql(
+                    scratch,
+                    "UPDATE public.mempalace_drawers SET metadata = metadata || %s WHERE id = 'rc-1'",
+                    ('{"judged_class": "secret"}',),
+                )
+                return ok("not json")
+            return ok("[]")
+
+    clock = FakeClock()
+    ledger = G.Ledger(cfg.state_dir / "ledger.sqlite3", cfg.day_tz)
+    client = G.GatewayClient(cfg, "sk-stub", http=Stub())
+
+    async def go():
+        store = G.PgStore(DSN, cfg, "gw:test:rc")
+        await store.open()
+        claim = store.claim
+
+        async def claim_then_stop(limit):
+            rows = await claim(limit)
+            if not rows:
+                cfg.stop_file.parent.mkdir(parents=True, exist_ok=True)
+                cfg.stop_file.touch()
+            return rows
+
+        store.claim = claim_then_stop
+        try:
+            return await G.Runner(cfg, store, client, ledger, clock).run()
+        finally:
+            await store.close()
+
+    assert asyncio.run(go()) == 0
+    sent = [("Bob" if "Bob" in c["text"] else "Dave") for c in client._http.calls]
+    assert sorted(sent) == ["Bob", "Dave"]  # Bob once: the retry was not sent
+    q = dict(
+        (r[0], r[1])
+        for r in _sql(scratch, "SELECT drawer_id, error FROM public.mempalace_kg_extraction_queue")
+    )
+    assert q == {"rc-1": "gw:excluded:judged_secret", "rc-2": None}
+    outcomes = [r[0] for r in ledger.db.execute("SELECT outcome FROM calls ORDER BY id")]
+    assert outcomes.count("excluded_before_send") == 1

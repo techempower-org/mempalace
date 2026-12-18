@@ -387,6 +387,14 @@ class Rejected(Exception):
         self.reason = reason
 
 
+class ExcludedBeforeSend(Exception):
+    """The drawer failed the exclusions (or its text changed) when checked again right before a send."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 class Transient(Exception):
     def __init__(self, reason: str, backoff_s: float):
         super().__init__(reason)
@@ -984,10 +992,29 @@ class Runner:
         self.consecutive_transient = 0
         self.consecutive_rejected = 0
 
-    async def call(self, messages: List[dict], fp: str) -> Reply:
-        """One guarded call: admit (guards + reservation), send, settle."""
+    async def call(
+        self,
+        messages: List[dict],
+        fp: str,
+        recheck: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
+    ) -> Reply:
+        """One guarded call: admit (guards + reservation), check the drawer again, send, settle.
+
+        ``recheck`` runs after the admission (the pacer wait included) and right before the send, so a
+        drawer judged secret, moved to a skip wing or private path, or edited while it waited is not sent
+        from the text fetched earlier. It returns a reason or None; a reason, or a failure, releases the
+        reservation (nothing went out)."""
         prompt = messages[0]["content"]
         call_id, _worst = await self.gate.admit(prompt, fp)
+        if recheck is not None:
+            try:
+                why = await recheck()
+            except BaseException:
+                self.ledger.settle(call_id, 0.0, "not_sent")
+                raise
+            if why:
+                self.ledger.settle(call_id, 0.0, "excluded_before_send")
+                raise ExcludedBeforeSend(why)
         status, payload = await self.client.chat(messages)
         if status == 200:
             usage = payload.get("usage") if isinstance(payload, dict) else None
@@ -1060,13 +1087,31 @@ class Runner:
             self._done(fp, "skipped_unchanged")
             return
         messages = build_messages(self.template, doc)
+
+        async def recheck() -> Optional[str]:
+            """The drawer as it is now: the same text, and still allowed (judged class, wings, source
+            path, secret patterns). Runs right before each send, the parse retry's included."""
+            doc_now, meta_now, wing_now = await self.store.fetch(row.drawer_id)
+            if (
+                doc_now is None
+                or hashlib.sha256(doc_now.encode("utf-8", "surrogatepass")).hexdigest() != text_sha
+            ):
+                return "changed_before_send"
+            return exclusion(doc_now, meta_now, wing_now or row.wing, self.cfg)
+
         try:
-            reply = await self.call(messages, fp)
+            reply = await self.call(messages, fp, recheck)
             if not reply.parsed:
-                reply = await self.call(messages, fp)  # retry once; the gate runs again first
+                # retry once; the gate and the recheck run again first
+                reply = await self.call(messages, fp, recheck)
         except Rejected as e:
             await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "rejected:" + e.reason)
             self._done(fp, "rejected:" + e.reason)
+            return
+        except ExcludedBeforeSend as e:
+            await self.store.mark_done(row.drawer_id, 0, f"{ERROR_PREFIX}excluded:{e.reason}")
+            self._done(fp, f"excluded:{e.reason}")
+            logger.info("drawer %s excluded right before the send (%s)", fp, e.reason)
             return
         if not reply.parsed:
             if not await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "parse_failed"):
