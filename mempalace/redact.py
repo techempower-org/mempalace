@@ -2383,11 +2383,19 @@ def _credential_key(key) -> bool:
     return isinstance(key, str) and _HASH_CRED_CUE.search(key + ": ") is not None
 
 
+_CUE_WORD = re.compile(r"(?i)(?:" + _CUE_ASSIGN + r")")
+
+
 def _redact_cued(cue: str, value: str, skip_hex: bool = False) -> str:
-    """``value`` judged as ``"<cue>: <value>"``, so the key cues it. Fails closed: when the key's own text does not come
-    back unchanged, the split is not guessed and the whole value is replaced. The value part then goes through
-    ``redact`` alone as well, so nothing the plain pass takes is lost to the prefix."""
-    prefix = f"{cue}: "
+    """``value`` judged as ``"<cue word>: <value>"``, the cue word being the one the key names (``password`` in
+    ``db_password_main``), so the key cues it at any length: the vault-hash pass looks back only _HASH_CUE_WINDOW
+    characters for its cue, which a long key would overrun. Fails closed: with no cue word in the key, or when the
+    prefix does not come back unchanged, the split is not guessed and the whole value is replaced. The value part then
+    goes through ``redact`` alone as well, so nothing the plain pass takes is lost to the prefix."""
+    word = _CUE_WORD.search(cue)
+    if word is None:
+        return _placeholder(HASH_KIND, value)
+    prefix = f"{word.group(0)}: "
     clean = redact(prefix + value, skip_hex=skip_hex)
     if not clean.startswith(prefix):
         return _placeholder(HASH_KIND, value)

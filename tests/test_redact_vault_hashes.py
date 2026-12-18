@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 import pytest
 
@@ -960,6 +961,10 @@ CUED_METADATA = {
     "nested-dict": lambda v: {"account": {"password": v}},
     "nested-list": lambda v: {"pin_codes": [v, "x"]},
     "nearest-cue-up-the-tree": lambda v: {"secret": {"history": {"rows": [v]}}},
+    # a key longer than the vault-hash pass's look-back for its cue (review of e5911d9)
+    "long-key": lambda v: {"password_" + "x" * 50: v},
+    "long-camel-case-key": lambda v: {"dbPasswordFor" + "x" * 50: v},
+    "long-nested-key": lambda v: {"account": {"pin_" + "y" * 60: [v]}},
 }
 
 
@@ -996,13 +1001,27 @@ def test_the_same_digits_under_a_key_that_names_no_credential_are_kept(_config, 
     assert R.redact_metadatas(shape(D6)) == shape(D6)
 
 
-def test_a_credential_key_whose_own_text_is_redacted_takes_the_whole_value(_config, monkeypatch):
-    # The value is judged as "<key>: <value>". When the key's own text changes (here it holds a listed value), the split
-    # back into the value is not guessed: the whole value is replaced.
+def test_a_credential_key_whose_cue_word_comes_back_changed_takes_the_whole_value(
+    _config, monkeypatch
+):
+    # The value is judged as "<cue word>: <value>". When that prefix does not come back unchanged (here the cue word is
+    # itself a listed value), the split back into the value is not guessed: the whole value is replaced.
+    word = "pass" + "phrase"
+    _build_with(
+        _config,
+        monkeypatch,
+        [{"name": "p", "login": {"password": D6}}, {"name": "q", "login": {"password": word}}],
+        words=frozenset(),
+    )
+    out = R.redact_metadatas({"my_" + word: "kept " + "text"})
+    assert out == {"my_" + word: GONE}, out
+
+
+def test_a_credential_key_with_no_cue_word_takes_the_whole_value(_config, monkeypatch):
+    # Every key the cue set accepts holds a cue word today; should one ever not, the value is replaced, not guessed.
     _free_short_digits(_config, monkeypatch)
-    key = PLAIN + " password"
-    out = R.redact_metadatas({key: D6 + " and more"})
-    assert out == {key: GONE}, out
+    monkeypatch.setattr(R, "_CUE_WORD", re.compile(r"(?!)"))
+    assert R.redact_metadatas({"password": "kept " + "text"}) == {"password": GONE}
 
 
 def test_a_timestamp_under_an_identity_key_is_typed(_config):
