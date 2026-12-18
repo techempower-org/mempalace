@@ -517,6 +517,99 @@ def test_excluded_drawers_are_never_sent(tmp_path, doc, meta, wing, reason):
     assert h.store.done["d0001"] == (0, f"gw:excluded:{reason}")
 
 
+class _ChangingClock(FakeClock):
+    """Runs ``on_sleep`` at the first sleep: the pacer wait of the second drawer (rate 1 per minute)."""
+
+    def __init__(self, on_sleep):
+        super().__init__()
+        self.on_sleep = on_sleep
+
+    async def _sleep(self, s: float) -> None:
+        if self.on_sleep is not None:
+            change, self.on_sleep = self.on_sleep, None
+            change()
+        await super()._sleep(s)
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        (lambda d: ("plain text about Bob", {"judged_class": "secret"}, "work"), "judged_secret"),
+        (lambda d: ("plain text about Bob", {}, "vault_wing"), "skip_wing"),
+        (lambda d: ("plain text about Bob", {"wing": "vault_wing"}, "work"), "skip_wing"),
+        (
+            lambda d: ("plain text about Bob", {"source_file": "~/private/b.md"}, "work"),
+            "private_path",
+        ),
+        (lambda d: ("plain text about Bob, edited", {}, "work"), "changed_before_send"),
+    ],
+)
+def test_a_drawer_changed_during_the_pacer_wait_is_not_sent(tmp_path, change, reason):
+    """Review round 1 (3): the exclusions ran once, before the pacer wait; a drawer judged secret, moved to
+    a skip wing or private path, or edited meanwhile was still sent from the cached text."""
+    drawers = [
+        ("d0002", ("plain text about Bob", {}, "work")),
+        ("d0001", ("plain text about Alice", {}, "work")),
+    ]
+
+    def on_sleep():
+        h.store.drawers["d0002"] = change(h.store.drawers["d0002"])
+
+    h = Harness(
+        tmp_path,
+        drawers,
+        clock=_ChangingClock(on_sleep),
+        concurrency=1,
+        rate_per_min=1,
+        private_path_prefixes=(os.path.expanduser("~/private"),),
+    )
+    h.store.queue = ["d0001", "d0002"]
+    assert h.run() == 0
+    sent = [c["body"]["messages"][0]["content"] for c in h.http.calls]
+    assert len(sent) == 1 and "Alice" in sent[0]
+    assert h.store.done["d0002"] == (0, f"gw:excluded:{reason}")
+    one_call = h.ledger.spent_total()
+    rows = h.ledger.db.execute("SELECT cost, outcome FROM calls ORDER BY id").fetchall()
+    assert rows[-1] == (
+        0.0,
+        "excluded_before_send",
+    )  # the reservation is released: nothing was sent
+    assert one_call == rows[0][0]
+
+
+def test_a_drawer_judged_secret_before_the_parse_retry_is_not_sent_again(tmp_path):
+    """Review round 1 (3): the retry re-sent the cached text without checking again."""
+
+    def hook(n):
+        if n == 1:
+            doc, meta, wing = h.store.drawers["d0001"]
+            h.store.drawers["d0001"] = (doc, {**meta, "judged_class": "secret"}, wing)
+
+    h = Harness(tmp_path, [drawer(1)], script=[ok("not json at all")], hook=hook, concurrency=1)
+    assert h.run() == 0
+    assert len(h.http.calls) == 1
+    assert h.store.done["d0001"] == (0, "gw:excluded:judged_secret")
+
+
+def test_the_recheck_failing_releases_the_reservation(tmp_path, monkeypatch):
+    from mempalace import redact as R
+
+    calls = {"n": 0}
+    real = G.exclusion
+
+    def flaky(doc, meta, wing, cfg):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the recheck right before the send
+            raise R.SecretPatternsUnavailable("test")
+        return real(doc, meta, wing, cfg)
+
+    monkeypatch.setattr(G, "exclusion", flaky)
+    h = Harness(tmp_path, [drawer(1)], concurrency=1)
+    h.run()
+    assert h.http.calls == []
+    assert h.ledger.spent_total() == 0.0
+
+
 def test_private_prefix_does_not_match_a_sibling_path(tmp_path):
     cfg = make_cfg(tmp_path, private_path_prefixes=("/home/u/private",))
     assert G.exclusion("t", {"source_file": "/home/u/private-notes/a.md"}, "work", cfg) is None

@@ -248,8 +248,13 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    **2026-12-16:** for a bounded window (to 2027-01-06, with a spend cap), new drawers are
    extracted by a hosted model (Claude Haiku) through an OpenAI-compatible gateway. This is
    the operators' decision for that window, made 2026-12-16 in techempower-org/palace-daemon#251. It sends drawer
-   text off the host, with the exclusions in kg-gateway-runner.md. The local Phi-4-mini stays
-   this spec's default whenever a local extractor runs.
+   text off the host, with the exclusions in kg-gateway-runner.md (checked when the drawer is fetched and
+   again right before each send). The local Phi-4-mini stays this spec's default whenever a local
+   extractor runs.
+   - Its spend is settled from the gateway's reported token counts: tokens a gateway bills but does not
+     report there are not counted.
+   - Its day cap counts each call against the day it was admitted, so a calendar day's billed spend can
+     exceed the cap by the calls in flight at midnight.
 2. **Fan-out cap**: How many triples per drawer is reasonable? 10 cap
    in prompt, but some drawers are session transcripts with dozens of
    facts. Consider splitting long drawers before extraction.
