@@ -258,6 +258,24 @@ def _is_regular_source_file(filepath: Path, root: Path) -> bool:
                 pass
 
 
+def _source_mtime_now(source_file: str) -> Optional[float]:
+    """The file's mtime now, or None when it cannot be stat'ed.
+
+    The mine loop calls this once per file, BEFORE the read, and every drawer
+    of the pass is stamped with that value. Stat'ing again at filing time
+    could see a file appended to while it was read: the drawers would carry
+    the newer mtime with the older content, and the next mine would skip the
+    appended tail until the file changed again. A pre-read mtime errs the
+    other way: an append in that window leaves the stored mtime older than
+    the file, so the next mine reads it again. The project miner does the
+    same with its read's own fstat (#22).
+    """
+    try:
+        return os.path.getmtime(source_file)
+    except OSError:
+        return None
+
+
 def _register_file(
     collection,
     source_file: str,
@@ -265,6 +283,7 @@ def _register_file(
     agent: str,
     extract_mode: str,
     content_hash: Optional[str] = None,
+    read_mtime: Optional[float] = None,
 ):
     """Write a sentinel so file_already_mined() returns True for 0-chunk files.
 
@@ -281,11 +300,11 @@ def _register_file(
     already-mined transcript under a different path (see
     ``prefetch_content_hashes``) — stamping it here means the next run skips
     it via the cheap mtime check instead of re-normalizing and re-hashing it.
+
+    ``read_mtime`` is the mtime taken before the file was read (see
+    :func:`_source_mtime_now`); without it the file is stat'ed here.
     """
-    try:
-        source_mtime = os.path.getmtime(source_file)
-    except OSError:
-        source_mtime = None
+    source_mtime = read_mtime if read_mtime is not None else _source_mtime_now(source_file)
     sentinel_id = make_convo_sentinel_id(source_file, extract_mode)
     meta = {
         "wing": wing,
@@ -862,9 +881,14 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
     content_hash=None,
     source_dir_ino=None,
     palace_path=None,
+    read_mtime=None,
 ):
     """Lock the source file, reconcile it against what the palace already
     holds, and upsert only the chunks that are new or changed.
+
+    ``read_mtime`` is the mtime taken before ``chunks`` were read (see
+    :func:`_source_mtime_now`); every drawer of the pass carries it. Without
+    it the file is stat'ed when it is filed.
 
     Sensitive chunks (``mempalace.sensitive``: a pasted call, a private file)
     are filed verbatim into the private collection first and planned out of
@@ -949,7 +973,14 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
             sensitive = [item for item, flag in zip(planned, flags) if flag]
             planned = [item for item, flag in zip(planned, flags) if not flag]
             private_orphans = _file_sensitive_chunks(
-                palace_path, source_file, sensitive, wing, agent, extract_mode, authored_at
+                palace_path,
+                source_file,
+                sensitive,
+                wing,
+                agent,
+                extract_mode,
+                authored_at,
+                read_mtime=read_mtime,
             )
         except Exception as exc:
             # Leave this collection untouched: its copies of the sensitive chunks are purged only
@@ -1074,10 +1105,7 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
         # a stable mtime + any surviving drawer permanently skips the file
         # and the missing exchanges never come back.
         filed_at = datetime.now().isoformat()
-        try:
-            source_mtime = os.path.getmtime(source_file)
-        except OSError:
-            source_mtime = None
+        source_mtime = read_mtime if read_mtime is not None else _source_mtime_now(source_file)
         # This collection's rows only: completeness counts what is filed here.
         chunk_total = len(planned)
 
@@ -1267,7 +1295,7 @@ def _private_ids(palace_path, source_file, extract_mode) -> set:
 
 
 def _file_sensitive_chunks(
-    palace_path, source_file, items, wing, agent, extract_mode, authored_at
+    palace_path, source_file, items, wing, agent, extract_mode, authored_at, read_mtime=None
 ) -> None:
     """File ``items`` (planned ``(chunk, room, drawer_id)``) verbatim into the private collection,
     and return that collection's ids for ``source_file`` the pass no longer plans there (the
@@ -1302,10 +1330,7 @@ def _file_sensitive_chunks(
     ]
     if changed:
         filed_at = datetime.now().isoformat()
-        try:
-            source_mtime = os.path.getmtime(source_file)
-        except OSError:
-            source_mtime = None
+        source_mtime = read_mtime if read_mtime is not None else _source_mtime_now(source_file)
         metas = []
         for chunk, chunk_room, _drawer_id in changed:
             meta = {
@@ -1855,6 +1880,7 @@ def _normalize_convo_conversations(
     dry_run: bool,
     verbatim: bool = False,
     incremental: Optional[str] = None,
+    read_mtime: Optional[float] = None,
 ) -> Optional[list]:
     """Normalize a transcript file into its individual conversations,
     registering it as filed when there's nothing worth mining. Returns None
@@ -1870,7 +1896,8 @@ def _normalize_convo_conversations(
 
     ``incremental`` is the transcript :func:`read_claude_code_jsonl` already
     produced for this file (the same string ``normalize_conversations``
-    returns); given, the file is not read again.
+    returns); given, the file is not read again. ``read_mtime`` is the
+    mtime taken before the read, stamped on any sentinel written here.
     """
     try:
         if incremental is not None:
@@ -1884,12 +1911,16 @@ def _normalize_convo_conversations(
         return None
     except (OSError, ValueError):
         if not dry_run:
-            _register_file(collection, source_file, wing, agent, extract_mode)
+            _register_file(
+                collection, source_file, wing, agent, extract_mode, read_mtime=read_mtime
+            )
         return None
 
     if not any(c.strip() for c in conversations):
         if not dry_run:
-            _register_file(collection, source_file, wing, agent, extract_mode)
+            _register_file(
+                collection, source_file, wing, agent, extract_mode, read_mtime=read_mtime
+            )
         return None
 
     return conversations
@@ -2064,6 +2095,8 @@ def _mine_convos_impl(
         # bytes appended since the last mine; it yields the normalized
         # transcript and authored_at in one pass (row a6cabee8). None: any
         # other file, read in full as before.
+        # Every stamp of this pass uses the mtime from before the read (see _source_mtime_now).
+        read_mtime = _source_mtime_now(source_file)
         incremental = read_claude_code_jsonl(source_file, verbatim=cfg_verbatim, save=not dry_run)
         conversations = _normalize_convo_conversations(
             filepath,
@@ -2075,6 +2108,7 @@ def _mine_convos_impl(
             dry_run,
             verbatim=cfg_verbatim,
             incremental=incremental[0] if incremental is not None else None,
+            read_mtime=read_mtime,
         )
         if conversations is None:
             continue
@@ -2091,7 +2125,9 @@ def _mine_convos_impl(
         )
         if not new_items:
             if not dry_run:
-                _register_file(collection, source_file, wing, agent, extract_mode)
+                _register_file(
+                    collection, source_file, wing, agent, extract_mode, read_mtime=read_mtime
+                )
             dup_source = duplicates[0][1]
             print(
                 f"  = [{i:4}/{len(files)}] {filepath.name[:50]:50} "
@@ -2119,7 +2155,9 @@ def _mine_convos_impl(
 
         if not chunks:
             if not dry_run:
-                _register_file(collection, source_file, wing, agent, extract_mode)
+                _register_file(
+                    collection, source_file, wing, agent, extract_mode, read_mtime=read_mtime
+                )
             continue
 
         # Detect room from content (general mode uses memory_type instead)
@@ -2169,6 +2207,7 @@ def _mine_convos_impl(
             content_hash=content_hash,
             source_dir_ino=source_directory_identity(filepath),
             palace_path=palace_path,
+            read_mtime=read_mtime,
         )
         if skipped == PURGE_FAILED:
             files_failed.append(source_file)
