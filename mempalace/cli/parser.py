@@ -2241,6 +2241,47 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         help="Show at most this many sources per wing (default 50; 0 means show all)",
     )
 
+    # mined-status — per session transcript, is the palace's mine of it complete and current?
+    p_mined_status = sub.add_parser(
+        "mined-status",
+        help=(
+            "Per session .jsonl: current, stale, never mined, or unverified against the mined "
+            "ledger (exit 0 all current, 1 any stale or never, 2 any unverified, the palace "
+            "could not be read, or a usage error)"
+        ),
+        description=(
+            "Say per session transcript whether the palace holds a complete, current mine of it. "
+            "With --share-root, each path is a copy on a transcript share laid out as "
+            "SHARE_ROOT/HOST/PROJECT/SESSION.jsonl (or .jsonl.zst); it is checked against the "
+            "palace's own copy, PROJECTS_ROOT/PROJECT/SESSION.jsonl, and reads current only when "
+            "that copy is current and the share file's bytes are a prefix of it. On a client that "
+            "routes to a daemon, pass --palace: the daemon reports mtimes only, so without it no "
+            "file can read current. Exit 0 all current, 1 any stale or never, 2 any unverified, "
+            "the palace could not be read, or a usage error."
+        ),
+    )
+    p_mined_status.add_argument(
+        "paths", nargs="+", help="Session .jsonl files, or directories to walk for them"
+    )
+    p_mined_status.add_argument(
+        "--extract-mode",
+        choices=["exchange", "general"],
+        default="exchange",
+        help="The convo miner's extraction mode to check against (default: exchange, as mine uses)",
+    )
+    p_mined_status.add_argument(
+        "--share-root",
+        default=None,
+        help="Root of a transcript share laid out HOST/PROJECT/SESSION.jsonl[.zst]: the paths are "
+        "share copies, checked against the palace's copies under --projects-root",
+    )
+    p_mined_status.add_argument(
+        "--projects-root",
+        default=None,
+        help="Where the palace's own session copies live, as PROJECT/SESSION.jsonl "
+        "(default: ~/.claude/projects; used with --share-root)",
+    )
+
     # stats — palace analytics dashboard (#191)
     p_stats = sub.add_parser(
         "stats",
@@ -3285,6 +3326,7 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         "why": cmd_why,
         "tunnels": cmd_tunnels,
         "mined": cmd_mined,
+        "mined-status": cmd_mined_status,
         "reconcile-docs": cmd_reconcile_docs,
         "pending": cmd_pending,
         "replay": cmd_replay,

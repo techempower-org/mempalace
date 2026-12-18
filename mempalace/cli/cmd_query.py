@@ -3267,6 +3267,373 @@ def cmd_mined(args):
     print(f"{'=' * 55}\n")
 
 
+# ── mined-status (session transcripts against the mined ledger) ──────────
+# A transcript retention job compresses or deletes a session file only once
+# the palace holds a complete, current mine of it. This verb answers that per
+# file, and an answer it cannot prove is never "current".
+
+_MINED_STATUS_SUFFIX = ".jsonl"
+_MINED_STATUS_ZST = ".jsonl.zst"
+_MINED_STATUS_PROJECTS_ROOT = "~/.claude/projects"
+# Bytes compared per read when a share copy is checked against the palace's copy.
+_MINED_STATUS_STEP = 1 << 20
+
+
+def _mined_status_session_id(path) -> str:
+    name = os.path.basename(str(path))
+    for suffix in (_MINED_STATUS_ZST, _MINED_STATUS_SUFFIX):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _mined_status_target(share_path, palace_path=None, state=None, reason="") -> dict:
+    return {
+        "session_id": _mined_status_session_id(share_path),
+        "share_path": str(share_path),
+        "palace_path": palace_path,
+        "state": state,
+        "reason": reason,
+        "recorded_mtime": None,
+        "palace_mtime": None,
+    }
+
+
+def _mined_status_walk(paths, share_mode: bool) -> list:
+    """The session files ``paths`` name, in order, each once.
+
+    A file is taken as given (a missing one is kept, so that it is reported);
+    a directory is walked for regular, non-symlink ``*.jsonl`` files, sorted,
+    and in share mode for ``*.jsonl.zst`` too, where a ``.zst`` whose
+    ``.jsonl`` is still beside it is the same transcript and is left out. The
+    palace's side is walked resolved, as the convo miner walks it; a share is
+    walked as named, since only its layout below the root matters.
+    """
+    found: dict = {}
+    suffixes = (_MINED_STATUS_SUFFIX, _MINED_STATUS_ZST) if share_mode else (_MINED_STATUS_SUFFIX,)
+    for raw in paths:
+        path = Path(raw).expanduser()
+        if path.is_dir() and not path.is_symlink():
+            top = os.path.abspath(path) if share_mode else path.resolve()
+            for root, dirs, names in os.walk(top):
+                dirs.sort()
+                present = set(names)
+                for name in sorted(names):
+                    full = os.path.join(root, name)
+                    if not name.endswith(suffixes) or os.path.islink(full):
+                        continue
+                    if name.endswith(_MINED_STATUS_ZST) and name[:-4] in present:
+                        continue
+                    if os.path.isfile(full):
+                        found.setdefault(full, None)
+        else:
+            found.setdefault(str(path), None)
+    return list(found)
+
+
+def _mined_status_identity(path) -> str:
+    """The ``source_file`` the convo miner records for ``path``: its resolved directory and its own name."""
+    path = Path(path)
+    return str(path.parent.resolve() / path.name)
+
+
+def _mined_status_local_targets(paths) -> list:
+    targets = []
+    for path in _mined_status_walk(paths, share_mode=False):
+        if path.endswith(_MINED_STATUS_ZST):
+            targets.append(
+                _mined_status_target(
+                    path, None, "unverified", "a .jsonl.zst is checked only with --share-root"
+                )
+            )
+        else:
+            targets.append(_mined_status_target(path, _mined_status_identity(path)))
+    return targets
+
+
+def _mined_status_share_targets(paths, share_root: str, projects_root: str) -> list:
+    """Pair each share copy with the palace's own copy of the same transcript.
+
+    ``SHARE_ROOT/HOST/PROJECT/.../SESSION.jsonl[.zst]`` maps to
+    ``PROJECTS_ROOT/PROJECT/.../SESSION.jsonl``. When that file is not there,
+    a ``SESSION.jsonl`` found exactly once under the projects root is the
+    copy; found more than once it is ambiguous (unverified), found nowhere
+    the palace has no copy (never).
+    """
+    share_root = os.path.abspath(os.path.expanduser(share_root))
+    projects = Path(os.path.expanduser(projects_root))
+    by_name = None  # basename -> palace copies, built on first need
+    targets = []
+    for path in _mined_status_walk(paths, share_mode=True):
+        target = _mined_status_target(path)
+        targets.append(target)
+        if not projects.is_dir():
+            target.update(state="unverified", reason="the projects root is not a directory")
+            continue
+        if not os.path.isfile(path):
+            target.update(state="unverified", reason="the share file is not a regular file")
+            continue
+        try:
+            parts = Path(os.path.abspath(path)).relative_to(share_root).parts
+        except ValueError:
+            target.update(state="unverified", reason="not under the share root")
+            continue
+        if len(parts) < 3:
+            target.update(
+                state="unverified", reason="not HOST/PROJECT/SESSION under the share root"
+            )
+            continue
+        name = parts[-1][:-4] if parts[-1].endswith(_MINED_STATUS_ZST) else parts[-1]
+        copy = projects.joinpath(*parts[1:-1], name)
+        if copy.is_file():
+            target["palace_path"] = _mined_status_identity(copy)
+            continue
+        if by_name is None:
+            by_name = {}
+            for full in _mined_status_walk([str(projects)], share_mode=False):
+                by_name.setdefault(os.path.basename(full), []).append(full)
+        matches = by_name.get(name, [])
+        if len(matches) == 1:
+            target["palace_path"] = matches[0]
+        elif matches:
+            target.update(
+                state="unverified", reason=f"{len(matches)} palace copies named {name}: ambiguous"
+            )
+        else:
+            target.update(state="never", reason="no palace copy under the projects root")
+    return targets
+
+
+def _mined_status_has_drawers(collection, source_file: str):
+    """Whether any drawer at all names ``source_file`` (one indexed lookup); None when it could not be asked."""
+    try:
+        result = collection.get(where={"source_file": source_file}, limit=1, include=[])
+    except Exception:  # noqa: BLE001 — only refines a reason; the verdict stands either way
+        return None
+    ids = getattr(result, "ids", None)
+    if ids is None and isinstance(result, dict):
+        ids = result.get("ids")
+    return bool(ids)
+
+
+def _mined_status_local(palace_paths, collection, extract_mode: str) -> dict:
+    """``palace_path -> (state, reason, recorded mtime, file mtime)``, the convo miner's own decision.
+
+    One ``prefetch_mined_set`` read covers every file. ``current`` is exactly
+    the miner's skip test (``_is_unchanged_since_last_mine``): a complete pass
+    at the current normalize and chunker versions whose recorded mtime matches
+    the file's within 1 ms. A read that fails makes every file ``unverified``.
+    A file with no ledger row reads ``never``; when other drawers name it
+    (another producer, or rows from before the ledger), the reason says so.
+    """
+    from ..convo_miner import _is_unchanged_since_last_mine
+    from ..palace import prefetch_mined_set
+
+    seen: set = set()
+    try:
+        mined = prefetch_mined_set(
+            collection, extract_mode=extract_mode, source_files=palace_paths, seen=seen
+        )
+    except Exception as exc:  # noqa: BLE001 — any failure means the ledger was not read
+        reason = f"the mined ledger could not be read ({type(exc).__name__})"
+        return {src: ("unverified", reason, None, None) for src in palace_paths}
+    verdicts = {}
+    for src in palace_paths:
+        try:
+            file_mtime = os.path.getmtime(src)
+        except OSError as exc:
+            reason = f"cannot stat the palace copy ({exc.strerror or exc})"
+            verdicts[src] = ("unverified", reason, None, None)
+            continue
+        recorded = mined.get(src)
+        if src not in mined and src not in seen:
+            drawers = _mined_status_has_drawers(collection, src)
+            state, reason = (
+                "never",
+                {
+                    True: "drawers present, no ledger row",
+                    False: "no drawers, no ledger row",
+                    None: "no ledger row",
+                }[drawers],
+            )
+        elif src not in mined:
+            state, reason = (
+                "stale",
+                "no complete pass at the current normalize and chunker versions",
+            )
+        elif recorded is None:
+            state, reason = "stale", "the ledger recorded no mtime"
+        elif _is_unchanged_since_last_mine(src, mined):
+            state, reason = "current", ""
+        else:
+            state, reason = "stale", "the palace copy's mtime differs from the recorded one"
+        verdicts[src] = (state, reason, recorded, file_mtime)
+    return verdicts
+
+
+def _mined_status_daemon(palace_paths) -> dict:
+    """``palace_path -> (state, reason, recorded mtime, file mtime)`` from the daemon's ``mempalace_mined``.
+
+    That tool reports, per source, only the newest ``source_mtime`` across all
+    of its drawers, whatever their extract mode, version or completeness. So
+    it can prove ``never`` (no drawer names the file) and ``stale`` (the file
+    changed after every recorded mine), but never ``current``: everything else
+    is ``unverified`` and needs ``--palace`` for the full verdict.
+    """
+    try:
+        data = _call_daemon_tool("mempalace_mined", {})
+    except DaemonError as exc:
+        return {
+            src: ("unverified", f"daemon unreachable ({exc})", None, None) for src in palace_paths
+        }
+    recorded: dict = {}
+    for slot in (data.get("sources_by_wing") or {}).values():
+        for source in (slot or {}).get("sources") or []:
+            src = source.get("source_file")
+            if not src:
+                continue
+            mtime = source.get("max_source_mtime")
+            previous = recorded.get(src)
+            if src not in recorded or (
+                mtime is not None and (previous is None or mtime > previous)
+            ):
+                recorded[src] = mtime
+    verdicts = {}
+    for src in palace_paths:
+        try:
+            file_mtime = os.path.getmtime(src)
+        except OSError as exc:
+            reason = f"cannot stat the palace copy ({exc.strerror or exc})"
+            verdicts[src] = ("unverified", reason, None, None)
+            continue
+        if src not in recorded:
+            verdicts[src] = ("never", "no drawers, no ledger row", None, file_mtime)
+            continue
+        newest = recorded[src]
+        if newest is None:
+            state, reason = "unverified", "the daemon reports no recorded mtime"
+        elif file_mtime - float(newest) >= 0.001:
+            state, reason = "stale", "the palace copy changed after the newest recorded mine"
+        else:
+            state, reason = (
+                "unverified",
+                "the daemon reports mtimes only, not completeness; pass --palace for the full verdict",
+            )
+        verdicts[src] = (state, reason, newest, file_mtime)
+    return verdicts
+
+
+def _mined_status_prefix(share_path: str, palace_path: str):
+    """None when the share copy's bytes are a prefix of the palace copy's, else ``(state, reason)``.
+
+    Streamed, a ``.jsonl.zst`` share copy decompressed (checked to its last
+    frame). A share copy with bytes the palace copy lacks, or different ones,
+    was written after the mine: stale. A copy that cannot be read: unverified.
+    """
+    from ..compressed_source import CompressedSourceError, open_decompressed
+    from ..normalize import JSONL_STREAM_MAX_BYTES
+
+    try:
+        if share_path.endswith(_MINED_STATUS_ZST):
+            share = open_decompressed(
+                open(share_path, "rb"), share_path, JSONL_STREAM_MAX_BYTES, binary=True
+            )
+        else:
+            share = open(share_path, "rb")
+        with share, open(palace_path, "rb") as palace:
+            while True:
+                chunk = share.read(_MINED_STATUS_STEP)
+                if not chunk:
+                    return None
+                theirs = palace.read(len(chunk))
+                if chunk != theirs:
+                    if len(theirs) < len(chunk) and chunk.startswith(theirs):
+                        return "stale", "the share copy has bytes the palace copy lacks"
+                    return "stale", "the share copy's bytes differ from the palace copy's"
+    except CompressedSourceError as exc:
+        return "unverified", f"the share copy could not be read in full ({exc})"
+    except OSError as exc:
+        return "unverified", f"the share copy could not be compared ({exc.strerror or exc})"
+
+
+def cmd_mined_status(args):
+    """Say, per session transcript, whether the palace holds a complete current mine of it.
+
+    ``current``: the convo miner would skip the palace's copy, and with
+    ``--share-root`` the share copy's bytes are a prefix of it. ``stale``: the
+    miner would mine the copy again, or the share copy has bytes the mine did
+    not see. ``never``: no ledger row. ``unverified``: the answer could not be
+    proven (the ledger could not be read, a file cannot be read, an ambiguous
+    copy, or the daemon route, which cannot see completeness). Exit 0 when
+    every file is current, 1 when any is never or stale, 2 when any is
+    unverified or the palace cannot be opened; usage errors exit 2 too.
+    """
+    want_json = getattr(args, "json", False)
+    share_root = getattr(args, "share_root", None)
+    projects_root = getattr(args, "projects_root", None) or _MINED_STATUS_PROJECTS_ROOT
+    if share_root:
+        targets = _mined_status_share_targets(args.paths, share_root, projects_root)
+    else:
+        targets = _mined_status_local_targets(args.paths)
+    pending = list(dict.fromkeys(t["palace_path"] for t in targets if t["state"] is None))
+    if _daemon_strict() and not args.palace:
+        verdicts = _mined_status_daemon(pending)
+        source = "daemon"
+    else:
+        palace_path = os.path.abspath(
+            os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
+        )
+        col, _backend_name, _target = _open_drawers_or_refuse(
+            palace_path, explicit_backend=_backend_arg(args), want_json=want_json
+        )
+        verdicts = _mined_status_local(pending, col, args.extract_mode)
+        source = "palace"
+    for target in targets:
+        if target["state"] is not None:
+            continue
+        state, reason, recorded, palace_mtime = verdicts[target["palace_path"]]
+        if share_root and state == "current":
+            mismatch = _mined_status_prefix(target["share_path"], target["palace_path"])
+            if mismatch is not None:
+                state, reason = mismatch
+        target.update(
+            state=state, reason=reason, recorded_mtime=recorded, palace_mtime=palace_mtime
+        )
+    counts = {state: 0 for state in ("current", "stale", "never", "unverified")}
+    for target in targets:
+        counts[target["state"]] += 1
+    if want_json:
+        _emit_json(
+            {
+                "source": source,
+                "extract_mode": args.extract_mode,
+                "share_root": share_root,
+                "projects_root": projects_root if share_root else None,
+                "counts": counts,
+                "files": targets,
+            }
+        )
+    else:
+        for target in targets:
+            line = f"  {target['state']:<10}  {target['session_id']}  {target['share_path']}"
+            if target["reason"]:
+                line += f"  ({target['reason']})"
+            print(line)
+        print(
+            "  {} file(s): {} current, {} stale, {} never, {} unverified".format(
+                len(targets),
+                counts["current"],
+                counts["stale"],
+                counts["never"],
+                counts["unverified"],
+            )
+        )
+    if counts["unverified"]:
+        sys.exit(2)
+    if counts["stale"] or counts["never"]:
+        sys.exit(1)
+
+
 def _count_of(value) -> int:
     """Coerce a wing/room count from ``/stats`` status block into an int.
 

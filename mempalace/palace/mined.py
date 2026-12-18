@@ -308,6 +308,7 @@ def prefetch_mined_set(
     collection,
     extract_mode: Optional[str] = None,
     source_files: Optional[Iterable[str]] = None,
+    seen: Optional[set] = None,
 ) -> dict[str, Optional[float]]:
     """Pre-fetch source_file -> stored source_mtime for files already mined
     at the current NORMALIZE_VERSION, in one bulk pass instead of one
@@ -356,6 +357,12 @@ def prefetch_mined_set(
     comma-joined values. Above the threshold, or when source_files is
     omitted, the behaviour is unchanged: a bulk sweep still benefits more
     from one full scan than from many filtered queries.
+
+    ``seen``, when given, receives every source that has any row in the
+    extract-mode scope, current or not: an older normalize or chunker
+    version, a partial pass short of ``chunk_total``, or a manifest row. It
+    lets a reader tell "never mined" from "mined, but not by a complete
+    current pass" from the same single read, without a second query.
     """
     # Per source_file: per stored_mtime group → count + optional chunk_total.
     # A source is only "mined" once some group is complete.
@@ -370,6 +377,8 @@ def prefetch_mined_set(
             return
         if not _metadata_matches_extract_mode(meta, extract_mode):
             return
+        if seen is not None:
+            seen.add(src)
         if not _meta_is_current(meta, extract_mode):
             return
         stored_mtime = meta.get("source_mtime")
@@ -383,8 +392,13 @@ def prefetch_mined_set(
             except (TypeError, ValueError):
                 pass
 
+    def _reset():
+        groups.clear()
+        if seen is not None:
+            seen.clear()
+
     def _scan_all():
-        _scan_collection_metadata(collection, _MINED_SCAN_KEYS, _absorb, groups.clear)
+        _scan_collection_metadata(collection, _MINED_SCAN_KEYS, _absorb, _reset)
 
     if source_files is not None:
         source_files = list(
@@ -404,7 +418,7 @@ def prefetch_mined_set(
                         _absorb(meta)
         except Exception:
             logger.warning("prefetch_mined_set: scoped fetch failed; scanning")
-            groups.clear()
+            _reset()
             _scan_all()
     else:
         # Raises MinedSetUnavailable rather than returning a partial registry (upstream #2593).
@@ -423,6 +437,8 @@ def prefetch_mined_set(
                 break
     # A current manifest row is the last complete pass, and outranks the drawer groups.
     for src, row in _source_manifest(collection, extract_mode, source_files).items():
+        if seen is not None:
+            seen.add(src)
         manifest_mtime = _manifest_mtime(row, extract_mode)
         if manifest_mtime is not None:
             mined[src] = manifest_mtime

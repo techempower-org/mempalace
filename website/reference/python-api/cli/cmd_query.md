@@ -335,6 +335,23 @@ not given (#285). palace-daemon's ``mempalace_mined`` tool (PR #96)
 returns the same ``&#123;sources_by_wing, wing_filter, total_wings,
 total_sources}`` shape the JSON path emits locally.
 
+### `cmd_mined_status`
+
+```python
+def cmd_mined_status(args)
+```
+
+Say, per session transcript, whether the palace holds a complete current mine of it.
+
+``current``: the convo miner would skip the palace's copy, and with
+``--share-root`` the share copy's bytes are a prefix of it. ``stale``: the
+miner would mine the copy again, or the share copy has bytes the mine did
+not see. ``never``: no ledger row. ``unverified``: the answer could not be
+proven (the ledger could not be read, a file cannot be read, an ambiguous
+copy, or the daemon route, which cannot see completeness). Exit 0 when
+every file is current, 1 when any is never or stale, 2 when any is
+unverified or the palace cannot be opened; usage errors exit 2 too.
+
 ### `cmd_stats`
 
 ```python

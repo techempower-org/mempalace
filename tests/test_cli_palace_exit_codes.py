@@ -89,7 +89,26 @@ def _mined(palace, **kw):
     return cmd_mined, args
 
 
-COMMANDS = [("purge", _purge), ("prune", _prune), ("mined", _mined)]
+def _mined_status(palace, **kw):
+    from mempalace.cli import cmd_mined_status
+
+    args = argparse.Namespace(
+        palace=str(palace),
+        paths=[str(palace) + ".jsonl"],
+        extract_mode="exchange",
+        json=False,
+        quiet=False,
+        **kw,
+    )
+    return cmd_mined_status, args
+
+
+COMMANDS = [
+    ("purge", _purge),
+    ("prune", _prune),
+    ("mined", _mined),
+    ("mined-status", _mined_status),
+]
 
 
 @pytest.fixture(autouse=True)
