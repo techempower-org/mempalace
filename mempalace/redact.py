@@ -2426,8 +2426,11 @@ _ONE_IDENTIFIER = re.compile(r"\S+")
 #   digest is computed from the drawer's content; it is not a value anyone chose, and the content itself is redacted.
 # A value with anything more (a word, a space, a second field) is not typed and is redacted in full, so a key cannot
 # carry a secret past the pass by its name: the shape decides, and only these two shapes.
+# re.ASCII: without it \d takes any Unicode digit (fullwidth, Arabic-Indic, ...), and int() reads those too, so a
+# value someone wrote in another digit set would pass as a system timestamp and skip the vault-hash pass.
 _TIMESTAMP = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))?"
+    r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))?",
+    re.ASCII,
 )
 _CONTENT_HASHES = re.compile(r"[0-9a-f]{64}(?:[,;][0-9a-f]{64})*")
 

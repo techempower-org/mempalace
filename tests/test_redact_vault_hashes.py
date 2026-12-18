@@ -888,6 +888,53 @@ def test_non_ascii_digits_are_not_a_short_digit_run(_config, monkeypatch):
     assert arabic not in R.redact(f"logged {arabic} rows")
 
 
+def _digits(run: str, zero: int) -> str:
+    """``run`` (ASCII digits) written in another Unicode digit set, ``zero`` being that set's 0."""
+    return "".join(chr(zero + int(c)) for c in run)
+
+
+FULLWIDTH, ARABIC_INDIC = 0xFF10, 0x0660
+
+
+NON_ASCII_STAMPS = {
+    # a fullwidth-digit fraction: \d took it, so the value was typed and skipped the pass
+    "fullwidth-fraction": "2026-12-16T08:15:06." + _digits(D6, FULLWIDTH),
+    # an Arabic-Indic year (int() reads it as 2026)
+    "arabic-indic-year": _digits("2026", ARABIC_INDIC) + "-12-16T08:15:06." + D6,
+    # an Arabic-Indic fraction
+    "arabic-indic-fraction": "2026-12-16T08:15:06." + _digits(D6, ARABIC_INDIC),
+}
+
+
+@pytest.mark.parametrize("stamp", list(NON_ASCII_STAMPS.values()), ids=list(NON_ASCII_STAMPS))
+def test_a_timestamp_with_non_ascii_digits_is_not_typed_and_goes_through_the_pass(
+    _config, monkeypatch, stamp
+):
+    # The typed shape is ASCII only: a timestamp the system writes has ASCII digits, so a value in any other digit
+    # set is one someone wrote, and the vault-hash pass runs on it like on any other value.
+    _write(_config, values=(PLAIN, D6))
+    assert not R._is_timestamp(stamp)
+    seen = []
+    spans = R._HashPass.spans
+
+    def spy(self, text):
+        seen.append(text)
+        return spans(self, text)
+
+    monkeypatch.setattr(R._HashPass, "spans", spy)
+    R.redact_metadatas({"filed_at": stamp})
+    assert stamp in seen, "the vault-hash pass did not run on the value"
+
+
+def test_a_listed_value_in_a_timestamp_with_an_arabic_indic_year_is_redacted(_config):
+    _write(_config, values=(PLAIN, D6))
+    out = R.redact_metadatas({"filed_at": NON_ASCII_STAMPS["arabic-indic-year"]})["filed_at"]
+    assert D6 not in out and GONE in out, out
+    # Not covered here, and not by this change: a listed run of non-ASCII digits glued to the "." before it is no
+    # token of any cut (the ASCII-only third cut cannot separate it), in a timestamp or in any other text. That gap
+    # predates the typed values and is tracked separately.
+
+
 def test_a_short_digit_fixed_value_stays_strong_but_never_takes_a_typed_timestamp(
     _config, monkeypatch
 ):
