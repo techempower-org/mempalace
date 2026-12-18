@@ -3462,6 +3462,26 @@ def test_a_rewritten_unit_goes_through_every_pass_again(_config):
     assert redact(out) == out
 
 
+def test_the_rewrite_cap_keeps_the_latest_result_and_logs_without_text(monkeypatch, caplog):
+    import mempalace.redact as r
+
+    calls = []
+
+    def always_rewrites(text):  # a fake webhook pass that changes something every round
+        calls.append(1)
+        return text + "x", True
+
+    monkeypatch.setattr(r, "_redact_webhook_json", always_rewrites)
+    secret = "abcd" + "1234"
+    with caplog.at_level("WARNING", logger="mempalace.redact"):
+        out = r.redact("note " + secret)
+    assert len(calls) >= r._REWRITE_ROUNDS
+    assert out.endswith("x" * len(calls))  # the last round's result, not an earlier one
+    hits = [rec for rec in caplog.records if "rounds" in rec.getMessage()]
+    assert len(hits) == 1 and str(r._REWRITE_ROUNDS) in hits[0].getMessage()
+    assert secret not in hits[0].getMessage() and "note " not in hits[0].getMessage()
+
+
 def test_a_placeholder_under_a_webhook_key_is_not_a_change():
     from mempalace.redact import _redact_webhook_json
 

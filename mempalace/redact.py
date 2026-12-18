@@ -1607,6 +1607,12 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         clean, rewrote = _redact_once(clean, skip_hex, skip_shapes)
         if not rewrote:
             break
+    else:
+        # the last round still rewrote: keep its result (each round only redacts more) and say so, without the text
+        logger.warning(
+            "redact: webhook JSON rewrite still changing after %d rounds; keeping the latest",
+            _REWRITE_ROUNDS,
+        )
     return text if clean == text else clean
 
 
