@@ -250,3 +250,54 @@ def test_mine_sessions_writes_the_same_manifest_for_a_zst(sessions, tmp_path, mo
     _compress(s)
     assert plain and run() == plain
     assert plain[0][2]["session_id"] == s.stem and plain[0][2]["source_file"] == str(s)
+
+
+def test_a_compressed_neighbour_corroborates_a_deletion(sessions, tmp_path):
+    """Two transcripts compressed in one directory, one then deleted: the other's .zst is the witness."""
+    from mempalace.sync import sync_palace
+
+    a = _session(sessions / f"{uuid.uuid4()}.jsonl", "MU")
+    b = _session(sessions / f"{uuid.uuid4()}.jsonl", "NU")
+    palace = tmp_path / "palace"
+    mine_convos(str(sessions), str(palace), wing="w")
+    _compress(a).unlink()  # compressed, then deleted
+    _compress(b)
+    report = sync_palace(str(palace), project_dirs=[str(sessions)], wing="w", dry_run=True)
+    assert report["missing"] > 0 and report["unresolved"] == 0, report
+    assert set(report["by_source"]) == {str(a)}, report
+
+
+def test_an_uppercase_zst_suffix_is_not_taken_for_a_transcript(sessions):
+    """is_compressed matches exactly what physical_source probes, so no name is accepted and then lost."""
+    s = _session(sessions / f"{uuid.uuid4()}.jsonl", "XI")
+    z = _compress(s)
+    z.rename(z.with_name(s.name + ".ZST"))
+    assert scan_convos(str(sessions)) == []
+
+
+def test_a_read_error_inside_a_zst_is_not_an_oserror():
+    """An OSError would let the miner record the file as filed; a mid-stream read failure must fail closed."""
+    import errno
+    import io
+
+    from mempalace.compressed_source import open_decompressed
+
+    class Failing(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def readinto(self, buffer):
+            raise OSError(errno.EIO, "I/O error")
+
+    with pytest.raises(CompressedSourceError, match="read failed"):
+        open_decompressed(Failing(), "x.jsonl.zst", 1 << 20, binary=True).read()
+
+
+def test_mine_sessions_says_why_it_skipped_a_zst(sessions, tmp_path, monkeypatch, capsys):
+    from mempalace.convo_miner import mine_sessions
+
+    _compress(_session(sessions / f"{uuid.uuid4()}.jsonl", "OMICRON"))
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    mine_sessions(str(sessions), str(tmp_path / "palace"), wing="w", dry_run=True)
+    captured = capsys.readouterr()
+    assert "skipped 1" in captured.out and "mempalace[zstd]" in captured.err

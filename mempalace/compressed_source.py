@@ -40,8 +40,11 @@ class CompressedSourceError(Exception):
 
 
 def is_compressed(path) -> bool:
-    """Whether ``path`` names a compressed session transcript."""
-    return str(path).lower().endswith(COMPRESSED_SUFFIXES)
+    """Whether ``path`` names a compressed session transcript: exactly ``.jsonl.zst``, as the ``zstd`` tool writes it.
+
+    Case-sensitive, so that every name this accepts is one :func:`physical_source` finds again.
+    """
+    return str(path).endswith(COMPRESSED_SUFFIXES)
 
 
 def logical_source(path) -> str:
@@ -101,7 +104,10 @@ class _ZstdReader(io.RawIOBase):
         return n
 
     def _step(self) -> None:
-        data = self._fh.read(_STEP)
+        try:
+            data = self._fh.read(_STEP)
+        except OSError as exc:  # an OSError would be taken as "unreadable, record as filed"
+            raise CompressedSourceError(f"{self._name}: read failed ({exc})") from exc
         if not data:
             if not (self._fed and self._dobj.eof):
                 raise CompressedSourceError(
