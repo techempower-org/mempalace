@@ -42,7 +42,7 @@ Cosine-similarity distributions vary by:
   similarities on average
 
 We ship one fitted calibrator (`mempalace/data/calibrators/jp_realm_v1.json`)
-as a reference artifact, fit against JP's ~390K-drawer production
+as a reference artifact, fit against the maintainer's ~390K-drawer production
 corpus. It is **not** wired as a default — pointing every user at it
 would ship a calibrator that's wrong for them, and would silently change
 every search's `confidence` without anyone asking. It was fitted on

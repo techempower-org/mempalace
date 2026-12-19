@@ -10,7 +10,7 @@ Expected Calibration Error before vs. after.
 Per the test-on-our-corpus rule (feedback_test_retrieval_against_our_corpus):
 calibration distributions don't transfer between corpora. The shipped
 calibrator is named ``jp_realm_v1`` and is **not** wired as a default —
-it's specific to JP's production palace. Users opt in by pointing
+it's specific to the maintainer's production palace. Users opt in by pointing
 ``MEMPALACE_CALIBRATION_PATH`` at it, or re-run this script against
 their own corpus.
 
