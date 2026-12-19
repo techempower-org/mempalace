@@ -1,0 +1,40 @@
+seq: 232
+id: judged-keys-survive-upsert
+date: '2026-12-19'
+bucket: Fixed
+commit: HEAD
+area: Reliability
+summary: a re-mine keeps a drawer's judged_class / judged_at / judges, and new text under a judged drawer is marked for a re-judge
+body: |
+  A re-mine re-files a drawer under the same id with metadata built from the
+  source alone. The postgres upsert set metadata = EXCLUDED.metadata, so a
+  drawer flagged chatter or stale lost its three judged keys and came back into
+  default search on the next nightly mine of a growing transcript (#639).
+  Every backend now follows one rule (mempalace/backends/judged.py):
+  - a judged key the stored row has and the incoming metadata does not set is
+    carried forward; a key the incoming metadata sets wins; every other key is
+    replaced as before;
+  - when the text under a judged drawer changes and the write brings no new
+    verdict, the flag stays and judged_rejudge is set to the judged_at it no
+    longer covers. A drawer needs a re-judge while judged_rejudge equals its
+    judged_at; a later verdict writes a new judged_at, so the mark goes stale
+    without a delete.
+  postgres does it inside its upsert statement (no extra round trip);
+  sqlite_exact and rust_exact read the stored row inside the write transaction;
+  pgvector, qdrant and milvus read the stored rows by id before the replacing
+  write (one get per upsert, not atomic with it). Chroma's upsert already keeps
+  omitted keys, so the flag survives there; chroma sets no re-judge mark (a read
+  before every chroma write broke its lock and fake-collection contracts; the
+  production palace is postgres). Metadata-only update() already merged on every
+  backend; a document update on sqlite_exact and the get-merge-upsert backends
+  now marks too.
+tests: test_judged_keys_survive_upsert.py (one scenario on sqlite_exact, rust_exact, qdrant, pgvector, milvus-lite; chroma keeps the flag) and two postgres cases in test_backends_postgres.py
+files:
+- mempalace/backends/judged.py
+- mempalace/backends/postgres.py
+- mempalace/backends/sqlite_exact.py
+- mempalace/backends/pgvector.py
+- mempalace/backends/qdrant.py
+- mempalace/backends/milvus.py
+- tests/test_judged_keys_survive_upsert.py
+- tests/test_backends_postgres.py

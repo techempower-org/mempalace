@@ -69,6 +69,22 @@ _LOOKUP_PROBE_LIMIT = 256
 # The keys that lookup runs on (searcher/query.py _PARENT_ID_KEYS; a test keeps them equal). source_file's own
 # lookups have other shapes (per-file, paged), so the judged-parent probe is not a fair test of its plan.
 _JUDGED_PARENT_KEYS = ("parent_drawer_id", "parent_entry_id")
+
+# A re-mine's upsert keeps a drawer's judged-class flag (#639): the stored judged keys are carried
+# under the incoming metadata (incoming keys win), and a changed document under a judged drawer with
+# no new verdict marks it for a re-judge. Same rule as mempalace.backends.judged.carry_judged; the
+# key lists below are that module's CARRIED_KEYS (a test keeps them equal). ``cur_row`` is the
+# INSERT's alias for the stored row.
+_JUDGED_CARRY_SQL = (
+    "(SELECT coalesce(jsonb_object_agg(j.key, j.value), '{}'::jsonb) FROM jsonb_each(cur_row.metadata) j "
+    "WHERE j.key IN ('judged_class', 'judged_at', 'judges', 'judged_rejudge')) "
+    "|| EXCLUDED.metadata "
+    "|| CASE WHEN cur_row.metadata ? 'judged_class' "
+    "AND cur_row.document IS DISTINCT FROM EXCLUDED.document "
+    "AND (NOT EXCLUDED.metadata ? 'judged_at' OR EXCLUDED.metadata -> 'judged_at' = cur_row.metadata -> 'judged_at') "
+    "THEN jsonb_build_object('judged_rejudge', coalesce(cur_row.metadata -> 'judged_at', '\"\"'::jsonb)) "
+    "ELSE '{}'::jsonb END"
+)
 # Every index ensure_lookup_indexes builds gets this comment plus the run's build id. Only an INVALID index that
 # carries it (or that this run's own CREATE made) is ever dropped: a definition alone doesn't prove who built it.
 _LOOKUP_BUILD_MARK = "mempalace lookup-indexes build "
@@ -680,7 +696,7 @@ class PostgresCollection(BaseCollection):
                 "room = EXCLUDED.room, "
                 "document = EXCLUDED.document, "
                 "embedding = EXCLUDED.embedding, "
-                "metadata = EXCLUDED.metadata"
+                "metadata = " + _JUDGED_CARRY_SQL
             )
         else:
             conflict_clause = self._sql.SQL("ON CONFLICT (id) DO NOTHING")
@@ -738,7 +754,7 @@ class PostgresCollection(BaseCollection):
         if self._table_am == "sorted_heap":
             cur.execute(
                 self._sql.SQL(
-                    "INSERT INTO {} (wing, room, id, document, embedding, metadata) "
+                    "INSERT INTO {} AS cur_row (wing, room, id, document, embedding, metadata) "
                     "SELECT wing, room, id, document, embedding_text::{}, metadata_text::jsonb "
                     "FROM unnest("
                     "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], %s::text[]"
@@ -750,7 +766,7 @@ class PostgresCollection(BaseCollection):
         else:
             cur.execute(
                 self._sql.SQL(
-                    "INSERT INTO {} (id, wing, room, document, embedding, metadata) "
+                    "INSERT INTO {} AS cur_row (id, wing, room, document, embedding, metadata) "
                     "SELECT id, wing, room, document, embedding_text::{}, metadata_text::jsonb "
                     "FROM unnest("
                     "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], %s::text[]"

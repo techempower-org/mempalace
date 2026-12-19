@@ -69,6 +69,7 @@ from .base import (
     UnsupportedFilterError,
     _IncludeSpec,
 )
+from .judged import carry_judged_batch
 
 logger = logging.getLogger(__name__)
 
@@ -1228,6 +1229,8 @@ class PgVectorCollection(BaseCollection):
         vectors, dimension = _normalize_vectors(embeddings)
         self._ensure_table(dimension)
         metadatas = metadatas or [{} for _ in ids]
+        # Judged-class keys survive the replace (#639; mempalace.backends.judged).
+        metadatas = carry_judged_batch(self, ids, documents, metadatas)
         rows = [
             {
                 "id": str(doc_id),
