@@ -449,3 +449,133 @@ class TestUnionPostgresPath:
         )
         assert hits[0]["matched_via"] == "bm25_postgres"
         assert hits[0]["distance"] is None  # BM25-only entries carry no vector distance
+
+
+def _vector_hit(drawer_id, full, chunk_index, text="vector side"):
+    """A hit as the vector side builds it (query.py): resolved drawer id, full path, chunk index."""
+    return {
+        "drawer_id": drawer_id,
+        "text": text,
+        "source_file": full.rsplit("/", 1)[-1],
+        "_source_file_full": full,
+        "_chunk_index": chunk_index,
+        "matched_via": "vector",
+    }
+
+
+class TestUnionDedupKey:
+    """xreview 731 r1: the union dedup key names one stored chunk on both sides, never collapses rows the
+    old key kept, and keeps the no-drawer fallback order (full path + chunk index before the basename)."""
+
+    def test_postgres_arm_does_not_duplicate_a_vector_hit_on_the_same_chunk(self, monkeypatch):
+        """The postgres arm built its entries with ``id`` (the raw stored id), never ``drawer_id``, so a chunk
+        the vector side already returned under its resolved drawer id keyed differently and came back twice."""
+        import sys
+        import types
+
+        rows = [
+            (
+                "P_c0",
+                "code",
+                "docs",
+                "FROBNITZ_TIMEOUT controls rotation.",
+                {"source_file": "/p/notes.md", "chunk_index": 0, "parent_drawer_id": "P"},
+                0.9,
+            )
+        ]
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params):
+                pass
+
+            def fetchall(self):
+                return rows
+
+        class _Conn(_Cur):
+            def cursor(self):
+                return _Cur()
+
+        fake = types.ModuleType("psycopg")
+        fake.connect = lambda dsn: _Conn()
+        monkeypatch.setitem(sys.modules, "psycopg", fake)
+
+        class _PostgresConfig:
+            backend = "postgres"
+            postgres_dsn = "postgresql://palace@localhost:5433/test"
+
+        monkeypatch.setattr("mempalace.config.MempalaceConfig", lambda: _PostgresConfig())
+
+        class _NoLexicalCollection:
+            def lexical_search(self, **kwargs):
+                raise AssertionError("postgres path must not call the collection's lexical_search")
+
+        hits = [_vector_hit("P", "/p/notes.md", 0)]
+        _merge_bm25_union_candidates(hits, _NoLexicalCollection(), "FROBNITZ_TIMEOUT", "code", "", n_results=5)
+        assert len(hits) == 1, f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+
+    def test_rows_of_one_parent_without_chunk_index_are_all_kept(self, tmp_path):
+        """Two legacy rows resolving to one parent with no chunk_index and distinct sources: the old key kept
+        both (basename fallback); a drawer key with chunk index None made them one."""
+        col = get_collection(str(tmp_path / "palace"), create=True)
+        col.upsert(
+            ids=["L1", "L2"],
+            documents=["QUUXALPHA legacy row one.", "QUUXALPHA legacy row two."],
+            metadatas=[
+                {"wing": "w", "room": "r", "source_file": "/p/one.md", "parent_drawer_id": "P"},
+                {"wing": "w", "room": "r", "source_file": "/p/two.md", "parent_drawer_id": "P"},
+            ],
+        )
+        hits = []
+        _merge_bm25_union_candidates(hits, col, "QUUXALPHA", None, None, n_results=10)
+        assert sorted(h["source_file"] for h in hits) == ["one.md", "two.md"], hits
+
+    def test_one_parent_and_chunk_index_under_two_paths_are_both_kept(self, tmp_path):
+        """Same resolved drawer id and chunk index but different full paths: two stored chunks, both kept."""
+        col = get_collection(str(tmp_path / "palace"), create=True)
+        col.upsert(
+            ids=["A0", "B0"],
+            documents=["QUUXBETA under a.", "QUUXBETA under b."],
+            metadatas=[
+                {"wing": "w", "room": "r", "source_file": "/a/x.md", "chunk_index": 0, "parent_drawer_id": "P"},
+                {"wing": "w", "room": "r", "source_file": "/b/x.md", "chunk_index": 0, "parent_drawer_id": "P"},
+            ],
+        )
+        hits = []
+        _merge_bm25_union_candidates(hits, col, "QUUXBETA", None, None, n_results=10)
+        assert sorted(h["_source_file_full"] for h in hits) == ["/a/x.md", "/b/x.md"], hits
+
+    def test_a_vector_hit_blocks_the_same_chunk_and_only_it(self, tmp_path):
+        """Mixed sides: a vector hit on chunk 0 of P blocks the lexical copy of that chunk, not chunk 1."""
+        col = get_collection(str(tmp_path / "palace"), create=True)
+        col.upsert(
+            ids=["P_c0", "P_c1"],
+            documents=["QUUXGAMMA chunk zero.", "QUUXGAMMA chunk one."],
+            metadatas=[
+                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 0, "parent_drawer_id": "P"},
+                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 1, "parent_drawer_id": "P"},
+            ],
+        )
+        hits = [_vector_hit("P", "/p/n.md", 0)]
+        _merge_bm25_union_candidates(hits, col, "QUUXGAMMA", None, None, n_results=10)
+        assert [h["_chunk_index"] for h in hits] == [0, 1], hits
+        assert hits[0]["matched_via"] == "vector"
+
+    def test_no_drawer_fallback_prefers_full_path_and_chunk_over_basename(self, tmp_path):
+        """A vector hit with no drawer id keys on (full path, chunk index); a lexical row with no chunk index
+        keys on its basename. Same basename, other directory: both kept. Keying the no-drawer case on the
+        basename alone would drop the lexical row."""
+        col = get_collection(str(tmp_path / "palace"), create=True)
+        col.upsert(
+            ids=["N1"],
+            documents=["QUUXDELTA in b."],
+            metadatas=[{"wing": "w", "room": "r", "source_file": "/b/notes.md"}],
+        )
+        hits = [_vector_hit(None, "/a/notes.md", 0)]
+        _merge_bm25_union_candidates(hits, col, "QUUXDELTA", None, None, n_results=10)
+        assert len(hits) == 2, hits
