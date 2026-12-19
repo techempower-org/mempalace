@@ -1460,13 +1460,22 @@ class KnowledgeGraphAGE:
         by AGE so the quoted-identifier names are mandatory; lowercase
         names 404.
 
-        ``current_facts`` and ``relationship_types`` use the agtype
-        ``->>`` operator to read the RELATION properties column as JSON.
-        Both are wrapped in savepoints so a failure there (an older AGE
-        without agtype ``->>``, a ``statement_timeout``, lock contention)
-        only loses the savepoint, not the outer transaction. That field is
-        then ``None`` with a ``reason`` (#513), or, with ``allow_slow``, one
-        Cypher walk for that field alone.
+        ``current_facts`` and ``relationship_types`` read the RELATION
+        properties column with agtype ``->>`` and a key typed ``text``
+        (``properties->>'valid_to'::text``). The type matters: AGE defines
+        ``->>`` for an ``agtype``, ``text`` or ``integer`` right operand,
+        and an untyped literal resolves to ``agtype``, so
+        ``properties->>'valid_to'`` parses ``valid_to`` as agtype and fails
+        (``invalid input syntax for type agtype``, AGE 1.6). An AGE without
+        the ``text`` form gets one more try through
+        ``(properties::text)::jsonb->>``, slower (a re-parse per row) but
+        the form the rest of this module uses. A cancelled statement
+        (``statement_timeout``) is not retried.
+
+        Each query runs in a savepoint, so a failure only loses the
+        savepoint, not the outer transaction. That field is then ``None``
+        with a ``reason`` (#513), or, with ``allow_slow``, one Cypher walk
+        for that field alone.
 
         AGE creates a label's table on the label's first use, so a label
         with no table yet (a fresh palace) counts 0 without a query.
@@ -1495,24 +1504,20 @@ class KnowledgeGraphAGE:
                 row = cur.fetchone()
                 triples = int(row[0]) if row else 0
 
-            # current_facts: prefer agtype ->> cast; on operator-missing
-            # error roll the savepoint back and fall through to Cypher
-            # for this field only.
+            # current_facts: one backing-table count; on failure that field
+            # alone is None (or, with allow_slow, one Cypher walk).
             if triples == 0:
                 current = 0
             else:
-                cur.execute("SAVEPOINT stats_current")
-                try:
-                    cur.execute(
-                        f'SELECT count(*) FROM "{graph}"."RELATION" '
-                        "WHERE (properties->>'valid_to') IS NULL"
-                    )
-                    row = cur.fetchone()
-                    current = int(row[0]) if row else 0
-                    cur.execute("RELEASE SAVEPOINT stats_current")
-                except Exception as exc:
-                    cur.execute("ROLLBACK TO SAVEPOINT stats_current")
-                    cur.execute("RELEASE SAVEPOINT stats_current")
+                rows, exc = self._relation_property_query(
+                    cur,
+                    "stats_current",
+                    f'SELECT count(*) FROM "{graph}"."RELATION" WHERE ({{valid_to}}) IS NULL',
+                    "valid_to",
+                )
+                if exc is None:
+                    current = int(rows[0][0]) if rows else 0
+                else:
                     if allow_slow:
                         logger.debug(
                             "agtype ->> unavailable for current_facts, falling back to Cypher: %s",
@@ -1523,22 +1528,19 @@ class KnowledgeGraphAGE:
                         current = None
                         reasons.append(f"current_facts: the count failed ({type(exc).__name__})")
 
-            # relationship_types: same savepoint pattern.
+            # relationship_types: the same, one DISTINCT over the table.
             if triples == 0:
                 relationship_types: list[str] = []
             else:
-                cur.execute("SAVEPOINT stats_types")
-                try:
-                    cur.execute(
-                        f"SELECT DISTINCT (properties->>'relation_type') "
-                        f'FROM "{graph}"."RELATION"'
-                    )
-                    rows = cur.fetchall()
+                rows, exc = self._relation_property_query(
+                    cur,
+                    "stats_types",
+                    f'SELECT DISTINCT ({{relation_type}}) FROM "{graph}"."RELATION"',
+                    "relation_type",
+                )
+                if exc is None:
                     relationship_types = sorted(r[0] for r in rows if isinstance(r[0], str))
-                    cur.execute("RELEASE SAVEPOINT stats_types")
-                except Exception as exc:
-                    cur.execute("ROLLBACK TO SAVEPOINT stats_types")
-                    cur.execute("RELEASE SAVEPOINT stats_types")
+                else:
                     if allow_slow:
                         logger.debug(
                             "agtype ->> unavailable for relation_type, falling back to Cypher: %s",
@@ -1563,6 +1565,35 @@ class KnowledgeGraphAGE:
             result["reason"] = "; ".join(reasons) + "; " + _NO_WALK_REASON
             logger.warning("stats(): %s", result["reason"])
         return result
+
+    # The two ways to read one RELATION property as text, fastest first (see _stats_fast).
+    _PROPERTY_FORMS = (
+        "properties->>'{key}'::text",
+        "(properties::text)::jsonb->>'{key}'",
+    )
+    _QUERY_CANCELED = "57014"
+
+    def _relation_property_query(self, cur, savepoint: str, sql: str, key: str):
+        """Run ``sql`` with ``{key}`` filled by each property form in turn, each in ``savepoint``.
+
+        Returns ``(rows, None)`` from the first form that runs, else ``(None, exc)`` with
+        the last error. A cancelled statement is not tried again in the slower form.
+        """
+        exc: Exception | None = None
+        for form in self._PROPERTY_FORMS:
+            cur.execute(f"SAVEPOINT {savepoint}")
+            try:
+                cur.execute(sql.format(**{key: form.format(key=key)}))
+                rows = cur.fetchall()
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                return rows, None
+            except Exception as e:
+                cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                exc = e
+                if getattr(e, "sqlstate", None) == self._QUERY_CANCELED:
+                    break
+        return None, exc
 
     def _current_facts_cypher(self) -> int:
         """Cypher fallback for ``current_facts`` when the agtype ``->>``

@@ -422,6 +422,38 @@ def test_age_stats_fast_path_matches_cypher_path():
 
 
 @pgmark
+def test_age_stats_fast_path_reads_both_properties_without_a_walk(monkeypatch):
+    """The backing-table reads of ``valid_to`` and ``relation_type`` run on a real AGE.
+
+    The Cypher walks are made to fail, so this passes only if the fast path
+    computed both fields itself (#513: an untyped ``->>`` key failed on AGE 1.6,
+    and the old code then walked the graph for each field).
+    """
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        kg.clear()
+        kg.add_triple("JP", "married_to", "Alice")
+        kg.add_triple("JP", "child_of", "Bob")
+        kg.add_triple("JP", "loves", "Old_hobby", valid_from="2010-01-01", valid_to="2015-01-01")
+
+        def no_walk(self):
+            raise AssertionError("the fast path walked the graph")
+
+        monkeypatch.setattr(KnowledgeGraphAGE, "_current_facts_cypher", no_walk)
+        monkeypatch.setattr(KnowledgeGraphAGE, "_relationship_types_cypher", no_walk)
+        for s in (kg._stats_fast(allow_slow=True), kg.stats()):
+            assert "reason" not in s
+            assert s["triples"] == 3
+            assert s["current_facts"] == 2
+            assert s["expired_facts"] == 1
+            assert s["relationship_types"] == ["child_of", "loves", "married_to"]
+    finally:
+        kg.close()
+
+
+@pgmark
 def test_age_stats_falls_back_when_fast_path_raises(monkeypatch):
     """If the backing-table counts fail (exotic AGE version), ``stats(allow_slow=True)``
     falls through to the Cypher path and still returns a correct envelope; without

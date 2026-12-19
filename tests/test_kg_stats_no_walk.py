@@ -1,9 +1,11 @@
 """`KnowledgeGraphAGE.stats()` never walks the graph in a request path (#513).
 
-Incident behind it: under mine load the agtype ``->>`` count in ``_stats_fast``
-failed, so each ``stats()`` fell through to a full ``MATCH ()-[r:RELATION]``
-walk (10-20 s on ~1.6M edges) under the instance lock, re-issued for hours
-after the callers had timed out. Now a failed field is ``None`` with a
+Incident behind it: the agtype ``->>`` count in ``_stats_fast`` failed, so
+each ``stats()`` fell through to a full ``MATCH ()-[r:RELATION]`` walk
+(10-20 s on ~1.6M edges) under the instance lock, re-issued for hours after
+the callers had timed out. On AGE 1.6 that read fails on every call: an
+untyped key literal resolves to ``agtype ->> agtype``. The key is now typed
+``text``, with a ``jsonb`` second try. Now a failed field is ``None`` with a
 ``reason``, the walk only runs behind ``stats(allow_slow=True)``, and the MCP
 server's cached KG connection carries a ``statement_timeout``.
 
@@ -28,7 +30,11 @@ class FakeError(Exception):
 
 
 class FakeQueryCanceled(FakeError):
-    pass
+    sqlstate = "57014"
+
+
+class FakeUndefinedFunction(FakeError):
+    sqlstate = "42883"
 
 
 class FakeOperationalError(FakeError):
@@ -61,6 +67,8 @@ class FakeCursor:
             if conn.fail_counts:
                 raise FakeError("could not read the Entity table")
             self._next = [(conn.entities,)]
+        elif conn.no_text_key and "'::text" in sql and "::jsonb" not in sql:
+            raise FakeUndefinedFunction("operator does not exist: agtype ->> text")
         elif "->>'valid_to'" in sql:
             if conn.fail_current:
                 raise FakeQueryCanceled("canceling statement due to statement timeout")
@@ -94,6 +102,7 @@ class FakeConn:
         self.fail_counts = kw.get("fail_counts", False)
         self.fail_current = kw.get("fail_current", False)
         self.fail_types = kw.get("fail_types", False)
+        self.no_text_key = kw.get("no_text_key", False)
         self.commits = 0
         self.rollbacks = 0
 
@@ -322,3 +331,42 @@ def test_the_mcp_servers_cached_kg_is_built_with_the_limit(monkeypatch):
     monkeypatch.setattr(mcp_server, "_kg_by_path", {})
     mcp_server._get_kg()
     assert built == ["postgresql://u:fake@db.example/kg [limit 5000]"]
+
+
+# ── how a property is read (#513 r2) ───────────────────────────────────
+
+
+def _property_reads(statements, key):
+    return [x for x in statements if f"->>'{key}'" in x]
+
+
+def test_the_property_key_is_typed_text(make_kg):
+    """An untyped key literal resolves to ``agtype ->> agtype`` and fails on AGE 1.6."""
+    kg, statements = make_kg()
+    s = kg.stats()
+    assert "reason" not in s
+    for key in ("valid_to", "relation_type"):
+        reads = _property_reads(statements, key)
+        assert len(reads) == 1, reads
+        assert f"properties->>'{key}'::text" in reads[0]
+
+
+def test_an_age_without_the_text_form_reads_through_jsonb(make_kg):
+    kg, statements = make_kg(no_text_key=True)
+    s = kg.stats()
+    assert _walked(statements) == []
+    assert "reason" not in s
+    assert (s["current_facts"], s["expired_facts"]) == (4, 3)
+    assert s["relationship_types"] == ["child_of", "knows"]
+    for key in ("valid_to", "relation_type"):
+        reads = _property_reads(statements, key)
+        assert len(reads) == 2, reads
+        assert f"(properties::text)::jsonb->>'{key}'" in reads[1]
+
+
+def test_a_cancelled_read_is_not_tried_again_in_the_slower_form(make_kg):
+    kg, statements = make_kg(fail_current=True, fail_types=True)
+    s = kg.stats()
+    assert s["current_facts"] is None and s["relationship_types"] is None
+    for key in ("valid_to", "relation_type"):
+        assert len(_property_reads(statements, key)) == 1
