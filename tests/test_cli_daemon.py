@@ -507,7 +507,11 @@ class TestCmdSearchDaemon:
             return _FakeResp(body)
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
-        args = argparse.Namespace(query="q", wing=None, room=None, results=7, palace=None)
+        # include_exhaust: the limit is sent as given (#504 widens it otherwise;
+        # tests/test_search_exhaust.py covers that).
+        args = argparse.Namespace(
+            query="q", wing=None, room=None, results=7, palace=None, include_exhaust=True
+        )
 
         with patch.dict("os.environ", env, clear=True):
             with patch("mempalace._net.urlopen", side_effect=fake_urlopen):

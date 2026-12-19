@@ -73,3 +73,31 @@ def is_exhaust(text, room = '', drawer_id = '')
 ```
 
 Full predicate: bookkeeping room, diary id, or an exhaust-shaped body.
+
+### `exhaust_fetch_limit`
+
+```python
+def exhaust_fetch_limit(limit)
+```
+
+How many hits a search that drops exhaust asks for: ``limit`` plus a small margin.
+
+The margin (half the limit, at least 3) comes back in the SAME call, so
+the slots dropped exhaust hits free are refilled without a second
+backend call; a search path with a latency budget (the pre-mutation hook)
+never pays for a deeper fetch because of exhaust. When the margin is not
+enough, the search returns fewer hits and says how many it left out.
+
+### `drop_exhaust_hits`
+
+```python
+def drop_exhaust_hits(hits, limit)
+```
+
+``(kept, dropped)``: the search hits whose body is not exhaust, cut to ``limit``, and how many were.
+
+A hit is judged by :func:`is_exhaust_text` on its ``text``: diff fragments,
+prompt echoes, tool receipts, harness blocks. Unlike wake-up L1 and the
+auto-query hook, an explicit search does not drop by room or diary id: it
+labels a diary hit as one, and a diary chunk can be the very hit that
+carries a correction (#451). Anything that is not a dict is kept as it is.

@@ -10,8 +10,14 @@ def cmd_search(args):
     tags = list(args.tags) if getattr(args, "tags", None) else None
     search_mode = getattr(args, "mode", None) or "auto"
     quiet = bool(getattr(args, "quiet", False)) or want_json
+    # Exhaust hits are left out (#504). Every route asks for the limit plus a
+    # small margin in ONE call and drops them from that; the daemon REST
+    # routes do it before their curated slot, and never make a deeper call
+    # because of exhaust.
+    drop_exhaust = _search_drops_exhaust(args)
+    fetch_n = _search_fetch_limit(drop_exhaust, n_results)
     if _daemon_strict() and not args.palace:
-        arguments = {"query": args.query, "limit": n_results}
+        arguments = {"query": args.query, "limit": fetch_n}
         if args.wing:
             arguments["wing"] = args.wing
         if args.room:
@@ -27,9 +33,17 @@ def cmd_search(args):
             if all_classes:
                 pass  # only the mempalace_search tool route carries all_classes
             elif search_mode == "hybrid":
-                data = _daemon_search_hybrid(args.query, n_results, wing=args.wing, room=args.room)
+                data = _daemon_search_hybrid(
+                    args.query,
+                    n_results,
+                    wing=args.wing,
+                    room=args.room,
+                    drop_exhaust=drop_exhaust,
+                )
             elif search_mode == "fast":
-                data = _daemon_search_fast(args.query, n_results, wing=args.wing)
+                data = _daemon_search_fast(
+                    args.query, n_results, wing=args.wing, drop_exhaust=drop_exhaust
+                )
             elif search_mode == "auto":
                 data = _daemon_search_auto(args, n_results, tags)
 
@@ -45,6 +59,7 @@ def cmd_search(args):
             # `error`+`source` with no `code` — the one search-shaped site #536
             # did not reach.
             _fail_daemon(e, want_json, route=f"search/{search_mode}", query=args.query)
+        _drop_search_exhaust(drop_exhaust, data, n_results, quiet=quiet)
         if want_json:
             data.setdefault("query", args.query)
             _emit_json(data)
@@ -76,6 +91,7 @@ def cmd_search(args):
             n_results=n_results,
             search_memories=search_memories,
             all_classes=bool(getattr(args, "all_classes", False)),
+            drop_exhaust=drop_exhaust,
         )
         return
 
@@ -90,9 +106,10 @@ def cmd_search(args):
             wing=args.wing,
             room=args.room,
             tags=tags,
-            n_results=n_results,
+            n_results=fetch_n,
             **({"all_classes": True} if getattr(args, "all_classes", False) else {}),
         )
+        _drop_search_exhaust(drop_exhaust, result, n_results, quiet=quiet)
         _print_daemon_search(
             args.query, result, wing=args.wing, room=args.room, fmt=fmt, quiet=quiet
         )
@@ -107,6 +124,8 @@ def cmd_search(args):
         experimental["include_media"] = True
     if getattr(args, "query_task", "search") != "search":
         experimental["query_task"] = args.query_task
+    if drop_exhaust:
+        experimental["drop_exhaust"] = True
     try:
         search(
             query=args.query,
@@ -123,6 +142,51 @@ def cmd_search(args):
         sys.exit(1)
 
 
+def _search_drops_exhaust(args) -> bool:
+    """Whether this search leaves exhaust-shaped hits out: the default (#504).
+
+    Wake-up L1 and the auto-query hook already drop them (diff fragments,
+    prompt echoes, tool receipts); a search an agent reads just before acting
+    should not carry what those two hide. ``--include-exhaust`` keeps them.
+    Which hits count: :func:`mempalace.exhaust.drop_exhaust_hits`.
+    """
+    return not getattr(args, "include_exhaust", False)
+
+
+def _search_fetch_limit(drop_exhaust: bool, n_results: int) -> int:
+    """How many hits to ask for: a small margin wider when exhaust hits will be dropped (one call)."""
+    from ..exhaust import exhaust_fetch_limit
+
+    return exhaust_fetch_limit(n_results) if drop_exhaust else n_results
+
+
+def _drop_search_exhaust(drop_exhaust: bool, result, n_results: int, quiet: bool = True):
+    """Leave the exhaust hits out of ``result["results"]`` and cut it to ``n_results``.
+
+    The count left out goes into ``result["exhaust_dropped"]`` (only when
+    non-zero), and to stderr unless ``quiet``. Returns ``result``.
+    """
+    if not drop_exhaust or not isinstance(result, dict):
+        return result
+    hits = result.get("results")
+    if not isinstance(hits, list):
+        return result
+    from ..exhaust import drop_exhaust_hits
+
+    kept, dropped = drop_exhaust_hits(hits, n_results)
+    result["results"] = kept
+    # A daemon REST route has already dropped its own and counted them.
+    total = int(result.get("exhaust_dropped") or 0) + dropped
+    if total:
+        result["exhaust_dropped"] = total
+        if not quiet:
+            print(
+                f"  ({total} exhaust hit(s) left out; --include-exhaust keeps them)",
+                file=sys.stderr,
+            )
+    return result
+
+
 def _emit_local_search_json(
     *,
     query: str,
@@ -133,10 +197,12 @@ def _emit_local_search_json(
     search_memories,
     tags: list = None,
     all_classes: bool = False,
+    drop_exhaust: bool = False,
 ) -> None:
     """JSON search against a local palace — mirrors the MCP
     ``tool_search`` response shape. ``search_memories`` is injected so
     tests can substitute a fake without monkey-patching the module.
+    ``drop_exhaust`` leaves exhaust hits out (see :func:`_drop_search_exhaust`).
     """
     # Mirror the filesystem-first probes from ``searcher.search`` so we
     # return a clear ``palace_unavailable`` error before the backend
@@ -168,9 +234,10 @@ def _emit_local_search_json(
         wing=wing,
         room=room,
         tags=tags,
-        n_results=n_results,
+        n_results=_search_fetch_limit(drop_exhaust, n_results),
         **({"all_classes": True} if all_classes else {}),
     )
+    _drop_search_exhaust(drop_exhaust, result, n_results)
     result.setdefault("query", query)
     _emit_json(result)
     if "error" in result and not result.get("results"):

@@ -384,12 +384,15 @@ class TestForwardSearchToHub:
         hub = _FakeHub()
         try:
             _register_hub(palace, hub, read_only=True)
+            # include_exhaust keeps the hub's pre-rendered CLI output (#504
+            # asks for structured hits instead; tests/test_search_exhaust.py).
             args = _search_args(
                 wing="project",
                 room="decisions",
                 results=8,
                 since="2026-08-01",
                 before="2026-09-01",
+                include_exhaust=True,
             )
             assert cli._forward_search_to_hub(args, palace) is True
             (request,) = hub.requests

@@ -180,11 +180,21 @@ def _forward_search_to_hub(args, palace_path: str) -> bool:
     except (urllib.error.URLError, OSError, ValueError):
         return False
 
-    arguments = {
-        "query": args.query,
-        "limit": args.results,
-        "cli_compatible": True,
-    }
+    # Dropping exhaust hits (#504) needs the hits themselves, so a filtered
+    # search asks the hub for a wider structured result instead of its
+    # pre-rendered CLI text, and is rendered here.
+    drop_exhaust = _search_drops_exhaust(args)
+    if drop_exhaust:
+        arguments = {
+            "query": args.query,
+            "limit": min(_search_fetch_limit(True, args.results), _HUB_SEARCH_MAX_RESULTS),
+        }
+    else:
+        arguments = {
+            "query": args.query,
+            "limit": args.results,
+            "cli_compatible": True,
+        }
     for name in ("wing", "room", "since", "before"):
         value = getattr(args, name, None)
         if value:
@@ -246,6 +256,7 @@ def _forward_search_to_hub(args, palace_path: str) -> bool:
         print("mempalace: hub returned an unrecognized search response", file=sys.stderr)
         sys.exit(1)
 
+    _drop_search_exhaust(drop_exhaust, result, args.results, quiet=False)
     if not _print_hub_search_result(args, result):
         sys.exit(1)
     return True

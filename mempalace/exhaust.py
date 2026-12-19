@@ -60,6 +60,8 @@ __all__ = [
     "EXHAUST_PREFIXES",
     "is_exhaust_text",
     "is_exhaust",
+    "exhaust_fetch_limit",
+    "drop_exhaust_hits",
 ]
 
 # Rooms that hold bookkeeping rather than knowledge.
@@ -218,3 +220,41 @@ def is_exhaust(text, room="", drawer_id=""):
     if str(drawer_id or "").startswith("diary_"):
         return True
     return is_exhaust_text(text)
+
+
+# The smallest margin a filtered search adds to its limit (#504).
+EXHAUST_MARGIN_MIN = 3
+
+
+def exhaust_fetch_limit(limit):
+    # type: (int) -> int
+    """How many hits a search that drops exhaust asks for: ``limit`` plus a small margin.
+
+    The margin (half the limit, at least 3) comes back in the SAME call, so
+    the slots dropped exhaust hits free are refilled without a second
+    backend call; a search path with a latency budget (the pre-mutation hook)
+    never pays for a deeper fetch because of exhaust. When the margin is not
+    enough, the search returns fewer hits and says how many it left out.
+    """
+    limit = max(0, int(limit))
+    return limit + max(EXHAUST_MARGIN_MIN, limit // 2)
+
+
+def drop_exhaust_hits(hits, limit):
+    # type: (list, int) -> tuple
+    """``(kept, dropped)``: the search hits whose body is not exhaust, cut to ``limit``, and how many were.
+
+    A hit is judged by :func:`is_exhaust_text` on its ``text``: diff fragments,
+    prompt echoes, tool receipts, harness blocks. Unlike wake-up L1 and the
+    auto-query hook, an explicit search does not drop by room or diary id: it
+    labels a diary hit as one, and a diary chunk can be the very hit that
+    carries a correction (#451). Anything that is not a dict is kept as it is.
+    """
+    kept = []
+    dropped = 0
+    for hit in hits:
+        if isinstance(hit, dict) and is_exhaust_text(hit.get("text") or ""):
+            dropped += 1
+            continue
+        kept.append(hit)
+    return kept[: max(0, int(limit))], dropped

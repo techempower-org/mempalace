@@ -578,6 +578,7 @@ def test_cmd_search_calls_search(mock_config_cls):
             n_results=3,
             since="2026-04-01",
             before=None,
+            drop_exhaust=True,  # #504: the default
         )
 
 

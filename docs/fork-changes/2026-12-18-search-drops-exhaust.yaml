@@ -1,0 +1,31 @@
+seq: 234
+id: search-drops-exhaust
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: '`mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits'
+body: |
+  Wake-up L1 and the auto-query hook drop exhaust (diff fragments, prompt
+  echoes, tool receipts; #487), but `mempalace search`, the path an agent
+  reads just before acting on a live host, still returned them: a search for
+  a restart procedure came back with `=== DIFF:` fragments. Every search
+  route now drops hits whose body is exhaust-shaped. Each asks once for
+  the limit plus a small margin (half the limit, at least 3) and refills the
+  freed slots from it; exhaust never adds a second backend call, because the
+  pre-mutation hook searches on a latency budget and a deeper hybrid call
+  costs seconds on a large wing (#533). When the margin is not enough, the
+  search returns fewer hits. The daemon's fast and hybrid routes drop before
+  their reserved curated slot, so the curated banner describes what the
+  reader sees. Diary and bookkeeping-room hits are kept: search labels
+  diaries, and one can carry a correction (#451). `--include-exhaust`
+  restores the old output; the number left out is in `exhaust_dropped`
+  and, unless quiet, on stderr.
+tests: 23 functions (test_search_exhaust.py), 28 perturbations red
+files:
+- mempalace/exhaust.py
+- mempalace/cli/cmd_query.py
+- mempalace/cli/cmd_sync.py
+- mempalace/cli/_hub.py
+- mempalace/cli/parser.py
+- mempalace/searcher/cli_search.py
