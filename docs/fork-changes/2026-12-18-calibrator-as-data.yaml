@@ -1,0 +1,23 @@
+seq: 237
+id: calibrator-as-data
+date: '2026-12-18'
+bucket: Added
+commit: HEAD
+area: Search
+summary: 'A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)'
+body: |
+  The confidence-calibration plumbing (#167) had no way to produce a
+  calibrator. `scripts/fit_calibrator.py` runs a probe set against a
+  palace's search, fits an isotonic calibrator and reports Brier and ECE
+  before and after; `docs/operators/fitting-a-calibrator.md` explains the
+  procedure and how to read the report. One fitted calibrator,
+  `mempalace/data/calibrators/calibrator_v1.json` (939 samples, fitted
+  2026-09-10 on one production palace), ships as a reference. It is not a
+  default: with neither `MEMPALACE_CALIBRATION_PATH` nor `calibration_path`
+  set, search emits no `confidence` field, as before, because a calibrator
+  fitted on one corpus would silently change every other palace's scores.
+tests: 24 functions (test_fit_calibrator.py), 3 perturbations red
+files:
+- scripts/fit_calibrator.py
+- docs/operators/fitting-a-calibrator.md
+- mempalace/data/calibrators/calibrator_v1.json
