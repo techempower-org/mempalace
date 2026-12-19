@@ -18,7 +18,9 @@ SSN, passport and licence numbers, and in an item's notes each "label: value" li
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word (``context_only``) is written ``c &lt;hex>``, matched only
-after a credential cue.
+after a credential cue. The same build writes ``&lt;config dir>/vault-hash-prefixes`` (0600): a keyed hash of each strong
+value's first 10 characters and the set of those values' lengths, never a value, so a strong value glued inside a
+longer token is found too (``mempalace.redact``, ``VAULT_PREFIX_FILE``).
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole

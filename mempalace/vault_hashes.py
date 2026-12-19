@@ -14,7 +14,9 @@ SSN, passport and licence numbers, and in an item's notes each "label: value" li
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word (``context_only``) is written ``c <hex>``, matched only
-after a credential cue.
+after a credential cue. The same build writes ``<config dir>/vault-hash-prefixes`` (0600): a keyed hash of each strong
+value's first 10 characters and the set of those values' lengths, never a value, so a strong value glued inside a
+longer token is found too (``mempalace.redact``, ``VAULT_PREFIX_FILE``).
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -43,7 +45,9 @@ import time
 from typing import Any, Iterable, List, Optional, Tuple
 
 from .redact import (
+    _PREFIX_LEN,
     VAULT_HASHES_HEADER,
+    VAULT_PREFIX_HEADER,
     _HASH_MAX,
     _HASH_MIN,
     _HASH_TOKENS,
@@ -51,6 +55,7 @@ from .redact import (
     SecretPatternsUnavailable,
     _hash_files,
     _load_hashes,
+    _prefix_file,
     _secret_field,
     private_dir_problem,
     read_private,
@@ -455,8 +460,10 @@ def _unlink_quiet(p: str) -> None:
 
 def _remove_leftovers(list_path: str, key_path: str) -> None:
     """Temp files a killed build left (``<file>.tmp.<pid>``) whose pid no longer runs."""
-    for p in glob.glob(glob.escape(list_path) + ".tmp.*") + glob.glob(
-        glob.escape(key_path) + ".tmp.*"
+    for p in (
+        glob.glob(glob.escape(list_path) + ".tmp.*")
+        + glob.glob(glob.escape(key_path) + ".tmp.*")
+        + glob.glob(glob.escape(_prefix_file()) + ".tmp.*")
     ):
         pid = p.rsplit(".", 1)[-1]
         if not pid.isdigit() or int(pid) == os.getpid():
@@ -481,6 +488,32 @@ def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
     cue = {v for v, kind in fields if context_only(v, kind, words)} - always
     hashes = sorted({vault_hash(key, v) for v in always})
     return hashes, sorted({vault_hash(key, v) for v in cue} - set(hashes))
+
+
+def _prefix_entries(items: List[Any], key: bytes) -> Tuple[List[str], List[int]]:
+    """The prefix file's entries for ``items``: a keyed hash of each strong value's first _PREFIX_LEN characters,
+    and the lengths of those values (``mempalace.redact``, VAULT_PREFIX_FILE). Values shorter than _PREFIX_LEN are
+    matched only as whole tokens."""
+    words = dictionary_words()
+    always = {v for v, kind in secret_fields(items) if not context_only(v, kind, words)}
+    long_ = [v for v in always if len(v) >= _PREFIX_LEN]
+    return sorted({vault_hash(key, v[:_PREFIX_LEN]) for v in long_}), sorted(
+        {len(v) for v in long_}
+    )
+
+
+def _write_private(path: str, text: str) -> None:
+    """``text`` to ``path`` (0600) through a temp file named for this pid, replaced in one step."""
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        _unlink_quiet(tmp)
 
 
 def build() -> int:
@@ -514,6 +547,15 @@ def build() -> int:
         os.replace(tmp, list_path)
     finally:
         _unlink_quiet(tmp)
+    # After the list: a prefix file older than the list only misses (its hits are confirmed against the list).
+    prefixes, lengths = _prefix_entries(items, key)
+    _write_private(
+        _prefix_file(),
+        VAULT_PREFIX_HEADER
+        + "\n"
+        + "".join(f"p {h}\n" for h in prefixes)
+        + "".join(f"l {n}\n" for n in lengths),
+    )
     print(
         f"vault_hashes: {len(hashes) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
         f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords)"
