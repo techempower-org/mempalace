@@ -1602,6 +1602,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 
         clean = combined.sub(replace, clean)
     clean = _redact_codes(clean)
+    clean = _redact_byte_arrays(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1771,6 +1772,46 @@ _CODE = re.compile(
     + r"[ \t]+code(?:[ \t]+is)?[ \t]*(?:[:=][ \t]*)?(?:G-)?(?P<b>[0-9]{4,8})(?![0-9]))"
 )
 CODE_PLACEHOLDER = "[redacted code]"
+
+
+# A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
+# drawers): no shape sees it, each element being one to four characters. An array of _BYTES_MIN or more byte values
+# (0-255, decimal or 0x hex, an optional u8 suffix), _BYTES_MIN_DISTINCT or more of them distinct, in [] or {} (the
+# closing bracket may be missing: a truncated quote), is redacted when a key word starts within _BYTES_CUE_WINDOW
+# characters before it. Without a key word an array stays: lookup tables, pixels and glyphs are byte arrays too. Each
+# repetition of the list consumes one comma, so the scan is linear.
+_BYTE_VALUE = (
+    r"(?:0[xX][0-9A-Fa-f]{1,2}|25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:_?u8)?(?![0-9A-Za-z])"
+)
+_BYTES_MIN = 16
+_BYTES_MIN_DISTINCT = 8
+_BYTES_CUE_WINDOW = 64
+_BYTE_ARRAY = re.compile(
+    r"[\[{]\s*(?:"
+    + _BYTE_VALUE
+    + r")(?:\s*,\s*(?:"
+    + _BYTE_VALUE
+    + r")){%d,}(?:\s*,)?(?:\s*[\]}])?" % (_BYTES_MIN - 1)
+)
+_BYTES_HINT = re.compile(r"[\[{]\s*[0-9]")
+_BYTES_CUE = re.compile(r"(?i)(?<![a-z])(?:key|secret|psk|seed|salt|token|passw|cred|priv)")
+
+
+def _redact_byte_arrays(text: str) -> str:
+    if not _BYTES_HINT.search(text):
+        return text
+
+    def replace(m: re.Match) -> str:
+        s = m.group(0)
+        found = re.findall(r"0[xX][0-9A-Fa-f]{1,2}|(?<![A-Za-z0-9])[0-9]+", s)  # not u8's 8
+        values = {int(v, 16) if v[:2] in ("0x", "0X") else int(v) for v in found}
+        if len(values) < _BYTES_MIN_DISTINCT:
+            return s
+        if not _BYTES_CUE.search(text, max(0, m.start() - _BYTES_CUE_WINDOW), m.start()):
+            return s
+        return _placeholder("bytes", s)
+
+    return _BYTE_ARRAY.sub(replace, text)
 
 
 def _redact_codes(text: str) -> str:
