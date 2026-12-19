@@ -97,6 +97,14 @@ class TestComputeBeforeAfter:
         assert ba <= bb + 1e-6
         assert ea <= eb + 1e-6
 
+    def test_after_scores_go_through_the_calibrator(self):
+        """On a separable signal the fitted step function is strictly better than raw similarity."""
+        from mempalace.calibration import fit_calibrator as fit
+
+        pairs = [(s / 100.0, 1 if s >= 60 else 0) for s in range(0, 100)]
+        bb, _eb, ba, _ea = fit_calibrator.compute_before_after(pairs, fit(pairs, source="unit"))
+        assert ba < bb / 2
+
     def test_empty_pairs_raises(self):
         from mempalace.calibration import Calibrator
 
