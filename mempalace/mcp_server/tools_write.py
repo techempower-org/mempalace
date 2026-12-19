@@ -479,6 +479,7 @@ def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int)
 
         chunk_meta = dict(base_meta)
         chunk_meta["chunk_index"] = chunk_index
+        chunk_meta["split_total"] = len(docs)  # the split's own count (xreview r2)
         chunk_metas.append(chunk_meta)
 
     return chunk_ids, chunk_docs, chunk_metas
@@ -620,6 +621,12 @@ def tool_add_drawer(
     #     one's last id is an interior new row, and a torn write that left only it
     #     must be written again, not taken for done (xreview r1). Not every backend
     #     makes a batched upsert all-or-nothing, so completeness is checked here.
+    #     Ids alone cannot tell the layouts apart where they overlap: a torn new write
+    #     that kept rows 0..n-1 of n+1 fills every id of an n-row old layout (xreview
+    #     r2). So each new split row records ``split_total``, the count of its own
+    #     layout, and a layout is whole only when every id is present and no row of it
+    #     names a different total. Rows written before the marker carry none and are
+    #     judged by their ids, as before.
     # (c) Legacy pre-#1539 single-row write of oversized content under drawer_id:
     #     probed alongside, so a re-call does not add chunks beside the legacy row.
     from ..chunk_split import legacy_chunk_count, storage_chunks
@@ -641,10 +648,19 @@ def tool_add_drawer(
             layouts.append({f"{drawer_id}_chunk_{i:06d}" for i in range(count)})
         idempotency_probe_ids = [drawer_id] + sorted(set().union(*layouts))
     try:
-        existing = col.get(ids=idempotency_probe_ids, include=[])
-        found = set(_get_result_ids(existing))
+        existing = col.get(ids=idempotency_probe_ids, include=["metadatas"] if layouts else [])
+        found_ids = list(_get_result_ids(existing))
+        found = set(found_ids)
+        totals = {}
+        if layouts:
+            metas = _get_result_metadatas(existing)
+            totals = {rid: (meta or {}).get("split_total") for rid, meta in zip(found_ids, metas)}
+
+        def _whole(ids: set) -> bool:
+            return ids <= found and all(totals.get(rid) in (None, len(ids)) for rid in ids)
+
         # On the single-row path drawer_id is the only id probed, so any hit is it.
-        if (found and not layouts) or drawer_id in found or any(ids <= found for ids in layouts):
+        if (found and not layouts) or drawer_id in found or any(_whole(ids) for ids in layouts):
             outcome = {
                 "success": True,
                 "reason": "already_exists",
@@ -698,18 +714,24 @@ def tool_add_drawer(
         # idempotency check above does not rely on that (xreview r1).
         chunk_ids = [f"{drawer_id}_chunk_{i:06d}" for i in range(len(chunk_docs))]
         chunk_metas = [
-            {**base_meta, "chunk_index": i, "parent_drawer_id": drawer_id}
+            {
+                **base_meta,
+                "chunk_index": i,
+                "parent_drawer_id": drawer_id,
+                "split_total": len(chunk_docs),
+            }
             for i in range(len(chunk_docs))
         ]
         assert_no_collisions(list(zip(chunk_ids, chunk_metas)), col)
         col.upsert(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
-        # Read back the LAST chunk id, not the first: the leading row alone
-        # says least about whether the batch landed.
-        inserted = col.get(ids=[chunk_ids[-1]], include=[])
-        if not _get_result_ids(inserted):
+        # Read back EVERY chunk id: not every backend commits a batch whole, and
+        # success is reported only for a write that landed whole (xreview r2).
+        landed = set(_get_result_ids(col.get(ids=chunk_ids, include=[])))
+        missing = [cid for cid in chunk_ids if cid not in landed]
+        if missing:
             raise RuntimeError(
-                "Drawer write was acknowledged but the new ID is not readable. "
-                "The palace index may be stale; run reconnect or repair."
+                f"Drawer write was acknowledged but {len(missing)} of {len(chunk_ids)} chunk "
+                "ids are not readable. The palace index may be stale; run reconnect or repair."
             )
         _invalidate_overview_caches()
         logger.info(f"Filed drawer: {drawer_id} -> {wing}/{room} ({len(chunk_ids)} chunks)")
@@ -1657,6 +1679,15 @@ def tool_update_drawer(
             )
 
             col.upsert(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
+            # Every new row must be readable before any old row is deleted: a batch a
+            # backend committed in part, followed by the stale delete, would lose text.
+            landed = set(_get_result_ids(col.get(ids=chunk_ids, include=[])))
+            missing = [cid for cid in chunk_ids if cid not in landed]
+            if missing:
+                raise RuntimeError(
+                    f"Drawer update was acknowledged but {len(missing)} of {len(chunk_ids)} "
+                    "chunk ids are not readable; old rows were kept. Run reconnect or repair."
+                )
 
             keep_ids = set(chunk_ids)
             stale_ids = [old_id for old_id in record["ids"] if old_id not in keep_ids]

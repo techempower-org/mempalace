@@ -184,6 +184,8 @@ def tool_diary_write(
                     "parent_drawer_id": entry_id,
                 }
             )
+        for chunk_meta in chunk_metas:
+            chunk_meta["split_total"] = len(chunk_metas)  # the split's own count
         col.add(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
         logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic} ({len(chunk_ids)} chunks)")
         for _w in warnings:
