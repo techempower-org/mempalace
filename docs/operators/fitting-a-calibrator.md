@@ -44,9 +44,13 @@ Cosine-similarity distributions vary by:
 We ship one fitted calibrator (`mempalace/data/calibrators/jp_realm_v1.json`)
 as a reference artifact, fit against JP's ~390K-drawer production
 corpus. It is **not** wired as a default — pointing every user at it
-would shipped a calibrator that's wrong for them. Users opt in by
-setting `MEMPALACE_CALIBRATION_PATH`, or by running the fit script
-against their own corpus.
+would ship a calibrator that's wrong for them, and would silently change
+every search's `confidence` without anyone asking. It was fitted on
+2026-09-10, so even on that corpus it predates months of change: refit
+before relying on it. Users opt in by setting `MEMPALACE_CALIBRATION_PATH`
+(or `calibration_path` in `config.json`), or by running the fit script
+against their own corpus. With neither set, no `confidence` field is
+emitted.
 
 ## The fit procedure
 

@@ -274,3 +274,34 @@ class TestReportAsDict:
             out_path="",
         )
         assert r.as_dict()["positive_rate"] == 0.0
+
+
+class TestShippedCalibratorIsDataOnly:
+    """The fitted ``jp_realm_v1`` ships as an opt-in reference, never a default (#250).
+
+    It was fitted on one palace at one point in time; a default would silently
+    change every search's confidence for palaces it was never fitted on.
+    """
+
+    SHIPPED = Path(__file__).resolve().parent.parent / "mempalace/data/calibrators/jp_realm_v1.json"
+
+    def test_it_loads_as_a_monotone_calibrator(self):
+        from mempalace.calibration import Calibrator
+
+        cal = Calibrator.load(self.SHIPPED)
+        assert cal is not None
+        probs = [cal.apply(s / 20) for s in range(21)]
+        assert probs == sorted(probs)
+        assert all(0.0 <= p <= 1.0 for p in probs)
+
+    def test_no_calibration_unless_configured(self, tmp_path, monkeypatch):
+        from mempalace.config import MempalaceConfig
+
+        monkeypatch.delenv("MEMPALACE_CALIBRATION_PATH", raising=False)
+        assert MempalaceConfig(config_dir=str(tmp_path)).calibration_path is None
+
+    def test_opting_in_points_at_the_shipped_file(self, tmp_path, monkeypatch):
+        from mempalace.config import MempalaceConfig
+
+        monkeypatch.setenv("MEMPALACE_CALIBRATION_PATH", str(self.SHIPPED))
+        assert MempalaceConfig(config_dir=str(tmp_path)).calibration_path == str(self.SHIPPED)
