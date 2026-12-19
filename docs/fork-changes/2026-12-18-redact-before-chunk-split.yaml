@@ -3,6 +3,7 @@ id: redact-before-chunk-split
 date: '2026-12-18'
 bucket: Fixed
 commit: HEAD
+fork_pr: 741
 area: Reliability
 summary: a drawer above chunk_size is redacted whole before it is split, so a secret across a cut is no longer stored
 body: |
