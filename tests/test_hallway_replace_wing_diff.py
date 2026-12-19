@@ -1,0 +1,396 @@
+"""``replace_wing`` writes only the difference (the recompute after every mine).
+
+The recompute used to DELETE the wing and re-INSERT every pair, so a mine that changed nothing
+still rewrote every hallway row of its wing: about 342K rows for the largest wing measured. These
+tests run the real ``compute_hallways_for_wing`` against the real ``PostgresHallwayStore``, whose
+connection is an in-memory table that applies the statements the store sends, and count the rows
+written.
+
+The live test at the bottom runs the same property against a real postgres when
+``TEST_POSTGRES_DSN`` is set, and checks it with ``xmin``: a row postgres did not rewrite keeps
+its ``xmin``.
+"""
+
+import json
+import os
+import secrets
+
+import pytest
+
+from mempalace import hallway_store as hs
+from mempalace import hallways as hallways_mod
+
+TABLE = hs.HALLWAY_TABLE
+COLUMNS = (*hs._PROMOTED, "dynamics", "extra")
+
+
+# ---------------------------------------------------------------------------
+# An in-memory table that applies what the store sends
+# ---------------------------------------------------------------------------
+
+
+class _Table:
+    def __init__(self):
+        self.rows = {}  # id -> dict of COLUMNS, as psycopg hands them back (jsonb decoded)
+        self.writes = []  # ("insert" | "delete", id) per row written, committed or not
+
+
+class _Cursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self.result = []
+        self.itersize = None
+
+    def execute(self, sql, params=None):
+        text = " ".join(str(sql).split())
+        rows = self.conn.view()
+        if text.startswith("SELECT pg_advisory_xact_lock"):
+            self.result = [(None,)]
+        elif text.startswith(f"SELECT {', '.join(COLUMNS)} FROM {TABLE} WHERE wing = %s"):
+            self.result = [
+                tuple(r[c] for c in COLUMNS) for r in rows.values() if r["wing"] == params[0]
+            ]
+        elif text.startswith(f"SELECT entity_a, entity_b, dynamics FROM {TABLE} WHERE wing = %s"):
+            self.result = [
+                (r["entity_a"], r["entity_b"], r["dynamics"])
+                for r in rows.values()
+                if r["wing"] == params[0]
+            ]
+        elif text.startswith(
+            f"DELETE FROM {TABLE} WHERE wing = %s"
+        ):  # the whole-wing swap this replaced
+            for hallway_id in [k for k, r in rows.items() if r["wing"] == params[0]]:
+                del rows[hallway_id]
+                self.conn.table.writes.append(("delete", hallway_id))
+        elif text.startswith(f"DELETE FROM {TABLE} WHERE id = ANY(%s)"):
+            for hallway_id in params[0]:
+                if rows.pop(hallway_id, None) is not None:
+                    self.conn.table.writes.append(("delete", hallway_id))
+        elif text.startswith(f"INSERT INTO {TABLE}"):
+            row = dict(zip(COLUMNS, params))
+            for column in ("rooms", "dynamics", "extra"):
+                row[column] = json.loads(row[column])
+            rows[row["id"]] = row
+            self.conn.table.writes.append(("insert", row["id"]))
+        else:
+            raise AssertionError(f"the fake table does not model: {text[:80]}")
+        if self.conn.autocommit:
+            self.conn.table.rows = rows
+
+    def fetchall(self):
+        return list(self.result)
+
+    def fetchone(self):
+        return self.result[0] if self.result else None
+
+    def __iter__(self):
+        return iter(list(self.result))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _Conn:
+    def __init__(self, table):
+        self.table = table
+        self.autocommit = True
+        self.pending = None
+
+    def view(self):
+        if self.autocommit:
+            return {k: dict(v) for k, v in self.table.rows.items()}
+        if self.pending is None:
+            self.pending = {k: dict(v) for k, v in self.table.rows.items()}
+        return self.pending
+
+    def cursor(self, name=None):
+        return _Cursor(self)
+
+    def commit(self):
+        if self.pending is not None:
+            self.table.rows = self.pending
+        self.pending = None
+
+    def rollback(self):
+        self.pending = None
+
+    def close(self):
+        pass
+
+
+@pytest.fixture()
+def table(monkeypatch):
+    t = _Table()
+    store = hs.PostgresHallwayStore(dsn="postgresql://fake/db")
+    monkeypatch.setattr(store, "_connect", lambda: _Conn(t))
+    monkeypatch.setattr(hallways_mod, "_hallway_store", lambda config=None: store)
+    t.store = store
+    return t
+
+
+class _Col:
+    def __init__(self, metadatas):
+        self._metadatas = metadatas
+
+    def count(self):
+        return len(self._metadatas)
+
+    def get(self, where=None, limit=None, offset=0, include=None):
+        rows = self._metadatas
+        if where and "wing" in where:
+            rows = [m for m in rows if m.get("wing") == where["wing"]]
+        return {"metadatas": rows[offset : offset + (limit or len(rows))]}
+
+
+def _drawers(wing="kiyo", **pairs):
+    """``Aya_Lumi=3`` -> three drawers in ``wing`` that name Aya and Lumi."""
+    out = []
+    for key, n in pairs.items():
+        a, b = key.split("_")
+        out += [{"wing": wing, "room": "diary", "entities": f"{a};{b}"}] * n
+    return out
+
+
+def _recompute(drawers, wing="kiyo"):
+    return hallways_mod.compute_hallways_for_wing(wing, col=_Col(drawers), min_count=2)
+
+
+def _snapshot(table):
+    return {k: dict(v) for k, v in table.rows.items()}
+
+
+# ---------------------------------------------------------------------------
+# The property: an identical recompute writes nothing
+# ---------------------------------------------------------------------------
+
+
+def test_an_identical_recompute_writes_no_rows(table):
+    """The case that runs after every mine that changed nothing in the wing's entities."""
+    drawers = _drawers(Aya_Lumi=3, Aya_Kiyo=2, Lumi_Kiyo=4)
+    _recompute(drawers)
+    assert len(table.rows) == 3
+    before = _snapshot(table)
+    table.writes.clear()
+
+    _recompute(drawers)
+
+    assert table.writes == [], "an identical recompute must write 0 rows"
+    assert _snapshot(table) == before, "and leave every column, created_at included, as it was"
+
+
+def test_a_changed_pair_is_updated_once_and_keeps_its_created_at(table):
+    _recompute(_drawers(Aya_Lumi=3, Aya_Kiyo=2))
+    first = _snapshot(table)
+    table.writes.clear()
+
+    _recompute(_drawers(Aya_Lumi=4, Aya_Kiyo=2))
+
+    changed = hallways_mod._hallway_id("kiyo", "Aya", "Lumi")
+    assert table.writes == [("insert", changed)], "only the pair whose count moved is written"
+    assert table.rows[changed]["co_occurrence_count"] == 4
+    assert "4 drawers" in table.rows[changed]["label"]
+    assert table.rows[changed]["created_at"] == first[changed]["created_at"], (
+        "an updated pair keeps the time it first appeared"
+    )
+
+
+def test_a_pair_whose_rooms_change_at_the_same_count_is_updated(table):
+    """Every stored column is compared, not just the count."""
+    _recompute(_drawers(Aya_Lumi=3))
+    table.writes.clear()
+    moved = _drawers(Aya_Lumi=2) + [{"wing": "kiyo", "room": "letters", "entities": "Aya;Lumi"}]
+
+    _recompute(moved)
+
+    hallway_id = hallways_mod._hallway_id("kiyo", "Aya", "Lumi")
+    assert table.writes == [("insert", hallway_id)]
+    assert table.rows[hallway_id]["rooms"] == ["diary", "letters"]
+
+
+def test_a_pair_that_falls_below_min_count_is_deleted_and_the_rest_untouched(table):
+    _recompute(_drawers(Aya_Lumi=3, Aya_Kiyo=2))
+    table.writes.clear()
+
+    _recompute(_drawers(Aya_Lumi=3, Aya_Kiyo=1))
+
+    assert table.writes == [("delete", hallways_mod._hallway_id("kiyo", "Aya", "Kiyo"))]
+    assert set(table.rows) == {hallways_mod._hallway_id("kiyo", "Aya", "Lumi")}
+
+
+def test_a_new_pair_is_inserted_and_the_rest_untouched(table):
+    _recompute(_drawers(Aya_Lumi=3))
+    table.writes.clear()
+
+    _recompute(_drawers(Aya_Lumi=3, Lumi_Kiyo=2))
+
+    assert table.writes == [("insert", hallways_mod._hallway_id("kiyo", "Kiyo", "Lumi"))]
+    assert len(table.rows) == 2
+
+
+def test_dynamics_written_since_the_last_recompute_survive_without_a_rewrite(table):
+    """Use accumulates strength and access_count between mines; the recompute carries them over."""
+    drawers = _drawers(Aya_Lumi=3)
+    _recompute(drawers)
+    hallway_id = hallways_mod._hallway_id("kiyo", "Aya", "Lumi")
+    table.rows[hallway_id]["dynamics"] = dict(
+        table.rows[hallway_id]["dynamics"], strength=0.91, access_count=7
+    )
+    table.writes.clear()
+
+    _recompute(drawers)
+
+    assert table.writes == []
+    assert table.rows[hallway_id]["dynamics"]["strength"] == 0.91
+    assert table.rows[hallway_id]["dynamics"]["access_count"] == 7
+
+
+def test_an_empty_recompute_still_clears_the_wing(table):
+    """A wing whose pairs all fell below min_count must end with no rows, as before."""
+    _recompute(_drawers(Aya_Lumi=3, Aya_Kiyo=2))
+
+    _recompute(_drawers(Aya_Lumi=1))
+
+    assert table.rows == {}
+
+
+def test_other_wings_are_neither_read_into_the_diff_nor_written(table):
+    _recompute(_drawers(wing="other", Aya_Lumi=3), wing="other")
+    other = _snapshot(table)
+    table.writes.clear()
+
+    _recompute(_drawers(Aya_Lumi=3, Aya_Kiyo=2))
+    _recompute(_drawers(Aya_Kiyo=2))
+
+    assert all(hallway_id not in other for _kind, hallway_id in table.writes)
+    assert {k: v for k, v in table.rows.items() if k in other} == other
+
+
+def test_replace_wing_reports_what_it_wrote(table):
+    record = {
+        "id": "hallway_kiyo_Aya_Lumi_x",
+        "wing": "kiyo",
+        "entity_a": "Aya",
+        "entity_b": "Lumi",
+        "co_occurrence_count": 3,
+        "rooms": ["diary"],
+        "label": "l",
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "created_by": "auto",
+    }
+    assert table.store.replace_wing("kiyo", [record]) == {
+        "inserted": 1,
+        "updated": 0,
+        "deleted": 0,
+        "unchanged": 0,
+    }
+    assert table.store.replace_wing("kiyo", [dict(record, created_at="later")]) == {
+        "inserted": 0,
+        "updated": 0,
+        "deleted": 0,
+        "unchanged": 1,
+    }
+    assert table.store.replace_wing("kiyo", [dict(record, co_occurrence_count=4)]) == {
+        "inserted": 0,
+        "updated": 1,
+        "deleted": 0,
+        "unchanged": 0,
+    }
+    assert table.store.replace_wing("kiyo", []) == {
+        "inserted": 0,
+        "updated": 0,
+        "deleted": 1,
+        "unchanged": 0,
+    }
+
+
+def test_a_stored_row_with_null_json_columns_compares_equal_to_empty(table):
+    """Rows written before the dynamics/extra columns were filled hold NULL there."""
+    record = {
+        "id": "hallway_kiyo_Aya_Lumi_x",
+        "wing": "kiyo",
+        "entity_a": "Aya",
+        "entity_b": "Lumi",
+        "co_occurrence_count": 3,
+        "rooms": [],
+        "label": "l",
+        "created_at": "t0",
+        "created_by": "auto",
+    }
+    table.store.replace_wing("kiyo", [record])
+    for column in ("rooms", "dynamics", "extra"):
+        table.rows[record["id"]][column] = None
+    table.writes.clear()
+
+    assert table.store.replace_wing("kiyo", [record])["unchanged"] == 1
+    assert table.writes == []
+
+
+# ---------------------------------------------------------------------------
+# Live postgres: the same property, checked by xmin
+# ---------------------------------------------------------------------------
+
+POSTGRES_DSN = os.environ.get("TEST_POSTGRES_DSN")
+pgmark = pytest.mark.skipif(
+    POSTGRES_DSN is None, reason="set TEST_POSTGRES_DSN to run the live replace_wing test"
+)
+
+
+@pgmark
+def test_live_an_identical_recompute_rewrites_no_tuple():
+    store = hs.PostgresHallwayStore(dsn=POSTGRES_DSN)
+    store.ensure_schema()
+    wing = f"test_diff_{secrets.token_hex(4)}"
+
+    def records(created_at, count_ab=3):
+        out = []
+        for a, b, n in (("Aya", "Lumi", count_ab), ("Aya", "Kiyo", 2), ("Kiyo", "Lumi", 5)):
+            out.append(
+                {
+                    "id": hallways_mod._hallway_id(wing, a, b),
+                    "wing": wing,
+                    "entity_a": a,
+                    "entity_b": b,
+                    "co_occurrence_count": n,
+                    "rooms": ["diary", "letters"],
+                    "label": f"{a} ↔ {b} ({n})",
+                    "created_at": created_at,
+                    "created_by": "auto",
+                    # Dynamics carry over between recomputes (dynamics_for_wing), so they stay fixed
+                    # here; 0.1 + 0.2 checks a float that only round-trips through jsonb exactly.
+                    "strength": 0.1 + 0.2,
+                    "stability": 1.0,
+                    "last_activated": "t0",
+                    "access_count": 0,
+                }
+            )
+        return out
+
+    def state():
+        sql = f"SELECT id, xmin::text, created_at, co_occurrence_count FROM {TABLE} WHERE wing = %s"
+        return {r[0]: r[1:] for r in store._run([(sql, [wing])], fetch="all")}
+
+    try:
+        assert store.replace_wing(wing, records("t0"))["inserted"] == 3
+        first = state()
+
+        counts = store.replace_wing(wing, records("t1"))
+
+        assert counts == {"inserted": 0, "updated": 0, "deleted": 0, "unchanged": 3}
+        assert state() == first, "no tuple rewritten (xmin unchanged) and created_at kept"
+
+        counts = store.replace_wing(wing, records("t2", count_ab=4))
+
+        assert counts["updated"] == 1 and counts["unchanged"] == 2
+        after = state()
+        changed = hallways_mod._hallway_id(wing, "Aya", "Lumi")
+        assert after[changed][0] != first[changed][0], "the changed pair is a new tuple"
+        assert after[changed][1] == "t0", "and keeps its created_at"
+        assert after[changed][2] == 4
+        assert {k: v for k, v in after.items() if k != changed} == {
+            k: v for k, v in first.items() if k != changed
+        }
+    finally:
+        store._run([(f"DELETE FROM {TABLE} WHERE wing = %s", [wing])])

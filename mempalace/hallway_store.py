@@ -508,7 +508,10 @@ class PostgresHallwayStore:
 
     @staticmethod
     def _insert_params(record: dict) -> list:
-        row = _record_to_row(record)
+        return PostgresHallwayStore._row_params(_record_to_row(record))
+
+    @staticmethod
+    def _row_params(row: dict) -> list:
         return [
             row["id"],
             row["wing"],
@@ -530,27 +533,119 @@ class PostgresHallwayStore:
         self._run(statements, conn=conn)
         return len(statements)
 
-    def replace_wing(self, wing: str, records: list[dict], conn=None) -> None:
-        """Swap one wing's rows in ONE transaction. Other wings are untouched.
+    # _SELECT_COLUMNS order. Every column but the id is compared; created_at compares equal because
+    # replace_wing copies the stored value onto the new row first: a recompute stamps every record
+    # with the time it ran, and a kept pair keeps the time it first appeared.
+    _ROW_COLUMNS = (*_PROMOTED, "dynamics", "extra")
+    _DIFF_COLUMNS = tuple(c for c in _ROW_COLUMNS if c != "id")
+    _JSON_COLUMNS = ("rooms", "dynamics", "extra")
+    _LOCK_WING = "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"
 
-        Both halves of that matter, and the JSON path had both: it preserved
-        other wings (scope) *and* wrote a temp file then ``os.replace``d it
-        (atomicity), so a wing could never be observed half-written. A DELETE
-        followed by N autocommit INSERTs keeps the scope and quietly drops the
-        atomicity -- a crash after the DELETE leaves the wing EMPTY, a crash
-        midway leaves it partial, and the recompute that would repair it only
-        runs on the next mine of that wing. So the whole swap commits or rolls
-        back together.
+    @classmethod
+    def _same(cls, stored: dict, row: dict) -> bool:
+        """True when a stored row already holds what ``row`` would write."""
+        for column in cls._DIFF_COLUMNS:
+            old, new = stored.get(column), row.get(column)
+            if column in cls._JSON_COLUMNS:
+                if isinstance(old, str):
+                    old = json.loads(old)
+                old = json.dumps(
+                    old if old is not None else ({} if column != "rooms" else []),
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+                new = json.dumps(new, sort_keys=True, ensure_ascii=False)
+            if old != new:
+                return False
+        return True
 
-        When the caller passes ``conn`` the caller's transaction governs.
+    def replace_wing(
+        self, wing: str, records: list[dict], conn=None, batch_size: int = 2000
+    ) -> dict:
+        """Make one wing's rows equal ``records`` in ONE transaction, writing only what changed.
 
-        The delete runs even when ``records`` is empty: a wing whose pairs all
-        fell below ``min_count`` must end up with no rows, not with its
-        previous snapshot left behind.
+        The recompute after a mine used to DELETE the wing and re-INSERT every pair, so an
+        unchanged wing of 300K pairs rewrote 300K rows on every mine. Now the wing's stored rows
+        are streamed through a server-side cursor, compared with ``records`` column by column
+        (with the stored ``created_at`` kept), and only the difference is written:
+
+        - a pair that is new is inserted;
+        - a pair whose columns changed is updated and keeps its stored ``created_at``;
+        - a pair that no longer appears is deleted;
+        - an identical pair is not written at all, so an identical recompute writes 0 rows.
+
+        Still one transaction, so a wing is never observed half-written, and other wings are never
+        touched. A transaction-scoped advisory lock on the wing serializes two recomputes of the
+        same wing. When the caller passes ``conn`` the caller's transaction governs. An empty
+        ``records`` still clears the wing: a wing whose pairs all fell below ``min_count`` must
+        end up with no rows. The client holds the new records plus the difference, never the
+        wing's stored rows.
+
+        Returns ``{"inserted", "updated", "deleted", "unchanged"}`` counts.
         """
-        statements = [(f"DELETE FROM {HALLWAY_TABLE} WHERE wing = %s", [wing])]
-        statements.extend((self._INSERT, self._insert_params(r)) for r in records)
-        self._run(statements, conn=conn, atomic=True)
+        new_rows: dict = {}
+        for record in records:
+            row = _record_to_row(record)
+            new_rows[row["id"]] = (
+                row  # a repeated id: the last one wins, as the old ON CONFLICT did
+            )
+        owned = conn is None
+        conn = conn or self._connect()
+        try:
+            if owned:
+                conn.autocommit = (
+                    False  # one transaction; also lets the read be a server-side cursor
+                )
+            counts = {"inserted": 0, "updated": 0, "deleted": 0, "unchanged": 0}
+            writes, gone, seen = [], [], set()
+            with conn.cursor() as cur:
+                cur.execute(self._LOCK_WING, [f"{HALLWAY_TABLE}:{wing}"])
+            reader = conn.cursor(name="mempalace_hallways_replace_wing") if owned else conn.cursor()
+            with reader as cur:
+                if owned:
+                    cur.itersize = batch_size
+                cur.execute(
+                    f"SELECT {self._SELECT_COLUMNS} FROM {HALLWAY_TABLE} WHERE wing = %s", [wing]
+                )
+                for values in cur:
+                    stored = dict(zip(self._ROW_COLUMNS, values))
+                    row = new_rows.get(stored["id"])
+                    if row is None:
+                        gone.append(stored["id"])
+                        continue
+                    seen.add(stored["id"])
+                    row["created_at"] = stored["created_at"]
+                    if self._same(stored, row):
+                        counts["unchanged"] += 1
+                    else:
+                        counts["updated"] += 1
+                        writes.append(row)
+            for hallway_id, row in new_rows.items():
+                if hallway_id not in seen:
+                    counts["inserted"] += 1
+                    writes.append(row)
+            counts["deleted"] = len(gone)
+            with conn.cursor() as cur:
+                if gone:
+                    cur.execute(f"DELETE FROM {HALLWAY_TABLE} WHERE id = ANY(%s)", [gone])
+                for row in writes:
+                    cur.execute(self._INSERT, self._row_params(row))
+            if owned:
+                conn.commit()
+            return counts
+        except Exception:
+            if owned:
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001 - the socket may already be gone
+                    logger.debug("hallways: rollback failed", exc_info=True)
+            raise
+        finally:
+            if owned:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001 — closing a dead socket is not an error
+                    logger.debug("hallways: closing connection failed", exc_info=True)
 
     def delete(self, hallway_id: str, conn=None) -> bool:
         row = self._run(
