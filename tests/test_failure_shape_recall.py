@@ -49,10 +49,48 @@ def test_refusal_names_the_slug_it_could_not_find(harness):
 def test_accepts_when_the_control_record_comes_back(harness):
     """Positive control on the guard itself: it must be able to pass, not only to fail."""
     slug, _ = harness.control_record()
-    hit = [{"drawer_id": "d1", "content": f"... {slug} ..."}]
+    hit = [{"drawer_id": "d1", "source_file": f"{slug}.md", "content": "..."}]
     indexed, reason = harness.corpus_is_indexed("memorypalace", 30, search_fn=lambda *a, **k: hit)
     assert indexed is True
     assert "ok" in reason
+
+
+# ── #539: a rank is the record's own drawer, not any drawer naming the slug ───
+
+
+def test_a_transcript_naming_the_slug_is_not_the_record(harness):
+    """A session transcript that discusses a record (or holds the trigger CSV) names its slug;
+    it must not score as the record."""
+    slug, _ = harness.control_record()
+    about = [
+        {"drawer_id": "t1", "source_file": "6a99.jsonl", "content": f"we found {slug} at rank 2"}
+    ]
+    assert harness.rank_of(about, slug) is None
+    assert harness.rank_mentioning(about, slug) == 1
+    indexed, _ = harness.corpus_is_indexed("memorypalace", 30, search_fn=lambda *a, **k: about)
+    assert indexed is False, "a conversation about the control record is not the record"
+
+
+def test_the_record_ranks_where_it_is_behind_transcripts(harness):
+    slug = "some-record"
+    hits = [
+        {"source_file": "a.jsonl", "content": f"trigger,{slug},B-blind"},
+        {"source_file": "b.jsonl", "content": "unrelated"},
+        {"source_file": f"{slug}.md", "content": "the record"},
+    ]
+    assert harness.rank_of(hits, slug) == 3
+    assert harness.rank_mentioning(hits, slug) == 1
+
+
+def test_a_full_path_and_a_prefix_slug(harness):
+    hits = [
+        {"source_file": "/x/docs/failure-shapes/some-record-two.md"},
+        {"source_file": "/x/docs/failure-shapes/some-record.md"},
+    ]
+    assert harness.rank_of(hits, "some-record") == 2, (
+        "a longer slug sharing the prefix is not the record"
+    )
+    assert harness.rank_of([{"content": "no source"}, "not a dict"], "some-record") is None
 
 
 def test_a_hit_for_a_different_record_does_not_satisfy_the_control(harness):

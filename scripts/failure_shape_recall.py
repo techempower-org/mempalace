@@ -22,6 +22,10 @@ text. They are reported, never subtracted: a high overlap does not invalidate a 
 explains one, and discounting recall by overlap would print a number nobody can check.
 `--overlap-only` computes the two columns with no search and no corpus control.
 
+A rank is the record's own: the first hit whose source file is `<slug>.md`. A drawer that
+only names the slug (a session transcript about the record, or one holding the trigger
+table) does not count; its rank is shown beside as `mention`, never scored (#539).
+
 Usage:
     scripts/failure_shape_recall.py --triggers <csv> [--wing memorypalace] [--limit 30]
     scripts/failure_shape_recall.py --triggers <csv> --overlap-only
@@ -232,11 +236,32 @@ def _fmt(score) -> str:
     return " n/a" if score is None else f"{score:4.2f}"
 
 
+def _source_name(hit) -> str:
+    """The hit's source file name (search JSON carries the basename; a full path is cut to it)."""
+    src = hit.get("source_file") if isinstance(hit, dict) else None
+    return pathlib.PurePath(str(src)).name if src else ""
+
+
 def rank_of(hits: list, slug: str):
-    """1-based rank of the first hit naming this slug, else None."""
+    """1-based rank of the first hit that IS the record (source file ``<slug>.md``), else None.
+
+    Not the slug anywhere in the hit: a session transcript that discusses a record, or that
+    holds the trigger CSV itself, names the slug too, and would score as the record (#539).
+    """
+    want = f"{slug}.md"
     for i, h in enumerate(hits, 1):
-        blob = json.dumps(h)
-        if slug in blob:
+        if _source_name(h) == want:
+            return i
+    return None
+
+
+def rank_mentioning(hits: list, slug: str):
+    """1-based rank of the first hit naming the slug anywhere (the record, or a drawer about it).
+
+    Reported beside the record rank, never scored: the gap between the two columns is how much
+    of a "hit" was a conversation about the record rather than the record."""
+    for i, h in enumerate(hits, 1):
+        if slug in json.dumps(h):
             return i
     return None
 
@@ -295,9 +320,11 @@ def main(argv=None) -> int:
         if not trig or PENDING.match(trig):
             b["pending"] += 1
             continue
-        rank = None if args.overlap_only else rank_of(search(trig, args.wing, args.limit), slug)
+        hits = [] if args.overlap_only else search(trig, args.wing, args.limit)
+        rank = None if args.overlap_only else rank_of(hits, slug)
+        mention = None if args.overlap_only else rank_mentioning(hits, slug)
         ovl = (overlap(trig, slug), overlap(trig, record_asked_answered(slug)))
-        b["scored"].append((trig, slug, rank, ovl))
+        b["scored"].append((trig, slug, rank, ovl, mention))
 
     print("\npartition scores — reported separately by design (see spec §5)")
     for part in sorted(parts):
@@ -306,9 +333,9 @@ def main(argv=None) -> int:
         if not n:
             print(f"\n  {part}: 0 scored, {b['pending']} pending")
             continue
-        at3 = sum(1 for _, _, r, _ in b["scored"] if r and r <= 3)
-        at10 = sum(1 for _, _, r, _ in b["scored"] if r and r <= 10)
-        found = [r for _, _, r, _ in b["scored"] if r]
+        at3 = sum(1 for _, _, r, _, _ in b["scored"] if r and r <= 3)
+        at10 = sum(1 for _, _, r, _, _ in b["scored"] if r and r <= 10)
+        found = [r for _, _, r, _, _ in b["scored"] if r]
         print(f"\n  {part}: n={n} scored, {b['pending']} pending")
         if args.overlap_only:
             print("    recall     not measured (--overlap-only)")
@@ -317,15 +344,18 @@ def main(argv=None) -> int:
             print(f"    recall@10 {at10}/{n}")
             print(f"    not found in top {args.limit}: {n - len(found)}/{n}")
         for col, idx in (("ovl/slug", 0), ("ovl/asked+answered", 1)):
-            vals = [o[idx] for _, _, _, o in b["scored"] if o[idx] is not None]
+            vals = [o[idx] for _, _, _, o, _ in b["scored"] if o[idx] is not None]
             mean = f"{sum(vals) / len(vals):.2f}" if vals else "n/a"
             print(f"    {col:<19} mean {mean}  (reported beside recall, never subtracted)")
         print(
-            f"      {'rank':<7}  {'ovl/slug':>8} {'ovl/asked+answered':>18}  {'slug':<34} trigger"
+            f"      {'rank':<7}  {'mention':>7}  {'ovl/slug':>8} {'ovl/asked+answered':>18}  {'slug':<34} trigger"
         )
-        for trig, slug, r, (o_slug, o_aa) in b["scored"]:
+        for trig, slug, r, (o_slug, o_aa), m in b["scored"]:
             cell = "rank %2d" % r if r else ("   --  " if args.overlap_only else "  miss ")
-            print(f"      {cell}  {_fmt(o_slug):>8} {_fmt(o_aa):>18}  {slug:<34} {trig[:52]}")
+            mcell = ("%7d" % m) if m else ("     --" if args.overlap_only else "   miss")
+            print(
+                f"      {cell}  {mcell}  {_fmt(o_slug):>8} {_fmt(o_aa):>18}  {slug:<34} {trig[:52]}"
+            )
     print("\nNo aggregate across partitions is printed: pooling an authored partition with an")
     print("independent one reports the author's own recall as if it were a reader's.")
     return rc
