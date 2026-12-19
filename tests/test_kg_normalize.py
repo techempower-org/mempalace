@@ -14,7 +14,22 @@ from mempalace.kg_normalize import (
     plan_normalize,
     save_normalize_plan,
 )
-from tests.test_rooms import FakeProvider
+
+
+def _sibling(name):
+    """A sibling test module, loaded by FILE PATH: ``from tests.… import`` goes through the ``tests``
+    namespace package, which resolves to the editable install's checkout in a worktree (#546)."""
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"_sibling_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+FakeProvider = _sibling("test_rooms").FakeProvider
 
 
 def _seed(kg):

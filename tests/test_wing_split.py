@@ -16,7 +16,22 @@ from mempalace.wing_split import (
     resolve_target,
     save_split_plan,
 )
-from tests.test_rooms import FakeCollection
+
+
+def _sibling(name):
+    """A sibling test module, loaded by FILE PATH: ``from tests.… import`` goes through the ``tests``
+    namespace package, which resolves to the editable install's checkout in a worktree (#546)."""
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"_sibling_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+FakeCollection = _sibling("test_rooms").FakeCollection
 
 WINGS = ["portal", "invoices", "acme_app", "mempalace", "mempalace-ts", "dash_dashboard_ng"]
 
