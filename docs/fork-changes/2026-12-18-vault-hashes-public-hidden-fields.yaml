@@ -3,7 +3,8 @@ id: vault-hashes-public-hidden-fields
 date: '2026-12-18'
 bucket: Fixed
 commit: HEAD
-area: Security
+fork_pr: 747
+area: Reliability
 summary: A palace-public declaration also leaves out a hidden custom field equal to a declared value
 body: |
   A vault item that keeps a public value in a hidden custom field, such as a

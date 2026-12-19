@@ -18,26 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
-## [2026-12-18]
-
-
-### Fixed
-
-
-- **A palace-public declaration also leaves out a hidden custom field equal to a declared value** (`HEAD` — pending resolution)
-  A vault item that keeps a public value in a hidden custom field, such as a
-  WiFi network's name next to its password, had that value hashed, so every
-  drawer that named the network was redacted. An item's "palace-public" text
-  field now also leaves out each hidden field (type 1) whose value, trimmed,
-  equals a declared value. Nothing else is demoted: a login password, its
-  history, a TOTP seed, a card or identity number, and a text field under a
-  secret label stay listed when they equal a declared value, and a label never
-  demotes a value. The minimum hashed length stays 6.
-
-  *Tests:* 9 cases in 7 functions (test_vault_hashes_coverage.py)
-  *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_coverage.py`
-
-
 ## [2026-12-17]
 
 
