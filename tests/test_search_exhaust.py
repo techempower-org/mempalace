@@ -188,7 +188,8 @@ class TestDaemonFastRoute:
 
         out = json.loads(_run_daemon(_daemon_args("fast"), capsys, rest=rest).out)
         assert limits == [6, 30]
-        assert all("=== DIFF:" not in h["text"] for h in out["results"])
+        # Dropped before the truncation, so the freed slots are filled from the deeper list.
+        assert _ids(out["results"]) == ["drawer_w_r_3", "drawer_w_r_4", "drawer_w_r_5"]
         assert out["exhaust_dropped"] == 2
 
 
