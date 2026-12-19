@@ -1,0 +1,25 @@
+seq: 232
+id: dream-redetect-accepted
+date: '2026-12-19'
+bucket: Fixed
+commit: HEAD
+area: Dream
+summary: the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is
+body: |
+  An accepted finding was applied only in the symlinked near-duplicate case;
+  every other accepted id waited forever as "needs a lane: not mechanical",
+  even after a lane's edit had removed it. `run()` now keeps tonight's
+  findings by id, decided ones included, and `apply_decisions()` re-checks
+  each accepted, not yet applied id against them. If its kind's producer ran
+  complete tonight (the inventory's kinds always; `contradiction` only when
+  the judge ran, not skipped, stopped or off) and the finding is gone, it is
+  applied, with `result` "no longer detected on <day>; the finding is gone
+  from <sources>". If it is still detected, it waits with "still detected in"
+  its files, each marked "edited after acceptance; the finding persists" or
+  "not edited since acceptance" (file mtime against the decision's `at`), so
+  the lane can tell whether its edit reached the files the scan reads. If its
+  kind did not run complete, it waits as "not re-checked tonight: <kind>
+  producer incomplete". The symlinked near-duplicate case is unchanged.
+tests: 7 functions (test_dream_nightly.py)
+files:
+- mempalace/dream/nightly.py

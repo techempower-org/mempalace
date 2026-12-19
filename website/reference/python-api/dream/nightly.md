@@ -9,9 +9,10 @@ The run writes one JSON document (``schema: dreams/v1``) to a review folder, as
 records each decision in ``decisions.json`` in the same folder (``&#123;id: &#123;"decision": "accept" |
 "reject", ...}}``). Every proposal has a stable id, so the same finding keeps its id from night
 to night even when the lines around it move. A decided id is never proposed again: a rejected
-one is settled, and an accepted one is applied by the next run when that is mechanical (see
-:func:`apply_decisions`), recorded in ``applied`` and the ``applied.json`` ledger; otherwise it is
-listed under ``run.accepted_waiting`` with the reason, for a lane.
+one is settled, and an accepted one is applied by the next run when that is mechanical, or when
+the night no longer detects it (see :func:`apply_decisions`), recorded in ``applied`` and the
+``applied.json`` ledger; otherwise it is listed under ``run.accepted_waiting`` with the reason,
+for a lane.
 
 The inputs are private, and so is the document: point ``--publish-dir`` at a folder that is
 never in a repository. The host's memory is checked before every model call; under the floor
@@ -65,16 +66,32 @@ def published_proposals(publish_dir: Path) -> Dict[str, dict]
 Every proposal the folder's published nights still show, by id (newest night wins), so
 a decision on a proposal that no longer recurs can still be applied.
 
+### `complete_kinds`
+
+```python
+def complete_kinds(steps: Dict[str, dict]) -> set
+```
+
+The kinds whose producer ran complete tonight: the inventory's always, ``contradiction``
+only when the judge ran (not skipped, not errored, not off). Only for these can a finding's
+absence mean it is gone.
+
 ### `apply_decisions`
 
 ```python
-def apply_decisions(decisions: Dict[str, dict], applied: Sequence[dict], known: Dict[str, dict], now: Optional[str] = None)
+def apply_decisions(decisions: Dict[str, dict], applied: Sequence[dict], known: Dict[str, dict], now: Optional[str] = None, detected: Optional[Dict[str, dict]] = None, complete: Optional[set] = None, day: Optional[str] = None)
 ```
 
-(the applied ledger with tonight's additions, the accepted ids still waiting). Only what
-needs no judgement is applied here: a near-duplicate whose two sources are one file read
-through a symlinked folder (nothing to merge; the inventory now reads each folder once).
-Every other accepted id waits, with its reason, for a lane; a rejected id needs nothing.
+(the applied ledger with tonight's additions, the accepted ids still waiting).
+
+An accepted id is applied when that needs no judgement: a near-duplicate whose two sources
+are one file read through a symlinked folder (nothing to merge; the inventory now reads each
+folder once). With ``detected`` (tonight's findings by id, decided ones included, each with
+``kind`` and ``sources``) and ``complete`` (:func:`complete_kinds`), the night also re-checks
+every other accepted id: one whose kind ran complete and that is no longer detected is
+applied ("no longer detected"); one still detected waits, naming its files and whether each
+was edited after the acceptance; one whose kind did not run complete waits, not re-checked.
+Without ``detected`` every other accepted id waits for a lane. A rejected id needs nothing.
 
 ### `run`
 

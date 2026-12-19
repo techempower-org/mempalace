@@ -685,3 +685,144 @@ def test_a_night_without_the_model_leaves_the_verdict_ledger_alone(tmp_path, mon
     monkeypatch.setattr("mempalace.kg_delete_queue.sweep_from_env", lambda: {"skipped": "test"})
     assert main(_nightly_args(root, md, out, "2026-11-14") + ["--no-model"]) == 0
     assert json.loads((out / nightly.JUDGED).read_text()) == ledger
+
+
+# ---- an accepted finding is re-checked against the night (re-detection) ----------------
+
+
+def _embed_by_text(texts):
+    """Same vector for every text that says "same": those memories are near-duplicates."""
+    return [[1.0, 0.0] if "same" in t else [0.0, 1.0] for t in texts]
+
+
+def _near_duplicate(doc):
+    [p] = [p for p in doc["proposals"] if p["kind"] == "near-duplicate"]
+    return p
+
+
+def _accept(prop, at="2026-11-12T03:00:00-08:00"):
+    return {prop["id"]: {"decision": "accept", "by": "JP", "at": at}}
+
+
+def test_an_accepted_near_duplicate_that_is_gone_is_applied(tmp_path):
+    root, md = _tree(tmp_path)
+    first, seen = nightly.run(root, [md], _embed_by_text, None, {}, day="2026-11-12")
+    dup = _near_duplicate(first)
+    folder = root / "p" / "memory"
+    (folder / "b.md").write_text(
+        "---\nname: b\ndescription: d\nmetadata:\n  type: feedback\n---\nmerged away\n"
+    )
+    doc, _ = nightly.run(
+        root,
+        [md],
+        _embed_by_text,
+        None,
+        _accept(dup),
+        day="2026-11-13",
+        seen=seen,
+        known={dup["id"]: dup},
+    )
+    [entry] = doc["applied"]
+    assert entry["id"] == dup["id"] and entry["by"] == "JP" and entry["kind"] == "near-duplicate"
+    assert entry["result"] == (
+        f"no longer detected on 2026-11-13; the finding is gone from "
+        f"{folder / 'a.md'}, {folder / 'b.md'}"
+    )
+    assert "accepted_waiting" not in doc["run"]
+    # Applied once: the next night adds nothing and lists nothing waiting.
+    again, _ = nightly.run(
+        root,
+        [md],
+        _embed_by_text,
+        None,
+        _accept(dup),
+        day="2026-11-14",
+        applied=doc["applied"],
+        known={dup["id"]: dup},
+    )
+    assert again["applied"] == doc["applied"] and "accepted_waiting" not in again["run"]
+
+
+def test_a_still_detected_finding_names_its_files_and_whether_each_was_edited(tmp_path):
+    root, md = _tree(tmp_path)
+    first, _ = nightly.run(root, [md], _embed_by_text, None, {}, day="2026-11-12")
+    dup = _near_duplicate(first)
+    folder = root / "p" / "memory"
+    accepted = dt.datetime.fromisoformat("2026-11-12T03:00:00-08:00").timestamp()
+    os.utime(folder / "a.md", (accepted + 3600, accepted + 3600))  # edited after, still a duplicate
+    os.utime(folder / "b.md", (accepted - 3600, accepted - 3600))
+    doc, _ = nightly.run(
+        root, [md], _embed_by_text, None, _accept(dup), day="2026-11-13", known={dup["id"]: dup}
+    )
+    assert doc["applied"] == []
+    [w] = doc["run"]["accepted_waiting"]
+    assert w["id"] == dup["id"] and w["kind"] == "near-duplicate"
+    assert w["reason"] == (
+        f"still detected in {folder / 'a.md'} (edited after acceptance; the finding persists); "
+        f"{folder / 'b.md'} (not edited since acceptance)"
+    )
+
+
+def _contradiction_night(tmp_path, judge, decisions, known=None, day="2026-11-12"):
+    root, md = (
+        _tree(tmp_path)
+        if not (tmp_path / "projects").exists()
+        else (
+            tmp_path / "projects",
+            tmp_path / ".claude" / "CLAUDE.md",
+        )
+    )
+    doc, _ = nightly.run(
+        root, [md], _embed, judge, decisions, day=day, global_dirs=[md.parent], known=known
+    )
+    return doc
+
+
+def test_a_skipped_judge_leaves_an_accepted_contradiction_waiting_unchecked(tmp_path):
+    contradict = lambda r, m: {"verdict": "contradict", "why": "w"}  # noqa: E731
+    first = _contradiction_night(tmp_path, contradict, {})
+    con = next(p for p in first["proposals"] if p["kind"] == "contradiction")
+    doc = _contradiction_night(
+        tmp_path, None, _accept(con), known={con["id"]: con}, day="2026-11-13"
+    )
+    assert doc["applied"] == []
+    waiting = {w["id"]: w["reason"] for w in doc["run"]["accepted_waiting"]}
+    assert waiting[con["id"]] == "not re-checked tonight: contradiction producer incomplete"
+
+
+def test_a_contradiction_the_judge_no_longer_finds_is_applied(tmp_path):
+    contradict = lambda r, m: {"verdict": "contradict", "why": "w"}  # noqa: E731
+    consistent = lambda r, m: {"verdict": "consistent", "why": ""}  # noqa: E731
+    first = _contradiction_night(tmp_path, contradict, {})
+    con = next(p for p in first["proposals"] if p["kind"] == "contradiction")
+    doc = _contradiction_night(
+        tmp_path, consistent, _accept(con), known={con["id"]: con}, day="2026-11-13"
+    )
+    assert [a["id"] for a in doc["applied"]] == [con["id"]]
+    assert doc["applied"][0]["result"].startswith("no longer detected on 2026-11-13")
+
+
+def test_a_judge_stopped_by_the_guard_does_not_count_as_complete():
+    assert "contradiction" not in nightly.complete_kinds(
+        {"contradictions": {"error": "stopped: low memory"}}
+    )
+    assert "contradiction" not in nightly.complete_kinds({"contradictions": {"judge": "off"}})
+    assert "contradiction" not in nightly.complete_kinds({"contradictions": {"skipped": True}})
+    assert "contradiction" in nightly.complete_kinds({"contradictions": {"error": None}})
+
+
+def test_an_acceptance_time_that_is_not_iso_is_said_so(tmp_path):
+    f = tmp_path / "m.md"
+    f.write_text("x")
+    dec = {"eeeeeeeeeeeeeeee": {"decision": "accept", "at": "t"}}
+    detected = {"eeeeeeeeeeeeeeee": {"kind": "near-duplicate", "sources": [f"{f}:3", f"{f}:9"]}}
+    _, waiting = nightly.apply_decisions(
+        dec, [], {}, detected=detected, complete={"near-duplicate"}, day="2026-11-13"
+    )
+    assert waiting == [
+        {
+            "id": "eeeeeeeeeeeeeeee",
+            "kind": "near-duplicate",
+            "reason": f"still detected in {f} (acceptance time unknown)",
+        }
+    ]
