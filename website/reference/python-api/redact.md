@@ -103,6 +103,14 @@ def vault_hash(key: bytes, value: str) -> str
 
 The list's entry for ``value``: HMAC-SHA256 under ``key``, first 16 bytes as 32 hex.
 
+### `prefix_hash`
+
+```python
+def prefix_hash(prefix_key: bytes, window: str) -> str
+```
+
+The prefix file's entry for ``window`` under ``_prefix_key(key)``: keyed BLAKE2b, 16 bytes as 32 hex.
+
 ### `posix_private_files`
 
 ```python

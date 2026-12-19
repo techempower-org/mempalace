@@ -14,9 +14,10 @@ SSN, passport and licence numbers, and in an item's notes each "label: value" li
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word (``context_only``) is written ``c <hex>``, matched only
-after a credential cue. The same build writes ``<config dir>/vault-hash-prefixes`` (0600): a keyed hash of each strong
-value's first 10 characters and the set of those values' lengths, never a value, so a strong value glued inside a
-longer token is found too (``mempalace.redact``, ``VAULT_PREFIX_FILE``).
+after a credential cue. The same build first writes ``<config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
+strong value's first 10 characters with the lengths of the values that start that way, never a value, so a strong
+value glued inside a longer token is found too; the list then names that file (``mempalace.redact``,
+``VAULT_PREFIX_FILE``: its leakage and the generation marks).
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -56,8 +57,11 @@ from .redact import (
     _hash_files,
     _load_hashes,
     _prefix_file,
+    _prefix_key,
+    _prefix_marks,
     _secret_field,
     private_dir_problem,
+    prefix_hash,
     read_private,
     vault_hash,
 )
@@ -490,16 +494,22 @@ def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
     return hashes, sorted({vault_hash(key, v) for v in cue} - set(hashes))
 
 
-def _prefix_entries(items: List[Any], key: bytes) -> Tuple[List[str], List[int]]:
-    """The prefix file's entries for ``items``: a keyed hash of each strong value's first _PREFIX_LEN characters,
-    and the lengths of those values (``mempalace.redact``, VAULT_PREFIX_FILE). Values shorter than _PREFIX_LEN are
-    matched only as whole tokens."""
+def _prefix_text(items: List[Any], key: bytes) -> Tuple[str, int]:
+    """The prefix file for ``items`` (``mempalace.redact``, VAULT_PREFIX_FILE) and the most lengths under one
+    prefix (the probe's confirmation work per prefix hit). Values shorter than _PREFIX_LEN, or holding a character
+    that ends the widest token, are left out: the first are matched only as whole tokens, the second never inside
+    one token."""
     words = dictionary_words()
     always = {v for v, kind in secret_fields(items) if not context_only(v, kind, words)}
-    long_ = [v for v in always if len(v) >= _PREFIX_LEN]
-    return sorted({vault_hash(key, v[:_PREFIX_LEN]) for v in long_}), sorted(
-        {len(v) for v in long_}
+    pk = _prefix_key(key)
+    by_prefix: dict = {}
+    for v in always:
+        if len(v) >= _PREFIX_LEN and _HASH_TOKENS[0].fullmatch(v):
+            by_prefix.setdefault(prefix_hash(pk, v[:_PREFIX_LEN]), set()).add(len(v))
+    body = "".join(
+        f"p {h} {','.join(str(n) for n in sorted(ns))}\n" for h, ns in sorted(by_prefix.items())
     )
+    return VAULT_PREFIX_HEADER + "\n" + body, max((len(ns) for ns in by_prefix.values()), default=0)
 
 
 def _write_private(path: str, text: str) -> None:
@@ -536,6 +546,16 @@ def build() -> int:
     hashes, cue_hashes = _entries(items, key)
     if not hashes and not cue_hashes:
         raise BuildFailed("no secret field found; old list kept")
+    # The prefix file first, then the list that names it: a build killed between the two leaves a list naming
+    # another file, which readers refuse until a rebuild (never a list whose probe silently misses).
+    prefix_text, most = _prefix_text(items, key)
+    marks: List[str] = []
+    if prefix_text.count("\n") > 1:
+        _write_private(_prefix_file(), prefix_text)
+        marks = list(_prefix_marks(key, prefix_text))
+    else:
+        _unlink_quiet(_prefix_file())  # no value to probe for: no file, and a list with no mark
+    hashes = sorted(set(hashes) | set(marks))
     tmp = f"{list_path}.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
@@ -547,18 +567,10 @@ def build() -> int:
         os.replace(tmp, list_path)
     finally:
         _unlink_quiet(tmp)
-    # After the list: a prefix file older than the list only misses (its hits are confirmed against the list).
-    prefixes, lengths = _prefix_entries(items, key)
-    _write_private(
-        _prefix_file(),
-        VAULT_PREFIX_HEADER
-        + "\n"
-        + "".join(f"p {h}\n" for h in prefixes)
-        + "".join(f"l {n}\n" for n in lengths),
-    )
     print(
-        f"vault_hashes: {len(hashes) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
-        f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords)"
+        f"vault_hashes: {len(hashes) - len(marks) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
+        f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords); prefix file: "
+        f"{'none' if not marks else f'{prefix_text.count(chr(10)) - 1} prefixes, at most {most} lengths under one'}"
     )
     return 0
 
@@ -588,7 +600,13 @@ def diff() -> int:
     want_strong, want_cue = (frozenset(x) for x in _entries(items, key))
     if not want_strong and not want_cue:
         raise BuildFailed("no secret field found; nothing compared")
-    listed = strong | cue
+    # The prefix-file marks are not vault values (mempalace.redact, VAULT_PREFIX_FILE).
+    prefix_path = _prefix_file()
+    try:
+        prefix_text = read_private(prefix_path) if os.path.lexists(prefix_path) else None
+    except (OSError, ValueError):
+        prefix_text = None  # _load_hashes read the list; an unreadable prefix file only leaves its mark counted
+    listed = (strong | cue) - set(_prefix_marks(key, prefix_text))
     missing = len((want_strong | want_cue) - listed)
     retier = len((want_strong & cue) | (want_cue & strong))
     gone = len(listed - (want_strong | want_cue))
