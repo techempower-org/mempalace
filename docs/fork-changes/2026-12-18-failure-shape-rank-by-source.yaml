@@ -1,0 +1,22 @@
+seq: 232
+id: failure-shape-rank-by-source
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+fork_pr: 738
+area: Testing
+summary: the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug
+body: |
+  scripts/failure_shape_recall.py's rank_of matched the expected slug anywhere in a
+  hit's JSON. Session transcripts mined into the wing under test discuss the records
+  and once held the trigger table itself, so a conversation about a record scored as
+  the record (#539: six B-blind rank-1 hits were that day's transcripts). A rank now
+  counts only a hit whose source file is <slug>.md; the old any-mention rank is
+  printed beside it as a `mention` column and never scored. The corpus control uses
+  the record rank too. docs/failure-shapes/README.md now says never to paste a
+  trigger table into a session mined into the wing under test.
+tests: 3 new cases, 1 updated (tests/test_failure_shape_recall.py)
+files:
+- scripts/failure_shape_recall.py
+- tests/test_failure_shape_recall.py
+- docs/failure-shapes/README.md

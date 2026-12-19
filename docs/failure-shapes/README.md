@@ -59,6 +59,12 @@ B reports an author's recall as a reader's. Beside recall it reports two token-o
 columns (trigger vs slug, trigger vs `asked` + `answered`); they explain a hit, they
 never discount one.
 
+A rank counts only the record's own drawer (source file `<slug>.md`); a drawer that merely
+names the slug is shown in a `mention` column and never scored. **Never paste a trigger
+table into a session that is mined into the wing under test**: the mined transcript then
+holds the answer key, and every later run reads it (#539: six B-blind rank-1 hits were
+that day's transcripts quoting the trigger↔slug lines).
+
 ## Writing a value
 
 **Do not wrap a value that already carries backticks.** The record generator wrapped
