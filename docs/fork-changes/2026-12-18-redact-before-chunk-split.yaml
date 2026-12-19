@@ -26,7 +26,7 @@ body: |
   only some rows is written again, not taken for done.
   A check that judges each stored row on its own cannot see such a secret
   either; drawers already stored this way need a separate repair.
-tests: 18 cases (tests/mcp/test_chunk_split_redaction.py)
+tests: 21 cases (tests/mcp/test_chunk_split_redaction.py)
 files:
 - mempalace/chunk_split.py
 - mempalace/mcp_server/tools_write.py

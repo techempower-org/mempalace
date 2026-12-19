@@ -629,7 +629,14 @@ def tool_add_drawer(
         idempotency_probe_ids = [drawer_id]
         chunk_docs: list[str] = []
     else:
-        chunk_docs = storage_chunks(content, chunk_size)
+        try:
+            # The whole-text redaction runs here, before any write: patterns that cannot load
+            # (SecretPatternsUnavailable) fail this call as a write failure would, never raise.
+            chunk_docs = storage_chunks(content, chunk_size)
+        except Exception as e:
+            outcome = {**_embed_failure(e, success=False), "warnings": warnings}
+            _wal_result("add_drawer", outcome)
+            return outcome
         for count in {len(chunk_docs), legacy_chunk_count(content, chunk_size)}:
             layouts.append({f"{drawer_id}_chunk_{i:06d}" for i in range(count)})
         idempotency_probe_ids = [drawer_id] + sorted(set().union(*layouts))

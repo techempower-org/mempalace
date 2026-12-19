@@ -375,3 +375,51 @@ class TestAddIdempotencyIsComplete:
         assert (
             tool_add_drawer(wing="w", room="r", content=content).get("reason") == "already_exists"
         )
+
+
+class TestPatternsUnavailable:
+    """CodeRabbit on #741: the whole-text redaction now runs before the write. Patterns that cannot load
+    fail each writer's call as its write would, with nothing stored; they never raise out of the tool."""
+
+    def _broken(self, monkeypatch):
+        from mempalace import chunk_split
+        from mempalace.redact import SecretPatternsUnavailable
+
+        def boom(_text):
+            raise SecretPatternsUnavailable("patterns could not load")
+
+        monkeypatch.setattr(chunk_split, "redact", boom)
+
+    def test_add_drawer(self, monkeypatch, config, palace_path, kg):
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer
+
+        self._broken(monkeypatch)
+        got = tool_add_drawer(wing="w", room="r", content="word " * config.chunk_size)
+        assert got["success"] is False and "error" in got
+        assert col.count() == 0
+
+    def test_update_drawer(self, monkeypatch, config, palace_path, seeded_collection, kg):
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace.mcp_server import tool_update_drawer
+
+        before = _rows(palace_path, "drawer_proj_backend_aaa")
+        self._broken(monkeypatch)
+        got = tool_update_drawer("drawer_proj_backend_aaa", content="word " * config.chunk_size)
+        assert got["success"] is False
+        assert _rows(palace_path, "drawer_proj_backend_aaa") == before
+
+    def test_diary_write(self, monkeypatch, config, palace_path, kg):
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_diary_write
+
+        self._broken(monkeypatch)
+        got = tool_diary_write(
+            agent_name="TestAgent", entry="word " * config.chunk_size, topic="general"
+        )
+        assert got["success"] is False
+        assert col.count() == 0
