@@ -202,22 +202,26 @@ def _first_curated_rank(hits) -> int | None:
     return None
 
 
-def _collapse_hits(hits: list, drop_exhaust: bool = False) -> int:
-    """Collapse identical-text copies in place and, when ``drop_exhaust``, drop exhaust hits too (#504).
+def _collapse_hits(hits: list, drop_exhaust: bool = False) -> tuple:
+    """Collapse identical-text copies in place, then, when ``drop_exhaust``, drop exhaust hits (#504).
 
-    Both free slots the same way, so both run before the depth decision and
-    the reserved curated slot: the ``short`` trigger then refills the freed
-    slots with ONE deeper fetch, and ``curated_first_rank`` and the truncation
-    see the list the reader will see. Returns how many exhaust hits it dropped.
+    Returns ``(collapsed, dropped)``: the length after collapsing, which is
+    what the ``short`` trigger reads, and how many exhaust hits were dropped
+    after that. Exhaust never triggers the deeper fetch: the shallow call
+    already carried a margin for it (:func:`mempalace.exhaust.exhaust_fetch_limit`),
+    and a deeper hybrid call costs seconds on a large wing (#533). Both run
+    before the reserved curated slot, so ``curated_first_rank`` and the
+    truncation see the list the reader will see.
     """
     collapse_identical_text(hits)
+    collapsed = len(hits)
     if not drop_exhaust:
-        return 0
+        return collapsed, 0
     from ..exhaust import drop_exhaust_hits
 
     kept, dropped = drop_exhaust_hits(hits, len(hits))
     hits[:] = kept
-    return dropped
+    return collapsed, dropped
 
 
 def _deep_fetch_when_nothing_curated(
@@ -260,7 +264,7 @@ def _deep_fetch_when_nothing_curated(
     if not isinstance(deeper, list) or len(deeper) <= len(hits):
         return hits, _first_curated_rank(hits)
     annotate(deeper)
-    deeper_dropped = _collapse_hits(deeper, drop_exhaust)
+    _collapsed, deeper_dropped = _collapse_hits(deeper, drop_exhaust)
     if dropped is not None:
         dropped.append(deeper_dropped)
     return deeper, _first_curated_rank(deeper)
@@ -324,23 +328,27 @@ def _daemon_search_fast(
 ) -> dict | None:
     """BM25 fast path via GET /search/fast. Returns normalised data dict or None.
 
-    ``drop_exhaust`` leaves exhaust hits out before the depth decision (see
-    :func:`_collapse_hits`); ``exhaust_dropped`` counts them when non-zero.
+    ``drop_exhaust`` asks for the limit plus a small margin and leaves
+    exhaust hits out of it (see :func:`_collapse_hits`); ``exhaust_dropped``
+    counts them when non-zero. It never adds a backend call.
     """
-    hits = _fast_hits(query, n_results, wing)
+    from ..exhaust import exhaust_fetch_limit
+
+    hits = _fast_hits(query, exhaust_fetch_limit(n_results) if drop_exhaust else n_results, wing)
     if hits is None:
         return None
     annotate(hits)
     # Collapse BEFORE the depth decision and the reserved slot, so the trigger,
     # curated_first_rank and the truncation all see one list (#526 PR 3).
     shallow_n = len(hits)
-    dropped = [_collapse_hits(hits, drop_exhaust)]
+    collapsed, dropped0 = _collapse_hits(hits, drop_exhaust)
+    dropped = [dropped0]
     warnings: list = []
     hits, curated_rank = _deep_fetch_when_nothing_curated(
         hits,
         n_results,
         lambda limit: _fast_hits(query, limit, wing),
-        short=len(hits) < min(n_results, shallow_n),
+        short=collapsed < min(n_results, shallow_n),
         warnings=warnings,
         drop_exhaust=drop_exhaust,
         dropped=dropped,
@@ -371,7 +379,9 @@ def _daemon_search_hybrid(
 
     ``drop_exhaust`` as in :func:`_daemon_search_fast`.
     """
-    body = {"query": query, "limit": n_results}
+    from ..exhaust import exhaust_fetch_limit
+
+    body = {"query": query, "limit": exhaust_fetch_limit(n_results) if drop_exhaust else n_results}
     if wing:
         body["wing"] = wing
     if room:
@@ -384,7 +394,8 @@ def _daemon_search_hybrid(
     annotate(hits)
     if isinstance(hits, list):
         shallow_n = len(hits)
-        dropped = [_collapse_hits(hits, drop_exhaust)]
+        collapsed, dropped0 = _collapse_hits(hits, drop_exhaust)
+        dropped = [dropped0]
 
         def _refetch(limit):
             wider_body = dict(body, limit=limit)
@@ -396,7 +407,7 @@ def _daemon_search_hybrid(
             hits,
             n_results,
             _refetch,
-            short=len(hits) < min(n_results, shallow_n),
+            short=collapsed < min(n_results, shallow_n),
             warnings=warnings,
             drop_exhaust=drop_exhaust,
             dropped=dropped,
@@ -601,7 +612,9 @@ def _daemon_search_auto(args, n_results: int, tags):
     if data is None:
         return None
     bm25_hits = data.get("results") or []
-    if len(bm25_hits) >= n_results:
+    # Hits left out as exhaust count as covered: fast DID find them, so a
+    # short list here is not a reason for a second, slower call (#504).
+    if len(bm25_hits) + int(data.get("exhaust_dropped") or 0) >= n_results:
         return data
     try:
         fb = _daemon_search_hybrid(

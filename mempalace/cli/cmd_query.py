@@ -10,9 +10,10 @@ def cmd_search(args):
     tags = list(args.tags) if getattr(args, "tags", None) else None
     search_mode = getattr(args, "mode", None) or "auto"
     quiet = bool(getattr(args, "quiet", False)) or want_json
-    # Exhaust hits are left out (#504). The daemon REST routes drop them before
-    # their own depth decision and curated slot; every other route asks for a
-    # wider result here and drops them after.
+    # Exhaust hits are left out (#504). Every route asks for the limit plus a
+    # small margin in ONE call and drops them from that; the daemon REST
+    # routes do it before their curated slot, and never make a deeper call
+    # because of exhaust.
     drop_exhaust = _search_drops_exhaust(args)
     fetch_n = _search_fetch_limit(drop_exhaust, n_results)
     if _daemon_strict() and not args.palace:
@@ -153,10 +154,10 @@ def _search_drops_exhaust(args) -> bool:
 
 
 def _search_fetch_limit(drop_exhaust: bool, n_results: int) -> int:
-    """How many hits to ask for: wider when exhaust hits will be dropped, so ``--limit`` counts real ones."""
-    from ..exhaust import EXHAUST_OVERFETCH
+    """How many hits to ask for: a small margin wider when exhaust hits will be dropped (one call)."""
+    from ..exhaust import exhaust_fetch_limit
 
-    return n_results * EXHAUST_OVERFETCH if drop_exhaust else n_results
+    return exhaust_fetch_limit(n_results) if drop_exhaust else n_results
 
 
 def _drop_search_exhaust(drop_exhaust: bool, result, n_results: int, quiet: bool = True):

@@ -216,14 +216,14 @@ def _search_delegating(  # noqa: C901 — fork delegation + upstream window fenc
     Delegates to ``search_memories`` so CLI and MCP callers share the same
     hybrid ranking, sqlite-BM25 fallback, and scope-aware warnings.
 
-    ``drop_exhaust`` (the CLI's default, #504) asks for a wider result and
-    leaves exhaust hits out before printing, so ``n_results`` counts real hits
-    (:func:`mempalace.exhaust.drop_exhaust_hits`). The BM25-only fallback for a
+    ``drop_exhaust`` (the CLI's default, #504) asks for the limit plus a small
+    margin and leaves exhaust hits out before printing
+    (:func:`mempalace.exhaust.exhaust_fetch_limit`, ``drop_exhaust_hits``). The BM25-only fallback for a
     diverged index prints its own hits and is not filtered.
     """
-    from ..exhaust import EXHAUST_OVERFETCH, drop_exhaust_hits
+    from ..exhaust import drop_exhaust_hits, exhaust_fetch_limit
 
-    fetch_n = n_results * EXHAUST_OVERFETCH if drop_exhaust else n_results
+    fetch_n = exhaust_fetch_limit(n_results) if drop_exhaust else n_results
     if include_media or query_task != "search":
         result = search_memories(
             query,

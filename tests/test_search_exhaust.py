@@ -137,7 +137,7 @@ def _ranked(limit):
 
 
 class TestDaemonFastRoute:
-    def test_freed_slots_are_refilled_by_one_deeper_fetch(self, capsys):
+    def test_freed_slots_are_refilled_from_a_margin_in_the_same_call(self, capsys):
         limits = []
 
         def rest(path, params):
@@ -149,7 +149,7 @@ class TestDaemonFastRoute:
         assert _ids(out["results"]) == ["drawer_w_r_3", "drawer_w_r_4", "drawer_w_r_5"]
         assert all("=== DIFF:" not in h["text"] for h in out["results"])
         assert out["exhaust_dropped"] == 2
-        assert limits == [3, 30], "one shallow call, then the existing deeper fetch"
+        assert limits == [6], "one call: the limit plus a margin, never a deeper fetch"
 
     def test_include_exhaust_keeps_them_and_makes_one_call(self, capsys):
         limits = []
@@ -173,8 +173,58 @@ class TestDaemonFastRoute:
         assert "2 exhaust hit(s) left out; --include-exhaust keeps them" in got.err
 
 
+class TestNoSecondCallForExhaust:
+    """Exhaust never costs a second backend call: the pre-mutation hook has a latency budget."""
+
+    @staticmethod
+    def _mostly_exhaust(limit):
+        rows = [_hit(i, DIFF + f"\n {i}") for i in range(1, 6)] + [_hit(6, PROSE)]
+        return rows[:limit]
+
+    def test_fast_returns_fewer_and_says_so(self, capsys):
+        calls = []
+
+        def rest(path, params):
+            calls.append((path, params["limit"]))
+            return {"results": self._mostly_exhaust(params["limit"])}
+
+        out = json.loads(_run_daemon(_daemon_args("fast"), capsys, rest=rest).out)
+        assert calls == [("/search/fast", 6)]
+        assert _ids(out["results"]) == ["drawer_w_r_6"]
+        assert out["exhaust_dropped"] == 5
+
+    def test_hybrid_returns_fewer_and_says_so(self, capsys):
+        calls = []
+
+        def post(path, body):
+            calls.append((path, body["limit"]))
+            rows = self._mostly_exhaust(body["limit"])
+            for row in rows:
+                row["text"] = row.pop("snippet")
+            return {"results": rows}
+
+        out = json.loads(_run_daemon(_daemon_args("hybrid"), capsys, post=post).out)
+        assert calls == [("/search/hybrid", 6)]
+        assert out["exhaust_dropped"] == 5
+
+    def test_auto_does_not_fall_back_to_hybrid_for_exhaust(self, capsys):
+        calls = []
+
+        def rest(path, params):
+            calls.append(path)
+            return {"results": self._mostly_exhaust(params["limit"])}
+
+        def post(path, body):
+            calls.append(path)
+            return {"results": []}
+
+        out = json.loads(_run_daemon(_daemon_args("auto"), capsys, rest=rest, post=post).out)
+        assert calls == ["/search/fast"]
+        assert out["exhaust_dropped"] == 5
+
+
 class TestDaemonHybridRoute:
-    def test_freed_slots_are_refilled_by_one_deeper_fetch(self, capsys):
+    def test_freed_slots_are_refilled_from_a_margin_in_the_same_call(self, capsys):
         limits = []
 
         def post(path, body):
@@ -188,7 +238,7 @@ class TestDaemonHybridRoute:
         out = json.loads(_run_daemon(_daemon_args("hybrid"), capsys, post=post).out)
         assert _ids(out["results"]) == ["drawer_w_r_3", "drawer_w_r_4", "drawer_w_r_5"]
         assert out["exhaust_dropped"] == 2
-        assert limits == [3, 30]
+        assert limits == [6]
 
 
 class TestDaemonMcpEnvelopeRoute:
@@ -205,7 +255,7 @@ class TestDaemonMcpEnvelopeRoute:
         args = _daemon_args("auto", limit=2)
         args.room = "r"  # the REST routes decline a room filter in auto mode
         out = json.loads(_run_daemon(args, capsys, tool=tool).out)
-        assert sent[0]["limit"] == 6
+        assert sent[0]["limit"] == 5
         assert _ids(out["results"]) == ["drawer_w_r_3", "drawer_w_r_4"]
         assert out["exhaust_dropped"] == 2
 
@@ -251,7 +301,7 @@ class TestHubRoute:
             (request,) = hub.requests
             arguments = request["params"]["arguments"]
             assert "cli_compatible" not in arguments
-            assert arguments["limit"] == 12
+            assert arguments["limit"] == 7
             got = capsys.readouterr()
             assert "=== DIFF:" not in got.out
             assert PROSE in got.out
@@ -265,13 +315,13 @@ class TestHubRoute:
 
 @pytest.fixture
 def exhaust_palace(collection, palace_path):
-    """Four diff fragments that match the query hard, three prose drawers."""
+    """Two diff fragments that match the query hard, four prose drawers."""
     ids, docs, metas = [], [], []
-    for i in range(4):
+    for i in range(2):
         ids.append(f"drawer_w_r_diff{i}")
         docs.append(DIFF + f"\n restart palace daemon deploy {i}")
         metas.append({"wing": "w", "room": "r", "source_file": f"deploy{i}.diff", "chunk_index": 0})
-    for i in range(3):
+    for i in range(4):
         ids.append(f"drawer_w_r_prose{i}")
         docs.append(f"{PROSE} Note {i}.")
         metas.append({"wing": "w", "room": "r", "source_file": f"notes{i}.md", "chunk_index": 0})
@@ -381,6 +431,6 @@ def test_media_and_query_task_branch_drops_them_too(monkeypatch, tmp_path, capsy
         query="q", palace_path=str(tmp_path), n_results=2, query_task="code", drop_exhaust=True
     )
     out = capsys.readouterr().out
-    assert calls[0]["n_results"] == 6
+    assert calls[0]["n_results"] == 5
     assert "=== DIFF:" not in out
     assert PROSE in out

@@ -459,7 +459,9 @@ class TestSearchLimit:
                 # second POST that would defeat this test's intent —
                 # checking that ``--limit`` lands in the request, not the
                 # mode-selection logic.
-                cli.cmd_search(_args(results=5, limit=12, mode="fast"))
+                # include_exhaust: no margin, so the sent limit IS --limit (the
+                # #504 margin is pinned in test_search_exhaust.py).
+                cli.cmd_search(_args(results=5, limit=12, mode="fast", include_exhaust=True))
 
         assert captured["arguments"]["limit"] == 12
 
@@ -482,7 +484,7 @@ class TestSearchLimit:
         with patch.dict("os.environ", env, clear=True):
             with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
                 # See sibling test above re: ``mode="fast"``.
-                cli.cmd_search(_args(results=8, mode="fast"))
+                cli.cmd_search(_args(results=8, mode="fast", include_exhaust=True))
 
         assert captured["arguments"]["limit"] == 8
 

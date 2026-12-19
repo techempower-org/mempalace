@@ -60,7 +60,7 @@ __all__ = [
     "EXHAUST_PREFIXES",
     "is_exhaust_text",
     "is_exhaust",
-    "EXHAUST_OVERFETCH",
+    "exhaust_fetch_limit",
     "drop_exhaust_hits",
 ]
 
@@ -222,10 +222,22 @@ def is_exhaust(text, room="", drawer_id=""):
     return is_exhaust_text(text)
 
 
-# How many hits a filtered search asks for per hit it shows. The search is
-# made this much wider so that, after exhaust hits are dropped, ``--limit N``
-# still has N real hits to show in all but an exhaust-dominated result list.
-EXHAUST_OVERFETCH = 3
+# The smallest margin a filtered search adds to its limit (#504).
+EXHAUST_MARGIN_MIN = 3
+
+
+def exhaust_fetch_limit(limit):
+    # type: (int) -> int
+    """How many hits a search that drops exhaust asks for: ``limit`` plus a small margin.
+
+    The margin (half the limit, at least 3) comes back in the SAME call, so
+    the slots dropped exhaust hits free are refilled without a second
+    backend call; a search path with a latency budget (the pre-mutation hook)
+    never pays for a deeper fetch because of exhaust. When the margin is not
+    enough, the search returns fewer hits and says how many it left out.
+    """
+    limit = max(0, int(limit))
+    return limit + max(EXHAUST_MARGIN_MIN, limit // 2)
 
 
 def drop_exhaust_hits(hits, limit):
