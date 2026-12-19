@@ -3,7 +3,7 @@ id: kg-stats-no-walk
 date: '2026-12-18'
 bucket: Fixed
 commit: HEAD
-area: Knowledge graph
+area: Reliability
 summary: 'AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server''s KG statements time out after 5 s'
 body: |
   Under mine load the agtype `->>` count in the AGE stats fast path failed,
