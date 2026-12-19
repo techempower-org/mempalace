@@ -27,7 +27,7 @@ __all__ = [
 class Signal:
     """A single signal extracted from the user's turn."""
 
-    kind: str  # "entity", "identifier", "temporal", "resumption", "explicit"
+    kind: str  # "entity", "identifier", "temporal", "resumption", "explicit", "design"
     name: str
     score: int
     wing: str = ""
@@ -54,6 +54,10 @@ class SignalSet:
     # "catch me up"), empty when the resumption is positional (turn 1) or
     # absent. The router subtracts it from the search query (#364).
     resumption_phrase: str = ""
+    # The design-intent phrase this turn matched ("design", "propose", "new
+    # mechanism"), empty when absent. Before something new is designed, the
+    # palace is asked what was already built, tried or decided on the topic.
+    design_phrase: str = ""
 
 
 @dataclasses.dataclass

@@ -47,6 +47,28 @@ _EXPLICIT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Design-intent patterns. A turn that sets out to design or propose
+# something new is exactly when past work matters most: the same mechanism
+# may already exist, or may have been tried and dropped. Without this signal
+# such a turn fired only if it happened to name an entity, so "propose a
+# rate limiter for the hook" searched nothing. Kept to intent words: the
+# design family, the propose family, and "new" + a mechanism noun. Plain
+# "plan", "build" or "add" are ordinary work turns, not design.
+_DESIGN_RE = re.compile(
+    r"\b(?:re)?design(?:s|ed|ing)?\b"
+    r"|\bpropos(?:e|es|ed|ing|al|als)\b"
+    r"|\bnew\s+(?:mechanism|hook|guard|gate|check|tool|service|subsystem|protocol)s?\b",
+    re.IGNORECASE,
+)
+
+
+def design_phrase(text):
+    # type: (str) -> str
+    """The first design-intent phrase in text, lower-cased; "" when none."""
+    m = _DESIGN_RE.search(text)
+    return m.group(0).lower() if m else ""
+
+
 # Session-resumption patterns (#364). "Where were we" is how a person asks to
 # be picked back up — most often right after a compaction, which is exactly
 # when the palace has something to say and the context does not. Measured on
@@ -510,6 +532,7 @@ def extract_signals(
         session_state, project_wing, known_wings, has_recent_drawers, phrase
     )
     explicit = _check_explicit(text)
+    design = design_phrase(text)
 
     total = (
         sum(s.score for s in entity_signals)
@@ -520,6 +543,8 @@ def extract_signals(
         total += 4
     if explicit:
         total += 5
+    if design:
+        total += 4  # fires alone in balanced mode (threshold 4)
 
     # Compound bonus: entity + temporal together (spec section 1.1.2)
     if entity_signals and temporal_signals:
@@ -548,6 +573,7 @@ def extract_signals(
         depth_fire=depth_fire,
         identifier=identifier_signals,
         resumption_phrase=phrase,
+        design_phrase=design,
     )
 
 

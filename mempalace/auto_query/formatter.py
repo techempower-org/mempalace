@@ -122,6 +122,8 @@ def _signal_summary(signals: SignalSet) -> str:
         parts.append("resumption")
     if signals.explicit:
         parts.append("explicit")
+    if getattr(signals, "design_phrase", ""):
+        parts.append("design='%s'" % signals.design_phrase)
     if getattr(signals, "depth_fire", False):
         parts.append("depth-refresh")
     return ", ".join(parts) if parts else "unknown"
