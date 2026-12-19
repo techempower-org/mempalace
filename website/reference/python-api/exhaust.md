@@ -73,3 +73,17 @@ def is_exhaust(text, room = '', drawer_id = '')
 ```
 
 Full predicate: bookkeeping room, diary id, or an exhaust-shaped body.
+
+### `drop_exhaust_hits`
+
+```python
+def drop_exhaust_hits(hits, limit)
+```
+
+``(kept, dropped)``: the search hits whose body is not exhaust, cut to ``limit``, and how many were.
+
+A hit is judged by :func:`is_exhaust_text` on its ``text``: diff fragments,
+prompt echoes, tool receipts, harness blocks. Unlike wake-up L1 and the
+auto-query hook, an explicit search does not drop by room or diary id: it
+labels a diary hit as one, and a diary chunk can be the very hit that
+carries a correction (#451). Anything that is not a dict is kept as it is.
