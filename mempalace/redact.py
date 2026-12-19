@@ -696,8 +696,9 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # once with JSON escapes (\n, \", \b, \f, \uXXXX, ...) blanked in place and once without; a token of 6..512
 # characters, or the same token less up to three trailing . ! ? : characters, is hashed and looked up. A hit
 # becomes ``[redacted vault listed]`` (no hash: the value may be guessable). Not matched: a value holding
-# whitespace, a quote, a comma, a backslash or a bracket (never one token; the five ``secret_vault_items`` needles
-# match those); a value glued to other text or punctuation the cuts above do not separate (unless the prefix
+# whitespace, a quote, a comma, a backslash or a bracket (never one token, so this pass never matches it, and no
+# other rule here covers such values in general: one is matched only if it is also one of the at most five
+# ``secret_vault_items`` needles, by that needle); a value glued to other text or punctuation the cuts above do not separate (unless the prefix
 # file below is present and the value is 10+ characters, then in a token of any length); a value inside an
 # existing placeholder; a value spelled another way (URL-encoded, base64); a rotated value until the list is rebuilt;
 # a context-only entry ("c <hex>": a dictionary-word login password or hidden field, see ``mempalace.vault_hashes``)
@@ -711,17 +712,22 @@ VAULT_HASHES_HEADER = "mempalace-vault-hashes v2 hmac-sha256-128"
 # "p <hex> <n>[,<n>...]": a keyed hash of a strong value's first _PREFIX_LEN characters and the lengths of the
 # strong values that start that way. Values shorter than _PREFIX_LEN, and values holding a character that ends the
 # widest token (whitespace, a quote, a comma, a backslash, a bracket ...: they are never inside one token), are left
-# out. The pass slides one _PREFIX_LEN window per offset over every token of the widest cut (the other cuts are
+# out, and no other rule is promised to match them. The pass slides one _PREFIX_LEN window per offset over every token of the widest cut (the other cuts are
 # pieces of it) of _PROBE_MIN characters or more, with no upper bound, and on a prefix hit confirms the full value
 # against the list at that prefix's lengths only. Work per write, in each of the two views: at most one prefix
 # hash per character of text, plus, per prefix hit, at most as many list hashes as that prefix has lengths (the
-# build prints the most). Repeated tokens, windows and candidates are cached per call, each cache bounded, so a
-# repeated token costs once; the bound holds with the caches empty.
+# build prints the most). That bound holds with every cache empty. Memoization is per call and bounded: tokens of
+# at most _PROBE_CACHE_TOKEN_MAX characters, windows and candidates are each kept in a cache of at most
+# _PROBE_CACHE_MAX entries, emptied when full. A repeated short token is probed once while its entry lasts; a
+# longer token is probed again at every occurrence (only its window and candidate hashes may come from the caches).
 # The prefix hash is keyed BLAKE2b-128 under a key derived from the list key (_prefix_key: HMAC of a fixed label),
-# so a prefix entry never equals a list entry for the same text. What the file adds to what the list leaks: to a
-# reader without the key, how many strong values there are and their lengths, per prefix; to a reader WITH the key,
-# a way to test guesses at a value's first 10 characters alone, so a long value whose first 10 characters are
-# guessable keeps only the strength of the rest. The file is 0600 beside the list and read like it.
+# so a prefix entry has no systematic relation to the list entry for the same text (they meet only by a chance
+# 128-bit collision). What the file adds to what the list leaks: to a reader without the key, how strong values
+# group by prefix and the set of their lengths in each group (values with one prefix and one length are one
+# entry, so it is not an exact count of values); to a reader WITH the key, a way to test guesses at a value's first
+# 10 characters alone, so a long value whose first 10 characters are guessable keeps only the strength of the rest.
+# The file is 0600 beside the list and read like it; that does not reduce what someone holding both files and the
+# key learns.
 # Generations: the build writes the prefix file first, then the list with two extra entries (_prefix_marks): one
 # saying the list has a prefix file, one naming that file's SHA-256. A reader older than this sees two more 32-hex
 # entries (it refuses any other line), and both hash a string with spaces, which no token holds. This reader
@@ -831,6 +837,11 @@ def _prefix_marks(key: bytes, prefix_text: Optional[str]) -> Tuple[str, Optional
     """The list entries that tie a list to its prefix file: the mark, and the generation of ``prefix_text``."""
     gen = None
     if prefix_text is not None:
+        # A file the build wrote is ASCII; anything else is not its generation.
+        if not prefix_text.isascii():
+            raise SecretPatternsUnavailable(
+                "the vault hash prefix file is not ASCII (rebuild the list)"
+            )
         gen = vault_hash(key, _PREFIX_GEN + hashlib.sha256(prefix_text.encode("ascii")).hexdigest())
     return vault_hash(key, _PREFIX_MARK), gen
 

@@ -127,7 +127,10 @@ Report-only: how far the list on disk is from the vault now, as counts. It never
 creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
 has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
 when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
-the other tier), 4 when it cannot tell.
+the other tier, or a prefix file missing, unreadable or not the one the list names, which redaction refuses
+until a rebuild), 4 when it cannot tell. The list's two prefix-file entries are never counted as vault
+values; with a mismatched prefix file the list's generation entry cannot be told apart, and is left out of
+the count of listed values no longer in the vault.
 
 ### `status`
 

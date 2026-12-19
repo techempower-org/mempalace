@@ -323,6 +323,67 @@ def test_a_build_killed_between_the_two_writes_fails_closed_until_rebuilt(monkey
     assert R.redact(f"x Q{v} y") == f"x Q{GONE} y"
 
 
+@pytest.mark.parametrize("change", ["deleted", "replaced", "made-readable"])
+def test_a_warm_reader_notices_a_prefix_file_change_with_no_cache_reset(change):
+    v = _fake()
+    _write([v])
+    assert R.redact(f"x abcdefghi{v} y") == f"x abcdefghi{GONE} y"
+    assert (
+        R._cache["key"] is not None
+    )  # warm: the next call reuses the loaded passes unless the signature moved
+    pp = _config_dir() / R.VAULT_PREFIX_FILE
+    if change == "deleted":
+        pp.unlink()
+    elif change == "replaced":  # another build's file, renamed over this one
+        new = pp.with_name("prefix.new")
+        new.write_text(pp.read_text() + f"p {'1' * 32} 12\n")
+        os.chmod(new, 0o600)
+        os.replace(new, pp)
+    else:
+        os.chmod(pp, 0o644)
+    with pytest.raises(R.SecretPatternsUnavailable):
+        R.redact(f"x abcdefghi{v} y")
+
+
+@pytest.mark.parametrize("where", ["on-disk", "in-memory"])
+def test_a_non_ascii_prefix_file_fails_closed(where):
+    if where == "in-memory":
+        with pytest.raises(R.SecretPatternsUnavailable):
+            R._prefix_marks(KEY, R.VAULT_PREFIX_HEADER + "\np \u00e9\n")
+        return
+    _write([_fake()])
+    pp = _config_dir() / R.VAULT_PREFIX_FILE
+    pp.write_bytes(pp.read_bytes() + "p \u00e9\n".encode("utf-8"))
+    R._cache["key"] = None
+    with pytest.raises(R.SecretPatternsUnavailable):
+        R.redact("anything")
+
+
+@pytest.mark.parametrize("change", ["deleted", "replaced", "non-ascii", "not-named"])
+def test_diff_with_a_mismatched_prefix_file_says_so_and_counts_no_mark(monkeypatch, capsys, change):
+    items = [{"name": "a", "login": {"password": _fake(16)}}]
+    assert _build(monkeypatch, items) == 0
+    pp = _config_dir() / R.VAULT_PREFIX_FILE
+    if change == "deleted":
+        pp.unlink()
+    elif change == "replaced":
+        pp.write_text(pp.read_text() + f"p {'1' * 32} 12\n")
+    elif change == "non-ascii":
+        pp.write_bytes(pp.read_bytes() + "p \u00e9\n".encode("utf-8"))
+    else:  # the list of an older build, with no mark, beside a prefix file
+        lp = _config_dir() / R.VAULT_HASHES_FILE
+        mark, gen = R._prefix_marks(VH._load_hashes()[0], pp.read_text())
+        lp.write_text(
+            "".join(ln for ln in lp.read_text().splitlines(True) if ln.strip() not in (mark, gen))
+        )
+    capsys.readouterr()
+    assert VH.diff() == VH.EXIT_STALE
+    out = capsys.readouterr().out
+    assert "0 vault secrets not on the list" in out
+    assert "0 listed values no longer in the vault" in out
+    assert "the prefix file is missing, unreadable or not the one the list names" in out
+
+
 def test_a_build_with_no_value_to_probe_writes_no_file_and_no_mark(monkeypatch):
     items = [{"name": "a", "login": {"password": _fake(8)}}]
     assert _build(monkeypatch, items) == 0
@@ -383,23 +444,86 @@ def test_a_shared_prefix_costs_its_lengths_per_hit_and_no_more(counts):
     assert 500 <= len(confirms) <= 2 * 500 * 40  # per view, each prefix hit, at most its 40 lengths
 
 
-def test_a_repeated_token_is_probed_once(counts):
+def test_a_repeated_long_token_reuses_its_window_hashes(counts):
     v = _fake(12)
     _write([v])
     R.redact("warm")
-    tok = "Q" * 30 + v + "Q" * 30
+    tok = (
+        "Q" * 30 + v + "Q" * 30
+    )  # 72 characters: over the token cache, so only the window cache serves it
+    assert len(tok) > R._PROBE_CACHE_TOKEN_MAX
     _reset(counts)
     out = R.redact(" ".join([tok] * 5_000))
     assert out.count(GONE) == 5_000
     assert counts["prefix"] <= len(tok)
 
 
-def test_full_caches_are_emptied_and_the_answer_does_not_change(monkeypatch):
-    monkeypatch.setattr(R, "_PROBE_CACHE_MAX", 8)
+@pytest.fixture
+def probes(monkeypatch):
+    calls = []
+    real = R._HashPass._probe
+
+    def probe(self, tok, windows, confirmed):
+        calls.append(tok)
+        return real(self, tok, windows, confirmed)
+
+    monkeypatch.setattr(R._HashPass, "_probe", probe)
+    return calls
+
+
+def test_a_repeated_short_token_is_probed_once_per_call(probes):
     v = _fake(12)
     _write([v])
-    toks = [_fake(40, string.digits) for _ in range(300)] + ["00" + v + "00"]
-    assert R.redact(" ".join(toks)).endswith(f"00{GONE}00")
+    tok = "Q" * 10 + v + "Q" * 10  # 32 characters: within the token cache
+    assert len(tok) <= R._PROBE_CACHE_TOKEN_MAX
+    assert R.redact(tok) == "Q" * 10 + GONE + "Q" * 10
+    once = len(probes)
+    assert once >= 1 and set(probes) == {tok}
+    del probes[:]
+    out = R.redact(" ".join([tok] * 5_000))
+    assert out.count(GONE) == 5_000
+    assert probes == [tok] * once  # 5,000 occurrences, probed as often as one
+
+
+def test_a_token_over_the_cache_limit_is_probed_at_every_occurrence(probes):
+    v = _fake(12)
+    _write([v])
+    tok = "Q" * 30 + v + "Q" * 30
+    R.redact(tok)
+    once = len(probes)
+    del probes[:]
+    assert R.redact(" ".join([tok] * 50)).count(GONE) == 50
+    assert (
+        len(probes) == 50 * once
+    )  # bounded memoization: no once-only promise past the token limit
+
+
+def test_full_caches_are_emptied_stay_bounded_and_the_answer_does_not_change(monkeypatch):
+    cap = 8
+    monkeypatch.setattr(R, "_PROBE_CACHE_MAX", cap)
+    sizes, emptied = {}, {}
+    real = R._bounded_put
+
+    def put(cache, k, v):
+        role = {list: "tokens", tuple: "windows", bool: "candidates"}[type(v)]
+        full = len(cache) >= cap
+        real(cache, k, v)
+        sizes.setdefault(role, []).append(len(cache))
+        if full:
+            assert len(cache) == 1  # emptied, then the new entry
+            emptied[role] = emptied.get(role, 0) + 1
+
+    monkeypatch.setattr(R, "_bounded_put", put)
+    shared = _fake(10)
+    v = shared + "ab"
+    _write([v])
+    # Distinct short tokens (token cache), each a prefix hit with a distinct 12-character candidate.
+    toks = [f"{shared}{i:02d}{_fake(20, string.digits)}" for i in range(100)] + ["00" + v + "00"]
+    out = R.redact(" ".join(toks))
+    assert out.endswith(f"00{GONE}00") and out.count(GONE) == 1
+    assert set(sizes) == {"tokens", "windows", "candidates"}
+    assert all(max(s) <= cap for s in sizes.values())
+    assert all(emptied.get(role, 0) >= 1 for role in sizes)
 
 
 def test_the_probe_costs_little_on_a_long_document():

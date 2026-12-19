@@ -583,7 +583,10 @@ def diff() -> int:
     creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
     has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
     when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
-    the other tier), 4 when it cannot tell."""
+    the other tier, or a prefix file missing, unreadable or not the one the list names, which redaction refuses
+    until a rebuild), 4 when it cannot tell. The list's two prefix-file entries are never counted as vault
+    values; with a mismatched prefix file the list's generation entry cannot be told apart, and is left out of
+    the count of listed values no longer in the vault."""
     list_path, key_path = _hash_files()
     if not (os.path.lexists(list_path) and os.path.lexists(key_path)):
         raise BuildFailed("no list or no key to compare with (run build); list and key untouched")
@@ -600,21 +603,32 @@ def diff() -> int:
     want_strong, want_cue = (frozenset(x) for x in _entries(items, key))
     if not want_strong and not want_cue:
         raise BuildFailed("no secret field found; nothing compared")
-    # The prefix-file marks are not vault values (mempalace.redact, VAULT_PREFIX_FILE).
+    # The prefix-file entries are not vault values (mempalace.redact, VAULT_PREFIX_FILE). A build writes both or
+    # neither: the mark, and the generation of the file it wrote. With that file missing, unreadable or replaced,
+    # the generation on the list is one entry this cannot recognise: it is left out of ``gone``.
     prefix_path = _prefix_file()
+    has_file = os.path.lexists(prefix_path)
     try:
-        prefix_text = read_private(prefix_path) if os.path.lexists(prefix_path) else None
-    except (OSError, ValueError):
-        prefix_text = None  # _load_hashes read the list; an unreadable prefix file only leaves its mark counted
-    listed = (strong | cue) - set(_prefix_marks(key, prefix_text))
+        mark, gen = _prefix_marks(key, read_private(prefix_path) if has_file else None)
+    except (OSError, ValueError, SecretPatternsUnavailable):
+        mark, gen = _prefix_marks(key, None)
+    named = mark in strong
+    prefix_ok = gen in strong if named else not has_file
+    listed = (strong | cue) - {mark, gen}
     missing = len((want_strong | want_cue) - listed)
     retier = len((want_strong & cue) | (want_cue & strong))
-    gone = len(listed - (want_strong | want_cue))
-    stale = missing or retier
+    gone = max(0, len(listed - (want_strong | want_cue)) - (1 if named and not prefix_ok else 0))
+    stale = missing or retier or not prefix_ok
     print(
         f"vault_hashes diff: {'STALE' if stale else 'current'}: {missing} vault secrets not on the list, "
         f"{retier} listed in the other tier, {gone} listed values no longer in the vault; "
         f"list built {age_h:.1f} h ago from {len(items)} items now in the vault; list and key untouched"
+        + (
+            ""
+            if prefix_ok
+            else "; the prefix file is missing, unreadable or not the one the list names "
+            "(redaction refuses the list until `build`)"
+        )
     )
     return EXIT_STALE if stale else 0
 
