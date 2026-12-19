@@ -198,7 +198,7 @@ class TestEachCommandIsStillWiredUp:
         """`--help` cannot see this: it exits before `dispatch[...]` is read."""
         from mempalace import cli
 
-        source = inspect.getsource(cli.main)
+        source = inspect.getsource(cli._main)
         # Match the handler NAME and its trailing comma, not the `cmd_`
         # prefix: `"purge": cmd_prune,` satisfied the looser form, so the
         # probe would have passed a command wired to the wrong handler —

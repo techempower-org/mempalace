@@ -717,7 +717,7 @@ def cmd_checkpoint(args):
         sys.exit(2)
 
 
-def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward dispatch; see #383 sync
+def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstream hub-forward dispatch; see #383 sync
     """CLI entry point for the ``mempalace`` console script.
 
     Side effect: pops ``PYTHONPATH`` from ``os.environ`` (see #1423) so
@@ -760,7 +760,7 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
     parser.add_argument(
         "--json",
         "-j",
-        dest="json",
+        dest="json_top",
         action="store_true",
         default=False,
         help="Emit JSON to stdout (implies --quiet; suitable for shell pipelines)",
@@ -768,7 +768,7 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
     parser.add_argument(
         "--quiet",
         "-q",
-        dest="quiet",
+        dest="quiet_top",
         action="store_true",
         default=False,
         help="Suppress decorative output (headers, progress, routing announcement)",
@@ -3125,8 +3125,10 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
         # cost the listing its --json.
         if has_nested and _sp_name not in ("wings", "tunnels"):
             continue
-        # A subparser that declares one of these itself keeps its own (upstream's ``audit --json``).
+        # A subparser that declares one of these itself keeps its own (upstream's ``audit --json``); it gains
+        # only the missing short alias.
         _own = {o for a in _sp._actions for o in a.option_strings}
+        _add_short_aliases(_sp, _own)
         if "--json" not in _own:
             _sp.add_argument(
                 "--json",
@@ -3146,19 +3148,46 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
                 help=argparse.SUPPRESS,
             )
 
+    # #617: the loop above stops at two-level parents, so their leaves get the same hidden flags here (``rooms list
+    # --json``, ``daemon status --json``). ``hook`` is left alone: its leaf speaks the hook protocol's own JSON.
+    for _sp_name, _sp in sub.choices.items():
+        if _sp_name == "hook":
+            continue
+        for _nested in [a for a in _sp._actions if isinstance(a, argparse._SubParsersAction)]:
+            for _leaf in _nested.choices.values():
+                _own = {o for a in _leaf._actions for o in a.option_strings}
+                _add_short_aliases(_leaf, _own)
+                if "--json" not in _own:
+                    _flags = ["--json"] + (["-j"] if "-j" not in _own else [])
+                    _leaf.add_argument(
+                        *_flags,
+                        dest="json",
+                        action="store_true",
+                        default=False,
+                        help=argparse.SUPPRESS,
+                    )
+                if "--quiet" not in _own:
+                    _flags = ["--quiet"] + (["-q"] if "-q" not in _own else [])
+                    _leaf.add_argument(
+                        *_flags,
+                        dest="quiet",
+                        action="store_true",
+                        default=False,
+                        help=argparse.SUPPRESS,
+                    )
+
     args = parser.parse_args()
     _apply_backend_arg(args)
 
-    # When ``--json`` / ``--quiet`` was passed at top level, the
-    # subparser-side default would clobber it (argparse stores per-action
-    # defaults). Restore the top-level value if the subparser-side flag
-    # wasn't explicitly set. Cheapest way: check ``sys.argv`` for the
-    # token — explicit flag in argv means the user asked for it.
-    _argv_after_command = sys.argv[1:]
-    if any(t in ("--json", "-j") for t in _argv_after_command):
-        args.json = True
-    if any(t in ("--quiet", "-q") for t in _argv_after_command):
-        args.quiet = True
+    # The top-level flags parse into their own dests (a subparser's default would clobber a shared one), and
+    # the two are joined here. Nothing is read back from sys.argv, so a positional value spelled like a flag
+    # (``split -- --json``, a directory named ``--json``) never switches the output format (#617 review).
+    args.json = bool(getattr(args, "json", False) or args.json_top)
+    args.quiet = bool(getattr(args, "quiet", False) or args.quiet_top)
+
+    # #617: main() wraps the text-only verbs' output in one JSON document when --json is on.
+    if on_parsed is not None:
+        on_parsed(parser, args)
 
     if not args.command:
         parser.print_help()
@@ -3364,3 +3393,220 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
     rc = dispatch[args.command](args)
     if isinstance(rc, int) and not isinstance(rc, bool):
         sys.exit(rc)
+
+
+# ── --json on every verb (#617) ──────────────────────────────────────
+# Every leaf verb takes --json. A verb answers it in one of three ways, and every leaf is in exactly one set
+# (tests/test_cli_json_every_verb.py fails on a new verb until it is placed):
+#   native    its handler emits its own JSON document (status, search, drawer get, ...): untouched
+#   envelope  its handler prints text only: main() captures stdout and emits one document instead,
+#             {"command", "ok", "exit_code", "output": [lines]}; stderr is not captured. A structured payload for
+#             one of these replaces its envelope later by moving it to native.
+#   exempt    --json does not apply: ``hook run`` speaks the hook protocol's JSON; ``mcp`` and ``serve`` are
+#             long-running servers whose stdout is a protocol or a log, not a result.
+_JSON_EXEMPT = frozenset({"hook run", "mcp", "serve"})
+
+
+def _add_short_aliases(sp: argparse.ArgumentParser, own: set) -> None:
+    """``-j`` / ``-q`` for a parser whose own ``--json`` / ``--quiet`` lacks it (``audit``, ``logstream list``), as a
+    second store_true on the same dest; a short form the parser already uses for something else is left alone."""
+    for long_, short in (("--json", "-j"), ("--quiet", "-q")):
+        if long_ not in own or short in own:
+            continue
+        action = next(a for a in sp._actions if long_ in a.option_strings)
+        if isinstance(action, argparse._StoreTrueAction):
+            sp.add_argument(
+                short,
+                dest=action.dest,
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help=argparse.SUPPRESS,
+            )
+        own.add(short)
+
+
+_JSON_ENVELOPE = frozenset(
+    {
+        # leaves that had no --json flag at all
+        "instructions init",
+        "instructions search",
+        "instructions mine",
+        "instructions help",
+        "instructions status",
+        "instructions audit",
+        "daemon start",
+        "daemon stop",
+        "daemon status",
+        "daemon jobs",
+        "daemon wait",
+        "rooms list",
+        "rooms add",
+        "rooms rename",
+        "rooms remove",
+        "rooms propose",
+        "rooms apply",
+        "palace set-embedder",
+        "pending drain",
+        "tunnels propose",
+        "tunnels prune",
+        "wings split",
+        "kg normalize",
+        # verbs that accepted the global --json and printed text anyway
+        "init",
+        "mine",
+        "sweep",
+        "sync",
+        "split",
+        "export",
+        "wake-up",
+        "compress",
+        "rules",
+        "lookup-indexes",
+        "repair",
+        "repair-status",
+        "migrate",
+        "migrate-to-postgres",
+        "migrate-wings",
+        "purge",
+        "replay",
+    }
+)
+
+
+def _cli_verb_path(parser, args) -> str:
+    """The leaf verb ``args`` parsed to, as words (``"rooms list"``); a parent invoked bare gives its own name."""
+    words = []
+    node = parser
+    while True:
+        subs = [a for a in node._actions if isinstance(a, argparse._SubParsersAction)]
+        if not subs:
+            break
+        name = getattr(args, subs[0].dest, None) if subs[0].dest != argparse.SUPPRESS else None
+        if not name or name not in subs[0].choices:
+            break
+        words.append(name)
+        node = subs[0].choices[name]
+    return " ".join(words)
+
+
+def _cli_leaf_paths(parser) -> list[str]:
+    """Every leaf verb of ``parser``, and every parent that also runs bare (``wings``, ``tunnels``)."""
+    out = []
+
+    def walk(node, words):
+        subs = [a for a in node._actions if isinstance(a, argparse._SubParsersAction)]
+        if not subs:
+            out.append(" ".join(words))
+            return
+        if words and "--json" in {o for a in node._actions for o in a.option_strings}:
+            out.append(" ".join(words))
+        for s in subs:
+            for name, child in s.choices.items():
+                walk(child, words + [name])
+
+    walk(parser, [])
+    return out
+
+
+class _JsonPromptRefused(BaseException):
+    """input() called under the --json envelope. A BaseException so the prompts' own ``except EOFError`` (and any
+    ``except Exception``) cannot turn it into a default answer: init's "Mine this directory now? [Y/n]" takes an
+    empty line as yes."""
+
+    def __init__(self, prompt: str):
+        super().__init__(prompt)
+        self.prompt = prompt
+
+
+def _refuse_prompt(prompt=""):
+    raise _JsonPromptRefused(str(prompt).strip())
+
+
+@contextlib.contextmanager
+def _no_prompts():
+    """While an enveloped verb runs, input() refuses at once: stdout is captured, so a prompt would be invisible and
+    wait on stdin forever. Six enveloped verbs can ask (init, sync, purge, repair, migrate, migrate-wings), each
+    through input(); each has a flag that answers it."""
+    import builtins
+
+    saved = builtins.input
+    builtins.input = _refuse_prompt
+    try:
+        yield
+    finally:
+        builtins.input = saved
+
+
+# A prompt refused under --json exits 64, the bad-usage code (#44): the call lacked the flag that answers it.
+_JSON_PROMPT_EXIT = 64
+
+
+def _exit_code(code) -> int:
+    if code is None:
+        return 0
+    if isinstance(code, bool):
+        return int(code)
+    if isinstance(code, int):
+        return code
+    return 1
+
+
+def main():
+    """CLI entry point for the ``mempalace`` console script: ``_main`` plus the --json envelope for the
+    text-only verbs (#617).
+
+    Side effect: pops ``PYTHONPATH`` from ``os.environ`` (see #1423) so
+    any subprocess this CLI spawns inherits a clean env. Host applications
+    that call ``main()`` programmatically should be aware that the parent
+    process loses ``PYTHONPATH`` as well. Library imports
+    (``import mempalace.searcher`` from a host app) do NOT trigger this
+    side effect; only the CLI/MCP entry points pop the env var.
+    """
+    import io
+
+    state = {}
+    stack = contextlib.ExitStack()
+
+    def on_parsed(parser, args):
+        if not getattr(args, "json", False):
+            return
+        verb = _cli_verb_path(parser, args)
+        if verb in _JSON_ENVELOPE:
+            state["verb"] = verb
+            state["buf"] = io.StringIO()
+            stack.enter_context(contextlib.redirect_stdout(state["buf"]))
+            stack.enter_context(_no_prompts())
+
+    code, error = 0, None
+    try:
+        with stack:
+            _main(on_parsed)
+    except _JsonPromptRefused as e:
+        code = _JSON_PROMPT_EXIT
+        error = (
+            f"{state['verb']} asked {e.prompt!r} under --json, where nothing can answer; it stopped at the question. "
+            "Pass the flag that answers it (--yes, --confirm, --auto-mine or --accept-external-llm; see --help)."
+        )
+    except SystemExit as e:
+        if "verb" not in state:
+            raise
+        code = _exit_code(e.code)
+        if not isinstance(e.code, (int, type(None))):
+            error = str(e.code)
+    except Exception as e:  # noqa: BLE001 — the envelope reports it, then exits 1
+        if "verb" not in state:
+            raise
+        code, error = 1, f"{type(e).__name__}: {e}"
+    if "verb" not in state:
+        return
+    payload = {
+        "command": state["verb"],
+        "ok": code == 0,
+        "exit_code": code,
+        "output": state["buf"].getvalue().splitlines(),
+    }
+    if error is not None:
+        payload["error"] = error
+    _emit_json(payload)
+    if code:
+        sys.exit(code)

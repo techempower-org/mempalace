@@ -109,7 +109,8 @@ way to check a generated ``--items-file`` before it lands.
 def main()
 ```
 
-CLI entry point for the ``mempalace`` console script.
+CLI entry point for the ``mempalace`` console script: ``_main`` plus the --json envelope for the
+text-only verbs (#617).
 
 Side effect: pops ``PYTHONPATH`` from ``os.environ`` (see #1423) so
 any subprocess this CLI spawns inherits a clean env. Host applications

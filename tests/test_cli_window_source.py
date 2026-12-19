@@ -71,7 +71,7 @@ def test_the_dispatch_entry_exists(verb):
     """
     import inspect
 
-    src = inspect.getsource(cli.main)
+    src = inspect.getsource(cli._main)
     assert f'"{verb}": cmd_{verb}' in src, f"{verb} is not in the dispatch table"
 
 

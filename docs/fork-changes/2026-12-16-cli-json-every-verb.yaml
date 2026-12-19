@@ -1,0 +1,61 @@
+seq: 228
+id: cli-json-every-verb
+date: '2026-12-16'
+bucket: Added
+commit: HEAD
+fork_pr: 723
+area: CLI
+summary: --json on every CLI verb; text-only verbs answer it with one JSON envelope
+body: |
+  Every leaf verb now takes ``--json`` / ``-j`` (and ``--quiet`` / ``-q``),
+  before or after the verb. Before this, 26 leaves under two-level parents
+  (``daemon status``, ``rooms list``, ``update check``, ``instructions …``,
+  ``kg normalize`` …) rejected the flag, and 17 verbs accepted the global
+  copy but printed text anyway (``wake-up``, ``repair-status``, ``mine``,
+  ``init``, ``export`` …).
+
+  A verb answers ``--json`` in one of three ways, and every leaf is in
+  exactly one set (``_JSON_EXEMPT`` / ``_JSON_ENVELOPE`` in
+  ``mempalace/cli/parser.py``; native is the rest):
+
+  - **native**: the handler emits its own JSON document (``status``,
+    ``search``, ``drawer get``, ``update configure|check|plan`` …),
+    unchanged.
+  - **envelope**: the handler prints text only, so ``main()`` captures
+    stdout and emits one document instead:
+    ``{"command": "rooms list", "ok": true, "exit_code": 0,
+    "output": ["…", "…"]}``, plus ``"error"`` when the handler raised.
+    stderr is not captured. The process exit code is the handler's. A
+    structured payload for one of these verbs replaces its envelope by
+    moving it to native.
+  - **exempt**: ``hook run`` (the hook protocol's own JSON), ``mcp`` and
+    ``serve`` (long-running servers whose stdout is a protocol or a log).
+
+  ``output`` is the verb's own text, line by line, not structured fields:
+  the envelope makes every verb's result, success and exit code
+  machine-readable, but a script that wants a number from ``wake-up`` or
+  ``repair-status`` still parses text. Structured payloads, verb by verb,
+  are the follow-up.
+
+  Six enveloped verbs can ask on stdin (``init``, ``sync``, ``purge``,
+  ``repair``, ``migrate``, ``migrate-wings``). Under ``--json`` a prompt
+  would be invisible and wait forever, so ``input()`` refuses at once: the
+  envelope reports ``ok: false``, exit 64 and the question, stdin is not
+  read and nothing past the question runs (init's "Mine this directory
+  now? [Y/n]" took an empty line as yes). Pass the flag that answers it
+  (``--yes``, ``--confirm``, ``--auto-mine``, ``--accept-external-llm``).
+  A parser that declares its own long flag (``audit --json``,
+  ``logstream list --json``) gains the missing short alias (``-j``, ``-q``)
+  unless it uses that letter for something else. The global flag parses
+  into its own destination and is joined with the verb's after parsing;
+  nothing is read back from ``sys.argv``, so a positional spelled like the
+  flag (``split -- --json``, a directory named ``--json``) never switches
+  the output format.
+  Tracks techempower-org/mempalace#617.
+tests: 163 in tests/test_cli_json_every_verb.py (short aliases where a parser owns the long flag, a positional spelled like the flag, the global flag reaching a verb with its own, update kept native; one per leaf for the flag, one per envelope verb for the document, placement, exit code, exception, native, exempt, no-flag; for prompts, one per prompting verb, a prompt that catches EOFError or Exception, input() restored, no-flag prompts unchanged, the prompting verbs re-derived from every input() in the source, a real init on a temp dir); 3 source-reading dispatch tests now read _main
+files:
+- mempalace/cli/parser.py
+- tests/test_cli_json_every_verb.py
+- tests/test_cli_palace_exit_codes.py
+- tests/test_cli_pending_drain.py
+- tests/test_cli_window_source.py

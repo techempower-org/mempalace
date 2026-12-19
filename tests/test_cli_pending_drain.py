@@ -238,4 +238,4 @@ class TestHelpSaysWhatItDrains:
 
         from mempalace import cli
 
-        assert '"pending": cmd_pending,' in inspect.getsource(cli.main)
+        assert '"pending": cmd_pending,' in inspect.getsource(cli._main)
