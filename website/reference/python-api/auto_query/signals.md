@@ -9,6 +9,14 @@ Pure functions — no I/O, no MCP calls. All external state
 
 ## Functions
 
+### `design_phrase`
+
+```python
+def design_phrase(text)
+```
+
+The first design-intent phrase in text, lower-cased; "" when none.
+
 ### `strip_foreign_blocks`
 
 ```python
