@@ -2,7 +2,7 @@ seq: 232
 id: dream-redetect-accepted
 date: '2026-12-19'
 bucket: Fixed
-commit: HEAD
+commit: 2fc7b64
 area: Dream
 summary: the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is
 body: |

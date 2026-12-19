@@ -18,10 +18,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-19]
+
+
+### Fixed
+
+
+- **the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is** ([`2fc7b64`](https://github.com/techempower-org/mempalace/commit/2fc7b64))
+  An accepted finding was applied only in the symlinked near-duplicate case;
+  every other accepted id waited forever as "needs a lane: not mechanical",
+  even after a lane's edit had removed it. `run()` now keeps tonight's
+  findings by id, decided ones included, and `apply_decisions()` re-checks
+  each accepted, not yet applied id against them. If its kind's producer ran
+  complete tonight (the inventory's kinds always; `contradiction` only when
+  the judge ran, not skipped, stopped or off) and the finding is gone, it is
+  applied, with `result` "no longer detected on <day>; the finding is gone
+  from <sources>". If it is still detected, it waits with "still detected in"
+  its files, each marked "edited after acceptance; the finding persists" or
+  "not edited since acceptance" (file mtime against the decision's `at`), so
+  the lane can tell whether its edit reached the files the scan reads. If its
+  kind did not run complete, it waits as "not re-checked tonight: <kind>
+  producer incomplete". The symlinked near-duplicate case is unchanged.
+
+  *Tests:* 7 functions (test_dream_nightly.py)
+  *Files:* `mempalace/dream/nightly.py`
+
+
 ## [2026-12-18]
 
 
 ### Added
+
+
+- **A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)** ([`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330))
+  The confidence-calibration plumbing (#167) had no way to produce a
+  calibrator. `scripts/fit_calibrator.py` runs a probe set against a
+  palace's search, fits an isotonic calibrator and reports Brier and ECE
+  before and after; `docs/operators/fitting-a-calibrator.md` explains the
+  procedure and how to read the report. One fitted calibrator,
+  `mempalace/data/calibrators/calibrator_v1.json` (939 samples, fitted
+  2026-09-10 on one production palace), ships as a reference. It is not a
+  default: with neither `MEMPALACE_CALIBRATION_PATH` nor `calibration_path`
+  set, search emits no `confidence` field, as before, because a calibrator
+  fitted on one corpus would silently change every other palace's scores.
+
+  *Tests:* 24 functions (test_fit_calibrator.py), 3 perturbations red
+  *Files:* `scripts/fit_calibrator.py`, `docs/operators/fitting-a-calibrator.md`, `mempalace/data/calibrators/calibrator_v1.json`
 
 
 - **auto-query fires on design intent (design, propose, a new hook/guard/tool) and searches all wings for prior art** ([`c309d0b`](https://github.com/techempower-org/mempalace/commit/c309d0b))
@@ -47,6 +89,86 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* 8 cases (TestDesign and a whitespace case in test_auto_query_signals.py, TestDesignRouting in test_auto_query_router.py, a design-vs-fast-route case in test_auto_query_quality.py)
   *Files:* `mempalace/auto_query/__init__.py`, `mempalace/auto_query/signals.py`, `mempalace/auto_query/router.py`, `mempalace/auto_query/formatter.py`, `tests/test_auto_query_signals.py`, `tests/test_auto_query_router.py`, `tests/test_auto_query_quality.py`, `mempalace/auto_query/runner.py`
+
+
+### Fixed
+
+
+- **AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s** ([`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08))
+  The agtype `->>` reads in the AGE stats fast path failed, and each
+  `stats()` fell through to a full graph walk (10-20 s on about 1.6M
+  relation edges) under the instance lock, re-issued for hours after its
+  callers had timed out. On AGE 1.6 they fail on every call, not only
+  under load: an untyped key literal (`properties->>'valid_to'`) resolves
+  to `agtype ->> agtype` and is parsed as agtype. The key is now typed
+  (`properties->>'valid_to'::text`, about 7x faster than the
+  `(properties::text)::jsonb->>` form, which is kept as a second try for
+  an AGE without the text operator; a cancelled read is not retried).
+  `stats()` now runs only the backing-table
+  queries: a field whose query fails is null, with a `reason` naming the
+  field and the error class (`expired_facts` is null with `current_facts`),
+  and failed counts give an all-null envelope. The graph walks run only
+  behind `stats(allow_slow=True)`, for offline tools. A label with no table
+  yet (a fresh palace) counts 0 without a query. A dropped socket is
+  reconnected once and otherwise raised, so `mempalace_kg_stats` still
+  answers `backend_unavailable`. The MCP server's cached KG connection
+  cancels any statement after 5000 ms (`MEMPALACE_KG_STATEMENT_TIMEOUT_MS`,
+  0 lifts it); this bounds every KG tool on that connection, writes and
+  `mempalace_walk_palace` included.
+
+  *Tests:* 17 functions (test_kg_stats_no_walk.py) and a live-AGE test that fails if the fast path walks (test_knowledge_graph_age.py)
+  *Files:* `mempalace/knowledge_graph_age.py`, `mempalace/mcp_server/_guards.py`
+
+
+- **`mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits** ([`17bcd95`](https://github.com/techempower-org/mempalace/commit/17bcd95))
+  Wake-up L1 and the auto-query hook drop exhaust (diff fragments, prompt
+  echoes, tool receipts; #487), but `mempalace search`, the path an agent
+  reads just before acting on a live host, still returned them: a search for
+  a restart procedure came back with `=== DIFF:` fragments. Every search
+  route now drops hits whose body is exhaust-shaped. Each asks once for
+  the limit plus a small margin (half the limit, at least 3) and refills the
+  freed slots from it; exhaust never adds a second backend call, because the
+  pre-mutation hook searches on a latency budget and a deeper hybrid call
+  costs seconds on a large wing (#533). When the margin is not enough, the
+  search returns fewer hits. The daemon's fast and hybrid routes drop before
+  their reserved curated slot, so the curated banner describes what the
+  reader sees. Diary and bookkeeping-room hits are kept: search labels
+  diaries, and one can carry a correction (#451). `--include-exhaust`
+  restores the old output; the number left out is in `exhaust_dropped`
+  and, unless quiet, on stderr.
+
+  *Tests:* 23 functions (test_search_exhaust.py), 28 perturbations red
+  *Files:* `mempalace/exhaust.py`, `mempalace/cli/cmd_query.py`, `mempalace/cli/cmd_sync.py`, `mempalace/cli/_hub.py`, `mempalace/cli/parser.py`, `mempalace/searcher/cli_search.py`
+
+
+- **a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path** ([`070eb9b`](https://github.com/techempower-org/mempalace/commit/070eb9b))
+  tests/ has no `__init__.py`, so `tests` is a namespace package over every
+  sys.path entry with a tests/ directory, and the editable install puts the main
+  checkout on sys.path. `from tests.test_x import Y` run from another tree loads
+  the main checkout's test_x (#546). #545 fixed the first site; the new
+  tests/test_no_sibling_test_namespace_imports.py walks every test module's AST
+  (tests/benchmarks excepted, a regular package run on request) and fails on an
+  import of `tests` or `tests.*`, or an `import_module("tests…")` call, with a
+  positive control for each form. It found two more: test_kg_normalize.py and
+  test_wing_split.py imported fakes from tests.test_rooms; both now load it by
+  file path.
+
+  *Tests:* 2 new cases (tests/test_no_sibling_test_namespace_imports.py)
+  *Files:* `tests/test_no_sibling_test_namespace_imports.py`, `tests/test_kg_normalize.py`, `tests/test_wing_split.py`
+
+
+- **the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug** ([`6d03565`](https://github.com/techempower-org/mempalace/commit/6d03565))
+  scripts/failure_shape_recall.py's rank_of matched the expected slug anywhere in a
+  hit's JSON. Session transcripts mined into the wing under test discuss the records
+  and once held the trigger table itself, so a conversation about a record scored as
+  the record (#539: six B-blind rank-1 hits were that day's transcripts). A rank now
+  counts only a hit whose source file is <slug>.md; the old any-mention rank is
+  printed beside it as a `mention` column and never scored. The corpus control uses
+  the record rank too. docs/failure-shapes/README.md now says never to paste a
+  trigger table into a session mined into the wing under test.
+
+  *Tests:* 3 new cases, 1 updated (tests/test_failure_shape_recall.py)
+  *Files:* `scripts/failure_shape_recall.py`, `tests/test_failure_shape_recall.py`, `docs/failure-shapes/README.md`
 
 
 ## [2026-12-17]
@@ -93,6 +215,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ## [2026-12-16]
+
+
+### Added
+
+
+- **--json on every CLI verb; text-only verbs answer it with one JSON envelope** ([`476dd45`](https://github.com/techempower-org/mempalace/commit/476dd45))
+  Every leaf verb now takes ``--json`` / ``-j`` (and ``--quiet`` / ``-q``),
+  before or after the verb. Before this, 26 leaves under two-level parents
+  (``daemon status``, ``rooms list``, ``update check``, ``instructions …``,
+  ``kg normalize`` …) rejected the flag, and 17 verbs accepted the global
+  copy but printed text anyway (``wake-up``, ``repair-status``, ``mine``,
+  ``init``, ``export`` …).
+
+  A verb answers ``--json`` in one of three ways, and every leaf is in
+  exactly one set (``_JSON_EXEMPT`` / ``_JSON_ENVELOPE`` in
+  ``mempalace/cli/parser.py``; native is the rest):
+
+  - **native**: the handler emits its own JSON document (``status``,
+    ``search``, ``drawer get``, ``update configure|check|plan`` …),
+    unchanged.
+  - **envelope**: the handler prints text only, so ``main()`` captures
+    stdout and emits one document instead:
+    ``{"command": "rooms list", "ok": true, "exit_code": 0,
+    "output": ["…", "…"]}``, plus ``"error"`` when the handler raised.
+    stderr is not captured. The process exit code is the handler's. A
+    structured payload for one of these verbs replaces its envelope by
+    moving it to native.
+  - **exempt**: ``hook run`` (the hook protocol's own JSON), ``mcp`` and
+    ``serve`` (long-running servers whose stdout is a protocol or a log).
+
+  ``output`` is the verb's own text, line by line, not structured fields:
+  the envelope makes every verb's result, success and exit code
+  machine-readable, but a script that wants a number from ``wake-up`` or
+  ``repair-status`` still parses text. Structured payloads, verb by verb,
+  are the follow-up.
+
+  Six enveloped verbs can ask on stdin (``init``, ``sync``, ``purge``,
+  ``repair``, ``migrate``, ``migrate-wings``). Under ``--json`` a prompt
+  would be invisible and wait forever, so ``input()`` refuses at once: the
+  envelope reports ``ok: false``, exit 64 and the question, stdin is not
+  read and nothing past the question runs (init's "Mine this directory
+  now? [Y/n]" took an empty line as yes). Pass the flag that answers it
+  (``--yes``, ``--confirm``, ``--auto-mine``, ``--accept-external-llm``).
+  A parser that declares its own long flag (``audit --json``,
+  ``logstream list --json``) gains the missing short alias (``-j``, ``-q``)
+  unless it uses that letter for something else. The global flag parses
+  into its own destination and is joined with the verb's after parsing;
+  nothing is read back from ``sys.argv``, so a positional spelled like the
+  flag (``split -- --json``, a directory named ``--json``) never switches
+  the output format.
+  Tracks techempower-org/mempalace#617.
+
+  *Tests:* 163 in tests/test_cli_json_every_verb.py (short aliases where a parser owns the long flag, a positional spelled like the flag, the global flag reaching a verb with its own, update kept native; one per leaf for the flag, one per envelope verb for the document, placement, exit code, exception, native, exempt, no-flag; for prompts, one per prompting verb, a prompt that catches EOFError or Exception, input() restored, no-flag prompts unchanged, the prompting verbs re-derived from every input() in the source, a real init on a temp dir); 3 source-reading dispatch tests now read _main
+  *Files:* `mempalace/cli/parser.py`, `tests/test_cli_json_every_verb.py`, `tests/test_cli_palace_exit_codes.py`, `tests/test_cli_pending_drain.py`, `tests/test_cli_window_source.py`
 
 
 ### Fixed

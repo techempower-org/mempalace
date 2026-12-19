@@ -2,8 +2,7 @@ seq: 228
 id: cli-json-every-verb
 date: '2026-12-16'
 bucket: Added
-commit: HEAD
-fork_pr: 723
+commit: 476dd45
 area: CLI
 summary: --json on every CLI verb; text-only verbs answer it with one JSON envelope
 body: |
@@ -53,6 +52,7 @@ body: |
   the output format.
   Tracks techempower-org/mempalace#617.
 tests: 163 in tests/test_cli_json_every_verb.py (short aliases where a parser owns the long flag, a positional spelled like the flag, the global flag reaching a verb with its own, update kept native; one per leaf for the flag, one per envelope verb for the document, placement, exit code, exception, native, exempt, no-flag; for prompts, one per prompting verb, a prompt that catches EOFError or Exception, input() restored, no-flag prompts unchanged, the prompting verbs re-derived from every input() in the source, a real init on a temp dir); 3 source-reading dispatch tests now read _main
+fork_pr: 723
 files:
 - mempalace/cli/parser.py
 - tests/test_cli_json_every_verb.py

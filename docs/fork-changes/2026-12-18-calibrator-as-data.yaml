@@ -2,9 +2,9 @@ seq: 237
 id: calibrator-as-data
 date: '2026-12-18'
 bucket: Added
-commit: HEAD
+commit: 8e2a330
 area: Search
-summary: 'A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)'
+summary: A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)
 body: |
   The confidence-calibration plumbing (#167) had no way to produce a
   calibrator. `scripts/fit_calibrator.py` runs a probe set against a

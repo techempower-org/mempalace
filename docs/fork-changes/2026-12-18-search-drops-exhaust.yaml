@@ -2,7 +2,7 @@ seq: 234
 id: search-drops-exhaust
 date: '2026-12-18'
 bucket: Fixed
-commit: HEAD
+commit: 17bcd95
 area: Search
 summary: '`mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits'
 body: |

@@ -2,8 +2,7 @@ seq: 233
 id: no-tests-namespace-imports
 date: '2026-12-18'
 bucket: Fixed
-commit: HEAD
-fork_pr: 739
+commit: 070eb9b
 area: Testing
 summary: a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path
 body: |
@@ -18,6 +17,7 @@ body: |
   test_wing_split.py imported fakes from tests.test_rooms; both now load it by
   file path.
 tests: 2 new cases (tests/test_no_sibling_test_namespace_imports.py)
+fork_pr: 739
 files:
 - tests/test_no_sibling_test_namespace_imports.py
 - tests/test_kg_normalize.py
