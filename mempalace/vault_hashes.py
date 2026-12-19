@@ -1,11 +1,11 @@
-"""Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
+"""Build the vault hash list that ``mempalace.redact`` checks every write against.
 
     python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
-(report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
+(report-only) or ``build`` every 3 h. The daemon needs no reload: ``redact.patterns()`` re-reads the
 list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
@@ -60,7 +60,7 @@ from .redact import (
 _SECRET_FIELD_TYPES = {1}  # Bitwarden custom field type 1 = hidden
 _TEXT_FIELD_TYPE = 0  # a plain text custom field: listed only under a secret label (secret_label)
 
-# Labels a vault gives a code shown once, beyond the redactor's key names (Flow 868b38ff: realmwatch's confirmed
+# Labels a vault gives a code shown once, beyond the redactor's key names (realmwatch's confirmed
 # leaks held values under text fields named "api_key" and "security_code" that the list did not cover). A label can
 # PROMOTE a text field; it never demotes a value (secret_fields' docstring). The code word must END the label, as the
 # redactor's own key-name rule requires: "Recovery codes" names the secret, "Recovery codes help URL" only mentions
@@ -433,7 +433,7 @@ def _cli(args: List[str], what: str) -> bytes:
 
 def _vault_items() -> List[Any]:
     # The CLI lists its LOCAL copy, which changes only on an unlock or a sync: without this sync, an item added
-    # in the vault after that copy was taken is never hashed, however often the list is rebuilt (Flow 4186c47c).
+    # in the vault after that copy was taken is never hashed, however often the list is rebuilt.
     _cli(["sync"], "sync ")
     out = _cli(["list", "items"], "")
     try:

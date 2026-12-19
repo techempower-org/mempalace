@@ -2,7 +2,7 @@
 
 **Status:** spec, not implemented
 **Issue:** [techempower-org/mempalace#169](https://github.com/techempower-org/mempalace/issues/169) (P8)
-**Author:** Morpheus (team kg-backfill-stabilize)
+**Author:** maintainers
 **Feeds from:** [#202 multi-palace separation evaluation](https://github.com/techempower-org/mempalace/issues/202) (Reverie) — which **recommends** collection-partitioning over multi-palace. This spec is the implementation design for that recommendation. The companion evaluation doc lands as `docs/research/2026-05-26-multi-palace-separation.md` with Reverie's #202 PR.
 **Composes with:** [`docs/designs/multi-palace-separation.md`](../designs/multi-palace-separation.md) (#45, config/CLI/daemon shapes) and [`docs/designs/scope-collection-filter.md`](../designs/scope-collection-filter.md) (#76, the `partition`/`partitions` read-parameter shape).
 **Upstream coordination:** [#46](https://github.com/techempower-org/mempalace/issues/46) (RFC 001 follow-up — naming the multi-collection-by-purpose pattern). Per the fork's upstream-comment-timing discipline, the #46 Discussion waits until partition code is working, not just specified.

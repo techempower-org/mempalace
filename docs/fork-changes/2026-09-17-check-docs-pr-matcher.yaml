@@ -60,7 +60,7 @@ body: |
   same failed search sits in either regime, so `direction` is a property of the
   consumer rather than of the mechanism — which is precisely what retrieval keys
   on.
-tests: none (shell script + docs); both controls reproducible via scratch/refuted-claims-provenance/nebula-505b-matcher-control.sh
+tests: none (shell script + docs); both controls reproducible with a local control script
 fork_pr: 511
 files:
 - scripts/check-docs.sh

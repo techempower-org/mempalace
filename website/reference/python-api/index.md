@@ -121,8 +121,8 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.transport`](./transport) — transport.py — The RFC 004 transport seam (Layer 1).
 - [`mempalace.tunnels_tool`](./tunnels_tool) — Propose and prune cross-wing tunnels from the hallway graph.
 - [`mempalace.update_awareness`](./update_awareness) — Opt-in, cached release awareness without automatic installation.
-- [`mempalace.vault_hashes`](./vault_hashes) — Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
-- [`mempalace.vault_scrub`](./vault_scrub) — Blank vault values out of old session transcripts, keeping every other byte (Flow 49bccf86, Sen 2026-12-13).
+- [`mempalace.vault_hashes`](./vault_hashes) — Build the vault hash list that ``mempalace.redact`` checks every write against.
+- [`mempalace.vault_scrub`](./vault_scrub) — Blank vault values out of old session transcripts, keeping every other byte (2026-12-13).
 - [`mempalace.version`](./version) — Single source of truth for the MemPalace package version.
 - [`mempalace.wal`](./wal) — Side-effect-free write-ahead log for MemPalace write operations.
 - [`mempalace.wing_split`](./wing_split) — Split a machine-level transcript wing into one wing per source project.

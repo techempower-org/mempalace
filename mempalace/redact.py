@@ -555,7 +555,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     return _ENCODED.sub(replace, text)
 
 
-# A bare key with no digit and no "+", "/" or "=" (Flow a249396b, follow-up to #690): the token kind
+# A bare key with no digit and no "+", "/" or "=" (follow-up to #690): the token kind
 # needs a digit and the encoded kind a marker, so such a key stayed in clear: (54/64)^n of random
 # base64 keys, 3.4% at 20 characters, 0.4% at 32. This kind takes a whole run of 20+ letters, "_"
 # and "-" (no digit, no marker; ended like the encoded kind's run, and started like it or right
@@ -677,7 +677,7 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
     )
 
 
-# --- Every vault secret, by keyed hash (Flow 462f3772, 2026-12-10) ---------------------------------------
+# --- Every vault secret, by keyed hash (2026-12-10) ---------------------------------------
 # The shapes miss a short or plain password printed alone, and ``secret_vault_items`` holds at most five values
 # in memory. With ``"secret_vault_hashes": true`` in the config, every write is also checked against a list of
 # every vault secret, held as keyed hashes: HMAC-SHA256(key, value), first 16 bytes. At 1e9 token checks against
@@ -713,7 +713,7 @@ _HASH_MISS_MAX, _HASH_MISS_TOKEN_MAX = 1 << 17, 64
 # already ends a token in every cut.
 _HASH_ESCAPE = re.compile(r"\\+(?:[bfnrt\"/]|u[0-9a-fA-F]{4})?")
 # Each is a maximal run of one character class, matched only when at least _HASH_MIN long: the same tokens a
-# "+" run gives, less the short ones no list entry can be (most words; Flow 49bccf86: the per-token loop, not
+# "+" run gives, less the short ones no list entry can be (most words; the per-token loop, not
 # the HMAC, was most of the full-palace scan's time).
 _HASH_TOKENS = tuple(
     re.compile(cls + "{%d,}" % _HASH_MIN)
@@ -881,7 +881,7 @@ class _HashPass:
 
     def __init__(self, key: bytes, hashes: frozenset, contextual: frozenset = frozenset()):
         self._key, self._hashes, self._contextual = key, hashes, contextual
-        # Tokens already hashed and found in neither list (Flow 49bccf86: two thirds of a palace scan's HMAC calls
+        # Tokens already hashed and found in neither list (two thirds of a palace scan's HMAC calls
         # repeat a token). Only misses are kept, so the set never holds a listed value; one instance serves one key
         # and list (a rebuild of either loads a new instance), so a miss stays a miss. Bounded in count and token
         # length, emptied when full; the pass is shared across threads, so the check, clear and add hold a lock.
@@ -1376,7 +1376,7 @@ def vault_status() -> List[Tuple[str, Optional[float]]]:
         ]
 
 
-# --- The writer hands its needles to the mine children it spawns (Flow 3a002409) ------------------------
+# --- The writer hands its needles to the mine children it spawns ------------------------
 # Each ``mempalace mine`` child used to fetch every item itself, serially, 30 s limit each; under a re-mine
 # burst one fetch took ~8 s and some passed 30 s, so a child with no last good value failed closed. The
 # writer (palace-daemon, whose refresher holds good values) instead creates a pipe, writes its values with
@@ -1669,7 +1669,7 @@ def _redact_bare_key_values(text: str) -> str:
 # error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
 # hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
 # Two rules (#692, narrowed by the lead after nine review rounds; values nested in lists, objects or escaped JSON are
-# design work on branch feat/redact-webhook-json-scan, Flow d9e1df03):
+# design work on branch feat/redact-webhook-json-scan):
 # (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
 #     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
 #     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
@@ -1994,7 +1994,7 @@ def _value_span(text: str, key: re.Match):
 
 
 # A flat list after a secret-named key and ":" or a spaced "=": ``'aesKey': ['…', '…']``,
-# ``"api_key": ["…"]``, ``aes_key = [a, b]`` (Flow 8a2589a5). Each item is a quoted string (plain or
+# ``"api_key": ["…"]``, ``aes_key = [a, b]``. Each item is a quoted string (plain or
 # JSON-escaped once) or a bare scalar, separated by commas and blanks (line breaks included). Each item's value
 # goes, a quoted one inside its own quotes; a placeholder, a reference or an ellipsis stays. The list is read
 # only when it is flat and well formed: an item that opens a list or an object, a quote that never closes, or
