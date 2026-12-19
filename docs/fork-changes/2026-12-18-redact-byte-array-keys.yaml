@@ -3,7 +3,8 @@ id: redact-byte-array-keys
 date: '2026-12-18'
 bucket: Fixed
 commit: HEAD
-area: Security
+fork_pr: 746
+area: Reliability
 summary: A key written as a byte-array literal is redacted when a key word names it
 body: |
   A 32-byte firmware key written as a Rust `[u8; 32]` literal was stored as
