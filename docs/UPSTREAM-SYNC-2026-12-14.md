@@ -40,14 +40,17 @@ Totals: **now 16** (13 clean, 3 small ports), **skip 47**,
 Extra review (asked for on 2026-12-14): any pick touching the convo miner's incremental path, redaction or
 `vault_hashes`, because a silent regression there breaks the mine-lag and palace-secrets CHECKs. In this window that is
 `4e82b1ef` (now, topic M) and the convo-miner rows under later. No pick touches redaction or `vault_hashes`.
+The extra reviewer is the maintainer who runs the deployed palace (the miner and its CHECKs). Who that is, is recorded
+in the maintainers' operations plan, which is private; ask for the review on the topic PR, and the PR waits for it.
 
 ## Carried over from 11-15: four security ports, overdue
 
 The 11-15 doc gave these to the sync maintainer, due 2026-11-22. None has landed: no `cherry picked from` trailer and no
 port commit on `main`. They are large (951b14bf alone is 32 files and 1350 lines, much of it antigravity, hub and
 logstream code the fork does not run), so each is ported by its core-file parts with xreview, not picked whole.
-New owner and date: **a maintainer, by Fri 2026-12-18**, as topic PRs S2 (951b14bf + 1dc2ce4a) and S3
-(96169415 + 8dd706ab), after the topics below.
+New owner and date: **the security-port owner, by Fri 2026-12-18**, as topic PRs S2 (951b14bf + 1dc2ce4a) and S3
+(96169415 + 8dd706ab), after the topics below. The owner is named in the maintainers' operations plan, which is private,
+together with the date; a change of owner or date is recorded there and in this paragraph.
 
 | upstream | date | subject | why |
 |---|---|---|---|
