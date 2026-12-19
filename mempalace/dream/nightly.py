@@ -5,9 +5,10 @@ The run writes one JSON document (``schema: dreams/v1``) to a review folder, as
 records each decision in ``decisions.json`` in the same folder (``{id: {"decision": "accept" |
 "reject", ...}}``). Every proposal has a stable id, so the same finding keeps its id from night
 to night even when the lines around it move. A decided id is never proposed again: a rejected
-one is settled, and an accepted one is applied by the next run when that is mechanical (see
-:func:`apply_decisions`), recorded in ``applied`` and the ``applied.json`` ledger; otherwise it is
-listed under ``run.accepted_waiting`` with the reason, for a lane.
+one is settled, and an accepted one is applied by the next run when that is mechanical, or when
+the night no longer detects it (see :func:`apply_decisions`), recorded in ``applied`` and the
+``applied.json`` ledger; otherwise it is listed under ``run.accepted_waiting`` with the reason,
+for a lane.
 
 The inputs are private, and so is the document: point ``--publish-dir`` at a folder that is
 never in a repository. The host's memory is checked before every model call; under the floor
@@ -163,17 +164,80 @@ def _same_file(sources: Sequence[str]) -> Optional[str]:
     return str(a)
 
 
+def _paths(sources: Sequence[str]) -> List[str]:
+    """The source paths without line numbers, each once, in order."""
+    out: List[str] = []
+    for s in sources:
+        path = _LINE.sub("", str(s))
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def _accepted_at(at) -> Optional[float]:
+    """The decision's ``at`` as a POSIX time; None when it is missing or not an ISO time. A time
+    without an offset is read as the host's local time."""
+    if not isinstance(at, str) or not at:
+        return None
+    try:
+        when = _dt.datetime.fromisoformat(at[:-1] + "+00:00" if at.endswith("Z") else at)
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.astimezone()).timestamp()
+
+
+def _edit_flags(paths: Sequence[str], at) -> List[str]:
+    """For each path, whether the file changed after the acceptance: so a lane can tell an edit
+    that never reached the files the scan reads from one that did and left the finding."""
+    accepted = _accepted_at(at)
+    flags = []
+    for path in paths:
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            flags.append(f"{path} (cannot be read)")
+            continue
+        if accepted is None:
+            flags.append(f"{path} (acceptance time unknown)")
+        elif mtime > accepted:
+            flags.append(f"{path} (edited after acceptance; the finding persists)")
+        else:
+            flags.append(f"{path} (not edited since acceptance)")
+    return flags
+
+
+def complete_kinds(steps: Dict[str, dict]) -> set:
+    """The kinds whose producer ran complete tonight: the inventory's always, ``contradiction``
+    only when the judge ran (not skipped, not errored, not off). Only for these can a finding's
+    absence mean it is gone."""
+    kinds = {"no-mechanism", "near-duplicate", "oversized-index"}
+    con = steps.get("contradictions", {})
+    if not con.get("skipped") and not con.get("error") and con.get("judge") != "off":
+        kinds.add("contradiction")
+    return kinds
+
+
 def apply_decisions(
     decisions: Dict[str, dict],
     applied: Sequence[dict],
     known: Dict[str, dict],
     now: Optional[str] = None,
+    detected: Optional[Dict[str, dict]] = None,
+    complete: Optional[set] = None,
+    day: Optional[str] = None,
 ):
-    """(the applied ledger with tonight's additions, the accepted ids still waiting). Only what
-    needs no judgement is applied here: a near-duplicate whose two sources are one file read
-    through a symlinked folder (nothing to merge; the inventory now reads each folder once).
-    Every other accepted id waits, with its reason, for a lane; a rejected id needs nothing."""
+    """(the applied ledger with tonight's additions, the accepted ids still waiting).
+
+    An accepted id is applied when that needs no judgement: a near-duplicate whose two sources
+    are one file read through a symlinked folder (nothing to merge; the inventory now reads each
+    folder once). With ``detected`` (tonight's findings by id, decided ones included, each with
+    ``kind`` and ``sources``) and ``complete`` (:func:`complete_kinds`), the night also re-checks
+    every other accepted id: one whose kind ran complete and that is no longer detected is
+    applied ("no longer detected"); one still detected waits, naming its files and whether each
+    was edited after the acceptance; one whose kind did not run complete waits, not re-checked.
+    Without ``detected`` every other accepted id waits for a lane. A rejected id needs nothing."""
     now = now or _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    complete = complete if complete is not None else set()
     ledger = [a for a in applied if isinstance(a, dict)]
     done = {a.get("id") for a in ledger}
     waiting = []
@@ -181,14 +245,46 @@ def apply_decisions(
         if not isinstance(d, dict) or d.get("decision") != "accept" or pid in done:
             continue
         prop = known.get(pid)
+        if prop is None and detected is not None and pid in detected:
+            prop = detected[pid]  # never published (decided before it showed), but found tonight
         if prop is None:
             waiting.append({"id": pid, "reason": "not in any published night"})
             continue
-        real = _same_file(prop.get("sources", [])) if prop.get("kind") == "near-duplicate" else None
+        kind = prop.get("kind")
+        real = _same_file(prop.get("sources", [])) if kind == "near-duplicate" else None
+        if real is None and detected is not None:
+            if kind not in complete:
+                waiting.append(
+                    {
+                        "id": pid,
+                        "kind": kind,
+                        "reason": f"not re-checked tonight: {kind} producer incomplete",
+                    }
+                )
+            elif pid in detected:
+                files = _edit_flags(
+                    _paths(detected[pid].get("sources", []))[:MAX_SOURCES], d.get("at")
+                )
+                waiting.append(
+                    {"id": pid, "kind": kind, "reason": "still detected in " + "; ".join(files)}
+                )
+            else:
+                gone = ", ".join(_paths(prop.get("sources", []))[:MAX_SOURCES])
+                ledger.append(
+                    {
+                        "id": pid,
+                        "kind": kind,
+                        "decision": "accept",
+                        "by": d.get("by"),
+                        "at": d.get("at"),
+                        "applied_at": now,
+                        "sources": list(prop.get("sources", []))[:MAX_SOURCES],
+                        "result": f"no longer detected on {day}; the finding is gone from {gone}",
+                    }
+                )
+            continue
         if real is None:
-            waiting.append(
-                {"id": pid, "kind": prop.get("kind"), "reason": "needs a lane: not mechanical"}
-            )
+            waiting.append({"id": pid, "kind": kind, "reason": "needs a lane: not mechanical"})
             continue
         ledger.append(
             {
@@ -260,8 +356,11 @@ def run(
     day = check_day(day) if day is not None else _dt.date.today().isoformat()
     seen = dict(seen or {})
     out, dropped = [], 0
+    # Every finding tonight, decided ones too: an accepted id is re-checked against these.
+    detected: Dict[str, dict] = {}
     for p in proposals:
         pid = proposal_id(p)
+        detected.setdefault(pid, {"kind": p.kind, "sources": [str(s) for s in p.sources]})
         if pid in decisions:
             dropped += 1
             continue
@@ -272,13 +371,11 @@ def run(
     if collapsed_clones:
         steps["inventory"]["collapsed_clones"] = list(collapsed_clones)
     out.sort(key=lambda d: KIND_PRIORITY.index(d["kind"]) if d["kind"] in KIND_PRIORITY else 99)
+    # Only a kind whose producer ran complete tonight can be "no longer proposed" or "no longer
+    # detected".
+    complete = complete_kinds(steps)
     if route_roots:
-        # Every proposal, before the page's size cut, so a cut one is not counted as acted; and
-        # only a kind whose producer ran complete tonight can be "no longer proposed".
-        con = steps["contradictions"]
-        complete = {"no-mechanism", "near-duplicate", "oversized-index"}
-        if not con.get("skipped") and not con.get("error") and con.get("judge") != "off":
-            complete.add("contradiction")
+        # Every proposal, before the page's size cut, so a cut one is not counted as acted.
         steps["routing"] = route.route(
             out,
             route_roots,
@@ -288,7 +385,9 @@ def run(
             decisions=decisions,
             complete_kinds=complete,
         )
-    ledger, waiting = apply_decisions(decisions, applied or [], known or {})
+    ledger, waiting = apply_decisions(
+        decisions, applied or [], known or {}, detected=detected, complete=complete, day=day
+    )
     run_info = {"mempalace": _version(), "steps": steps, "decided_and_dropped": dropped}
     if waiting:
         run_info["accepted_waiting"] = waiting
