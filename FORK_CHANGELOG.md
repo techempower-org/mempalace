@@ -18,28 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
-## [2026-12-18]
-
-
-### Fixed
-
-
-- **a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path** (`HEAD` — pending resolution)
-  tests/ has no `__init__.py`, so `tests` is a namespace package over every
-  sys.path entry with a tests/ directory, and the editable install puts the main
-  checkout on sys.path. `from tests.test_x import Y` run from another tree loads
-  the main checkout's test_x (#546). #545 fixed the first site; the new
-  tests/test_no_sibling_test_namespace_imports.py walks every test module's AST
-  (tests/benchmarks excepted, a regular package run on request) and fails on an
-  import of `tests` or `tests.*`, or an `import_module("tests…")` call, with a
-  positive control for each form. It found two more: test_kg_normalize.py and
-  test_wing_split.py imported fakes from tests.test_rooms; both now load it by
-  file path.
-
-  *Tests:* 2 new cases (tests/test_no_sibling_test_namespace_imports.py)
-  *Files:* `tests/test_no_sibling_test_namespace_imports.py`, `tests/test_kg_normalize.py`, `tests/test_wing_split.py`
-
-
 ## [2026-12-17]
 
 

@@ -3,6 +3,7 @@ id: no-tests-namespace-imports
 date: '2026-12-18'
 bucket: Fixed
 commit: HEAD
+fork_pr: 739
 area: Testing
 summary: a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path
 body: |
