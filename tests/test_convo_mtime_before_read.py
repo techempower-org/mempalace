@@ -79,10 +79,13 @@ def _append_during(monkeypatch, name, path, text, seen):
 
 
 def _metas(palace, source, collection="mempalace_drawers"):
+    """The file's rows in ``collection``; [] when the collection was never created (the positive cases assert rows)."""
     client = chromadb.PersistentClient(path=palace)
-    return client.get_collection(collection).get(
-        where={"source_file": source}, include=["metadatas"]
-    )["metadatas"]
+    try:
+        col = client.get_collection(collection)
+    except Exception:
+        return []
+    return col.get(where={"source_file": source}, include=["metadatas"])["metadatas"]
 
 
 def _stamped(metas, pre_read):
@@ -234,3 +237,21 @@ def test_an_unreadable_file_sentinel_carries_the_pre_read_mtime(tmp_path, monkey
     metas = _metas(palace, str(path))
     assert metas and all(m.get("room") == "_registry" for m in metas), "the failed-read path ran"
     assert _stamped(metas, pre_read)
+
+
+def test_a_file_whose_pre_read_stat_fails_is_left_for_the_next_mine(tmp_path, monkeypatch):
+    """No pre-read mtime means no pass: filing would otherwise stat the file after the read."""
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / "flaky.txt"
+    path.write_text(_exchanges("ZETA"), encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    monkeypatch.setattr(convo_miner, "_source_mtime_now", lambda _src: None)
+
+    mine_convos(str(convos), palace, wing="w")
+    assert _metas(palace, str(path)) == [], "nothing filed or registered for it"
+
+    monkeypatch.undo()
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path / "config"))
+    mine_convos(str(convos), palace, wing="w")
+    assert any("ZETA" in d for d in _docs(palace, str(path))), "the next mine files it"

@@ -2108,7 +2108,14 @@ def _mine_convos_impl(
             files_skipped += 1
             continue
 
-        if not _is_regular_source_file(filepath, Path(convo_dir).expanduser().resolve()):
+        # Every stamp of this pass uses the mtime from before the read (see
+        # _source_mtime_now). A file that cannot be stat'ed here is left for
+        # the next mine: going on would let the filing step stat it after the
+        # read, which is the window this value closes.
+        read_mtime = _source_mtime_now(source_file)
+        if read_mtime is None or not _is_regular_source_file(
+            filepath, Path(convo_dir).expanduser().resolve()
+        ):
             files_skipped += 1
             continue
 
@@ -2118,8 +2125,6 @@ def _mine_convos_impl(
         # bytes appended since the last mine; it yields the normalized
         # transcript and authored_at in one pass (row a6cabee8). None: any
         # other file, read in full as before.
-        # Every stamp of this pass uses the mtime from before the read (see _source_mtime_now).
-        read_mtime = _source_mtime_now(source_file)
         incremental, partial = read_bounded(
             source_file, max_new_bytes, verbatim=cfg_verbatim, save=not dry_run
         )
