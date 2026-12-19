@@ -164,11 +164,20 @@ def test_unreadable_decisions_fail_rather_than_re_propose(tmp_path):
         nightly.load_decisions(bad, first_run=False)
 
 
-def test_a_first_run_creates_the_decisions_store_once_and_a_later_loss_fails(tmp_path):
+@pytest.mark.parametrize("umask", [0o077, 0o027, 0o022, 0o002])
+def test_a_first_run_creates_the_decisions_store_once_and_a_later_loss_fails(tmp_path, umask):
+    # The store is created 0640 under the umask in force: never wider than 0640, and narrower under a strict umask
+    # (0600 under 077 is the safer outcome). The test sets its own umask, so the tester's does not decide it.
     store = tmp_path / "d" / "decisions.json"
-    assert nightly.load_decisions(store, first_run=True) == {}
+    old = os.umask(umask)
+    try:
+        assert nightly.load_decisions(store, first_run=True) == {}
+    finally:
+        os.umask(old)
     assert store.read_text() == "{}\n"
-    assert stat.S_IMODE(os.stat(store).st_mode) == 0o640
+    mode = stat.S_IMODE(os.stat(store).st_mode)
+    assert mode & ~0o640 == 0, f"{mode:04o} has bits outside 0640"
+    assert mode == 0o640 & ~umask
     store.write_text('{"x": {"decision": "reject"}}')
     assert nightly.load_decisions(store, first_run=True) == {"x": {"decision": "reject"}}
     store.unlink()
