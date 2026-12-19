@@ -726,7 +726,13 @@ def _bm25_only_via_postgres(
             "_source_file_full": full_source,
             "_chunk_index": (metadata or {}).get("chunk_index"),
         }
-        if not _include_internal:
+        if _include_internal:
+            # The union merger keys a candidate on the same resolved drawer id
+            # the vector side reports (``_result_drawer_id``); with only the raw
+            # ``id`` a chunk the vector side already returned came back twice
+            # (xreview 731 r1 1).
+            entry["drawer_id"] = _result_drawer_id(metadata, drawer_id)
+        else:
             entry.pop("_source_file_full", None)
             entry.pop("_chunk_index", None)
         results.append(entry)
@@ -1085,13 +1091,15 @@ def _merge_bm25_union_candidates(
     selection skips docs whose embeddings are far from the query even when
     BM25 signal is strong.
 
-    Dedup is chunk-precise: the key is ``(drawer_id, _chunk_index)`` so two
-    drawers filed under one ``source_file`` (live-filed exchanges all use
-    chunk 0) don't collide, two files sharing a basename in different
-    directories don't collide, and a vector hit on chunk N of a drawer
-    doesn't block BM25 from contributing chunk M of the same drawer. Falls
-    back to ``(_source_file_full, _chunk_index)``, then ``source_file``,
-    only when the drawer id is absent.
+    Dedup is chunk-precise: the key is ``(drawer_id, _source_file_full,
+    _chunk_index)`` so two drawers filed under one ``source_file`` (live-filed
+    exchanges all use chunk 0) don't collide, two files sharing a basename in
+    different directories don't collide, and a vector hit on chunk N of a
+    drawer doesn't block BM25 from contributing chunk M of the same drawer.
+    Both arms (the capability path and postgres) report the resolved drawer
+    id the vector side uses. Falls back to ``(_source_file_full,
+    _chunk_index)``, then ``source_file``, when the drawer id or the chunk
+    index is absent.
 
     BM25-only additions carry ``distance=None`` unless a strict
     ``max_distance`` threshold is set. Under a threshold, union mode loads
@@ -1220,15 +1228,19 @@ def _merge_bm25_union_candidates(
 
     def _dedup_key(entry: dict):
         drawer_id = entry.get("drawer_id")
-        if drawer_id:
+        full = entry.get("_source_file_full")
+        ci = entry.get("_chunk_index")
+        if drawer_id and ci is not None:
             # Drawers filed one at a time (``file_conversation_exchange``,
             # the Hermes provider) share a ``source_file`` and all carry
             # ``chunk_index`` 0, so the pair cannot tell them apart. The
-            # logical drawer id plus chunk index names one stored chunk:
-            # chunks of one chunked drawer share the id but not the index.
-            return ("drawer", drawer_id, entry.get("_chunk_index"))
-        full = entry.get("_source_file_full")
-        ci = entry.get("_chunk_index")
+            # logical drawer id plus the full path and chunk index names one
+            # stored chunk: chunks of one chunked drawer share the id but not
+            # the index, and the path keeps apart rows of one parent filed
+            # under two sources (xreview 731 r1 2). Without a chunk index the
+            # id alone would collapse a parent's legacy rows, so those take
+            # the old fallback below.
+            return ("drawer", drawer_id, full or None, ci)
         if full and ci is not None:
             return (full, ci)
         # Fall back to basename only when richer metadata is missing —
