@@ -1055,7 +1055,11 @@ def _get_kg(canonical_path=None) -> KnowledgeGraph:
     # AGE path ignores it and keys on DSN instead.
     kg_backend = _config.kg_backend
     if kg_backend == "age":
-        from ..knowledge_graph_age import KnowledgeGraphAGE
+        from ..knowledge_graph_age import (
+            KnowledgeGraphAGE,
+            dsn_with_statement_timeout,
+            kg_statement_timeout_ms,
+        )
 
         dsn = _config.postgres_dsn
         if not dsn:
@@ -1070,7 +1074,10 @@ def _get_kg(canonical_path=None) -> KnowledgeGraph:
         with _kg_cache_lock:
             kg = _kg_by_path.get(cache_key)
             if kg is None:
-                kg = KnowledgeGraphAGE(dsn=dsn)
+                # Request path: bound every statement (#513); 0 in the env lifts it.
+                kg = KnowledgeGraphAGE(
+                    dsn=dsn_with_statement_timeout(dsn, kg_statement_timeout_ms())
+                )
                 _kg_by_path[cache_key] = kg
         return kg
 

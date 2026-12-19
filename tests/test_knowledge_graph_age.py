@@ -423,9 +423,9 @@ def test_age_stats_fast_path_matches_cypher_path():
 
 @pgmark
 def test_age_stats_falls_back_when_fast_path_raises(monkeypatch):
-    """If the backing tables aren't available (fresh palace, label not
-    created, exotic AGE version), ``stats()`` must transparently fall
-    through to the Cypher path and still return a correct envelope.
+    """If the backing-table counts fail (exotic AGE version), ``stats(allow_slow=True)``
+    falls through to the Cypher path and still returns a correct envelope; without
+    the flag it does not walk the graph (#513).
     """
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
 
@@ -435,11 +435,14 @@ def test_age_stats_falls_back_when_fast_path_raises(monkeypatch):
         kg.add_triple("A", "knows", "B")
         kg.add_triple("A", "knows", "C", valid_from="2020-01-01", valid_to="2021-01-01")
 
-        def boom(self):
+        def boom(self, allow_slow=False):
             raise RuntimeError("backing tables not available")
 
         monkeypatch.setattr(KnowledgeGraphAGE, "_stats_fast", boom)
-        s = kg.stats()
+        fast_only = kg.stats()
+        assert fast_only["triples"] is None
+        assert "allow_slow=True" in fast_only["reason"]
+        s = kg.stats(allow_slow=True)
         assert s["entities"] == 3
         assert s["triples"] == 2
         assert s["current_facts"] == 1
