@@ -11,6 +11,7 @@ created on first init and reused thereafter — initialization is idempotent.
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -37,6 +38,57 @@ def _load_psycopg2():
             'Install with: pip install "mempalace[postgres]"'
         ) from exc
     return psycopg
+
+
+# Request-path statement limit (#513). A KG statement that runs longer is
+# cancelled by the server, so a slow graph walk costs one failed query instead
+# of holding the instance lock (and every caller queued on it) for its whole
+# run. Applied to the MCP server's cached KG (``_call_kg``); offline tools that
+# build their own KnowledgeGraphAGE are not bounded by it.
+KG_STATEMENT_TIMEOUT_ENV = "MEMPALACE_KG_STATEMENT_TIMEOUT_MS"
+KG_STATEMENT_TIMEOUT_MS_DEFAULT = 5000
+
+
+def kg_statement_timeout_ms() -> int:
+    """The request-path KG statement limit in ms: the env override, else 5000; 0 means no limit."""
+    raw = os.environ.get(KG_STATEMENT_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return KG_STATEMENT_TIMEOUT_MS_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning(
+            "%s=%r is not an integer; using %d ms",
+            KG_STATEMENT_TIMEOUT_ENV,
+            raw,
+            KG_STATEMENT_TIMEOUT_MS_DEFAULT,
+        )
+        return KG_STATEMENT_TIMEOUT_MS_DEFAULT
+    return max(0, value)
+
+
+def dsn_with_statement_timeout(dsn: str, timeout_ms: int) -> str:
+    """``dsn`` whose connections cancel any statement running longer than ``timeout_ms`` (0: ``dsn`` unchanged).
+
+    The setting is appended to any ``options`` the DSN already carries, so a
+    ``search_path`` or other ``-c`` setting there survives; Postgres applies
+    ``-c`` settings in order, so this limit wins over an earlier
+    ``statement_timeout`` in the same options. Without the driver installed the
+    DSN is returned unchanged: the KG cannot connect without it anyway.
+    """
+    if timeout_ms <= 0:
+        return dsn
+    try:
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    except ImportError:
+        return dsn
+    existing = conninfo_to_dict(dsn).get("options") or ""
+    options = f"{existing} -c statement_timeout={int(timeout_ms)}".strip()
+    return make_conninfo(dsn, options=options)
+
+
+# Appended to every stats() ``reason`` (#513).
+_NO_WALK_REASON = "a full graph walk is not run here; stats(allow_slow=True) runs one"
 
 
 # Unique dollar-quote tag for the cypher() outer SQL boundary. Picked so
@@ -1336,7 +1388,7 @@ class KnowledgeGraphAGE:
                 n += 1
         return n
 
-    def stats(self) -> dict:
+    def stats(self, allow_slow: bool = False) -> dict:
         """Return aggregate counts mirroring the SQLite KG's ``stats()`` shape.
 
         Result keys match ``mempalace/knowledge_graph.py::KnowledgeGraph.stats``
@@ -1349,14 +1401,20 @@ class KnowledgeGraphAGE:
         - ``expired_facts`` — triples − current_facts
         - ``relationship_types`` — sorted distinct ``relation_type`` values
 
-        Tries ``_stats_fast`` first (SQL against the AGE backing label
-        tables — sub-ms on ≥1M edges because Postgres serves plain
-        ``count(*)`` straight off the visibility map without unwrapping
-        every value through agtype). Falls back to ``_stats_cypher`` when
-        the backing tables aren't available yet (fresh palace, label not
-        yet created, or non-standard AGE setup). The fallback runs three
-        full graph walks and is the slow path the issue measures at ~9s
-        on the production palace at ~1M entities / ~1.6M RELATION edges.
+        Runs ``_stats_fast`` (SQL against the AGE backing label tables —
+        sub-ms on ≥1M edges because Postgres serves plain ``count(*)``
+        straight off the visibility map without unwrapping every value
+        through agtype). A label that has not been created yet counts 0.
+
+        It never walks the graph unless ``allow_slow`` (#513): a full walk
+        took 10-20 s on ~1.6M RELATION edges, ran under ``self._lock``, and
+        under mine load stats() calls queued behind it for hours. When a
+        field's backing-table query fails, that field is ``None`` and
+        ``reason`` says which and why (``expired_facts`` is ``None`` with
+        ``current_facts``); when the counts themselves fail, every field is
+        ``None``. A dead connection is reconnected once and otherwise
+        raised, so ``tool_kg_stats`` still answers ``backend_unavailable``.
+        ``allow_slow=True`` restores the Cypher fallbacks, for offline tools.
 
         Implemented to close techempower-org/mempalace#96 (envelope
         shape) and #266 (performance — replaces the ~9s slow path with
@@ -1367,16 +1425,31 @@ class KnowledgeGraphAGE:
         # would clobber a concurrent writer's transaction without the guard.
         with self._lock:
             try:
-                return self._stats_fast()
+                return self._with_conn_retry(lambda: self._stats_fast(allow_slow=allow_slow))
             except Exception as exc:
-                try:
-                    self._conn.rollback()
-                except Exception:
-                    pass
-                logger.debug("stats() fast path unavailable, falling back to Cypher: %s", exc)
-                return self._stats_cypher()
+                self._rollback_quietly()
+                if allow_slow:
+                    logger.debug("stats() fast path unavailable, falling back to Cypher: %s", exc)
+                    return self._stats_cypher()
+                if self._is_connection_error(exc):
+                    raise
+                logger.warning(
+                    "stats(): backing-table counts failed (%s); not walking the graph",
+                    type(exc).__name__,
+                )
+                return {
+                    "entities": None,
+                    "triples": None,
+                    "current_facts": None,
+                    "expired_facts": None,
+                    "relationship_types": None,
+                    "reason": (
+                        f"the backing-table counts failed ({type(exc).__name__}); "
+                        + _NO_WALK_REASON
+                    ),
+                }
 
-    def _stats_fast(self) -> dict:
+    def _stats_fast(self, allow_slow: bool = False) -> dict:
         """Backing-table fast path for ``stats()``.
 
         Ported from palace-daemon ``f56e238`` — AGE registers each label
@@ -1387,81 +1460,140 @@ class KnowledgeGraphAGE:
         by AGE so the quoted-identifier names are mandatory; lowercase
         names 404.
 
-        ``current_facts`` and ``relationship_types`` use the agtype
-        ``->>`` operator to read the RELATION properties column as JSON.
-        Both are wrapped in savepoints so a missing-operator error (older
-        AGE without agtype ``->>`` support) only loses the savepoint, not
-        the outer transaction, and we transparently fall through to a
-        single Cypher walk for that one field.
+        ``current_facts`` and ``relationship_types`` read the RELATION
+        properties column with agtype ``->>`` and a key typed ``text``
+        (``properties->>'valid_to'::text``). The type matters: AGE defines
+        ``->>`` for an ``agtype``, ``text`` or ``integer`` right operand,
+        and an untyped literal resolves to ``agtype``, so
+        ``properties->>'valid_to'`` parses ``valid_to`` as agtype and fails
+        (``invalid input syntax for type agtype``, AGE 1.6). An AGE without
+        the ``text`` form gets one more try through
+        ``(properties::text)::jsonb->>``, slower (a re-parse per row) but
+        the form the rest of this module uses. A cancelled statement
+        (``statement_timeout``) is not retried.
 
-        Raises on backing-table miss (e.g. label not yet created on a
-        fresh palace) so the outer ``stats()`` method can fall back to
-        the full-Cypher path.
+        Each query runs in a savepoint, so a failure only loses the
+        savepoint, not the outer transaction. That field is then ``None``
+        with a ``reason`` (#513), or, with ``allow_slow``, one Cypher walk
+        for that field alone.
+
+        AGE creates a label's table on the label's first use, so a label
+        with no table yet (a fresh palace) counts 0 without a query.
         """
         graph = self.GRAPH_NAME
+        reasons: list[str] = []
         with self._conn.cursor() as cur:
-            cur.execute(f'SELECT count(*) FROM "{graph}"."Entity"')
+            cur.execute(
+                "SELECT to_regclass(%s), to_regclass(%s)",
+                (f'"{graph}"."Entity"', f'"{graph}"."RELATION"'),
+            )
             row = cur.fetchone()
-            entities = int(row[0]) if row else 0
+            has_entity, has_relation = (
+                (row[0] is not None, row[1] is not None) if row else (False, False)
+            )
 
-            cur.execute(f'SELECT count(*) FROM "{graph}"."RELATION"')
-            row = cur.fetchone()
-            triples = int(row[0]) if row else 0
+            entities = 0
+            if has_entity:
+                cur.execute(f'SELECT count(*) FROM "{graph}"."Entity"')
+                row = cur.fetchone()
+                entities = int(row[0]) if row else 0
 
-            # current_facts: prefer agtype ->> cast; on operator-missing
-            # error roll the savepoint back and fall through to Cypher
-            # for this field only.
+            triples = 0
+            if has_relation:
+                cur.execute(f'SELECT count(*) FROM "{graph}"."RELATION"')
+                row = cur.fetchone()
+                triples = int(row[0]) if row else 0
+
+            # current_facts: one backing-table count; on failure that field
+            # alone is None (or, with allow_slow, one Cypher walk).
             if triples == 0:
                 current = 0
             else:
-                cur.execute("SAVEPOINT stats_current")
-                try:
-                    cur.execute(
-                        f'SELECT count(*) FROM "{graph}"."RELATION" '
-                        "WHERE (properties->>'valid_to') IS NULL"
-                    )
-                    row = cur.fetchone()
-                    current = int(row[0]) if row else 0
-                    cur.execute("RELEASE SAVEPOINT stats_current")
-                except Exception as exc:
-                    cur.execute("ROLLBACK TO SAVEPOINT stats_current")
-                    cur.execute("RELEASE SAVEPOINT stats_current")
-                    logger.debug(
-                        "agtype ->> unavailable for current_facts, falling back to Cypher: %s",
-                        exc,
-                    )
-                    current = self._current_facts_cypher()
+                rows, exc = self._relation_property_query(
+                    cur,
+                    "stats_current",
+                    f'SELECT count(*) FROM "{graph}"."RELATION" WHERE ({{valid_to}}) IS NULL',
+                    "valid_to",
+                )
+                if exc is None:
+                    current = int(rows[0][0]) if rows else 0
+                else:
+                    if allow_slow:
+                        logger.debug(
+                            "agtype ->> unavailable for current_facts, falling back to Cypher: %s",
+                            exc,
+                        )
+                        current = self._current_facts_cypher()
+                    else:
+                        current = None
+                        reasons.append(f"current_facts: the count failed ({type(exc).__name__})")
 
-            # relationship_types: same savepoint pattern.
+            # relationship_types: the same, one DISTINCT over the table.
             if triples == 0:
                 relationship_types: list[str] = []
             else:
-                cur.execute("SAVEPOINT stats_types")
-                try:
-                    cur.execute(
-                        f"SELECT DISTINCT (properties->>'relation_type') "
-                        f'FROM "{graph}"."RELATION"'
-                    )
-                    rows = cur.fetchall()
+                rows, exc = self._relation_property_query(
+                    cur,
+                    "stats_types",
+                    f'SELECT DISTINCT ({{relation_type}}) FROM "{graph}"."RELATION"',
+                    "relation_type",
+                )
+                if exc is None:
                     relationship_types = sorted(r[0] for r in rows if isinstance(r[0], str))
-                    cur.execute("RELEASE SAVEPOINT stats_types")
-                except Exception as exc:
-                    cur.execute("ROLLBACK TO SAVEPOINT stats_types")
-                    cur.execute("RELEASE SAVEPOINT stats_types")
-                    logger.debug(
-                        "agtype ->> unavailable for relation_type, falling back to Cypher: %s",
-                        exc,
-                    )
-                    relationship_types = self._relationship_types_cypher()
+                else:
+                    if allow_slow:
+                        logger.debug(
+                            "agtype ->> unavailable for relation_type, falling back to Cypher: %s",
+                            exc,
+                        )
+                        relationship_types = self._relationship_types_cypher()
+                    else:
+                        relationship_types = None
+                        reasons.append(
+                            f"relationship_types: the query failed ({type(exc).__name__})"
+                        )
         self._conn.commit()
 
-        return {
+        result = {
             "entities": entities,
             "triples": triples,
             "current_facts": current,
-            "expired_facts": triples - current,
+            "expired_facts": None if current is None else triples - current,
             "relationship_types": relationship_types,
         }
+        if reasons:
+            result["reason"] = "; ".join(reasons) + "; " + _NO_WALK_REASON
+            logger.warning("stats(): %s", result["reason"])
+        return result
+
+    # The two ways to read one RELATION property as text, fastest first (see _stats_fast).
+    _PROPERTY_FORMS = (
+        "properties->>'{key}'::text",
+        "(properties::text)::jsonb->>'{key}'",
+    )
+    _QUERY_CANCELED = "57014"
+
+    def _relation_property_query(self, cur, savepoint: str, sql: str, key: str):
+        """Run ``sql`` with ``{key}`` filled by each property form in turn, each in ``savepoint``.
+
+        Returns ``(rows, None)`` from the first form that runs, else ``(None, exc)`` with
+        the last error. A cancelled statement is not tried again in the slower form.
+        """
+        exc: Exception | None = None
+        for form in self._PROPERTY_FORMS:
+            cur.execute(f"SAVEPOINT {savepoint}")
+            try:
+                cur.execute(sql.format(**{key: form.format(key=key)}))
+                rows = cur.fetchall()
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                return rows, None
+            except Exception as e:
+                cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                exc = e
+                if getattr(e, "sqlstate", None) == self._QUERY_CANCELED:
+                    break
+        return None, exc
 
     def _current_facts_cypher(self) -> int:
         """Cypher fallback for ``current_facts`` when the agtype ``->>``

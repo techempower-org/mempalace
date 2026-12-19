@@ -370,7 +370,7 @@ Returns the number of triples written.
 #### `stats`
 
 ```python
-def stats(self) -> dict
+def stats(self, allow_slow: bool = False) -> dict
 ```
 
 Return aggregate counts mirroring the SQLite KG's ``stats()`` shape.
@@ -385,15 +385,45 @@ the same envelope regardless of backend:
 - ``expired_facts`` — triples − current_facts
 - ``relationship_types`` — sorted distinct ``relation_type`` values
 
-Tries ``_stats_fast`` first (SQL against the AGE backing label
-tables — sub-ms on ≥1M edges because Postgres serves plain
-``count(*)`` straight off the visibility map without unwrapping
-every value through agtype). Falls back to ``_stats_cypher`` when
-the backing tables aren't available yet (fresh palace, label not
-yet created, or non-standard AGE setup). The fallback runs three
-full graph walks and is the slow path the issue measures at ~9s
-on the production palace at ~1M entities / ~1.6M RELATION edges.
+Runs ``_stats_fast`` (SQL against the AGE backing label tables —
+sub-ms on ≥1M edges because Postgres serves plain ``count(*)``
+straight off the visibility map without unwrapping every value
+through agtype). A label that has not been created yet counts 0.
+
+It never walks the graph unless ``allow_slow`` (#513): a full walk
+took 10-20 s on ~1.6M RELATION edges, ran under ``self._lock``, and
+under mine load stats() calls queued behind it for hours. When a
+field's backing-table query fails, that field is ``None`` and
+``reason`` says which and why (``expired_facts`` is ``None`` with
+``current_facts``); when the counts themselves fail, every field is
+``None``. A dead connection is reconnected once and otherwise
+raised, so ``tool_kg_stats`` still answers ``backend_unavailable``.
+``allow_slow=True`` restores the Cypher fallbacks, for offline tools.
 
 Implemented to close techempower-org/mempalace#96 (envelope
 shape) and #266 (performance — replaces the ~9s slow path with
 sub-100ms).
+
+## Functions
+
+### `kg_statement_timeout_ms`
+
+```python
+def kg_statement_timeout_ms() -> int
+```
+
+The request-path KG statement limit in ms: the env override, else 5000; 0 means no limit.
+
+### `dsn_with_statement_timeout`
+
+```python
+def dsn_with_statement_timeout(dsn: str, timeout_ms: int) -> str
+```
+
+``dsn`` whose connections cancel any statement running longer than ``timeout_ms`` (0: ``dsn`` unchanged).
+
+The setting is appended to any ``options`` the DSN already carries, so a
+``search_path`` or other ``-c`` setting there survives; Postgres applies
+``-c`` settings in order, so this limit wins over an earlier
+``statement_timeout`` in the same options. Without the driver installed the
+DSN is returned unchanged: the KG cannot connect without it anyway.

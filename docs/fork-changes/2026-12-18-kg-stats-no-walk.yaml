@@ -1,0 +1,32 @@
+seq: 235
+id: kg-stats-no-walk
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+area: Reliability
+summary: 'AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server''s KG statements time out after 5 s'
+body: |
+  The agtype `->>` reads in the AGE stats fast path failed, and each
+  `stats()` fell through to a full graph walk (10-20 s on about 1.6M
+  relation edges) under the instance lock, re-issued for hours after its
+  callers had timed out. On AGE 1.6 they fail on every call, not only
+  under load: an untyped key literal (`properties->>'valid_to'`) resolves
+  to `agtype ->> agtype` and is parsed as agtype. The key is now typed
+  (`properties->>'valid_to'::text`, about 7x faster than the
+  `(properties::text)::jsonb->>` form, which is kept as a second try for
+  an AGE without the text operator; a cancelled read is not retried).
+  `stats()` now runs only the backing-table
+  queries: a field whose query fails is null, with a `reason` naming the
+  field and the error class (`expired_facts` is null with `current_facts`),
+  and failed counts give an all-null envelope. The graph walks run only
+  behind `stats(allow_slow=True)`, for offline tools. A label with no table
+  yet (a fresh palace) counts 0 without a query. A dropped socket is
+  reconnected once and otherwise raised, so `mempalace_kg_stats` still
+  answers `backend_unavailable`. The MCP server's cached KG connection
+  cancels any statement after 5000 ms (`MEMPALACE_KG_STATEMENT_TIMEOUT_MS`,
+  0 lifts it); this bounds every KG tool on that connection, writes and
+  `mempalace_walk_palace` included.
+tests: 17 functions (test_kg_stats_no_walk.py) and a live-AGE test that fails if the fast path walks (test_knowledge_graph_age.py)
+files:
+- mempalace/knowledge_graph_age.py
+- mempalace/mcp_server/_guards.py
