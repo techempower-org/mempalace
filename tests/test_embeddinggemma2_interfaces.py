@@ -48,6 +48,7 @@ def test_cli_parser_dispatches_optional_search_controls(
         "n_results",
         "since",
         "before",
+        "drop_exhaust",  # #504: the CLI leaves exhaust-shaped hits out by default
         *expected_experimental,
     }
 

@@ -60,6 +60,8 @@ __all__ = [
     "EXHAUST_PREFIXES",
     "is_exhaust_text",
     "is_exhaust",
+    "EXHAUST_OVERFETCH",
+    "drop_exhaust_hits",
 ]
 
 # Rooms that hold bookkeeping rather than knowledge.
@@ -218,3 +220,29 @@ def is_exhaust(text, room="", drawer_id=""):
     if str(drawer_id or "").startswith("diary_"):
         return True
     return is_exhaust_text(text)
+
+
+# How many hits a filtered search asks for per hit it shows. The search is
+# made this much wider so that, after exhaust hits are dropped, ``--limit N``
+# still has N real hits to show in all but an exhaust-dominated result list.
+EXHAUST_OVERFETCH = 3
+
+
+def drop_exhaust_hits(hits, limit):
+    # type: (list, int) -> tuple
+    """``(kept, dropped)``: the search hits whose body is not exhaust, cut to ``limit``, and how many were.
+
+    A hit is judged by :func:`is_exhaust_text` on its ``text``: diff fragments,
+    prompt echoes, tool receipts, harness blocks. Unlike wake-up L1 and the
+    auto-query hook, an explicit search does not drop by room or diary id: it
+    labels a diary hit as one, and a diary chunk can be the very hit that
+    carries a correction (#451). Anything that is not a dict is kept as it is.
+    """
+    kept = []
+    dropped = 0
+    for hit in hits:
+        if isinstance(hit, dict) and is_exhaust_text(hit.get("text") or ""):
+            dropped += 1
+            continue
+        kept.append(hit)
+    return kept[: max(0, int(limit))], dropped

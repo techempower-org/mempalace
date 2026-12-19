@@ -202,8 +202,33 @@ def _first_curated_rank(hits) -> int | None:
     return None
 
 
+def _collapse_hits(hits: list, drop_exhaust: bool = False) -> int:
+    """Collapse identical-text copies in place and, when ``drop_exhaust``, drop exhaust hits too (#504).
+
+    Both free slots the same way, so both run before the depth decision and
+    the reserved curated slot: the ``short`` trigger then refills the freed
+    slots with ONE deeper fetch, and ``curated_first_rank`` and the truncation
+    see the list the reader will see. Returns how many exhaust hits it dropped.
+    """
+    collapse_identical_text(hits)
+    if not drop_exhaust:
+        return 0
+    from ..exhaust import drop_exhaust_hits
+
+    kept, dropped = drop_exhaust_hits(hits, len(hits))
+    hits[:] = kept
+    return dropped
+
+
 def _deep_fetch_when_nothing_curated(
-    hits: list, n_results: int, fetch, *, short: bool = False, warnings=None
+    hits: list,
+    n_results: int,
+    fetch,
+    *,
+    short: bool = False,
+    warnings=None,
+    drop_exhaust: bool = False,
+    dropped: list = None,
 ):
     """``(hits_to_rank, curated_first_rank)`` — one deeper fetch when needed.
 
@@ -214,6 +239,8 @@ def _deep_fetch_when_nothing_curated(
     deeper list is annotated and collapsed before return so the caller can rank
     it. A failed or unhelpful second call degrades to the shallow hits: the
     extra fetch is an optimisation, never a dependency — but never a SILENT one.
+    With ``drop_exhaust`` the deeper list loses its exhaust hits as the shallow
+    one did (#504), and the count is appended to ``dropped``.
     When the deeper call fails the daemon's own words are appended to
     ``warnings`` (the list the search header prints), so ``curated_first_rank:
     null`` is read as "the depth was not checked", not as "nothing curated
@@ -233,7 +260,9 @@ def _deep_fetch_when_nothing_curated(
     if not isinstance(deeper, list) or len(deeper) <= len(hits):
         return hits, _first_curated_rank(hits)
     annotate(deeper)
-    collapse_identical_text(deeper)
+    deeper_dropped = _collapse_hits(deeper, drop_exhaust)
+    if dropped is not None:
+        dropped.append(deeper_dropped)
     return deeper, _first_curated_rank(deeper)
 
 
@@ -290,8 +319,14 @@ def _fast_hits(query: str, limit: int, wing: str = None) -> list | None:
     return hits
 
 
-def _daemon_search_fast(query: str, n_results: int, wing: str = None) -> dict | None:
-    """BM25 fast path via GET /search/fast. Returns normalised data dict or None."""
+def _daemon_search_fast(
+    query: str, n_results: int, wing: str = None, *, drop_exhaust: bool = False
+) -> dict | None:
+    """BM25 fast path via GET /search/fast. Returns normalised data dict or None.
+
+    ``drop_exhaust`` leaves exhaust hits out before the depth decision (see
+    :func:`_collapse_hits`); ``exhaust_dropped`` counts them when non-zero.
+    """
     hits = _fast_hits(query, n_results, wing)
     if hits is None:
         return None
@@ -299,7 +334,7 @@ def _daemon_search_fast(query: str, n_results: int, wing: str = None) -> dict | 
     # Collapse BEFORE the depth decision and the reserved slot, so the trigger,
     # curated_first_rank and the truncation all see one list (#526 PR 3).
     shallow_n = len(hits)
-    collapse_identical_text(hits)
+    dropped = [_collapse_hits(hits, drop_exhaust)]
     warnings: list = []
     hits, curated_rank = _deep_fetch_when_nothing_curated(
         hits,
@@ -307,6 +342,8 @@ def _daemon_search_fast(query: str, n_results: int, wing: str = None) -> dict | 
         lambda limit: _fast_hits(query, limit, wing),
         short=len(hits) < min(n_results, shallow_n),
         warnings=warnings,
+        drop_exhaust=drop_exhaust,
+        dropped=dropped,
     )
     curated_hit = hits[curated_rank - 1] if curated_rank else None
     prefer_curated(hits)
@@ -322,13 +359,18 @@ def _daemon_search_fast(query: str, n_results: int, wing: str = None) -> dict | 
     }
     if warnings:
         data["warnings"] = warnings
+    if dropped[-1]:
+        data["exhaust_dropped"] = dropped[-1]
     return data
 
 
 def _daemon_search_hybrid(
-    query: str, n_results: int, wing: str = None, room: str = None
+    query: str, n_results: int, wing: str = None, room: str = None, *, drop_exhaust: bool = False
 ) -> dict | None:
-    """Hybrid search via POST /search/hybrid (vector + BM25 + AGE graph)."""
+    """Hybrid search via POST /search/hybrid (vector + BM25 + AGE graph).
+
+    ``drop_exhaust`` as in :func:`_daemon_search_fast`.
+    """
     body = {"query": query, "limit": n_results}
     if wing:
         body["wing"] = wing
@@ -342,7 +384,7 @@ def _daemon_search_hybrid(
     annotate(hits)
     if isinstance(hits, list):
         shallow_n = len(hits)
-        collapse_identical_text(hits)
+        dropped = [_collapse_hits(hits, drop_exhaust)]
 
         def _refetch(limit):
             wider_body = dict(body, limit=limit)
@@ -356,9 +398,13 @@ def _daemon_search_hybrid(
             _refetch,
             short=len(hits) < min(n_results, shallow_n),
             warnings=warnings,
+            drop_exhaust=drop_exhaust,
+            dropped=dropped,
         )
         if warnings:
             data["warnings"] = warnings
+        if dropped[-1]:
+            data["exhaust_dropped"] = dropped[-1]
         curated_hit = hits[curated_rank - 1] if curated_rank else None
         prefer_curated(hits)
         data["results"] = _truncate_reserving_curated(hits, n_results, curated_hit, curated_rank)
@@ -550,14 +596,17 @@ def _daemon_search_auto(args, n_results: int, tags):
     """
     if args.room or tags:
         return None
-    data = _daemon_search_fast(args.query, n_results, wing=args.wing)
+    drop_exhaust = _search_drops_exhaust(args)
+    data = _daemon_search_fast(args.query, n_results, wing=args.wing, drop_exhaust=drop_exhaust)
     if data is None:
         return None
     bm25_hits = data.get("results") or []
     if len(bm25_hits) >= n_results:
         return data
     try:
-        fb = _daemon_search_hybrid(args.query, n_results, wing=args.wing, room=args.room)
+        fb = _daemon_search_hybrid(
+            args.query, n_results, wing=args.wing, room=args.room, drop_exhaust=drop_exhaust
+        )
     except DaemonError as e:
         # The fallback is an optimisation; losing it must not lose the search.
         # But a reader of bm25's short list must know hybrid was not consulted,

@@ -1094,6 +1094,17 @@ def main():  # noqa: C901 — merged fork daemon-routing + upstream hub-forward 
     p_search.add_argument("--wing", default=None, help="Limit to one project")
     p_search.add_argument("--room", default=None, help="Limit to one room")
     p_search.add_argument(
+        "--include-exhaust",
+        action="store_true",
+        default=False,
+        help=(
+            "Keep exhaust-shaped hits: diff fragments, prompt echoes, tool receipts. "
+            "By default they are dropped, as in wake-up and the auto-query hook, and "
+            "the freed slots are refilled so --limit still counts real hits. Diary "
+            "hits are kept either way. For forensics."
+        ),
+    )
+    p_search.add_argument(
         "--all-classes",
         action="store_true",
         default=False,

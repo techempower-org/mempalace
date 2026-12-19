@@ -204,6 +204,7 @@ def _search_delegating(  # noqa: C901 — fork delegation + upstream window fenc
     include_media: bool = False,
     query_task: str = "search",
     all_classes: bool = False,
+    drop_exhaust: bool = False,
 ):
     """
     Search the palace. Returns verbatim drawer content.
@@ -214,19 +215,29 @@ def _search_delegating(  # noqa: C901 — fork delegation + upstream window fenc
 
     Delegates to ``search_memories`` so CLI and MCP callers share the same
     hybrid ranking, sqlite-BM25 fallback, and scope-aware warnings.
+
+    ``drop_exhaust`` (the CLI's default, #504) asks for a wider result and
+    leaves exhaust hits out before printing, so ``n_results`` counts real hits
+    (:func:`mempalace.exhaust.drop_exhaust_hits`). The BM25-only fallback for a
+    diverged index prints its own hits and is not filtered.
     """
+    from ..exhaust import EXHAUST_OVERFETCH, drop_exhaust_hits
+
+    fetch_n = n_results * EXHAUST_OVERFETCH if drop_exhaust else n_results
     if include_media or query_task != "search":
         result = search_memories(
             query,
             palace_path,
             wing=wing,
             room=room,
-            n_results=n_results,
+            n_results=fetch_n,
             since=since,
             before=before,
             include_media=include_media,
             query_task=query_task,
         )
+        if drop_exhaust and isinstance(result.get("results"), list):
+            result["results"] = drop_exhaust_hits(result["results"], n_results)[0]
         if result.get("error"):
             if result.get("error_class"):
                 # A model error: the details carry the explanation and the fix.
@@ -332,11 +343,13 @@ def _search_delegating(  # noqa: C901 — fork delegation + upstream window fenc
         wing=wing,
         room=room,
         tags=tags,
-        n_results=n_results,
+        n_results=fetch_n,
         since=since,
         before=before,
         all_classes=all_classes,
     )
+    if drop_exhaust and isinstance(result.get("results"), list):
+        result["results"] = drop_exhaust_hits(result["results"], n_results)[0]
     if "error" in result and not result.get("results"):
         if result.get("error_class"):
             # A model error (upstream C): one ``mempalace: <details>`` line on stderr, as upstream's CLI prints it.
