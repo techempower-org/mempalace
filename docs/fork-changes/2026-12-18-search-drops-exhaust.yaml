@@ -10,16 +10,18 @@ body: |
   echoes, tool receipts; #487), but `mempalace search`, the path an agent
   reads just before acting on a live host, still returned them: a search for
   a restart procedure came back with `=== DIFF:` fragments. Every search
-  route now drops hits whose body is exhaust-shaped and refills the freed
-  slots. The daemon's fast and hybrid routes drop them before their depth
-  decision and reserved curated slot, so their one deeper fetch refills
-  the list and the curated banner describes what the reader sees; the
-  other routes (the MCP fallback, a palace hub, the local JSON, compact and
-  table renderers) ask for three times the limit and cut back. Diary hits
-  are kept: search labels them, and one can carry a correction (#451).
-  `--include-exhaust` restores the old output; the number left out is in
-  `exhaust_dropped` and, unless quiet, on stderr.
-tests: 19 functions (test_search_exhaust.py), 22 perturbations red
+  route now drops hits whose body is exhaust-shaped. Each asks once for
+  the limit plus a small margin (half the limit, at least 3) and refills the
+  freed slots from it; exhaust never adds a second backend call, because the
+  pre-mutation hook searches on a latency budget and a deeper hybrid call
+  costs seconds on a large wing (#533). When the margin is not enough, the
+  search returns fewer hits. The daemon's fast and hybrid routes drop before
+  their reserved curated slot, so the curated banner describes what the
+  reader sees. Diary and bookkeeping-room hits are kept: search labels
+  diaries, and one can carry a correction (#451). `--include-exhaust`
+  restores the old output; the number left out is in `exhaust_dropped`
+  and, unless quiet, on stderr.
+tests: 23 functions (test_search_exhaust.py), 28 perturbations red
 files:
 - mempalace/exhaust.py
 - mempalace/cli/cmd_query.py

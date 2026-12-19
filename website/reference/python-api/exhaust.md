@@ -74,6 +74,20 @@ def is_exhaust(text, room = '', drawer_id = '')
 
 Full predicate: bookkeeping room, diary id, or an exhaust-shaped body.
 
+### `exhaust_fetch_limit`
+
+```python
+def exhaust_fetch_limit(limit)
+```
+
+How many hits a search that drops exhaust asks for: ``limit`` plus a small margin.
+
+The margin (half the limit, at least 3) comes back in the SAME call, so
+the slots dropped exhaust hits free are refilled without a second
+backend call; a search path with a latency budget (the pre-mutation hook)
+never pays for a deeper fetch because of exhaust. When the margin is not
+enough, the search returns fewer hits and says how many it left out.
+
 ### `drop_exhaust_hits`
 
 ```python
