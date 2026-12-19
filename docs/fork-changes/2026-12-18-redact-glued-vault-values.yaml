@@ -3,7 +3,8 @@ id: redact-glued-vault-values
 date: '2026-12-18'
 bucket: Fixed
 commit: HEAD
-area: Security
+fork_pr: 748
+area: Reliability
 summary: A strong vault value glued inside a longer token is redacted
 body: |
   The vault hash pass judges whole tokens, so a 10-character password glued

@@ -18,30 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
-## [2026-12-18]
-
-
-### Fixed
-
-
-- **A strong vault value glued inside a longer token is redacted** (`HEAD` — pending resolution)
-  The vault hash pass judges whole tokens, so a 10-character password glued
-  after 9 letters (one 19-character token) was stored as written. The build
-  now also writes `vault-hash-prefixes` (0600) beside the list: a keyed hash of
-  each strong value's first 10 characters and the set of those values'
-  lengths, never a value. The hash pass slides one 10-character window per
-  offset over each distinct token of 11 to 120 characters and, on a prefix
-  hit, confirms the full value only at the listed lengths, so a glued value
-  becomes `[redacted vault listed]`. A separate file, not a section of the
-  list, so an older reader never meets lines it would refuse. With no prefix
-  file the pass is unchanged; a prefix file that is unsafe or malformed fails
-  closed like the list. Context-only entries are not probed. On a document of
-  10,000 tokens the probe measured 1.6 times the pass without it.
-
-  *Tests:* 14 cases in 9 functions (test_redact_glued_vault_values.py)
-  *Files:* `mempalace/redact.py`, `mempalace/vault_hashes.py`, `tests/test_redact_glued_vault_values.py`
-
-
 ## [2026-12-17]
 
 
