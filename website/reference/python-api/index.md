@@ -147,6 +147,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.backends.base`](./backends/base) — Storage backend contract for MemPalace (RFC 001).
 - [`mempalace.backends.chroma`](./backends/chroma) — ChromaDB-backed MemPalace storage backend (RFC 001 reference implementation).
 - [`mempalace.backends.embedding_wrapper`](./backends/embedding_wrapper) — Core-side embedding adapter for explicit-vector backends.
+- [`mempalace.backends.judged`](./backends/judged) — Judged-class keys survive a write that replaces a drawer's metadata (#639).
 - [`mempalace.backends.milvus`](./backends/milvus) — Milvus backend for MemPalace.
 - [`mempalace.backends.pgvector`](./backends/pgvector) — Postgres + pgvector backend for MemPalace.
 - [`mempalace.backends.postgres`](./backends/postgres) — Optional PostgreSQL-backed MemPalace storage backend.

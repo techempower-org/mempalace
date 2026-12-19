@@ -544,6 +544,10 @@
         "link": "/reference/python-api/backends/embedding_wrapper"
       },
       {
+        "text": "mempalace.backends.judged",
+        "link": "/reference/python-api/backends/judged"
+      },
+      {
         "text": "mempalace.backends.milvus",
         "link": "/reference/python-api/backends/milvus"
       },
