@@ -36,6 +36,10 @@
         "link": "/reference/python-api/calibration"
       },
       {
+        "text": "mempalace.chunk_split",
+        "link": "/reference/python-api/chunk_split"
+      },
+      {
         "text": "mempalace.cli",
         "link": "/reference/python-api/cli"
       },

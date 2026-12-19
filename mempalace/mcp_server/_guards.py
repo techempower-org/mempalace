@@ -18,6 +18,20 @@ def _get_result_ids(result) -> list:
     return []
 
 
+def _get_result_metadatas(result) -> list:
+    """Return ``get()`` result metadatas (aligned with the ids) for typed and dict-like results."""
+    if result is None:
+        return []
+    metas = getattr(result, "metadatas", None)
+    if metas is None and isinstance(result, dict):
+        metas = result.get("metadatas")
+    if metas is None:
+        getter = getattr(result, "get", None)
+        if callable(getter) and not isinstance(result, dict):
+            metas = getter("metadatas")
+    return list(metas or [])
+
+
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description="MemPalace MCP Server")
     parser.add_argument(

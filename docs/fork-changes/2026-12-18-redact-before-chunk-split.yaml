@@ -1,0 +1,40 @@
+seq: 231
+id: redact-before-chunk-split
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+fork_pr: 741
+area: Reliability
+summary: a drawer above chunk_size is redacted whole before it is split, so a secret across a cut is no longer stored
+body: |
+  add_drawer, update_drawer and diary_write split text above chunk_size at
+  fixed offsets, and the backend redacts each stored chunk on its own (#596).
+  A secret that crossed a cut reached the redactor as two fragments, and a
+  fragment shorter than its rule's minimum was stored as it was. A fake
+  GitHub-shaped token placed across the first cut leaked at 21 of 39 cut
+  positions.
+  The new mempalace/chunk_split.py redacts the whole text once and then splits
+  it: on whitespace within the last quarter of chunk_size when there is any,
+  never inside a placeholder, and at chunk_size for a run with no whitespace.
+  A chunk that starts with a placeholder runs to its end, even past
+  chunk_size, so a placeholder is never cut at any chunk size.
+  All three writers use it. A drawer's id is still computed from its content
+  as given. add_drawer's idempotency check counts a chunked drawer as
+  already stored only when every chunk id of its new layout, or of the old
+  fixed-offset layout, is present. So content stored before this change is
+  not written a second time when it is added again. A torn write that left
+  only some rows is written again, not taken for done. Every new split row
+  records split_total, the count of its own layout: where the layouts overlap,
+  a torn new write that kept rows 0..n-1 fills every id of an n-row old layout,
+  and a layout counts as stored only when no row of it names a different total
+  (rows written before the marker carry none). add_drawer reports success, and
+  update_drawer deletes the old rows, only after every new chunk id reads back.
+  A check that judges each stored row on its own cannot see such a secret
+  either; drawers already stored this way need a separate repair.
+tests: 28 cases (tests/mcp/test_chunk_split_redaction.py)
+files:
+- mempalace/chunk_split.py
+- mempalace/mcp_server/tools_write.py
+- mempalace/mcp_server/tools_diary.py
+- mempalace/mcp_server/_guards.py
+- tests/mcp/test_chunk_split_redaction.py
