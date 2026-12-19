@@ -11,7 +11,7 @@ body: |
   palace's search, fits an isotonic calibrator and reports Brier and ECE
   before and after; `docs/operators/fitting-a-calibrator.md` explains the
   procedure and how to read the report. One fitted calibrator,
-  `mempalace/data/calibrators/jp_realm_v1.json` (939 samples, fitted
+  `mempalace/data/calibrators/calibrator_v1.json` (939 samples, fitted
   2026-09-10 on one production palace), ships as a reference. It is not a
   default: with neither `MEMPALACE_CALIBRATION_PATH` nor `calibration_path`
   set, search emits no `confidence` field, as before, because a calibrator
@@ -20,4 +20,4 @@ tests: 24 functions (test_fit_calibrator.py), 3 perturbations red
 files:
 - scripts/fit_calibrator.py
 - docs/operators/fitting-a-calibrator.md
-- mempalace/data/calibrators/jp_realm_v1.json
+- mempalace/data/calibrators/calibrator_v1.json

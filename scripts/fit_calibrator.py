@@ -9,7 +9,7 @@ Expected Calibration Error before vs. after.
 
 Per the test-on-our-corpus rule (feedback_test_retrieval_against_our_corpus):
 calibration distributions don't transfer between corpora. The shipped
-calibrator is named ``jp_realm_v1`` and is **not** wired as a default —
+calibrator is named ``calibrator_v1`` and is **not** wired as a default —
 it's specific to the maintainer's production palace. Users opt in by pointing
 ``MEMPALACE_CALIBRATION_PATH`` at it, or re-run this script against
 their own corpus.
@@ -52,8 +52,8 @@ Usage
     python scripts/fit_calibrator.py \\
         --probes scripts/probes_v2_git_derived.json \\
         --limit-per-probe 20 \\
-        --out mempalace/data/calibrators/jp_realm_v1.json \\
-        --label "jp_realm_v1"
+        --out mempalace/data/calibrators/calibrator_v1.json \\
+        --label "calibrator_v1"
 
 The script is CPU-only and offline-deterministic *given* a fixed
 ``(probes, hits)`` input — daemon nondeterminism (e.g. encoder updates,
@@ -350,12 +350,12 @@ def main(argv: Optional[list] = None) -> int:
     )
     parser.add_argument(
         "--out",
-        default=str(_REPO_ROOT / "mempalace" / "data" / "calibrators" / "jp_realm_v1.json"),
+        default=str(_REPO_ROOT / "mempalace" / "data" / "calibrators" / "calibrator_v1.json"),
         help="Where to write the fitted Calibrator JSON.",
     )
     parser.add_argument(
         "--label",
-        default="jp_realm_v1",
+        default="calibrator_v1",
         help="Provenance label baked into the calibrator JSON.",
     )
     parser.add_argument(

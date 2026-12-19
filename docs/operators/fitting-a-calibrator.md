@@ -41,7 +41,7 @@ Cosine-similarity distributions vary by:
 * **drawer chunking** — finer chunks → tighter local matches → higher
   similarities on average
 
-We ship one fitted calibrator (`mempalace/data/calibrators/jp_realm_v1.json`)
+We ship one fitted calibrator (`mempalace/data/calibrators/calibrator_v1.json`)
 as a reference artifact, fit against the maintainer's ~390K-drawer production
 corpus. It is **not** wired as a default — pointing every user at it
 would ship a calibrator that's wrong for them, and would silently change
@@ -121,7 +121,7 @@ report:
 
 ```
 === Calibration fit report ===
-  Label              : jp_realm_v1
+  Label              : calibrator_v1
   Probes             : 200
   Vector pairs       : <N>
   Positive rate      : <P>  (<K> positives)

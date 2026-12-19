@@ -285,13 +285,15 @@ class TestReportAsDict:
 
 
 class TestShippedCalibratorIsDataOnly:
-    """The fitted ``jp_realm_v1`` ships as an opt-in reference, never a default (#250).
+    """The fitted ``calibrator_v1`` ships as an opt-in reference, never a default (#250).
 
     It was fitted on one palace at one point in time; a default would silently
     change every search's confidence for palaces it was never fitted on.
     """
 
-    SHIPPED = Path(__file__).resolve().parent.parent / "mempalace/data/calibrators/jp_realm_v1.json"
+    SHIPPED = (
+        Path(__file__).resolve().parent.parent / "mempalace/data/calibrators/calibrator_v1.json"
+    )
 
     def test_it_loads_as_a_monotone_calibrator(self):
         from mempalace.calibration import Calibrator
