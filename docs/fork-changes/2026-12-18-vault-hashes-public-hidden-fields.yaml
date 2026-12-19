@@ -1,0 +1,29 @@
+seq: 234
+id: vault-hashes-public-hidden-fields
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+fork_pr: 747
+area: Reliability
+summary: A palace-public declaration also leaves out a hidden custom field equal to a declared value
+body: |
+  A vault item that keeps a public value in a hidden custom field, such as a
+  WiFi network's name next to its password, had that value hashed, so every
+  drawer that named the network was redacted. An item's "palace-public" text
+  field now also leaves out each hidden field (type 1) whose value, trimmed,
+  equals a declared value. Nothing else is demoted: a login password, its
+  history, a TOTP seed, a card or identity number, and a text field under a
+  secret label stay listed when they equal a declared value, and a label never
+  demotes a value. The minimum hashed length stays 6.
+  The match is exact and case-sensitive, against one declared token of the
+  same item: a substring, a prefix or a case variant of a declared token
+  leaves the hidden field listed, and so does a malformed declaration (not a
+  string, a hidden field, another name).
+  Known gap: a declaration lists tokens separated by whitespace or commas, so
+  a hidden value that itself contains a space (a network named "Home Net")
+  can never equal one token and stays listed. That over-redacts and never
+  lets a value through; widening the grammar would be its own change.
+tests: 32 cases in 10 functions (test_vault_hashes_coverage.py)
+files:
+- mempalace/vault_hashes.py
+- tests/test_vault_hashes_coverage.py
