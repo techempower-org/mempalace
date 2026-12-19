@@ -3,6 +3,7 @@ id: failure-shape-rank-by-source
 date: '2026-12-18'
 bucket: Fixed
 commit: HEAD
+fork_pr: 738
 area: Testing
 summary: the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug
 body: |

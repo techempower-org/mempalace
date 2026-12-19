@@ -18,26 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
-## [2026-12-18]
-
-
-### Fixed
-
-
-- **the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug** (`HEAD` — pending resolution)
-  scripts/failure_shape_recall.py's rank_of matched the expected slug anywhere in a
-  hit's JSON. Session transcripts mined into the wing under test discuss the records
-  and once held the trigger table itself, so a conversation about a record scored as
-  the record (#539: six B-blind rank-1 hits were that day's transcripts). A rank now
-  counts only a hit whose source file is <slug>.md; the old any-mention rank is
-  printed beside it as a `mention` column and never scored. The corpus control uses
-  the record rank too. docs/failure-shapes/README.md now says never to paste a
-  trigger table into a session mined into the wing under test.
-
-  *Tests:* 3 new cases, 1 updated (tests/test_failure_shape_recall.py)
-  *Files:* `scripts/failure_shape_recall.py`, `tests/test_failure_shape_recall.py`, `docs/failure-shapes/README.md`
-
-
 ## [2026-12-17]
 
 
