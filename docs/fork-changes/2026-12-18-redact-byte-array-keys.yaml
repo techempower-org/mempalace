@@ -5,20 +5,32 @@ bucket: Fixed
 commit: HEAD
 fork_pr: 746
 area: Reliability
-summary: A key written as a byte-array literal is redacted when a key word names it
+summary: A key written as a byte-array literal is redacted when its name is a key name
 body: |
   A 32-byte firmware key written as a Rust `[u8; 32]` literal was stored as
   written: each element is one to four characters, so no shape matched it. The
-  redactor now replaces an array of 16 or more byte values (0-255, decimal or
-  0x hex, an optional u8 suffix), 8 or more of them distinct, in square
-  brackets or braces, the closing bracket optional for a truncated quote, when
-  a key word (key, secret, psk, seed, salt, token, passw..., cred..., priv...)
-  starts within 64 characters before it. The placeholder is
-  `[redacted bytes sha256:...]` and the name before it stays. An array with no
-  key word before it stays, since lookup tables, pixels and glyphs are byte
-  arrays too; so does one of fewer than 16 values or fewer than 8 distinct
-  ones (a zeroed placeholder key). The scan is linear.
-tests: 13 cases in 11 functions (test_redact_byte_arrays.py)
+  redactor now replaces an array of 8 or more byte values (0-255, decimal or
+  0x hex, an optional u8 suffix), 5 or more of them distinct, in square
+  brackets or braces, with whitespace and comments (`#`, `//`, `/* */`)
+  allowed around each comma, when the array's name is a key name. The name
+  is the declared identifier left of `=` (less a type annotation and words
+  such as const, static, PROGMEM, `__attribute__`), or either of the last two
+  words of a label (a JSON key, `GROUP_KEY prefix:`, `GROUP_KEY was`), found
+  in the statement before the array up to 256 characters back. A key name has
+  a segment (split at `_ - .` and camelCase) that is key, secret, psk, seed,
+  salt, token, password, cred, priv and the like, or ends in key, secret or
+  token: `apiKey`, `signingKey`, `groupkey` are named; `keyboard_image`, and a
+  `CRC_TABLE` after prose that says "key", are not. The span runs through the
+  closing bracket; an array cut short by other text (`16 as u8`) runs on to
+  its own closing bracket within 4096 characters, else to the end of its
+  line, and a quote ending in `...` keeps it. The placeholder is
+  `[redacted bytes sha256:...]` and the name stays.
+  Bounds: up to 7 bytes stay visible; an array with no key name stays (lookup
+  tables, pixels and glyphs are byte arrays too); a name ending in "key" such
+  as `monkey_patch_count` is over-redacted. The rule is linear: one pass, a
+  256-character look back and at most a 4096-character tail per array;
+  measured worst 1.7 s per MB (repeated unclosed interrupted arrays).
+tests: 38 cases in 19 functions (test_redact_byte_arrays.py)
 files:
 - mempalace/redact.py
 - tests/test_redact_byte_arrays.py
