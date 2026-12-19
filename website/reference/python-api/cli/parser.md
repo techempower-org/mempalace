@@ -109,4 +109,12 @@ way to check a generated ``--items-file`` before it lands.
 def main()
 ```
 
-``mempalace`` entry point: ``_main`` plus the --json envelope for the text-only verbs (#617).
+CLI entry point for the ``mempalace`` console script: ``_main`` plus the --json envelope for the
+text-only verbs (#617).
+
+Side effect: pops ``PYTHONPATH`` from ``os.environ`` (see #1423) so
+any subprocess this CLI spawns inherits a clean env. Host applications
+that call ``main()`` programmatically should be aware that the parent
+process loses ``PYTHONPATH`` as well. Library imports
+(``import mempalace.searcher`` from a host app) do NOT trigger this
+side effect; only the CLI/MCP entry points pop the env var.

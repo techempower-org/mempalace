@@ -19,7 +19,7 @@ ENVELOPE = {
     "instructions init", "instructions search", "instructions mine", "instructions help", "instructions status",
     "instructions audit", "daemon start", "daemon stop", "daemon status", "daemon jobs", "daemon wait",
     "rooms list", "rooms add", "rooms rename", "rooms remove", "rooms propose", "rooms apply",
-    "update configure", "update check", "update plan", "palace set-embedder", "pending drain",
+    "palace set-embedder", "pending drain",
     "tunnels propose", "tunnels prune", "wings split", "kg normalize",
     "init", "mine", "sweep", "sync", "split", "export", "wake-up", "compress", "rules", "lookup-indexes", "repair",
     "repair-status", "migrate", "migrate-to-postgres", "migrate-wings", "purge", "replay",
@@ -33,6 +33,7 @@ NATIVE = {
     "drawer get", "drawer add", "drawer delete", "drawer update", "duplicate check",
     "hallway list", "hallway delete", "aaak spec", "diary write", "diary read", "diary agents",
     "kg add", "kg invalidate", "kg timeline",
+    "update configure", "update check", "update plan",
 }  # fmt: skip
 
 # the handler main() dispatches each verb's family to
@@ -367,3 +368,53 @@ def test_real_init_on_a_temp_dir_stops_at_its_first_question(tmp_path, monkeypat
     assert "asked" in doc["error"] and "--yes" in doc["error"]
     assert stdin.read() == "y\n"
     assert not (palace / "chroma.sqlite3").exists()
+
+
+# Review of #723: short aliases where a parser owns the long flag; positional text never switches the format;
+# update keeps its native JSON.
+@pytest.mark.parametrize(
+    "argv, flag",
+    [
+        (["logstream", "list", "-j"], "json"),
+        (["audit", "-j"], "json"),
+        (["audit", "-q"], "quiet"),
+    ],
+    ids=["logstream-list-j", "audit-j", "audit-q"],
+)
+def test_a_parser_with_its_own_long_flag_also_takes_the_short_one(argv, flag):
+    args = PARSER.parse_args([*argv[:-1], *_dummy_args(LEAVES[" ".join(argv[:-1])]), argv[-1]])
+    assert getattr(args, flag) is True
+
+
+def test_a_positional_spelled_like_the_flag_does_not_switch_to_json(tmp_path, monkeypatch, capsys):
+    seen = {}
+
+    def text(args):
+        seen["json"] = args.json
+        print("line one")
+
+    (tmp_path / "--json").mkdir()
+    monkeypatch.chdir(tmp_path)
+    code, out = _run(["split", "--dry-run", "--", "--json"], monkeypatch, capsys, "cmd_split", text)
+    assert seen == {"json": False}
+    assert out.out == "line one\n"
+
+
+def test_the_top_level_flag_still_reaches_a_verb_with_its_own_flag(monkeypatch, capsys):
+    seen = {}
+
+    def native(args):
+        seen["json"], seen["quiet"] = args.json, args.quiet
+        print(json.dumps({"ok": True}))
+
+    code, out = _run(["--json", "-q", "status"], monkeypatch, capsys, "cmd_status", native)
+    assert seen == {"json": True, "quiet": True}
+
+
+@pytest.mark.parametrize("action", ["configure", "check", "plan"])
+def test_update_keeps_its_native_json(action, monkeypatch, capsys):
+    def native(args):
+        print(json.dumps({"action": args.update_action}))
+
+    code, out = _run(_argv(f"update {action}", "--json"), monkeypatch, capsys, "cmd_update", native)
+    assert json.loads(out.out) == {"action": action}

@@ -760,7 +760,7 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
     parser.add_argument(
         "--json",
         "-j",
-        dest="json",
+        dest="json_top",
         action="store_true",
         default=False,
         help="Emit JSON to stdout (implies --quiet; suitable for shell pipelines)",
@@ -768,7 +768,7 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
     parser.add_argument(
         "--quiet",
         "-q",
-        dest="quiet",
+        dest="quiet_top",
         action="store_true",
         default=False,
         help="Suppress decorative output (headers, progress, routing announcement)",
@@ -3125,8 +3125,10 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         # cost the listing its --json.
         if has_nested and _sp_name not in ("wings", "tunnels"):
             continue
-        # A subparser that declares one of these itself keeps its own (upstream's ``audit --json``).
+        # A subparser that declares one of these itself keeps its own (upstream's ``audit --json``); it gains
+        # only the missing short alias.
         _own = {o for a in _sp._actions for o in a.option_strings}
+        _add_short_aliases(_sp, _own)
         if "--json" not in _own:
             _sp.add_argument(
                 "--json",
@@ -3154,6 +3156,7 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         for _nested in [a for a in _sp._actions if isinstance(a, argparse._SubParsersAction)]:
             for _leaf in _nested.choices.values():
                 _own = {o for a in _leaf._actions for o in a.option_strings}
+                _add_short_aliases(_leaf, _own)
                 if "--json" not in _own:
                     _flags = ["--json"] + (["-j"] if "-j" not in _own else [])
                     _leaf.add_argument(
@@ -3176,16 +3179,11 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
     args = parser.parse_args()
     _apply_backend_arg(args)
 
-    # When ``--json`` / ``--quiet`` was passed at top level, the
-    # subparser-side default would clobber it (argparse stores per-action
-    # defaults). Restore the top-level value if the subparser-side flag
-    # wasn't explicitly set. Cheapest way: check ``sys.argv`` for the
-    # token — explicit flag in argv means the user asked for it.
-    _argv_after_command = sys.argv[1:]
-    if any(t in ("--json", "-j") for t in _argv_after_command):
-        args.json = True
-    if any(t in ("--quiet", "-q") for t in _argv_after_command):
-        args.quiet = True
+    # The top-level flags parse into their own dests (a subparser's default would clobber a shared one), and
+    # the two are joined here. Nothing is read back from sys.argv, so a positional value spelled like a flag
+    # (``split -- --json``, a directory named ``--json``) never switches the output format (#617 review).
+    args.json = bool(getattr(args, "json", False) or args.json_top)
+    args.quiet = bool(getattr(args, "quiet", False) or args.quiet_top)
 
     # #617: main() wraps the text-only verbs' output in one JSON document when --json is on.
     if on_parsed is not None:
@@ -3407,6 +3405,26 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
 #   exempt    --json does not apply: ``hook run`` speaks the hook protocol's JSON; ``mcp`` and ``serve`` are
 #             long-running servers whose stdout is a protocol or a log, not a result.
 _JSON_EXEMPT = frozenset({"hook run", "mcp", "serve"})
+
+
+def _add_short_aliases(sp: argparse.ArgumentParser, own: set) -> None:
+    """``-j`` / ``-q`` for a parser whose own ``--json`` / ``--quiet`` lacks it (``audit``, ``logstream list``), as a
+    second store_true on the same dest; a short form the parser already uses for something else is left alone."""
+    for long_, short in (("--json", "-j"), ("--quiet", "-q")):
+        if long_ not in own or short in own:
+            continue
+        action = next(a for a in sp._actions if long_ in a.option_strings)
+        if isinstance(action, argparse._StoreTrueAction):
+            sp.add_argument(
+                short,
+                dest=action.dest,
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help=argparse.SUPPRESS,
+            )
+        own.add(short)
+
+
 _JSON_ENVELOPE = frozenset(
     {
         # leaves that had no --json flag at all
@@ -3427,9 +3445,6 @@ _JSON_ENVELOPE = frozenset(
         "rooms remove",
         "rooms propose",
         "rooms apply",
-        "update configure",
-        "update check",
-        "update plan",
         "palace set-embedder",
         "pending drain",
         "tunnels propose",
@@ -3537,7 +3552,16 @@ def _exit_code(code) -> int:
 
 
 def main():
-    """``mempalace`` entry point: ``_main`` plus the --json envelope for the text-only verbs (#617)."""
+    """CLI entry point for the ``mempalace`` console script: ``_main`` plus the --json envelope for the
+    text-only verbs (#617).
+
+    Side effect: pops ``PYTHONPATH`` from ``os.environ`` (see #1423) so
+    any subprocess this CLI spawns inherits a clean env. Host applications
+    that call ``main()`` programmatically should be aware that the parent
+    process loses ``PYTHONPATH`` as well. Library imports
+    (``import mempalace.searcher`` from a host app) do NOT trigger this
+    side effect; only the CLI/MCP entry points pop the env var.
+    """
     import io
 
     state = {}

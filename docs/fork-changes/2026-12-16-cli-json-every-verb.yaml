@@ -3,6 +3,7 @@ id: cli-json-every-verb
 date: '2026-12-16'
 bucket: Added
 commit: HEAD
+fork_pr: 723
 area: CLI
 summary: --json on every CLI verb; text-only verbs answer it with one JSON envelope
 body: |
@@ -18,7 +19,8 @@ body: |
   ``mempalace/cli/parser.py``; native is the rest):
 
   - **native**: the handler emits its own JSON document (``status``,
-    ``search``, ``drawer get`` …), unchanged.
+    ``search``, ``drawer get``, ``update configure|check|plan`` …),
+    unchanged.
   - **envelope**: the handler prints text only, so ``main()`` captures
     stdout and emits one document instead:
     ``{"command": "rooms list", "ok": true, "exit_code": 0,
@@ -42,8 +44,15 @@ body: |
   read and nothing past the question runs (init's "Mine this directory
   now? [Y/n]" took an empty line as yes). Pass the flag that answers it
   (``--yes``, ``--confirm``, ``--auto-mine``, ``--accept-external-llm``).
+  A parser that declares its own long flag (``audit --json``,
+  ``logstream list --json``) gains the missing short alias (``-j``, ``-q``)
+  unless it uses that letter for something else. The global flag parses
+  into its own destination and is joined with the verb's after parsing;
+  nothing is read back from ``sys.argv``, so a positional spelled like the
+  flag (``split -- --json``, a directory named ``--json``) never switches
+  the output format.
   Tracks techempower-org/mempalace#617.
-tests: 158 in tests/test_cli_json_every_verb.py (one per leaf for the flag, one per envelope verb for the document, placement, exit code, exception, native, exempt, no-flag; for prompts, one per prompting verb, a prompt that catches EOFError or Exception, input() restored, no-flag prompts unchanged, the prompting verbs re-derived from every input() in the source, a real init on a temp dir); 3 source-reading dispatch tests now read _main
+tests: 163 in tests/test_cli_json_every_verb.py (short aliases where a parser owns the long flag, a positional spelled like the flag, the global flag reaching a verb with its own, update kept native; one per leaf for the flag, one per envelope verb for the document, placement, exit code, exception, native, exempt, no-flag; for prompts, one per prompting verb, a prompt that catches EOFError or Exception, input() restored, no-flag prompts unchanged, the prompting verbs re-derived from every input() in the source, a real init on a temp dir); 3 source-reading dispatch tests now read _main
 files:
 - mempalace/cli/parser.py
 - tests/test_cli_json_every_verb.py
