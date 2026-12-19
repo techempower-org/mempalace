@@ -1779,8 +1779,9 @@ CODE_PLACEHOLDER = "[redacted code]"
 # (0-255, decimal or 0x hex, an optional u8 suffix), _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with
 # whitespace and comments (# ..., // ..., /* ... */ up to 256 characters) allowed around each comma, is redacted when
 # the NAME of the array is a key name (_bytes_named_key). The name is found in the statement before the array
-# (bracket, generic and paren groups and /* */ comments dropped, cut at the last ; { or }, up to _BYTES_LOOKBACK
-# characters back; a line break does not cut it, so "GROUP_KEY =" or "apiKey": on the line above the array names it).
+# (bracket, generic and paren groups and comments dropped, cut at the last ; { or }, up to _BYTES_LOOKBACK
+# characters back; a line break does not cut it, so "GROUP_KEY =" or "apiKey": names the array with a comment line
+# between them, a ":" or "=" inside that comment not taken for the operator).
 # The operator is the last = := => or label colon in it; a path separator (alloc::vec::Vec) is never one:
 # - a declaration (= := =>): the last identifier left of the operator, less a ": type" annotation and declaration
 #   words (const, static, PROGMEM, __attribute__ ...); whatever is right of it (vec!, bytes(, new byte[], a + ...)
@@ -1800,7 +1801,7 @@ CODE_PLACEHOLDER = "[redacted code]"
 # values (up to 7 bytes stay visible), a key name further back than the statement, an array spelled as a string
 # ("\x01\x02"), base64 or a hex string (the shapes see some of those), and a comment longer than 256 characters
 # inside the array (comments are bounded so that a failed match costs a constant per opener: a long line comment
-# after many openers, "key = [# " repeated, stays linear; the scaling tests measure each near-miss family).
+# after many openers, "key = [# " repeated, is measured by the scaling tests, family by family).
 _BYTE_VALUE = (
     r"(?:0[xX][0-9A-Fa-f]{1,2}|25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:_?u8)?(?![0-9A-Za-z])"
 )
@@ -1842,7 +1843,9 @@ _BYTES_TAIL_TOKEN = re.compile(
     r"//[^\n]{0,256}|#[^\n]{0,256}|/\*(?:[^*]|\*(?!/)){0,256}\*/"
     r"|\"(?:\\.|[^\"\\\n]){0,256}\"|'(?:\\.|[^'\\\n]){0,256}'|[\[\]{}]"
 )
-_BYTES_GROUP = re.compile(r"\[[^\[\]]*\]|<[^<>]*>|\([^()]*\)|/\*.*?\*/", re.S)
+_BYTES_GROUP = re.compile(
+    r"\[[^\[\]]*\]|<[^<>]*>|\([^()]*\)|/\*.*?\*/|//[^\n]*|(?<!\S)#\s[^\n]*", re.S
+)
 _BYTES_WORD = re.compile(r"\"[^\"\n]{1,128}\"|'[^'\n]{1,128}'|[A-Za-z_][A-Za-z0-9_]*")
 _BYTES_SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 

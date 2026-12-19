@@ -201,15 +201,34 @@ def test_values_above_255_are_not_a_byte_array():
         ('"apiKey":\n    ', "[", "]"),
         ("let group_key: [u8; 8] =\n    ", "[", "];"),
         ("secret_seed:\n  ", "[", "]"),  # a YAML flow sequence on the next line
-        ("token = (\n    ", "[", "]\n)"),  # a Python list inside a multi-line parenthesised assignment
+        # a Python list inside a multi-line parenthesised assignment
+        ("token = (\n    ", "[", "]\n)"),
+        # a call opened on the line between the name and the array: the name is two lines up
+        ("let secret =\n    alloc::vec::Vec::from(\n        ", "[", "]\n    );"),
+        ("token = bytes(\n    bytearray(\n        ", "[", "]\n    )\n)"),
     ],
-    ids=["c-decl", "json-label", "rust-let", "yaml-flow", "python-paren"],
+    ids=[
+        "c-decl",
+        "json-label",
+        "rust-let",
+        "yaml-flow",
+        "python-paren",
+        "rust-call-lines",
+        "python-call-lines",
+    ],
 )
-def test_a_name_on_the_line_above_the_array_names_it(decl, opener, closer):
+@pytest.mark.parametrize(
+    "between",
+    ["", "// from the vendor: do not log\n    ", "# note: from the vendor = v2\n    "],
+    ids=["adjacent", "slash-comment-line", "hash-comment-line"],
+)
+def test_a_name_on_the_line_above_the_array_names_it(decl, opener, closer, between):
+    if between.startswith("#") and decl.startswith(("const uint8_t", "let ")):
+        pytest.skip("a # line is not a comment in C or Rust")
     k = _key(8)
     body = opener + _dec(k) + closer[0]
-    text = decl + body + closer[1:]
-    assert R.redact(text) == decl + P(body) + closer[1:]
+    text = decl + between + body + closer[1:]
+    assert R.redact(text) == decl + between + P(body) + closer[1:]
 
 
 def test_a_label_on_an_earlier_line_of_prose_does_not_name_a_table():
@@ -242,7 +261,7 @@ def test_a_rust_path_alone_names_nothing():
 def test_a_bracket_in_a_comment_or_string_does_not_end_the_tail(noise):
     k = _key(11)
     head = "key = ["
-    body = _dec(k[:8]) + ", " + str(k[8]) + " as u8, " + noise + str(k[9]) + " as u8, " + str(k[10]) + " as u8]"
+    body = f"{_dec(k[:8])}, {k[8]} as u8, {noise}{k[9]} as u8, {k[10]} as u8]"
     text = head + body + ";"
     assert R.redact(text) == head[:-1] + P("[" + body) + ";"
 
@@ -256,7 +275,7 @@ def test_a_json_array_takes_its_own_key_not_the_field_before_it():
     assert R.redact(named) == '{"pixels": 0, "secret": ' + P("[" + _dec(k) + "]") + "}"
 
 
-# --- linear, on this rule alone, near-miss inputs ------------------------------------------------------------
+# --- scaling, measured per near-miss family (no general bound is claimed) -------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -270,9 +289,20 @@ def test_a_json_array_takes_its_own_key_not_the_field_before_it():
         lambda n: "k" * n + " = [1, 2, 3, 4, 5, 6, 7, 8]",  # a long name
         lambda n: "key = [# " * n,  # openers inside one long # line comment
         lambda n: "key = [// " * n,  # the same with // comments
-        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x /* ] " * n,  # tails with unclosed comments holding ]
+        # tails with unclosed comments holding ]
+        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x /* ] " * n,
     ],
-    ids=["mixed", "short", "unclosed", "open-comments", "long-gap", "long-name", "hash-line", "slash-line", "tail-comments"],
+    ids=[
+        "mixed",
+        "short",
+        "unclosed",
+        "open-comments",
+        "long-gap",
+        "long-name",
+        "hash-line",
+        "slash-line",
+        "tail-comments",
+    ],
 )
 def test_the_rule_scales_linearly_on_near_misses(scales_linearly, family):
     scales_linearly(family, R._redact_byte_arrays, n=2_000)
