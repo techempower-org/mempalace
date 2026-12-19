@@ -1776,42 +1776,145 @@ CODE_PLACEHOLDER = "[redacted code]"
 
 # A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
 # drawers): no shape sees it, each element being one to four characters. An array of _BYTES_MIN or more byte values
-# (0-255, decimal or 0x hex, an optional u8 suffix), _BYTES_MIN_DISTINCT or more of them distinct, in [] or {} (the
-# closing bracket may be missing: a truncated quote), is redacted when a key word starts within _BYTES_CUE_WINDOW
-# characters before it. Without a key word an array stays: lookup tables, pixels and glyphs are byte arrays too. Each
-# repetition of the list consumes one comma, so the scan is linear.
+# (0-255, decimal or 0x hex, an optional u8 suffix), _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with
+# whitespace and comments (# ..., // ..., /* ... */ up to 256 characters) allowed around each comma, is redacted when
+# the NAME of the array is a key name (_bytes_named_key). The name is found in the statement before the array
+# (bracket, generic and paren groups and /* */ comments dropped, cut at the last ; { } or line break, up to
+# _BYTES_LOOKBACK characters back):
+# - a declaration (= := =>): the last identifier left of the operator, less a ": type" annotation and declaration
+#   words (const, static, PROGMEM, __attribute__ ...); whatever is right of it (vec!, bytes(, new byte[], a + ...)
+#   does not matter;
+# - a label (: or no operator, as in JSON, YAML or prose): either of the last two words or quoted keys, less
+#   trailing connectors (is, was ...), so "GROUP_KEY prefix: [" and "GROUP_KEY was [" are named.
+# A name is a key name when one of its segments (split at _ - . spaces and camelCase) is a key word (key, secret,
+# psk, seed, salt, token, password, cred, priv ..., _BYTES_KEY_WORDS) or ends in key, secret or token (groupkey). So
+# "apiKey": [ and signingKey = [ are named, and keyboard_image = [ or a CRC_TABLE = [ after prose that says "key"
+# are not. Without a key name an array stays: lookup tables, pixels and glyphs are byte arrays too.
+# The span: the values through the closing bracket. An array cut short by text that is not a byte value (16 as u8, a
+# name) runs on to its own closing bracket (nesting counted) within _BYTES_TAIL_MAX characters, else to the end of
+# that line, so a valid prefix is never redacted with the rest of the secret left after it. A quote that stops at
+# "...", or at the end of the text, keeps that ending. Not matched (the bound): an array of fewer than _BYTES_MIN
+# values (up to 7 bytes stay visible), a key name further back than the statement, an array spelled as a string
+# ("\x01\x02"), base64 or a hex string (the shapes see some of those).
 _BYTE_VALUE = (
     r"(?:0[xX][0-9A-Fa-f]{1,2}|25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:_?u8)?(?![0-9A-Za-z])"
 )
-_BYTES_MIN = 16
-_BYTES_MIN_DISTINCT = 8
-_BYTES_CUE_WINDOW = 64
+_BYTES_MIN = 8
+_BYTES_MIN_DISTINCT = 5
+_BYTES_LOOKBACK = 256
+_BYTES_TAIL_MAX = 4096
+_BYTES_COMMENT = r"(?:#[^\n]*|//[^\n]*|/\*(?:[^*]|\*(?!/)){0,256}\*/)"
+_BYTES_GAP = r"(?:\s|" + _BYTES_COMMENT + r")*"
 _BYTE_ARRAY = re.compile(
-    r"[\[{]\s*(?:"
+    r"[\[{]"
+    + _BYTES_GAP
     + _BYTE_VALUE
-    + r")(?:\s*,\s*(?:"
+    + r"(?:"
+    + _BYTES_GAP
+    + ","
+    + _BYTES_GAP
     + _BYTE_VALUE
-    + r")){%d,}(?:\s*,)?(?:\s*[\]}])?" % (_BYTES_MIN - 1)
+    + r"){%d,}" % (_BYTES_MIN - 1)
+    + r"(?:"
+    + _BYTES_GAP
+    + r",)?(?:"
+    + _BYTES_GAP
+    + r"[\]}])?"
 )
-_BYTES_HINT = re.compile(r"[\[{]\s*[0-9]")
-_BYTES_CUE = re.compile(r"(?i)(?<![a-z])(?:key|secret|psk|seed|salt|token|passw|cred|priv)")
+_BYTES_GAP_RX = re.compile(_BYTES_GAP)
+_BYTES_COMMENT_RX = re.compile(_BYTES_COMMENT)
+_BYTES_KEY_WORDS = frozenset(
+    "key keys secret secrets psk seed seeds salt token tokens password passwords passwd pwd pass passphrase cred "
+    "creds credential credentials priv private privkey nonce hmac".split()
+)
+_BYTES_DECL_WORDS = frozenset(
+    "const static volatile final readonly mut pub let var auto constexpr inline extern unsigned signed private "
+    "public protected progmem attribute __attribute__ aligned packed section used alignas".split()
+)
+_BYTES_CONNECTORS = frozenset("is was are were reads equals of as now then".split())
+_BYTES_GROUP = re.compile(r"\[[^\[\]]*\]|<[^<>]*>|\([^()]*\)|/\*.*?\*/", re.S)
+_BYTES_WORD = re.compile(r"\"[^\"\n]{1,128}\"|'[^'\n]{1,128}'|[A-Za-z_][A-Za-z0-9_]*")
+_BYTES_SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+
+
+def _bytes_key_name(name: str) -> bool:
+    for seg in _BYTES_SEGMENT.findall(name):
+        s = seg.lower()
+        if s in _BYTES_KEY_WORDS or (len(s) > 3 and s.endswith(("key", "keys", "secret", "token"))):
+            return True
+    return False
+
+
+def _bytes_named_key(text: str, start: int) -> bool:
+    """Whether the array at ``start`` is named by a key name (see _BYTE_ARRAY)."""
+    stmt = text[max(0, start - _BYTES_LOOKBACK) : start]
+    for _ in range(8):  # innermost groups first; each round removes one level
+        reduced = _BYTES_GROUP.sub(" ", stmt)
+        if reduced == stmt:
+            break
+        stmt = reduced
+    stmt = stmt.rstrip()
+    stmt = stmt[max(stmt.rfind(c) for c in ";{}\n") + 1 :]
+    ops = list(re.finditer(r"=>|:=|(?<![=!<>])=(?!=)|:", stmt))
+    if ops and ops[-1].group(0) != ":":
+        left = stmt[: ops[-1].start()]
+        if ":" in left:
+            left = left[: left.rindex(":")]  # a "name: type" annotation
+        words = [w for w in _BYTES_WORD.findall(left) if w.lower() not in _BYTES_DECL_WORDS]
+        return bool(words) and _bytes_key_name(words[-1])
+    left = stmt[: ops[-1].start()] if ops else stmt
+    words = _BYTES_WORD.findall(left)
+    while words and words[-1].lower() in _BYTES_CONNECTORS:
+        words.pop()
+    return any(_bytes_key_name(w) for w in words[-2:])
+
+
+def _bytes_tail(text: str, m: re.Match) -> int:
+    """Where the redacted span of the array matched by ``m`` ends (see _BYTE_ARRAY)."""
+    end = m.end()
+    if text[end - 1] in "]}":
+        return end
+    rest = _BYTES_GAP_RX.match(text, end).end()
+    if rest >= len(text) or text.startswith(("...", "\u2026"), rest):
+        return end  # a quote cut short on purpose
+    opener = text[m.start()]
+    closer = "]" if opener == "[" else "}"
+    depth = 1
+    for b in re.finditer(r"[\[\]{}]", text[end : end + _BYTES_TAIL_MAX]):
+        c = b.group(0)
+        if c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if not depth:
+                return end + b.end()
+    line_end = text.find("\n", end)
+    return len(text) if line_end < 0 else line_end
 
 
 def _redact_byte_arrays(text: str) -> str:
-    if not _BYTES_HINT.search(text):
+    if "[" not in text and "{" not in text:
         return text
-
-    def replace(m: re.Match) -> str:
-        s = m.group(0)
-        found = re.findall(r"0[xX][0-9A-Fa-f]{1,2}|(?<![A-Za-z0-9])[0-9]+", s)  # not u8's 8
+    out, pos, scan = [], 0, 0
+    while True:
+        m = _BYTE_ARRAY.search(text, scan)
+        if not m:
+            break
+        scan = m.end()
+        found = re.findall(
+            r"0[xX][0-9A-Fa-f]{1,2}|(?<![A-Za-z0-9])[0-9]+", _BYTES_COMMENT_RX.sub(" ", m.group(0))
+        )
         values = {int(v, 16) if v[:2] in ("0x", "0X") else int(v) for v in found}
-        if len(values) < _BYTES_MIN_DISTINCT:
-            return s
-        if not _BYTES_CUE.search(text, max(0, m.start() - _BYTES_CUE_WINDOW), m.start()):
-            return s
-        return _placeholder("bytes", s)
-
-    return _BYTE_ARRAY.sub(replace, text)
+        if len(values) < _BYTES_MIN_DISTINCT or not _bytes_named_key(text, m.start()):
+            continue
+        end = _bytes_tail(text, m)
+        out.append(text[pos : m.start()])
+        out.append(_placeholder("bytes", text[m.start() : end]))
+        pos = scan = end
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _redact_codes(text: str) -> str:
