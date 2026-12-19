@@ -25,8 +25,8 @@ def storage_chunks(text: str, chunk_size: int) -> list
 
 ``text`` redacted as a whole, then split into documents of at most ``chunk_size`` characters.
 
-A placeholder longer than the room left in a chunk that it starts may overrun ``chunk_size``
-by its own length rather than be cut; placeholders are tens of characters, chunks hundreds.
+A chunk that starts with a placeholder runs to that placeholder's end, so it may be longer
+than ``chunk_size`` when the placeholder is; a placeholder is never cut.
 
 ### `legacy_chunk_count`
 

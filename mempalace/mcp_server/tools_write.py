@@ -611,33 +611,33 @@ def tool_add_drawer(
         base_meta.update(identity_metadata(source_file))
 
     base_meta["last_modified"] = base_meta["filed_at"]
-    # Idempotency. Three cases to detect a prior committed write:
-    # (a) Single-doc path: drawer_id row exists (the only id used).
-    # (b) Chunked path: probe the LAST chunk id — its presence implies
-    #     every earlier chunk also landed, since the batched upsert
-    #     is all-or-nothing.
-    # (c) Legacy pre-#1539 single-row write of oversized content under
-    #     drawer_id: probe drawer_id alongside the last chunk id so a
-    #     re-call with identical oversized content does not duplicate
-    #     the legacy row by adding fresh chunks under different ids.
-    #     The chunks are cut after a whole-text redaction, on word
-    #     boundaries (#667), so their count can differ from the fixed-offset
-    #     split older writes used: the old layout's last id is probed too.
+    # Idempotency. A prior committed write is one of:
+    # (a) Single-doc path: the drawer_id row (the only id used).
+    # (b) Chunked path: EVERY id of the layout. Chunks are cut after a whole-text
+    #     redaction, on word boundaries (#667), so their count can differ from the
+    #     fixed-offset split older writes used: the old layout counts too, whole.
+    #     A row of one layout is not enough. When the new layout is longer, the old
+    #     one's last id is an interior new row, and a torn write that left only it
+    #     must be written again, not taken for done (xreview r1). Not every backend
+    #     makes a batched upsert all-or-nothing, so completeness is checked here.
+    # (c) Legacy pre-#1539 single-row write of oversized content under drawer_id:
+    #     probed alongside, so a re-call does not add chunks beside the legacy row.
     from ..chunk_split import legacy_chunk_count, storage_chunks
 
+    layouts: list[set] = []
     if len(content) <= chunk_size:
         idempotency_probe_ids = [drawer_id]
         chunk_docs: list[str] = []
     else:
         chunk_docs = storage_chunks(content, chunk_size)
-        last_new = len(chunk_docs) - 1
-        last_old = legacy_chunk_count(content, chunk_size) - 1
-        idempotency_probe_ids = [drawer_id] + [
-            f"{drawer_id}_chunk_{i:06d}" for i in sorted({last_new, last_old})
-        ]
+        for count in {len(chunk_docs), legacy_chunk_count(content, chunk_size)}:
+            layouts.append({f"{drawer_id}_chunk_{i:06d}" for i in range(count)})
+        idempotency_probe_ids = [drawer_id] + sorted(set().union(*layouts))
     try:
         existing = col.get(ids=idempotency_probe_ids, include=[])
-        if _get_result_ids(existing):
+        found = set(_get_result_ids(existing))
+        # On the single-row path drawer_id is the only id probed, so any hit is it.
+        if (found and not layouts) or drawer_id in found or any(ids <= found for ids in layouts):
             outcome = {
                 "success": True,
                 "reason": "already_exists",
@@ -686,9 +686,9 @@ def tool_add_drawer(
 
         # Oversized content: split into bounded per-chunk drawers so the
         # embedding model never sees a document above ``chunk_size``.
-        # Single batched ``upsert`` so the embedding pass either commits
-        # every chunk or none — no half-written palace if the embedding
-        # model fails mid-loop (#1539).
+        # One batched ``upsert``, so an embedding failure mid-loop does not
+        # stop part-way on backends that commit a batch whole (#1539); the
+        # idempotency check above does not rely on that (xreview r1).
         chunk_ids = [f"{drawer_id}_chunk_{i:06d}" for i in range(len(chunk_docs))]
         chunk_metas = [
             {**base_meta, "chunk_index": i, "parent_drawer_id": drawer_id}
@@ -696,8 +696,8 @@ def tool_add_drawer(
         ]
         assert_no_collisions(list(zip(chunk_ids, chunk_metas)), col)
         col.upsert(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
-        # Probe the LAST chunk id, not the first — its presence confirms
-        # the whole batch landed, not just the leading row.
+        # Read back the LAST chunk id, not the first: the leading row alone
+        # says least about whether the batch landed.
         inserted = col.get(ids=[chunk_ids[-1]], include=[])
         if not _get_result_ids(inserted):
             raise RuntimeError(

@@ -29,10 +29,9 @@ def _cut(text: str, start: int, end: int, holds: list) -> int:
             end = space + 1
     for a, b in holds:
         if a < end < b:
-            if a > start:
-                end = a
-            elif b - start <= 2 * (end - start):
-                end = b
+            # A placeholder is never cut: the chunk ends before one it reaches into, and runs to
+            # the end of one it starts with, however long (xreview r1: a chunk under a placeholder).
+            end = a if a > start else b
             break
     return end
 
@@ -40,8 +39,8 @@ def _cut(text: str, start: int, end: int, holds: list) -> int:
 def storage_chunks(text: str, chunk_size: int) -> list:
     """``text`` redacted as a whole, then split into documents of at most ``chunk_size`` characters.
 
-    A placeholder longer than the room left in a chunk that it starts may overrun ``chunk_size``
-    by its own length rather than be cut; placeholders are tens of characters, chunks hundreds.
+    A chunk that starts with a placeholder runs to that placeholder's end, so it may be longer
+    than ``chunk_size`` when the placeholder is; a placeholder is never cut.
     """
     chunk_size = max(1, int(chunk_size or 1))
     if text == "":
