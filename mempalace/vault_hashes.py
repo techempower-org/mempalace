@@ -316,8 +316,9 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
                 continue
             if f["type"] in _SECRET_FIELD_TYPES:
                 v = f.get("value")
-                # a hidden field the owner declares public (an SSID kept next to its PSK) is left out, as is
-                if not (isinstance(v, str) and v.strip() in declared):  # its trimmed form; nothing else is demoted
+                # A hidden field the owner declares public (an SSID kept next to its PSK) is left out, in both
+                # forms add() would list; nothing else is demoted by a declaration.
+                if not (isinstance(v, str) and v.strip() in declared):
                     add(v)
             elif f["type"] == _TEXT_FIELD_TYPE and secret_label(f.get("name")):
                 add(f.get("value"))

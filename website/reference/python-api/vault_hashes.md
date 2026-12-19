@@ -13,7 +13,7 @@ The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashe
 list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
-seed, every hidden custom field and every text field under a secret label, a card's number and code, an identity's
+seed, every hidden custom field (less one the item declares "palace-public") and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
