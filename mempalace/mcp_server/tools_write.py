@@ -463,21 +463,17 @@ def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int)
     base_meta.pop("chunk_index", None)
     base_meta["parent_drawer_id"] = drawer_id
 
-    spans = (
-        [(0, "")]
-        if content == ""
-        else [
-            (start, content[start : start + chunk_size])
-            for start in range(0, len(content), chunk_size)
-        ]
-    )
+    from ..chunk_split import storage_chunks
+
+    # Redacted whole, then split off words and placeholders: a secret across a fixed
+    # offset would reach the per-document redaction as two short fragments (#667).
+    docs = storage_chunks(content, chunk_size)
 
     chunk_ids = []
     chunk_docs = []
     chunk_metas = []
 
-    for start, chunk_doc in spans:
-        chunk_index = start // chunk_size
+    for chunk_index, chunk_doc in enumerate(docs):
         chunk_ids.append(f"{drawer_id}_chunk_{chunk_index:06d}")
         chunk_docs.append(chunk_doc)
 
@@ -624,11 +620,21 @@ def tool_add_drawer(
     #     drawer_id: probe drawer_id alongside the last chunk id so a
     #     re-call with identical oversized content does not duplicate
     #     the legacy row by adding fresh chunks under different ids.
+    #     The chunks are cut after a whole-text redaction, on word
+    #     boundaries (#667), so their count can differ from the fixed-offset
+    #     split older writes used: the old layout's last id is probed too.
+    from ..chunk_split import legacy_chunk_count, storage_chunks
+
     if len(content) <= chunk_size:
         idempotency_probe_ids = [drawer_id]
+        chunk_docs: list[str] = []
     else:
-        last_chunk_idx = (len(content) - 1) // chunk_size
-        idempotency_probe_ids = [drawer_id, f"{drawer_id}_chunk_{last_chunk_idx:06d}"]
+        chunk_docs = storage_chunks(content, chunk_size)
+        last_new = len(chunk_docs) - 1
+        last_old = legacy_chunk_count(content, chunk_size) - 1
+        idempotency_probe_ids = [drawer_id] + [
+            f"{drawer_id}_chunk_{i:06d}" for i in sorted({last_new, last_old})
+        ]
     try:
         existing = col.get(ids=idempotency_probe_ids, include=[])
         if _get_result_ids(existing):
@@ -683,16 +689,11 @@ def tool_add_drawer(
         # Single batched ``upsert`` so the embedding pass either commits
         # every chunk or none — no half-written palace if the embedding
         # model fails mid-loop (#1539).
-        chunk_ids: list[str] = []
-        chunk_docs: list[str] = []
-        chunk_metas: list[dict] = []
-        for i in range(0, len(content), chunk_size):
-            chunk_idx = i // chunk_size
-            chunk_ids.append(f"{drawer_id}_chunk_{chunk_idx:06d}")
-            chunk_docs.append(content[i : i + chunk_size])
-            chunk_metas.append(
-                {**base_meta, "chunk_index": chunk_idx, "parent_drawer_id": drawer_id}
-            )
+        chunk_ids = [f"{drawer_id}_chunk_{i:06d}" for i in range(len(chunk_docs))]
+        chunk_metas = [
+            {**base_meta, "chunk_index": i, "parent_drawer_id": drawer_id}
+            for i in range(len(chunk_docs))
+        ]
         assert_no_collisions(list(zip(chunk_ids, chunk_metas)), col)
         col.upsert(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
         # Probe the LAST chunk id, not the first — its presence confirms

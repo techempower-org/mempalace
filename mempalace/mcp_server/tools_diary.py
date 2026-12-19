@@ -166,13 +166,16 @@ def tool_diary_write(
         # clash that should surface as an error rather than silently
         # overwrite the prior entry (cf. ``tool_add_drawer`` whose
         # content-hash ids are deliberately idempotent and use upsert).
+        # Redacted whole, then split off words and placeholders: a secret across a
+        # fixed offset would reach the per-document redaction as two fragments (#667).
+        from ..chunk_split import storage_chunks
+
         chunk_ids: list[str] = []
         chunk_docs: list[str] = []
         chunk_metas: list[dict] = []
-        for i in range(0, len(entry), chunk_size):
-            chunk_idx = i // chunk_size
+        for chunk_idx, chunk_doc in enumerate(storage_chunks(entry, chunk_size)):
             chunk_ids.append(f"{entry_id}_chunk_{chunk_idx:06d}")
-            chunk_docs.append(entry[i : i + chunk_size])
+            chunk_docs.append(chunk_doc)
             chunk_metas.append(
                 {
                     **base_metadata,

@@ -1,0 +1,186 @@
+"""A secret that straddles a chunk boundary is redacted whole, never judged in pieces (#667).
+
+Redaction runs at the backend write, once per stored document. When a drawer above
+``chunk_size`` is split first, a secret across the split reaches the redactor as two
+fragments, and each can be too short for its rule: the stored chunks then carry the secret.
+
+The token below is built at run time from random characters in the shape of a GitHub token,
+so no secret-shaped literal sits in the repository.
+"""
+
+import secrets
+import string
+
+from _mcp_server_helpers import (
+    _get_collection,
+    _patch_mcp_server,
+)
+
+
+def _fake_token() -> str:
+    alphabet = string.ascii_letters + string.digits
+    body = "".join(secrets.choice(alphabet) for _ in range(36))
+    return "ghp_" + body
+
+
+def _straddling(chunk_size: int, token: str, cut: int = 18) -> str:
+    """Prose of a few chunks with ``token`` across the first split, ``cut`` characters before it."""
+    lead = ("alpha beta gamma delta " * 200)[: chunk_size - cut - 1] + " "
+    tail = " " + ("epsilon zeta eta theta " * 200)[: chunk_size + 200]
+    return lead + token + tail
+
+
+def _stored_text(palace_path, parent_id: str) -> str:
+    _client, col = _get_collection(palace_path)
+    del _client
+    got = col.get(where={"parent_drawer_id": parent_id})
+    ordered = sorted(zip(got["metadatas"], got["documents"]), key=lambda p: p[0]["chunk_index"])
+    return "".join(doc for _meta, doc in ordered)
+
+
+def _leaked(stored: str, token: str, n: int = 8) -> list:
+    """Every ``n``-character run of the token's random body that survives in ``stored``."""
+    body = token[4:]
+    return [body[i : i + n] for i in range(len(body) - n + 1) if body[i : i + n] in stored]
+
+
+class TestChunkSplitRedaction:
+    def test_add_drawer_redacts_a_token_across_the_split(self, monkeypatch, config, palace_path, kg):
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer
+
+        token = _fake_token()
+        content = _straddling(config.chunk_size, token)
+        result = tool_add_drawer(wing="w", room="r", content=content)
+        assert result["success"] is True and result["chunks"] > 1
+
+        stored = _stored_text(palace_path, result["drawer_id"])
+        assert _leaked(stored, token) == [], "a run of the token's body was stored"
+        assert "[redacted github" in stored
+
+    def test_update_drawer_redacts_a_token_across_the_split(
+        self, monkeypatch, config, palace_path, seeded_collection, kg
+    ):
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace.mcp_server import tool_update_drawer
+
+        token = _fake_token()
+        content = _straddling(config.chunk_size, token)
+        result = tool_update_drawer("drawer_proj_backend_aaa", content=content)
+        assert result["success"] is True and result["chunks"] > 1
+
+        stored = _stored_text(palace_path, "drawer_proj_backend_aaa")
+        assert _leaked(stored, token) == [], "a run of the token's body was stored"
+        assert "[redacted github" in stored
+
+    def test_the_cut_point_does_not_matter(self, monkeypatch, config, palace_path, kg):
+        """Every split position inside the token, not one lucky cut."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer
+
+        failures = []
+        for cut in range(1, 40):
+            token = _fake_token()
+            content = _straddling(config.chunk_size, token, cut=cut)
+            result = tool_add_drawer(wing="w", room=f"r{cut}", content=content)
+            stored = _stored_text(palace_path, result["drawer_id"])
+            if _leaked(stored, token):
+                failures.append(cut)
+        assert failures == [], f"the token's body survived at cuts {failures}"
+
+    def test_diary_write_redacts_a_token_across_the_split(self, monkeypatch, config, palace_path, kg):
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_diary_write
+
+        token = _fake_token()
+        written = tool_diary_write(
+            agent_name="TestAgent", entry=_straddling(config.chunk_size, token), topic="general"
+        )
+        assert written["success"] is True and written["chunks"] > 1
+
+        stored = _stored_text(palace_path, written["entry_id"])
+        assert _leaked(stored, token) == [], "a run of the token's body was stored"
+        assert "[redacted github" in stored
+
+    def test_a_readd_of_content_stored_in_the_old_layout_is_already_there(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """Chunks used to be cut at fixed offsets. Content stored that way, added again, must not
+        be written a second time under the new cut: the old layout's last chunk id is probed."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer, tool_delete_drawer
+
+        content = "word " * (config.chunk_size // 2) + "tail"
+        first = tool_add_drawer(wing="w", room="r", content=content)
+        assert first["success"] is True and first["chunks"] > 1
+        drawer_id = first["drawer_id"]
+        assert tool_delete_drawer(drawer_id)["success"] is True
+
+        size = config.chunk_size
+        old = [content[i : i + size] for i in range(0, len(content), size)]
+        _client2, col = _get_collection(palace_path)
+        del _client2
+        col.upsert(
+            ids=[f"{drawer_id}_chunk_{i:06d}" for i in range(len(old))],
+            documents=old,
+            metadatas=[
+                {"wing": "w", "room": "r", "chunk_index": i, "parent_drawer_id": drawer_id}
+                for i in range(len(old))
+            ],
+        )
+        again = tool_add_drawer(wing="w", room="r", content=content)
+        assert again.get("reason") == "already_exists"
+
+
+class TestStorageChunks:
+    def test_the_pieces_join_to_the_redacted_text(self):
+        from mempalace.chunk_split import storage_chunks
+        from mempalace.redact import redact
+
+        token = _fake_token()
+        text = _straddling(800, token)
+        pieces = storage_chunks(text, 800)
+        assert "".join(pieces) == redact(text)
+        assert token not in "".join(pieces)
+
+    def test_a_cut_lands_on_whitespace_when_there_is_some_near(self):
+        from mempalace.chunk_split import storage_chunks
+
+        text = " ".join(f"word{i:04d}" for i in range(600))
+        pieces = storage_chunks(text, 800)
+        assert len(pieces) > 1
+        for piece, after in zip(pieces, pieces[1:]):
+            assert len(piece) <= 800
+            assert piece[-1].isspace() or after[0].isspace(), (
+                f"a cut inside a word: ...{piece[-8:]!r} | {after[:8]!r}..."
+            )
+
+    def test_a_cut_never_lands_inside_a_placeholder(self):
+        from mempalace.chunk_split import storage_chunks
+        from mempalace.redact import _PLACEHOLDER_RX
+
+        for cut in range(1, 45):
+            pieces = storage_chunks(_straddling(800, _fake_token(), cut=cut), 800)
+            whole = "".join(pieces)
+            found = len(_PLACEHOLDER_RX.findall(whole))
+            assert found >= 1
+            assert sum(len(_PLACEHOLDER_RX.findall(p)) for p in pieces) == found, f"cut {cut}"
+
+    def test_a_run_with_no_whitespace_is_still_cut_at_chunk_size(self):
+        from mempalace.chunk_split import storage_chunks
+
+        pieces = storage_chunks("X" * 10000, 800)
+        assert [len(p) for p in pieces] == [800] * 12 + [400]
+
+    def test_empty_text_is_one_empty_chunk(self):
+        from mempalace.chunk_split import storage_chunks
+
+        assert storage_chunks("", 800) == [""]
