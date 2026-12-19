@@ -50,7 +50,7 @@ True when a judged drawer's text changed after its verdict (see the module docst
 ### `carry_judged_batch`
 
 ```python
-def carry_judged_batch(collection: Any, ids: list, documents: list, metadatas: Optional[list]) -> Optional[list]
+def carry_judged_batch(collection: Any, ids: list, documents: list, metadatas: Optional[list], normalize: Optional[Callable[[Any], str]] = None) -> Optional[list]
 ```
 
 Apply :func:`carry_judged` to a write batch against the rows ``collection`` holds now.
@@ -58,3 +58,7 @@ Apply :func:`carry_judged` to a write batch against the rows ``collection`` hold
 For backends whose upsert replaces metadata wholesale. One ``get`` by id; rows that do not
 exist yet pass through unchanged. Returns ``metadatas`` itself when no stored row carries a
 judged key, so an ordinary first mine pays one lookup and no copy.
+
+``normalize`` is the backend's own storage cleaning (NUL bytes, lone surrogates): the incoming
+text is compared as it will be stored, so text the backend stores unchanged is not marked.
+The caller validates batch lengths first.

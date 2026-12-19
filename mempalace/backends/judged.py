@@ -26,7 +26,7 @@ the change's fork-change entry).
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 JUDGED_KEYS = ("judged_class", "judged_at", "judges")
 REJUDGE_KEY = "judged_rejudge"
@@ -67,13 +67,21 @@ def needs_rejudge(meta: Optional[dict]) -> bool:
 
 
 def carry_judged_batch(
-    collection: Any, ids: list, documents: list, metadatas: Optional[list]
+    collection: Any,
+    ids: list,
+    documents: list,
+    metadatas: Optional[list],
+    normalize: Optional[Callable[[Any], str]] = None,
 ) -> Optional[list]:
     """Apply :func:`carry_judged` to a write batch against the rows ``collection`` holds now.
 
     For backends whose upsert replaces metadata wholesale. One ``get`` by id; rows that do not
     exist yet pass through unchanged. Returns ``metadatas`` itself when no stored row carries a
     judged key, so an ordinary first mine pays one lookup and no copy.
+
+    ``normalize`` is the backend's own storage cleaning (NUL bytes, lone surrogates): the incoming
+    text is compared as it will be stored, so text the backend stores unchanged is not marked.
+    The caller validates batch lengths first.
     """
     if not ids:
         return metadatas
@@ -89,10 +97,11 @@ def carry_judged_batch(
         return metadatas
     out = []
     for index, rid in enumerate(ids):
-        new_meta = metadatas[index] if metadatas else None
+        new_meta = metadatas[index] if metadatas is not None else None
         if rid in found:
             prev_doc, prev_meta = found[rid]
-            out.append(carry_judged(prev_meta, prev_doc, new_meta, documents[index]))
+            new_doc = normalize(documents[index]) if normalize else documents[index]
+            out.append(carry_judged(prev_meta, prev_doc, new_meta, new_doc))
         else:
             out.append(dict(new_meta or {}))
     return out

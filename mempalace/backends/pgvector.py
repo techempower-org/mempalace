@@ -1230,7 +1230,13 @@ class PgVectorCollection(BaseCollection):
         self._ensure_table(dimension)
         metadatas = metadatas or [{} for _ in ids]
         # Judged-class keys survive the replace (#639; mempalace.backends.judged).
-        metadatas = carry_judged_batch(self, ids, documents, metadatas)
+        metadatas = carry_judged_batch(
+            self,
+            ids,
+            documents,
+            metadatas,
+            normalize=lambda d: strip_lone_surrogates(_strip_nul(d)),
+        )
         rows = [
             {
                 "id": str(doc_id),

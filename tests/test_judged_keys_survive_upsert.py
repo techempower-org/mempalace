@@ -285,3 +285,55 @@ def test_the_postgres_statement_carries_the_same_keys_as_the_reference_rule():
     listed = re.search(r"j\.key IN \(([^)]*)\)", _JUDGED_CARRY_SQL).group(1)
     assert tuple(k.strip().strip("'") for k in listed.split(",")) == CARRIED_KEYS
     assert f"'{REJUDGE_KEY}'" in _JUDGED_CARRY_SQL.split("THEN", 1)[1]
+
+
+def test_the_batch_helper_compares_the_text_as_the_backend_stores_it():
+    rows = _Rows({"a": ("ab", dict(FLAG))})
+    out = carry_judged_batch(
+        rows, ["a"], ["a\x00b"], [{}], normalize=lambda d: d.replace("\x00", "")
+    )
+    assert REJUDGE_KEY not in out[0] and out[0]["judged_class"] == "secret"
+    changed = carry_judged_batch(
+        rows, ["a"], ["a\x00bc"], [{}], normalize=lambda d: d.replace("\x00", "")
+    )
+    assert needs_rejudge(changed[0])
+
+
+def test_pgvector_does_not_mark_text_it_stores_unchanged(tmp_path, monkeypatch):
+    """A NUL byte pgvector strips on write is not a change of the judged text (#752 review).
+
+    The real client strips NUL bytes in ``upsert_rows``; the fake stores what it is given, so the
+    stored form ("ab") is seeded directly and the re-mine sends the raw source text."""
+    import mempalace.backends.pgvector as pgvector
+    from test_pgvector_backend import _collection, _FakePgVectorClient
+
+    _FakePgVectorClient.instances.clear()
+    monkeypatch.setattr(pgvector, "_PgVectorClient", _FakePgVectorClient)
+    for var in (
+        "MEMPALACE_PGVECTOR_DSN",
+        "MEMPALACE_PGVECTOR_NAMESPACE",
+        "MEMPALACE_PGVECTOR_SHARED_NAMESPACE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    _backend, col = _collection(tmp_path)
+    vec = [[0.1, 0.0, 0.0, 0.0]]
+    col.upsert(ids=["n1"], documents=["ab"], metadatas=[dict(SOURCE)], embeddings=vec)
+    col.update(ids=["n1"], metadatas=[dict(FLAG)])
+    col.upsert(ids=["n1"], documents=["a\x00b"], metadatas=[dict(SOURCE)], embeddings=vec)
+    meta, _ = _meta(col, "n1")
+    assert meta["judged_class"] == "secret" and not needs_rejudge(meta)
+    col.upsert(ids=["n1"], documents=["a\x00b grown"], metadatas=[dict(SOURCE)], embeddings=vec)
+    assert needs_rejudge(_meta(col, "n1")[0])
+
+
+def test_milvus_upsert_checks_batch_lengths_before_the_carry(tmp_path):
+    from test_milvus_backend import _new_lite_collection
+
+    _backend, _palace, col = _new_lite_collection(tmp_path)
+    vec = [[0.1, 0.0, 0.0, 0.0]]
+    col.upsert(ids=["m1"], documents=["t"], metadatas=[dict(SOURCE)], embeddings=vec)
+    col.update(ids=["m1"], metadatas=[dict(FLAG)])
+    with pytest.raises(ValueError, match="documents length"):
+        col.upsert(ids=["m1", "m2"], documents=["t"], metadatas=[{}, {}], embeddings=vec * 2)
+    with pytest.raises(ValueError, match="metadatas length"):
+        col.upsert(ids=["m1"], documents=["t"], metadatas=[], embeddings=vec)

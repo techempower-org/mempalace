@@ -22,7 +22,8 @@ body: |
   postgres does it inside its upsert statement (no extra round trip);
   sqlite_exact and rust_exact read the stored row inside the write transaction;
   pgvector, qdrant and milvus read the stored rows by id before the replacing
-  write (one get per upsert, not atomic with it). Chroma's upsert already keeps
+  write (one get per upsert, not atomic with it; the incoming text is compared
+  after the backend's own NUL/surrogate cleaning). Chroma's upsert already keeps
   omitted keys, so the flag survives there; chroma sets no re-judge mark (a read
   before every chroma write broke its lock and fake-collection contracts; the
   production palace is postgres). Metadata-only update() already merged on every
