@@ -1,0 +1,44 @@
+seq: 235
+id: redact-byte-array-keys
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+fork_pr: 746
+area: Reliability
+summary: A key written as a byte-array literal is redacted when its name is a key name
+body: |
+  A 32-byte firmware key written as a Rust `[u8; 32]` literal was stored as
+  written: each element is one to four characters, so no shape matched it. The
+  redactor now replaces an array of 8 or more byte values (0-255, decimal or
+  0x hex, an optional u8 suffix), 5 or more of them distinct, in square
+  brackets or braces, with whitespace and comments (`#`, `//`, `/* */`)
+  allowed around each comma, when the array's name is a key name. The name
+  is the declared identifier left of `=` (less a type annotation and words
+  such as const, static, PROGMEM, `__attribute__`), or either of the last two
+  words of a label on the label's own line after its last comma (a JSON key,
+  `GROUP_KEY prefix:`, `GROUP_KEY was`; in `{"secret": 0, "pixels": [...]}`
+  the name is `pixels`), found in the statement before the array up to 256
+  characters back. The statement runs across line breaks (a name on the line
+  above the array counts) and stops at `;`, `{` or `}`; a Rust path such as
+  `alloc::vec::Vec::from(` is never taken for a label colon. A key name has
+  a segment (split at `_ - .` and camelCase) that is key, secret, psk, seed,
+  salt, token, password, cred, priv and the like, or ends in key, secret or
+  token: `apiKey`, `signingKey`, `groupkey` are named; `keyboard_image`, and a
+  `CRC_TABLE` after prose that says "key", are not. The span runs through the
+  closing bracket; an array cut short by other text (`16 as u8`) runs on to
+  its own closing bracket within 4096 characters (brackets inside comments
+  and quoted literals of up to 256 characters are not counted), else to the
+  end of its line, and a quote ending in `...` keeps it. The placeholder is
+  `[redacted bytes sha256:...]` and the name stays.
+  Bounds: up to 7 bytes stay visible; an array with no key name stays (lookup
+  tables, pixels and glyphs are byte arrays too); a name ending in "key" such
+  as `monkey_patch_count` is over-redacted; a comment longer than 256
+  characters inside an array ends the match. Cost: comments are bounded at
+  256 characters, the look back at 256 and the tail at 4096 per array, so a
+  failed match costs a bounded amount per opener. Isolated scaling tests
+  measure each near-miss family, repeated openers inside one long `#` or `//`
+  line comment included; no general bound is claimed beyond those.
+tests: 38 cases in 19 functions (test_redact_byte_arrays.py)
+files:
+- mempalace/redact.py
+- tests/test_redact_byte_arrays.py
