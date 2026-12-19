@@ -2,7 +2,7 @@ seq: 231
 id: auto-query-design-signal
 date: '2026-12-18'
 bucket: Added
-commit: HEAD
+commit: c309d0b
 area: Search
 summary: auto-query fires on design intent (design, propose, a new hook/guard/tool) and searches all wings for prior art
 body: |
