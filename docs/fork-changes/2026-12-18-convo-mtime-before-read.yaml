@@ -16,7 +16,8 @@ body: |
   An append in that window leaves the stored mtime older than the file, so
   the next mine reads it. The project miner already pairs the mtime with
   its read (#22). Callers outside the loop that pass no mtime keep the
-  stat-at-filing behaviour.
-tests: 7 functions (test_convo_mtime_before_read.py), 11 perturbations red
+  stat-at-filing behaviour. A file that cannot be stat'ed before the read
+  is left for the next mine.
+tests: 8 functions (test_convo_mtime_before_read.py), 12 perturbations red
 files:
 - mempalace/convo_miner.py
