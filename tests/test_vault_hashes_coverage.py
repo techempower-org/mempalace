@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import secrets
 
 import pytest
 
@@ -487,3 +488,70 @@ def test_public_key_checks_scan_in_linear_time(scales_linearly):
         ),
         n=375,
     )
+
+
+# 2026-12-18: a hidden custom field holding a public value (a WiFi network's SSID kept next to its PSK) was listed, so
+# every drawer that named the network was redacted. A palace-public declaration now also leaves out a HIDDEN field
+# whose value equals a declared value; nothing else is demoted (a login password, its history, a TOTP seed, a card,
+# an identity or a secret-labelled text field equal to a declared value is still listed). Fakes built at run time.
+def _fake(prefix):
+    return prefix + secrets.token_hex(6)
+
+
+def _hidden(name, value):
+    return {"name": name, "type": 1, "value": value}
+
+
+def test_a_hidden_field_declared_public_is_not_listed():
+    ssid = _fake("fake-net-")
+    item = {"name": "n", "type": 1, "fields": [_hidden("WIFI_SSID", ssid), _declared(ssid)]}
+    kinds = _kinds([item])
+    assert ssid not in kinds
+
+
+def test_a_hidden_field_declared_public_is_left_out_trimmed_too():
+    ssid = _fake("fake-net-")
+    item = {"name": "n", "type": 1, "fields": [_hidden("WIFI_SSID", f" {ssid} "), _declared(ssid)]}
+    kinds = _kinds([item])
+    assert ssid not in kinds and f" {ssid} " not in kinds
+
+
+def test_an_undeclared_hidden_field_in_the_same_item_is_still_listed():
+    ssid, psk = _fake("fake-net-"), _fake("Pk")
+    item = {
+        "name": "n",
+        "type": 1,
+        "fields": [_hidden("WIFI_SSID", ssid), _hidden("WIFI_PASS", psk), _declared(ssid)],
+    }
+    kinds = _kinds([item])
+    assert ssid not in kinds and psk in kinds
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["login-password", "password-history", "totp", "secret-labelled-text"],
+)
+def test_a_declared_value_elsewhere_than_a_hidden_field_is_still_listed(where):
+    value = _fake("Dv")
+    item = {"name": "n", "type": 1, "fields": [_declared(value)]}
+    if where == "login-password":
+        item["login"] = {"password": value}
+    elif where == "password-history":
+        item["passwordHistory"] = [{"password": value}]
+    elif where == "totp":
+        item["login"] = {"totp": value}
+    else:
+        item["fields"].append({"name": "password", "type": 0, "value": value})
+    assert value in _kinds([item])
+
+
+def test_a_hidden_field_with_no_declaration_is_unchanged():
+    ssid = _fake("fake-net-")
+    assert ssid in _kinds([{"name": "n", "type": 1, "fields": [_hidden("WIFI_SSID", ssid)]}])
+
+
+def test_a_declaration_in_another_item_does_not_cover_a_hidden_field():
+    ssid = _fake("fake-net-")
+    mine = {"name": "a", "type": 1, "fields": [_hidden("WIFI_SSID", ssid)]}
+    other = {"name": "b", "type": 2, "fields": [_declared(ssid)]}
+    assert ssid in _kinds([mine, other])

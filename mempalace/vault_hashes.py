@@ -9,7 +9,7 @@ The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashe
 list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
-seed, every hidden custom field and every text field under a secret label, a card's number and code, an identity's
+seed, every hidden custom field (less one the item declares "palace-public") and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
@@ -106,9 +106,11 @@ _SLUG_WORD_MIN = 4
 #   key is "AGE-SECRET-KEY-1..."). This proves the string's encoded role, not that nobody uses it as a password: an
 #   accepted limit, since such a string is published by design;
 # - or when the item's owner declares it public: a plain text custom field named "palace-public" listing values
-#   (whitespace or comma separated) leaves exactly those out of that item's note tokens, and nothing else (a password
-#   or hidden field equal to one is still listed). For port names, fingerprints and any public value with no
-#   checkable encoding.
+#   (whitespace or comma separated) leaves exactly those out of that item's note tokens and its hidden custom fields
+#   (one whose value, trimmed, equals a declared value: an SSID kept next to its PSK, 2026-12-18), and nothing else
+#   (a login password, its history, a TOTP seed, a card, an identity number or a secret-labelled text field equal to
+#   one is still listed). For port names, fingerprints, network names and any public value with no checkable
+#   encoding.
 _NKEY = re.compile(r"[NCOAUX][A-Z2-7]{55}")
 _NKEY_PUBLIC_PREFIX = {13 << 3, 2 << 3, 14 << 3, 0, 20 << 3, 23 << 3}  # N C O A U X
 _AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
@@ -308,19 +310,22 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
             if isinstance(h, dict):
                 add(h.get("password"))
         fields = it.get("fields")
+        declared = _declared_public(fields)
         for f in fields if isinstance(fields, list) else []:
             if not isinstance(f, dict) or type(f.get("type")) is not int:
                 continue
-            if f["type"] in _SECRET_FIELD_TYPES or (
-                f["type"] == _TEXT_FIELD_TYPE and secret_label(f.get("name"))
-            ):
+            if f["type"] in _SECRET_FIELD_TYPES:
+                v = f.get("value")
+                # a hidden field the owner declares public (an SSID kept next to its PSK) is left out, as is
+                if not (isinstance(v, str) and v.strip() in declared):  # its trimmed form; nothing else is demoted
+                    add(v)
+            elif f["type"] == _TEXT_FIELD_TYPE and secret_label(f.get("name")):
                 add(f.get("value"))
         notes = it.get("notes")
         if isinstance(notes, str) and notes:
             if words is None:
                 words = dictionary_words()
             labelled, tokens = _note_secrets(notes, words)
-            declared = _declared_public(fields)
             for v in labelled:
                 add(v)
             for v in tokens:
