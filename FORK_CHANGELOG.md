@@ -141,6 +141,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/exhaust.py`, `mempalace/cli/cmd_query.py`, `mempalace/cli/cmd_sync.py`, `mempalace/cli/_hub.py`, `mempalace/cli/parser.py`, `mempalace/searcher/cli_search.py`
 
 
+- **A palace-public declaration also leaves out a hidden custom field equal to a declared value** ([`c9a0dcf`](https://github.com/techempower-org/mempalace/commit/c9a0dcf))
+  A vault item that keeps a public value in a hidden custom field, such as a
+  WiFi network's name next to its password, had that value hashed, so every
+  drawer that named the network was redacted. An item's "palace-public" text
+  field now also leaves out each hidden field (type 1) whose value, trimmed,
+  equals a declared value. Nothing else is demoted: a login password, its
+  history, a TOTP seed, a card or identity number, and a text field under a
+  secret label stay listed when they equal a declared value, and a label never
+  demotes a value. The minimum hashed length stays 6.
+  The match is exact and case-sensitive, against one declared token of the
+  same item: a substring, a prefix or a case variant of a declared token
+  leaves the hidden field listed, and so does a malformed declaration (not a
+  string, a hidden field, another name).
+  Known gap: a declaration lists tokens separated by whitespace or commas, so
+  a hidden value that itself contains a space (a network named "Home Net")
+  can never equal one token and stays listed. That over-redacts and never
+  lets a value through; widening the grammar would be its own change.
+
+  *Tests:* 32 cases in 10 functions (test_vault_hashes_coverage.py)
+  *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_coverage.py`
+
+
 - **a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path** ([`070eb9b`](https://github.com/techempower-org/mempalace/commit/070eb9b))
   tests/ has no `__init__.py`, so `tests` is a namespace package over every
   sys.path entry with a tests/ directory, and the editable install puts the main

@@ -2,8 +2,7 @@ seq: 234
 id: vault-hashes-public-hidden-fields
 date: '2026-12-18'
 bucket: Fixed
-commit: HEAD
-fork_pr: 747
+commit: c9a0dcf
 area: Reliability
 summary: A palace-public declaration also leaves out a hidden custom field equal to a declared value
 body: |
@@ -24,6 +23,7 @@ body: |
   can never equal one token and stays listed. That over-redacts and never
   lets a value through; widening the grammar would be its own change.
 tests: 32 cases in 10 functions (test_vault_hashes_coverage.py)
+fork_pr: 747
 files:
 - mempalace/vault_hashes.py
 - tests/test_vault_hashes_coverage.py

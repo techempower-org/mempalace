@@ -319,6 +319,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default) | — | [`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330) |
 | AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s | — | [`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08) |
 | `mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits | — | [`17bcd95`](https://github.com/techempower-org/mempalace/commit/17bcd95) |
+| A palace-public declaration also leaves out a hidden custom field equal to a declared value | — | [`c9a0dcf`](https://github.com/techempower-org/mempalace/commit/c9a0dcf) |
 | a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path | — | [`070eb9b`](https://github.com/techempower-org/mempalace/commit/070eb9b) |
 | the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is | — | [`2fc7b64`](https://github.com/techempower-org/mempalace/commit/2fc7b64) |
 | the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug | — | [`6d03565`](https://github.com/techempower-org/mempalace/commit/6d03565) |
