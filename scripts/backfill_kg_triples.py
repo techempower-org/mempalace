@@ -11,7 +11,7 @@ Wraps ``mempalace-kg-extract --backfill`` with operator ergonomics:
 Concurrency calibration
 -----------------------
 
-JP asked for 24 in-flight requests against the extractor. Morpheus's
+JP asked for 24 in-flight requests against the extractor. The
 worker uses ``asyncio + semaphore(N)`` to fan out, so a single python
 process with ``--workers 24`` keeps 24 concurrent HTTP requests against
 the llama-server endpoint. The llama-server runs with ``--parallel 8``

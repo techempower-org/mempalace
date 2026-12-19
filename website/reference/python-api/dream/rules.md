@@ -6,7 +6,7 @@ Verdicts on "no-mechanism" proposals, kept beside the judge's ledger (``judged.j
 
 The inventory flags a CLAUDE.md block as a rule with no mechanism by its words alone, and about half of those
 flags are wrong (the 2026-12-04 Opus review: 104 of 302 were not rules, 31 already named a mechanism). A
-verdict recorded here answers a flag until the block's text changes (Sen 2026-12-04 12:0x, three conditions):
+verdict recorded here answers a flag until the block's text changes (2026-12-04, three conditions):
 
 1. A verdict is keyed by :func:`mempalace.dream.inventory.block_key`, a digest of the block's own text. An edited
    block has a new key, so its old verdict no longer matches and is pruned the next night: it dies with the text.

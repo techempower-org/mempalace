@@ -116,7 +116,7 @@ _READ_CHUNK = 64 * 1024
 def _open_peer(request, timeout, deadline):
     # The shared opener: a 3xx is refused, never followed, so the bearer
     # token is never re-sent to wherever a peer points (PR 712). The
-    # deadline bounds every wait on the connection (Flow 164d75d9).
+    # deadline bounds every wait on the connection.
     return _net.urlopen(request, timeout=timeout, deadline=deadline)
 
 

@@ -162,8 +162,8 @@ def _enforce_embedder_identity(
     model_name = current.model_name
     key = (str(palace_path), str(collection_name), model_name)
     # A verdict holds for the store it was made on. A palace deleted and made again (or restored) at the same
-    # path in one process (a long-lived daemon; pytest reusing a passed test's tmp dir) reaches the same key
-    # (Flow 1c0ffeea). So a cache hit still reads this collection's identity, once (the read an uncached open
+    # path in one process (a long-lived daemon; pytest reusing a passed test's tmp dir) reaches the same key.
+    # So a cache hit still reads this collection's identity, once (the read an uncached open
     # makes), and runs the whole check on that read: a store that now records another model or dimension is
     # refused, one that records none is recorded when empty. What the cache still saves is the row check and
     # the warning for a populated legacy collection that recorded nothing then and records nothing now. A

@@ -84,7 +84,7 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, *, deadline=
     return opener.open(url, data, timeout)
 
 
-# --- Fork: the connection deadline (Flow 164d75d9) -------------------------
+# --- Fork: the connection deadline -------------------------
 #
 # urllib builds each connection through its handler's do_open(http_class,
 # req). The handlers below hand it a connection class that bounds connect
