@@ -1,0 +1,37 @@
+seq: 231
+id: auto-query-design-signal
+date: '2026-12-18'
+bucket: Added
+commit: HEAD
+area: Search
+summary: auto-query fires on design intent (design, propose, a new hook/guard/tool) and searches all wings for prior art
+body: |
+  A turn that proposes a new mechanism ("design a check for ...", "I propose
+  ...", "add a new guard that ...") often repeats work already decided or
+  built elsewhere, and none of the existing signals fired on it: it names no
+  entity, no identifier and no time. The classifier now has a design signal:
+  - signals.design_phrase() matches design/redesign (and inflections),
+    propose/proposal (and inflections) and "new" followed by mechanism, hook,
+    guard, gate, check, tool, service, subsystem or protocol; the match is
+    reported lowercased on SignalSet.design_phrase;
+  - the signal adds 4, so it fires alone at the balanced threshold;
+  - the router takes it right after an explicit request (priority 2.2) and
+    runs an unscoped mempalace_search (limit 10, union candidates), since
+    prior art for a design is rarely in the current project's wing;
+  - the formatter's signal summary names the phrase, with whitespace runs
+    collapsed so it stays one line;
+  - the runner skips the identifier BM25-fast shortcut on a design route,
+    so an identifier-only fast hit cannot stand in for the unscoped search
+    (identifier routes keep the shortcut).
+  Negative controls: plan, build, add, "new file", designer and purpose do
+  not fire.
+tests: 8 cases (TestDesign and a whitespace case in test_auto_query_signals.py, TestDesignRouting in test_auto_query_router.py, a design-vs-fast-route case in test_auto_query_quality.py)
+files:
+- mempalace/auto_query/__init__.py
+- mempalace/auto_query/signals.py
+- mempalace/auto_query/router.py
+- mempalace/auto_query/formatter.py
+- tests/test_auto_query_signals.py
+- tests/test_auto_query_router.py
+- tests/test_auto_query_quality.py
+- mempalace/auto_query/runner.py

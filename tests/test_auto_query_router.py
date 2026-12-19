@@ -469,3 +469,30 @@ class TestEdgeCases:
         assert hasattr(result, "tool")
         assert hasattr(result, "args")
         assert isinstance(result.args, dict)
+
+
+class TestDesignRouting:
+    """Design intent searches the user's words across every wing."""
+
+    def _design(self, text="propose a rate limiter for writes", wing="proj"):
+        s = _empty_signals(score=4, query_text=text, project_wing=wing)
+        s.design_phrase = "propose"
+        return s
+
+    def test_design_routes_to_unscoped_union_search(self):
+        call = pick_tool(self._design(), "balanced", _session(turn=2))
+        assert call.tool == "mempalace_search"
+        assert "rate limiter" in call.args["query"]
+        assert "wing" not in call.args
+        assert call.args["candidate_strategy"] == "union"
+
+    def test_design_outranks_entity(self):
+        s = self._design()
+        s.entity = [_entity_signal("Alice")]
+        s.total_score = 7
+        assert pick_tool(s, "balanced", _session(turn=2)).args.get("wing") is None
+        assert pick_tool(s, "balanced", _session(turn=2)).args["query"] != "Alice"
+
+    def test_no_design_phrase_no_design_route(self):
+        s = _empty_signals(score=4, query_text="propose a rate limiter", project_wing="proj")
+        assert pick_tool(s, "balanced", _session(turn=2)) is None

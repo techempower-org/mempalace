@@ -772,3 +772,53 @@ class TestLowercaseWingMatch:
         )
         names = [s.name for s in signals]
         assert "palace_daemon" in names
+
+
+# ---------------------------------------------------------------------------
+# Design intent
+# ---------------------------------------------------------------------------
+
+
+class TestDesign:
+    """A turn that sets out to design or propose something new fires a recall."""
+
+    def _sig(self, text):
+        return extract_signals(text, _session(), "", set())
+
+    def test_design_words_fire_alone_in_balanced_mode(self):
+        for text in (
+            "design a rate limiter for the hook",
+            "we should redesign the queue",
+            "propose a fix for the stale cache",
+            "write up a proposal for the retry policy",
+            "add a new mechanism that holds every write",
+            "this needs a new guard on push",
+            "designing the retry path now",
+        ):
+            s = self._sig(text)
+            assert s.design_phrase, text
+            assert s.total_score >= 4, text
+
+    def test_phrase_is_reported_lowercased(self):
+        assert self._sig("Propose a cache").design_phrase == "propose"
+        assert self._sig("a New Mechanism for it").design_phrase == "new mechanism"
+
+    def test_ordinary_work_turns_do_not_fire(self):
+        for text in (
+            "plan the next step",
+            "build it and run the tests",
+            "add a test for the parser",
+            "a new file in the docs folder",
+            "the designer field is empty",
+            "purpose of this flag",
+        ):
+            s = self._sig(text)
+            assert s.design_phrase == "", text
+            assert s.total_score < 4, text
+
+
+def test_design_phrase_collapses_whitespace_to_one_line():
+    from mempalace.auto_query.signals import design_phrase
+
+    assert design_phrase("we need a NEW\n\t   Hook here") == "new hook"
+    assert "\n" not in design_phrase("a new\nguard")

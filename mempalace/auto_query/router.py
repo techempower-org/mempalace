@@ -8,6 +8,7 @@ Priority order (from spec section 2):
   0.5 Resumption ask  -> mempalace_search      (the user asked to resume)
   1. Task resumption  -> mempalace_diary_read  (highest precision)
   2. Explicit hint     -> mempalace_search      (user is asking directly)
+  2.2 Design intent    -> mempalace_search      (past work on the topic, every wing)
   3. Entity + temporal -> mempalace_kg_query    (entity-scoped history)
   4. Entity only       -> mempalace_search      (entity-scoped)
   5. Temporal only     -> mempalace_search      (project-scoped recent)
@@ -119,6 +120,17 @@ def _select_tool(signals: SignalSet) -> Optional[MCPCall]:
         return MCPCall(
             tool="mempalace_search",
             args={"query": query, "limit": 10},
+        )
+
+    # Priority 2.2: Design intent ("design", "propose", "new mechanism").
+    # The user's own words, across every wing: the earlier attempt at the
+    # same mechanism often lives in another project's wing. Union adds the
+    # lexical arm, so a named mechanism ("rate limiter") is matched exactly.
+    if getattr(signals, "design_phrase", ""):
+        query = _sanitize_for_search(signals.query_text)
+        return MCPCall(
+            tool="mempalace_search",
+            args={"query": query, "limit": 10, "candidate_strategy": "union"},
         )
 
     # Priority 2.5: Identifier-shaped tokens — exact-match retrieval. Union

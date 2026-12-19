@@ -249,7 +249,10 @@ def run_auto_query(
     mcp_result = None
     fast_used = False
     ident_terms = [sig.name for sig in getattr(signals, "identifier", []) or []][:3]
-    if ident_terms and tool_call.tool == "mempalace_search":
+    # A design turn's unscoped search is the point of that route; an
+    # identifier-only fast hit must not stand in for it.
+    design_route = bool(getattr(signals, "design_phrase", ""))
+    if ident_terms and tool_call.tool == "mempalace_search" and not design_route:
         # One fast call per identifier (BM25-fast ANDs the terms of a single
         # query, so "NSAPI IP_VERSION_MISMATCH RAB" misses drawers that hold
         # only one of them), merged by drawer id, best rank first. ~25ms each.
