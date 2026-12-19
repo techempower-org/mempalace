@@ -191,6 +191,71 @@ def test_values_above_255_are_not_a_byte_array():
     assert R.redact(text) == text
 
 
+# --- review round 2: names across a line break, Rust paths, brackets in comments, JSON fields --------------------
+
+
+@pytest.mark.parametrize(
+    "decl, opener, closer",
+    [
+        ("const uint8_t GROUP_KEY[8] =\n    ", "{", "};"),
+        ('"apiKey":\n    ', "[", "]"),
+        ("let group_key: [u8; 8] =\n    ", "[", "];"),
+        ("secret_seed:\n  ", "[", "]"),  # a YAML flow sequence on the next line
+        ("token = (\n    ", "[", "]\n)"),  # a Python list inside a multi-line parenthesised assignment
+    ],
+    ids=["c-decl", "json-label", "rust-let", "yaml-flow", "python-paren"],
+)
+def test_a_name_on_the_line_above_the_array_names_it(decl, opener, closer):
+    k = _key(8)
+    body = opener + _dec(k) + closer[0]
+    text = decl + body + closer[1:]
+    assert R.redact(text) == decl + P(body) + closer[1:]
+
+
+def test_a_label_on_an_earlier_line_of_prose_does_not_name_a_table():
+    # control for the line-spanning statement: a key word in a heading two lines up is not the array's name
+    text = "## Group key\n\nfont_table: [" + _hex(_key(16)) + "]"
+    assert R.redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "expr",
+    ["alloc::vec::Vec::from(", "alloc::boxed::Box::new(", "::core::convert::identity("],
+)
+def test_a_rust_path_does_not_hide_the_declared_name(expr):
+    k = _key(8)
+    body = "[" + _dec(k) + "]"
+    text = "let secret = " + expr + body + ");"
+    assert R.redact(text) == "let secret = " + expr + P(body) + ");"
+
+
+def test_a_rust_path_alone_names_nothing():
+    text = "let pixels = alloc::vec::Vec::from([" + _dec(_key(8)) + "]);"
+    assert R.redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "noise",
+    ["/* ] */ ", "// ] here\n", '"]" ', "'[' ", "# ]\n"],
+    ids=["block-comment", "line-comment", "double-quoted", "single-quoted", "hash-comment"],
+)
+def test_a_bracket_in_a_comment_or_string_does_not_end_the_tail(noise):
+    k = _key(11)
+    head = "key = ["
+    body = _dec(k[:8]) + ", " + str(k[8]) + " as u8, " + noise + str(k[9]) + " as u8, " + str(k[10]) + " as u8]"
+    text = head + body + ";"
+    assert R.redact(text) == head[:-1] + P("[" + body) + ";"
+
+
+def test_a_json_array_takes_its_own_key_not_the_field_before_it():
+    k = _key(8)
+    for before in ('"secret": 0, ', '"secret": null, ', '"secret": 0,\n  '):
+        text = "{" + before + '"pixels": [' + _dec(k) + "]}"
+        assert R.redact(text) == text, before
+    named = '{"pixels": 0, "secret": [' + _dec(k) + "]}"
+    assert R.redact(named) == '{"pixels": 0, "secret": ' + P("[" + _dec(k) + "]") + "}"
+
+
 # --- linear, on this rule alone, near-miss inputs ------------------------------------------------------------
 
 
@@ -203,8 +268,11 @@ def test_values_above_255_are_not_a_byte_array():
         lambda n: "key = [1, /* " * n,  # unclosed comments
         lambda n: "key = [" + " " * n + "1" + ", 2" * 7,  # a long gap
         lambda n: "k" * n + " = [1, 2, 3, 4, 5, 6, 7, 8]",  # a long name
+        lambda n: "key = [# " * n,  # openers inside one long # line comment
+        lambda n: "key = [// " * n,  # the same with // comments
+        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x /* ] " * n,  # tails with unclosed comments holding ]
     ],
-    ids=["mixed", "short", "unclosed", "open-comments", "long-gap", "long-name"],
+    ids=["mixed", "short", "unclosed", "open-comments", "long-gap", "long-name", "hash-line", "slash-line", "tail-comments"],
 )
 def test_the_rule_scales_linearly_on_near_misses(scales_linearly, family):
     scales_linearly(family, R._redact_byte_arrays, n=2_000)
