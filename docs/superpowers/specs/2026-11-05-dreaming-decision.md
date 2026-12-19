@@ -51,7 +51,7 @@ Don't revive Karta, and don't adopt a product. Leave Auto Dream on for now; the 
 
 ## Cost to start
 
-About 3 lane-days, all on familiar. qwen36-coder does the bulk pass; Opus reviews about 20–40K tokens a night. No sign-ups, no spend, nothing for JP to click.
+About 3 lane-days, all on the palace host. qwen36-coder does the bulk pass; Opus reviews about 20–40K tokens a night. No sign-ups, no spend, nothing for JP to click.
 
 ## First week
 
