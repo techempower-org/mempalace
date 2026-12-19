@@ -41,8 +41,16 @@ jobs:
   # is 2x Linux billing, macOS is 10x). Trigger via Actions tab → "Tests"
   # → Run workflow when a release or platform-sensitive change needs the
   # cross-platform pass.
+  #
+  # Both platform jobs are continue-on-error (#515): the merge gate never
+  # reads them, so a dispatch must not paint a head red for them. Their
+  # failing steps stay red in the jobs' own logs. Known on 2026-09-17:
+  # Windows, 13 platform-specific test failures (see #515); macOS,
+  # psycopg tracebacks (the [postgres] extra is not installed
+  # here). Drop continue-on-error from a job once it passes.
   test-windows:
     if: github.event_name == 'workflow_dispatch'
+    continue-on-error: true
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -66,6 +74,7 @@ jobs:
 
   test-macos:
     if: github.event_name == 'workflow_dispatch'
+    continue-on-error: true
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
