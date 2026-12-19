@@ -23,10 +23,15 @@ def _fake_token() -> str:
     return "ghp_" + body
 
 
-def _straddling(chunk_size: int, token: str, cut: int = 18) -> str:
-    """Prose of a few chunks with ``token`` across the first split, ``cut`` characters before it."""
-    lead = ("alpha beta gamma delta " * 200)[: chunk_size - cut - 1] + " "
-    tail = " " + ("epsilon zeta eta theta " * 200)[: chunk_size + 200]
+def _straddling(chunk_size: int, token: str, cut: int = 18, spaced: bool = False) -> str:
+    """A few chunks of text with ``token`` across the first split, ``cut`` characters before it.
+
+    By default the text near the token has no whitespace (a CSV line, a log field, a URL query),
+    so no word boundary can move the cut off the token: only redacting before the split keeps it
+    whole. ``spaced=True`` is prose, where the cut can also land on a space."""
+    sep = " " if spaced else ","
+    lead = sep.join(["alpha", "beta", "gamma", "delta"] * 200)[: chunk_size - cut - 1] + sep
+    tail = sep + sep.join(["epsilon", "zeta", "eta", "theta"] * 200)[: chunk_size + 200]
     return lead + token + tail
 
 
@@ -45,7 +50,9 @@ def _leaked(stored: str, token: str, n: int = 8) -> list:
 
 
 class TestChunkSplitRedaction:
-    def test_add_drawer_redacts_a_token_across_the_split(self, monkeypatch, config, palace_path, kg):
+    def test_add_drawer_redacts_a_token_across_the_split(
+        self, monkeypatch, config, palace_path, kg
+    ):
         _patch_mcp_server(monkeypatch, config, kg)
         _client, _col = _get_collection(palace_path, create=True)
         del _client
@@ -83,16 +90,19 @@ class TestChunkSplitRedaction:
         from mempalace.mcp_server import tool_add_drawer
 
         failures = []
-        for cut in range(1, 40):
-            token = _fake_token()
-            content = _straddling(config.chunk_size, token, cut=cut)
-            result = tool_add_drawer(wing="w", room=f"r{cut}", content=content)
-            stored = _stored_text(palace_path, result["drawer_id"])
-            if _leaked(stored, token):
-                failures.append(cut)
+        for spaced in (False, True):
+            for cut in range(1, 40):
+                token = _fake_token()
+                content = _straddling(config.chunk_size, token, cut=cut, spaced=spaced)
+                result = tool_add_drawer(wing="w", room=f"r{cut}{spaced}", content=content)
+                stored = _stored_text(palace_path, result["drawer_id"])
+                if _leaked(stored, token):
+                    failures.append((cut, spaced))
         assert failures == [], f"the token's body survived at cuts {failures}"
 
-    def test_diary_write_redacts_a_token_across_the_split(self, monkeypatch, config, palace_path, kg):
+    def test_diary_write_redacts_a_token_across_the_split(
+        self, monkeypatch, config, palace_path, kg
+    ):
         _patch_mcp_server(monkeypatch, config, kg)
         _client, _col = _get_collection(palace_path, create=True)
         del _client
@@ -118,7 +128,14 @@ class TestChunkSplitRedaction:
         del _client
         from mempalace.mcp_server import tool_add_drawer, tool_delete_drawer
 
-        content = "word " * (config.chunk_size // 2) + "tail"
+        from mempalace.chunk_split import legacy_chunk_count, storage_chunks
+
+        # Seven-character words: the fixed cut falls inside a word, so every cut moves back and
+        # the new layout needs one chunk more than the old one did.
+        content = ("abcdef " * config.chunk_size)[: 2 * config.chunk_size]
+        assert len(storage_chunks(content, config.chunk_size)) != legacy_chunk_count(
+            content, config.chunk_size
+        ), "the layouts must differ, or this test cannot see the old-layout probe"
         first = tool_add_drawer(wing="w", room="r", content=content)
         assert first["success"] is True and first["chunks"] > 1
         drawer_id = first["drawer_id"]
