@@ -815,3 +815,10 @@ class TestDesign:
             s = self._sig(text)
             assert s.design_phrase == "", text
             assert s.total_score < 4, text
+
+
+def test_design_phrase_collapses_whitespace_to_one_line():
+    from mempalace.auto_query.signals import design_phrase
+
+    assert design_phrase("we need a NEW\n\t   Hook here") == "new hook"
+    assert "\n" not in design_phrase("a new\nguard")

@@ -64,9 +64,10 @@ _DESIGN_RE = re.compile(
 
 def design_phrase(text):
     # type: (str) -> str
-    """The first design-intent phrase in text, lower-cased; "" when none."""
+    """The first design-intent phrase in text, lower-cased, whitespace runs
+    collapsed to one space (so the trigger summary stays one line); "" when none."""
     m = _DESIGN_RE.search(text)
-    return m.group(0).lower() if m else ""
+    return " ".join(m.group(0).split()).lower() if m else ""
 
 
 # Session-resumption patterns (#364). "Where were we" is how a person asks to

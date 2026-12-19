@@ -354,3 +354,38 @@ def test_prompt_echo_drawers_are_exhaust():
     assert _is_exhaust(_item(text="Get started. Read the RFC 002 spec first."))
     assert _is_exhaust(_item(text="You are working in the memorypalace project at /home/jp/..."))
     assert not _is_exhaust(_item(text="A11 accepts u:r:su:s0; A7 refuses the transition"))
+
+
+def test_design_route_is_not_replaced_by_an_identifier_fast_hit(tmp_path, monkeypatch):
+    # A design turn that also names an identifier: the router picks the
+    # unscoped design search, and an identifier-only BM25-fast hit must not
+    # stand in for it (the fast shortcut is for identifier routes).
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from mempalace.auto_query import runner as r
+
+    calls = {"fast": 0, "mcp": []}
+
+    def fake_fast(query, wing, limit, cfg):
+        calls["fast"] += 1
+        return {"results": [_item(drawer_id="f1")]}
+
+    def fake_mcp(call, cfg):
+        calls["mcp"].append(dict(call.args))
+        return {"results": [_item(drawer_id="u1")]}
+
+    monkeypatch.setattr(r, "_call_fast_search", fake_fast)
+    monkeypatch.setattr(r, "_call_mcp", fake_mcp)
+    res = run_auto_query(
+        prompt="propose a retry mechanism for NSAPI",
+        session_id="design-fast",
+        turn=2,
+        project_wing="2g",
+        known_wings={"2g"},
+        config=_Cfg(),
+        log_dir=str(tmp_path),
+    )
+    assert len(calls["mcp"]) == 1
+    assert calls["mcp"][0].get("candidate_strategy") == "union"
+    assert "wing" not in calls["mcp"][0]
+    assert res.receipt["route"] == "hybrid"
+    assert "u1" in res.injection

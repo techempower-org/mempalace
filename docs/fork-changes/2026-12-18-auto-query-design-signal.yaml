@@ -18,10 +18,14 @@ body: |
   - the router takes it right after an explicit request (priority 2.2) and
     runs an unscoped mempalace_search (limit 10, union candidates), since
     prior art for a design is rarely in the current project's wing;
-  - the formatter's signal summary names the phrase.
+  - the formatter's signal summary names the phrase, with whitespace runs
+    collapsed so it stays one line;
+  - the runner skips the identifier BM25-fast shortcut on a design route,
+    so an identifier-only fast hit cannot stand in for the unscoped search
+    (identifier routes keep the shortcut).
   Negative controls: plan, build, add, "new file", designer and purpose do
   not fire.
-tests: 6 cases in 2 classes (TestDesign in test_auto_query_signals.py, TestDesignRouting in test_auto_query_router.py)
+tests: 8 cases (TestDesign and a whitespace case in test_auto_query_signals.py, TestDesignRouting in test_auto_query_router.py, a design-vs-fast-route case in test_auto_query_quality.py)
 files:
 - mempalace/auto_query/__init__.py
 - mempalace/auto_query/signals.py
@@ -29,3 +33,5 @@ files:
 - mempalace/auto_query/formatter.py
 - tests/test_auto_query_signals.py
 - tests/test_auto_query_router.py
+- tests/test_auto_query_quality.py
+- mempalace/auto_query/runner.py

@@ -15,7 +15,8 @@ Pure functions — no I/O, no MCP calls. All external state
 def design_phrase(text)
 ```
 
-The first design-intent phrase in text, lower-cased; "" when none.
+The first design-intent phrase in text, lower-cased, whitespace runs
+collapsed to one space (so the trigger summary stays one line); "" when none.
 
 ### `strip_foreign_blocks`
 
