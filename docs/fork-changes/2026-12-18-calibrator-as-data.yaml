@@ -16,7 +16,7 @@ body: |
   default: with neither `MEMPALACE_CALIBRATION_PATH` nor `calibration_path`
   set, search emits no `confidence` field, as before, because a calibrator
   fitted on one corpus would silently change every other palace's scores.
-tests: 23 functions (test_fit_calibrator.py), 3 perturbations red
+tests: 24 functions (test_fit_calibrator.py), 3 perturbations red
 files:
 - scripts/fit_calibrator.py
 - docs/operators/fitting-a-calibrator.md
