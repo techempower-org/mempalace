@@ -114,13 +114,13 @@ class FakeConn:
 def make_kg(monkeypatch):
     """A KnowledgeGraphAGE on a fake connection; returns (kg, statements)."""
 
-    def build(**kw):
+    def build(reconnect=None, **kw):
         conn = FakeConn(**kw)
         fake_driver = types.SimpleNamespace(
             Error=FakeError,
             OperationalError=FakeOperationalError,
             InterfaceError=FakeInterfaceError,
-            connect=lambda dsn: FakeConn(**kw),
+            connect=lambda dsn: FakeConn(**(kw if reconnect is None else reconnect)),
         )
         monkeypatch.setattr(kga, "_load_psycopg2", lambda: fake_driver)
         kg = KnowledgeGraphAGE.__new__(KnowledgeGraphAGE)
@@ -202,6 +202,14 @@ def test_a_dead_connection_is_raised_not_reported_as_nulls(make_kg):
     with pytest.raises(FakeOperationalError):
         kg.stats()
     assert _walked(statements) == []
+
+
+def test_a_dropped_socket_is_reconnected_once(make_kg):
+    """The Cypher fallback used to heal a dead socket by reconnecting; the fast path must too."""
+    kg, statements = make_kg(dead=True, reconnect={})
+    s = kg.stats()
+    assert s["triples"] == 7
+    assert "reason" not in s
 
 
 def test_a_healthy_graph_has_the_full_envelope_and_no_reason(make_kg):
