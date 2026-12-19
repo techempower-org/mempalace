@@ -172,6 +172,25 @@ class TestDaemonFastRoute:
         assert "=== DIFF:" not in got.out
         assert "2 exhaust hit(s) left out; --include-exhaust keeps them" in got.err
 
+    def test_a_deeper_fetch_for_its_own_reason_is_filtered_too(self, capsys):
+        """Nothing curated in the shallow list fires the deeper fetch (#526); exhaust in it is dropped."""
+        limits = []
+
+        def rest(path, params):
+            limits.append(params["limit"])
+            if params["limit"] <= 6:  # shallow: transcripts only, so nothing curated
+                return {
+                    "results": [
+                        _hit(i, f"{PROSE} ({i})", source_file=f"/s/{i}.jsonl") for i in (1, 2, 3)
+                    ]
+                }
+            return {"results": _ranked(params["limit"])}
+
+        out = json.loads(_run_daemon(_daemon_args("fast"), capsys, rest=rest).out)
+        assert limits == [6, 30]
+        assert all("=== DIFF:" not in h["text"] for h in out["results"])
+        assert out["exhaust_dropped"] == 2
+
 
 class TestNoSecondCallForExhaust:
     """Exhaust never costs a second backend call: the pre-mutation hook has a latency budget."""
