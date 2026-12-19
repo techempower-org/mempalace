@@ -42,6 +42,7 @@ from .base import (
     UnsupportedFilterError,
     _IncludeSpec,
 )
+from .judged import carry_judged
 
 logger = logging.getLogger(__name__)
 
@@ -758,6 +759,14 @@ class SQLiteExactCollection(BaseCollection):
                 prepared.append((doc_id, doc, meta, arr.tobytes(), int(arr.size)))
             self._ensure_collection_dimension(cur, collection_id, [item[4] for item in prepared])
             for doc_id, doc, meta, emb_blob, dim in prepared:
+                # Judged-class keys survive the replace (#639): read the stored row in this
+                # write transaction and carry them forward (mempalace.backends.judged).
+                prev = cur.execute(
+                    "SELECT document, metadata_json FROM documents WHERE collection_id = ? AND id = ?",
+                    (collection_id, doc_id),
+                ).fetchone()
+                if prev is not None:
+                    meta = carry_judged(_json_loads(prev[1]), prev[0], meta, doc)
                 cur.execute(
                     """
                     INSERT INTO documents
@@ -832,9 +841,12 @@ class SQLiteExactCollection(BaseCollection):
                 if row is None:
                     continue
                 doc = documents[idx] if documents is not None else row[0]
-                meta = _json_loads(row[1])
+                prev_meta = _json_loads(row[1])
+                meta = dict(prev_meta)
                 if metadatas is not None:
                     meta.update(metadatas[idx] or {})
+                # New text under a judged drawer is marked for a re-judge (#639).
+                meta = carry_judged(prev_meta, row[0], meta, doc)
                 if embeddings is not None:
                     arr = _as_vector_array(embeddings[idx])
                     emb_blob = arr.tobytes()

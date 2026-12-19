@@ -46,6 +46,7 @@ from .base import (
     UnsupportedFilterError,
     _IncludeSpec,
 )
+from .judged import carry_judged_batch
 
 logger = logging.getLogger(__name__)
 
@@ -551,6 +552,18 @@ class MilvusCollection(BaseCollection):
     def upsert(self, *, documents, ids, metadatas=None, embeddings=None):
         if embeddings is None:
             raise ValueError("milvus requires explicit embeddings")
+        # Lengths first: the judged-key carry indexes the batch (#639 review).
+        if len(documents) != len(ids):
+            raise ValueError(
+                f"documents length {len(documents)} does not match ids length {len(ids)}"
+            )
+        if metadatas is not None and len(metadatas) != len(ids):
+            raise ValueError(
+                f"metadatas length {len(metadatas)} does not match ids length {len(ids)}"
+            )
+        if self._remote_exists():
+            # Judged-class keys survive the replace (#639; mempalace.backends.judged).
+            metadatas = carry_judged_batch(self, ids, documents, metadatas, normalize=_clean_text)
         rows, dimension = self._prepare_rows(
             documents=documents,
             ids=ids,

@@ -46,6 +46,7 @@ from .base import (
     UnsupportedFilterError,
     _IncludeSpec,
 )
+from .judged import carry_judged_batch
 
 logger = logging.getLogger(__name__)
 
@@ -820,10 +821,11 @@ class QdrantCollection(BaseCollection):
         rows = self._scroll_all(
             qdrant_filter=q_filter, with_vector=with_vector, max_rows=bounded_rows
         )
+        wanted = None if ids is None else set(ids)
         rows = [
             row
             for row in rows
-            if (ids is None or row["id"] in set(ids))
+            if (wanted is None or row["id"] in wanted)
             and _matches_where(row["metadata"], where)
             and _matches_where_document(row["document"], where_document)
         ]
@@ -857,6 +859,8 @@ class QdrantCollection(BaseCollection):
         vectors, dimension = _normalize_vectors(embeddings)
         self._ensure_remote_collection(dimension)
         metadatas = metadatas or [{} for _ in ids]
+        # Judged-class keys survive the replace (#639; mempalace.backends.judged).
+        metadatas = carry_judged_batch(self, ids, documents, metadatas)
         points = []
         for doc_id, doc, meta, vector in zip(ids, documents, metadatas, vectors):
             points.append(
