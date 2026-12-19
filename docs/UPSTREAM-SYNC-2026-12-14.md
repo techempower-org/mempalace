@@ -1,11 +1,11 @@
 # Upstream sync, 2026-12-14
 
-Requested by JP 2026-12-14 14:0x, relayed by Sen 14:05: sync the palace fork with upstream, and keep every fork synced
+Requested by JP 2026-12-14: sync the palace fork with upstream, and keep every fork synced
 regularly. Method as on 11-15: cherry-pick, never a whole merge; each pick is `git cherry-pick -x`, so it names its
-upstream origin; topic PRs go through the gate (the mempalace suite on serialhub, `xreview --pr`, Sen's stamp).
-Deployment is a separate, later step for the palace lane (morpheus-palace).
+upstream origin; topic PRs go through the gate (the mempalace suite, a cross-model review, a maintainer's stamp).
+Deployment is a separate, later step.
 
-fork-drift now also measures behind growth since this doc (realmwatch fork-drift, Sen 14:13): it warns once the fork
+fork-drift now also measures behind growth since this doc (the fork-drift check): it warns once the fork
 falls 100 or more commits further behind than on the day this doc lands.
 
 ## The window
@@ -22,7 +22,7 @@ falls 100 or more commits further behind than on the day this doc lands.
 
 ## How each commit was bucketed
 
-The 11-15 rules, with security and data loss first (Sen 14:05):
+The 11-15 rules, with security and data loss first:
 
 - **now:** a security, privacy or data-loss fix, then a bug or performance fix, in code the daemon path runs
   (palace-daemon imports `mempalace.mcp_server`, the miners, the searcher, the knowledge graph, the embedding layer and
@@ -37,7 +37,7 @@ The 11-15 rules, with security and data loss first (Sen 14:05):
 Totals: **now 16** (13 clean, 3 small ports), **skip 47**,
 **later 67**.
 
-Review by morpheus-palace (their ask, 14:15): any pick touching the convo miner's incremental path, redaction or
+Extra review (asked for on 2026-12-14): any pick touching the convo miner's incremental path, redaction or
 `vault_hashes`, because a silent regression there breaks the mine-lag and palace-secrets CHECKs. In this window that is
 `4e82b1ef` (now, topic M) and the convo-miner rows under later. No pick touches redaction or `vault_hashes`.
 
@@ -46,7 +46,7 @@ Review by morpheus-palace (their ask, 14:15): any pick touching the convo miner'
 The 11-15 doc gave these to the sync maintainer, due 2026-11-22. None has landed: no `cherry picked from` trailer and no
 port commit on `main`. They are large (951b14bf alone is 32 files and 1350 lines, much of it antigravity, hub and
 logstream code the fork does not run), so each is ported by its core-file parts with xreview, not picked whole.
-New owner and date: **morpheus-raven, by Fri 2026-12-18**, as topic PRs S2 (951b14bf + 1dc2ce4a) and S3
+New owner and date: **a maintainer, by Fri 2026-12-18**, as topic PRs S2 (951b14bf + 1dc2ce4a) and S3
 (96169415 + 8dd706ab), after the topics below.
 
 | upstream | date | subject | why |
@@ -59,7 +59,7 @@ New owner and date: **morpheus-raven, by Fri 2026-12-18**, as topic PRs S2 (951b
 ## now
 
 Topic PRs, in this order: 1 privacy and integrity (S), 2 data loss (D), 3 pgvector and embedding memory (P, E),
-4 hooks (H), 5 miners (M; morpheus-palace reviews), 6 search, MCP tools and knowledge graph (Q, K).
+4 hooks (H), 5 miners (M; with the extra review), 6 search, MCP tools and knowledge graph (Q, K).
 
 | topic | upstream | date | probe | subject | why |
 |---|---|---|---|---|---|
@@ -73,7 +73,7 @@ Topic PRs, in this order: 1 privacy and integrity (S), 2 data loss (D), 3 pgvect
 | H hooks | `02e2a789` | 2026-12-10 | clean | fix(hooks): retry detached mine without job breakaway and log ingest spawn failures (#3143) | fix: ingest spawn failures are logged instead of dropped (the Windows retry is inert on Linux); applies cleanly |
 | H hooks | `cd91fc3a` | 2026-12-13 | clean | fix(hooks): treat null transcript paths as absent (#2559) | fix: a null transcript path is absent, not a crash; applies cleanly |
 | H hooks | `195d5716` | 2026-12-13 | clean | fix(hooks): skip subagent hand-backs and the resume notice in the checkpoint (#2712) | fix: subagent hand-backs and the resume notice stay out of the checkpoint; applies cleanly |
-| M miners | `4e82b1ef` | 2026-12-13 | clean | fix(convo_miner): skip Claude Code workflow state and classifier dumps (#2716) | fix: skips Claude Code workflow state and classifier dumps; applies cleanly; convo miner, so morpheus-palace reviews |
+| M miners | `4e82b1ef` | 2026-12-13 | clean | fix(convo_miner): skip Claude Code workflow state and classifier dumps (#2716) | fix: skips Claude Code workflow state and classifier dumps; applies cleanly; convo miner, so it gets the extra review |
 | M miners | `edbca203` | 2026-12-13 | clean | fix: decode git subprocess output as UTF-8 regardless of locale (#2243) | fix: git output decoded as UTF-8 whatever the locale (project_scanner); applies cleanly |
 | Q search | `ce1e2db1` | 2026-11-17 | clean | fix(mcp): say a file is a file when mine rejects it in a directory-only mode | fix: the mine tool says a file is a file in a directory-only mode; applies cleanly |
 | Q search | `898e7332` | 2026-12-01 | clean | fix(cli): say a file is a file when mine runs in a directory-only mode (#3076) | fix: the CLI says the same; applies cleanly |
@@ -87,9 +87,9 @@ Topic PRs, in this order: 1 privacy and integrity (S), 2 data loss (D), 3 pgvect
 | `65e731ba` | 2026-09-02 | clean | test(mcp): regression guard for #2413 process-scoped writer-lease | test-only |
 | `e3aad66e` | 2026-09-16 | conflict | fix(convo): preserve source state while transcripts grow | needs _source_state.py, which the fork does not have |
 | `62910f80` | 2026-09-22 | conflict | fix(convo): detect timestamp-preserving transcript rewrites | needs _source_state.py, which the fork does not have |
-| `c984df24` | 2026-10-04 | conflict | fix(convo): preserve snapshots through bulk scans and read failures | convo miner: the fork's incremental mine (#698) changed this code; port with morpheus-palace review |
+| `c984df24` | 2026-10-04 | conflict | fix(convo): preserve snapshots through bulk scans and read failures | convo miner: the fork's incremental mine (#698) changed this code; port with the extra review |
 | `18774cba` | 2026-11-09 | conflict | fix(llm): drop response_format when the endpoint rejects it | fix (drop response_format when the endpoint rejects it): conflicts in llm_client after the fork's consent work (H); port next round |
-| `1c65c691` | 2026-11-14 | conflict | fix(mine): journal conversation and diary text before a re-mine replaces it | data loss (journal text before a re-mine replaces it): needs revisions.py and fsio.py, which the fork lacks; a large port with the convo miner, morpheus-palace review |
+| `1c65c691` | 2026-11-14 | conflict | fix(mine): journal conversation and diary text before a re-mine replaces it | data loss (journal text before a re-mine replaces it): needs revisions.py and fsio.py, which the fork lacks; a large port with the convo miner, extra review |
 | `a0a9c976` | 2026-11-16 | conflict | fix(perf): cap BLAS threads at import and keep light MCP server lazy (#3020) | upstream hub HTTP, proxy or light server; port as one topic with the hub auth work |
 | `e225cb67` | 2026-11-16 | conflict | fix(mcp): expose real mcp_server module and fix hub wing/tunnel lookup | conflicts; needs a port |
 | `990e0aee` | 2026-11-16 | conflict | fix(searcher): preserve default get_collection kwargs for mock callers | fix, conflicts: needs a port |
@@ -101,7 +101,7 @@ Topic PRs, in this order: 1 privacy and integrity (S), 2 data loss (D), 3 pgvect
 | `c201f709` | 2026-11-19 | conflict | fix(perf): cap BLAS threads in server entry points, not at import | needs _blas_threads.py, which the fork does not have |
 | `8b2deb04` | 2026-11-20 | conflict | fix(convo): address snapshot migration and remount review | needs _source_state.py, which the fork does not have |
 | `9a8d7b4c` | 2026-11-20 | conflict | fix(spellcheck): load known names from the registry's people | conflicts; needs a port |
-| `daef4782` | 2026-11-21 | conflict | fix(convos): bound source reads and preserve other wings during remine | data loss (bounded source reads, other wings kept during re-mine): needs _source_state.py and fsio.py; the fork's incremental mine (#698) changed this code; port with morpheus-palace review |
+| `daef4782` | 2026-11-21 | conflict | fix(convos): bound source reads and preserve other wings during remine | data loss (bounded source reads, other wings kept during re-mine): needs _source_state.py and fsio.py; the fork's incremental mine (#698) changed this code; port with the extra review |
 | `e7395191` | 2026-11-20 | conflict | fix(test): update test for per-request lease lifecycle — address igorls review | test-only |
 | `b2ef8fed` | 2026-11-22 | conflict | fix(kg): harden KnowledgeGraph for multi-process SQLite access (#948) | fix, conflicts: needs a port |
 | `554382a6` | 2026-11-25 | conflict | perf(mine): scope the post-mine integrity check and run it in a child | needs integrity_check.py, which the fork does not have |
@@ -120,8 +120,8 @@ Topic PRs, in this order: 1 privacy and integrity (S), 2 data loss (D), 3 pgvect
 | `22b17ea0` | 2026-12-01 | conflict | fix(cli): fail closed when a matching live Hub is unhealthy or rejects auth (#2975) | upstream hub HTTP, proxy or light server; port as one topic with the hub auth work |
 | `7946e283` | 2026-12-01 | conflict | fix(spellcheck): keep registered project names too (#3067) | conflicts; needs a port |
 | `c7b26553` | 2026-12-01 | conflict | fix(hub): serve queued readers during hallway CPU work without admitting writers (#2979) | upstream hub HTTP, proxy or light server; port as one topic with the hub auth work |
-| `b8974838` | 2026-11-30 | conflict | fix(convos): report transcripts the miner cannot open instead of dropping them (#3083) | fix (unreadable transcripts reported, not dropped): convo miner, conflicts with #698; port with morpheus-palace review |
-| `41b46962` | 2026-11-30 | conflict | fix: canonicalize explicit conversation mining wing (#3033) (#3044) | fix (explicit convo mining wing canonicalized): convo miner, conflicts with #698; morpheus-palace review |
+| `b8974838` | 2026-11-30 | conflict | fix(convos): report transcripts the miner cannot open instead of dropping them (#3083) | fix (unreadable transcripts reported, not dropped): convo miner, conflicts with #698; port with the extra review |
+| `41b46962` | 2026-11-30 | conflict | fix: canonicalize explicit conversation mining wing (#3033) (#3044) | fix (explicit convo mining wing canonicalized): convo miner, conflicts with #698; extra review |
 | `b2cd8c59` | 2026-11-30 | conflict | feat: add Aider chat history markdown normalizer (#172) | feature |
 | `48a69ccc` | 2026-12-01 | conflict | fix(knowledge_graph): backfill NULL metadata on duplicate add_triple (#1139) | fix, conflicts: needs a port |
 | `f32f778d` | 2026-11-30 | conflict | fix: re-key hallways/tunnels on wing-name migration so the graph follows renamed wings (#1939) | conflicts; needs a port |
@@ -139,11 +139,11 @@ Topic PRs, in this order: 1 privacy and integrity (S), 2 data loss (D), 3 pgvect
 | `bb5c9d65` | 2026-12-10 | conflict | fix: call Claude plugin hooks directly on Windows (#1713) | Windows-only behaviour; Linux hosts unaffected |
 | `28895392` | 2026-12-10 | conflict | fix(cli): exit nonzero when mempalace migrate fails and clarify CLI recovery output | fix, conflicts: needs a port |
 | `71838241` | 2026-12-13 | conflict | fix(spellcheck): keep quoted and bracketed names as written (#3150) | conflicts; needs a port |
-| `0994de37` | 2026-12-13 | conflict | fix(convo): classify exchange rooms per chunk and demote generic technical tokens (#2986) | fix (exchange rooms per chunk): convo miner classification, conflicts; morpheus-palace review |
+| `0994de37` | 2026-12-13 | conflict | fix(convo): classify exchange rooms per chunk and demote generic technical tokens (#2986) | fix (exchange rooms per chunk): convo miner classification, conflicts; extra review |
 | `3a6f93ff` | 2026-12-13 | clean | test(kg): cover invalidate interval bounds (#1444) | test-only |
 | `6f851d7f` | 2026-12-13 | clean | test: make search_no_results assertion deterministic (#547) | test-only |
 | `4cf9a205` | 2026-12-13 | conflict | test: stop tiny-anchor cursor property test from generating undetectable edits (#3142) | test-only |
-| `9beef20b` | 2026-12-13 | conflict | fix(convo_miner): tighten workflow artifact filter, terminal noise ratio, and hyphenated tokens | fix (workflow artifact filter): convo miner, conflicts; take after 4e82b1ef, morpheus-palace review |
+| `9beef20b` | 2026-12-13 | conflict | fix(convo_miner): tighten workflow artifact filter, terminal noise ratio, and hyphenated tokens | fix (workflow artifact filter): convo miner, conflicts; take after 4e82b1ef, extra review |
 | `ad3b032a` | 2026-12-13 | clean | perf(logstream): index selective pages by append order (#3121) | perf in the agent logstream (376 lines), not the daemon path; take with a logstream topic |
 | `db8f2a3b` | 2026-12-13 | conflict | perf(mcp): bound drawer pagination by page size (#3120) | fix, conflicts: needs a port |
 | `acd03463` | 2026-12-13 | conflict | test(mcp): cover server/discover bypassing the HTTP request lock (#3088) | test-only |

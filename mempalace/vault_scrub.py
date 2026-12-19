@@ -1,4 +1,4 @@
-"""Blank vault values out of old session transcripts, keeping every other byte (Flow 49bccf86, Sen 2026-12-13).
+"""Blank vault values out of old session transcripts, keeping every other byte (2026-12-13).
 
 The palace redacts a vault value on the way in (``mempalace.redact``'s vault-hash pass) and the daily palace-secrets
 check redacts what older drawers still hold. The source transcripts (``~/.claude/projects/**/*.jsonl``) keep the raw
@@ -10,7 +10,7 @@ writer's own placeholder, ``[redacted vault listed]``, and changes nothing else:
   counted, and the file reported ``partial`` (some spans left) or ``unsafe`` (none replaced);
 - the placeholder holds no quote, backslash or control character, so a value inside a JSON string stays a string.
 
-Which transcripts (Sen 15:39, option B): old ones only, by these rules:
+Which transcripts (option B): old ones only, by these rules:
 
 1. last modified more than ``--min-idle`` seconds ago (7 days by default);
 2. no running process on any syncing host names the session: a session id (any UUID in the path) found in a
@@ -28,13 +28,13 @@ equal the size and both the descriptor and the path still show the same inode, s
 ``clean`` included). The scrubbed text goes to a temp file created exclusively in the same directory, its mode set
 with ``fchmod``, synced. Right before the rename: the live sessions are read again, the original path must still show
 the same inode, size and mtime, and the temp name must still be the file just written; then the rename, and a sync of
-the directory. The new file keeps a fresh mtime (Sen 15:39, rule 4), so Syncthing sends it as the newer copy rather
+the directory. The new file keeps a fresh mtime (rule 4), so Syncthing sends it as the newer copy rather
 than making a conflict copy; run on one host (familiar) only. An error after the rename (a sync or a close) is
 reported with the file as replaced, never as a skip. A temp left by a refused swap is emptied and removed, best
 effort: if both fail (or the process dies first) it stays in the private directory and can hold unsafe records it
 copied, vault values included.
 
-**Residual race, accepted (Sen 15:39, rule 5):** nothing can be made to wait. A session resumed after the last live
+**Residual race, accepted (rule 5):** nothing can be made to wait. A session resumed after the last live
 check of a file (a check that found it idle for a week and named by no process) and writing to it before or after
 the rename loses that write: before the rename it changes the original (the re-stat catches a change up to the last
 stat, not after it); after the rename a descriptor it opened on the original writes to an unlinked inode. Claude Code
@@ -452,7 +452,7 @@ def _replace(
                     else (f"skipped: mine checkpoint {type(exc).__name__}")
                 )
                 return res
-            # right before the rename (Sen 15:39, rules 2 and 3): live sessions read again; the original unchanged;
+            # right before the rename (rules 2 and 3): live sessions read again; the original unchanged;
             # the temp name still the file just written
             if session_ids_of(path) & live_check():
                 res.status = "skipped: its session is named by a running process"
