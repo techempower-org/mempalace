@@ -15,7 +15,15 @@ body: |
   history, a TOTP seed, a card or identity number, and a text field under a
   secret label stay listed when they equal a declared value, and a label never
   demotes a value. The minimum hashed length stays 6.
-tests: 9 cases in 7 functions (test_vault_hashes_coverage.py)
+  The match is exact and case-sensitive, against one declared token of the
+  same item: a substring, a prefix or a case variant of a declared token
+  leaves the hidden field listed, and so does a malformed declaration (not a
+  string, a hidden field, another name).
+  Known gap: a declaration lists tokens separated by whitespace or commas, so
+  a hidden value that itself contains a space (a network named "Home Net")
+  can never equal one token and stays listed. That over-redacts and never
+  lets a value through; widening the grammar would be its own change.
+tests: 32 cases in 10 functions (test_vault_hashes_coverage.py)
 files:
 - mempalace/vault_hashes.py
 - tests/test_vault_hashes_coverage.py

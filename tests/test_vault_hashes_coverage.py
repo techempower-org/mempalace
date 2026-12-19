@@ -555,3 +555,112 @@ def test_a_declaration_in_another_item_does_not_cover_a_hidden_field():
     mine = {"name": "a", "type": 1, "fields": [_hidden("WIFI_SSID", ssid)]}
     other = {"name": "b", "type": 2, "fields": [_declared(ssid)]}
     assert ssid in _kinds([mine, other])
+
+
+# xreview r1 of #747: adversarial declarations. The exemption is exact, case-sensitive equality between a hidden
+# field's trimmed value and one declared token, inside one item; anything else leaves the hidden value listed.
+@pytest.mark.parametrize(
+    "declare, hidden",
+    [
+        ("{s}x", "{s}"),  # a declared token that contains the value
+        ("{s}", "{s}x"),  # a value that contains the declared token
+        ("{p}", "{s}"),  # a prefix of the value
+        ("{S}", "{s}"),  # a case variant
+        ("", "{s}"),  # an empty declaration
+        (" ,\n, ", "{s}"),  # separators only
+        (
+            "Home {s}",
+            "Home {s}",
+        ),  # a value with an internal space: never one token (the known gap; it stays listed)
+        ("Home,{s}", "Home {s}"),
+    ],
+    ids=[
+        "declared-contains",
+        "value-contains",
+        "prefix",
+        "case",
+        "empty",
+        "separators-only",
+        "inner-space",
+        "inner-space-comma",
+    ],
+)
+def test_only_an_exact_declared_token_leaves_a_hidden_field_out(declare, hidden):
+    s = _fake("fake-net-")
+    names = {"s": s, "S": s.upper(), "p": s[:-1]}
+    value = hidden.format(**names)
+    item = {
+        "name": "n",
+        "type": 1,
+        "fields": [_hidden("WIFI_SSID", value), _declared(declare.format(**names))],
+    }
+    assert value in _kinds([item]) or value.strip() in _kinds([item])
+
+
+def test_empty_entries_and_mixed_separators_still_declare_each_token():
+    a, b = _fake("fake-net-"), _fake("fake-mac-")
+    item = {
+        "name": "n",
+        "type": 1,
+        "fields": [
+            _hidden("WIFI_SSID", a),
+            _hidden("BSSID", b),
+            _declared(f" ,, {a},\n\t,{b} ,, "),
+        ],
+    }
+    kinds = _kinds([item])
+    assert a not in kinds and b not in kinds
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        _declared(None),
+        _declared(["VALUE"]),
+        _declared(7),
+        _declared("VALUE", ftype=1),  # a hidden field named palace-public is not a declaration
+        _declared("VALUE", ftype=False),
+        _declared("VALUE", name="palace-public-x"),
+        {"name": None, "type": 0, "value": "VALUE"},
+        "palace-public VALUE",  # not a field at all
+    ],
+    ids=[
+        "none",
+        "list",
+        "int",
+        "hidden-type",
+        "type-false",
+        "longer-name",
+        "no-name",
+        "not-a-dict",
+    ],
+)
+def test_a_malformed_declaration_leaves_the_hidden_field_listed(field):
+    s = _fake("fake-net-")
+    if isinstance(field, dict) and field.get("value") == "VALUE":
+        field = {**field, "value": s}
+    elif isinstance(field, dict) and field.get("value") == ["VALUE"]:
+        field = {**field, "value": [s]}
+    item = {"name": "n", "type": 1, "fields": [_hidden("WIFI_SSID", s), field]}
+    assert s in _kinds([item])
+
+
+@pytest.mark.parametrize(
+    "where", ["card-number", "card-code", "ssn", "passport", "licence", "note-labelled"]
+)
+def test_a_declared_value_equal_to_a_card_identity_or_labelled_note_value_is_still_listed(where):
+    value = _fake("4111")
+    item = {"name": "n", "type": 1, "fields": [_declared(value)]}
+    if where == "card-number":
+        item["card"] = {"number": value}
+    elif where == "card-code":
+        item["card"] = {"code": value}
+    elif where == "ssn":
+        item["identity"] = {"ssn": value}
+    elif where == "passport":
+        item["identity"] = {"passportNumber": value}
+    elif where == "licence":
+        item["identity"] = {"licenseNumber": value}
+    else:
+        item["notes"] = f"password: {value}\n"
+    assert value in _kinds([item])
