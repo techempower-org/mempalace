@@ -1,0 +1,23 @@
+seq: 235
+id: redact-byte-array-keys
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+area: Security
+summary: A key written as a byte-array literal is redacted when a key word names it
+body: |
+  A 32-byte firmware key written as a Rust `[u8; 32]` literal was stored as
+  written: each element is one to four characters, so no shape matched it. The
+  redactor now replaces an array of 16 or more byte values (0-255, decimal or
+  0x hex, an optional u8 suffix), 8 or more of them distinct, in square
+  brackets or braces, the closing bracket optional for a truncated quote, when
+  a key word (key, secret, psk, seed, salt, token, passw..., cred..., priv...)
+  starts within 64 characters before it. The placeholder is
+  `[redacted bytes sha256:...]` and the name before it stays. An array with no
+  key word before it stays, since lookup tables, pixels and glyphs are byte
+  arrays too; so does one of fewer than 16 values or fewer than 8 distinct
+  ones (a zeroed placeholder key). The scan is linear.
+tests: 13 cases in 11 functions (test_redact_byte_arrays.py)
+files:
+- mempalace/redact.py
+- tests/test_redact_byte_arrays.py
