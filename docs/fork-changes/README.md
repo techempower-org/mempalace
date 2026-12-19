@@ -112,6 +112,19 @@ through a new door. Against `origin/main` an unmerged entry simply finds
 no add and stays `HEAD`, which is why the sweep runs after the merges,
 not during them.
 
+⚠️ The sweep branch adds **no entry of its own**. An entry written on the
+sweep branch would read `commit: HEAD`, and the sweep exists to leave
+none: its own `--strict-resolved` check could never pass. The sweep is
+bookkeeping, recorded by the entries it resolves.
+
+Before opening the sweep pull request, check:
+
+- the branch starts from `origin/main` and resolves against it;
+- no entry still reads `commit: HEAD`, and every written sha is an ancestor
+  of the branch;
+- running the three renderers a second time changes nothing;
+- `scripts/check-docs.sh` exits 0 both plain and with `--strict-resolved`.
+
 Until that sweep runs, an entry on main legitimately reads
 `commit: HEAD`. It renders as plain text, never as a link — see below.
 
