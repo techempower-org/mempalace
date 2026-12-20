@@ -24,6 +24,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **A fork-change entry with an unknown bucket or no area now fails the loader and check-docs** ([`c8c4a91`](https://github.com/techempower-org/mempalace/commit/c8c4a91))
+  An entry with `bucket: Bogus` passed `check-docs.sh` locally and in CI,
+  and the renderer filed it under a section nobody reads. The loader now
+  refuses any bucket other than Added, Changed, Fixed or Performance, and an
+  entry whose area is missing or empty. The area itself stays free text: the
+  248 entries use 27 names, so the README now calls its list the common
+  ones. The README also says that a pull request is never checked for a
+  stale render (CI renders after the merge).
+
+  *Tests:* 9 cases (test_fork_changes_loader.py TestValidation)
+  *Files:* `scripts/fork_changes.py`, `tests/test_fork_changes_loader.py`, `docs/fork-changes/README.md`
+
+
 - **A pytest run with no test no longer leaves an empty mempalace_session_ dir in TMPDIR** ([`9a94b92`](https://github.com/techempower-org/mempalace/commit/9a94b92))
   tests/conftest.py makes the session's HOME with mkdtemp when it is
   imported, and only the session fixture's teardown removed it. A run that

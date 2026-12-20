@@ -2,7 +2,7 @@ seq: 242
 id: fork-changes-validate-bucket
 date: '2026-12-20'
 bucket: Fixed
-commit: HEAD
+commit: c8c4a91
 area: Docs
 summary: A fork-change entry with an unknown bucket or no area now fails the loader and check-docs
 body: |
