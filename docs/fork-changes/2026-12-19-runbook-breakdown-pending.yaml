@@ -1,0 +1,24 @@
+seq: 240
+id: runbook-breakdown-pending
+date: '2026-12-19'
+bucket: Changed
+commit: HEAD
+area: Docs
+summary: The two pg-upgrade runbooks read the KG backfill status the way the daemon now reports it
+body: |
+  Step 15 of both pg-upgrade runbooks (pg-major and pg18-age1.7) said to
+  watch `/backfill-age/status` for `unprocessed_drawers` decreasing. Since
+  palace-daemon #411 the status call never waits for that breakdown: right
+  after a restart the field is absent and `breakdown_pending: true` is set
+  while the first breakdown is read, and after that the breakdown is cached
+  for up to 5 minutes by default (`breakdown_age_s`). An operator following
+  the old row would see the field missing, or a number that does not move,
+  and read a healthy queue as stalled.
+
+  The row now names `checkpointed_drawers` rising (cached up to 30 s,
+  `counts_age_s`) as the progress signal, and says when `unprocessed_drawers`
+  is absent and how often it can change.
+tests: none (docs only)
+files:
+- docs/operators/2026-05-26-pg-major-upgrade-plan.md
+- docs/operators/2026-05-26-pg18-age1.7-upgrade-plan.md

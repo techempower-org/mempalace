@@ -398,7 +398,7 @@ re-run them all post-cutover. Block on a clean pass.
 | 12 | Daemon search path (fast) | `curl -sf -H "X-API-Key: $KEY" "http://familiar:8085/search/fast?q=mempalace&limit=3"` | Returns 3 results, no error |
 | 13 | Daemon search path (AGE-fused) | `curl -sf -H "X-API-Key: $KEY" "http://familiar:8085/search/age-fused?q=mempalace&limit=3"` | Returns 3 results, AGE entity expansion populated |
 | 14 | Statement timeout still applied | `psql -c "LOAD 'age'; BEGIN; SET LOCAL statement_timeout = '3s'; SELECT pg_sleep(5);"` | Errors with `statement timeout` after ~3s |
-| 15 | KG extraction queue resumes | After daemon + workers restart, watch `/backfill-age/status` for 5 min | `in_progress: true`, `unprocessed_drawers` decreasing |
+| 15 | KG extraction queue resumes | After daemon + workers restart, watch `/backfill-age/status` for 5 min | `in_progress: true` and `checkpointed_drawers` rising (counts cached up to 30 s by default: `counts_age_s`). Right after the restart `unprocessed_drawers` is absent and `breakdown_pending: true` while the first breakdown is read (tens of seconds on a cold cache); after that it is cached for up to 5 min by default (`breakdown_age_s`), so in this window it falls once or twice at most |
 
 Tests 4, 5, 14 cover the same surface that
 [PR #228](https://github.com/techempower-org/mempalace/pull/228) and
