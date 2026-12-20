@@ -46,7 +46,8 @@ def _postgres_config():
     cfg = MagicMock()
     cfg.backend = "postgres"
     cfg.postgres_dsn = "postgresql://unused"
-    cfg.cross_encoder_rerank = False  # search_memories reads the same config for its optional rerank
+    # search_memories reads the same config for its optional rerank
+    cfg.cross_encoder_rerank = False
     return cfg
 
 
@@ -57,14 +58,17 @@ def test_hybrid_search_seeds_graph_expansion_with_the_stored_ids_of_real_vector_
         seen_seeds.append(list(seeds))
         return []
 
-    with patch("mempalace.searcher.get_collection", return_value=_vector_collection()), patch(
-        "mempalace.searcher.get_closets_collection", side_effect=RuntimeError("no closets")
-    ), patch("mempalace.searcher._merge_bm25_union_candidates"), patch(
-        "mempalace.config.MempalaceConfig", return_value=_postgres_config()
-    ), patch("mempalace.searcher._graph_expand_from_seeds", side_effect=record), patch(
-        "mempalace.searcher._ner_from_query", return_value=[]
+    with (
+        patch("mempalace.searcher.get_collection", return_value=_vector_collection()),
+        patch("mempalace.searcher.get_closets_collection", side_effect=RuntimeError("no closets")),
+        patch("mempalace.searcher._merge_bm25_union_candidates"),
+        patch("mempalace.config.MempalaceConfig", return_value=_postgres_config()),
+        patch("mempalace.searcher._graph_expand_from_seeds", side_effect=record),
+        patch("mempalace.searcher._ner_from_query", return_value=[]),
     ):
-        result = search_memories("drawer identity", "/unused", n_results=5, candidate_strategy="hybrid")
+        result = search_memories(
+            "drawer identity", "/unused", n_results=5, candidate_strategy="hybrid"
+        )
 
     assert seen_seeds, "vector-seeded graph expansion never ran"
     # graph node ids are the STORED drawer ids (a chunk's own id), never the parent the result reports
@@ -118,7 +122,12 @@ def _rows(sql):
     if "e.name AS name" in sql:
         return [('"Raven"',)]
     if "r.source AS source" in sql:
-        return [('"drawer:seed-drawer"',), ('"drawer:other-drawer"',), ('"other-plain"',), ("null",)]
+        return [
+            ('"drawer:seed-drawer"',),
+            ('"drawer:other-drawer"',),
+            ('"other-plain"',),
+            ("null",),
+        ]
     return []
 
 
