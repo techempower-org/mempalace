@@ -1,0 +1,143 @@
+"""Vector-seeded graph expansion runs on real hits and speaks the graph's source ids (issue 768, Flow c0c04e7c).
+
+Two faults kept the hybrid strategy's graph arms from adding anything in production:
+
+* the seeds were read as ``h.get("id")``, and no vector hit (query.py) carries ``id``: it carries the parent-resolved
+  ``drawer_id``, so ``_graph_expand_from_seeds`` was never called;
+* the triple worker writes ``r.source = "drawer:<stored id>"`` (kg_triple_worker.py), so plain ids never matched a seed, and
+  the ``drawer:``-prefixed sources the expansions returned never matched ``mempalace_drawers.id`` in the fetch.
+
+The live palace was sampled read-only on 2026-12-20 (``MATCH ()-[r:RELATION]->() RETURN r.source LIMIT 6``): every row was
+``drawer:drawer_...``; a non-drawer source (a file path) exists too.
+"""
+
+import sys
+import types
+from unittest.mock import MagicMock, patch
+
+from mempalace import searcher
+from mempalace.searcher import search_memories
+
+
+def _vector_collection():
+    col = MagicMock()
+    col.distance_metric = "cosine"
+    col.query.return_value = {
+        "ids": [["logical-parent_chunk_000001", "single-drawer"]],
+        "documents": [["chunk text", "single text"]],
+        "metadatas": [
+            [
+                {
+                    "wing": "work",
+                    "room": "notes",
+                    "source_file": "/palace/chunked.md",
+                    "parent_drawer_id": "logical-parent",
+                    "chunk_index": 1,
+                },
+                {"wing": "work", "room": "notes", "source_file": "/palace/single.md"},
+            ]
+        ],
+        "distances": [[0.1, 0.2]],
+    }
+    return col
+
+
+def _postgres_config():
+    cfg = MagicMock()
+    cfg.backend = "postgres"
+    cfg.postgres_dsn = "postgresql://unused"
+    cfg.cross_encoder_rerank = False  # search_memories reads the same config for its optional rerank
+    return cfg
+
+
+def test_hybrid_search_seeds_graph_expansion_with_the_stored_ids_of_real_vector_hits():
+    seen_seeds = []
+
+    def record(seeds, dsn, *a, **k):
+        seen_seeds.append(list(seeds))
+        return []
+
+    with patch("mempalace.searcher.get_collection", return_value=_vector_collection()), patch(
+        "mempalace.searcher.get_closets_collection", side_effect=RuntimeError("no closets")
+    ), patch("mempalace.searcher._merge_bm25_union_candidates"), patch(
+        "mempalace.config.MempalaceConfig", return_value=_postgres_config()
+    ), patch("mempalace.searcher._graph_expand_from_seeds", side_effect=record), patch(
+        "mempalace.searcher._ner_from_query", return_value=[]
+    ):
+        result = search_memories("drawer identity", "/unused", n_results=5, candidate_strategy="hybrid")
+
+    assert seen_seeds, "vector-seeded graph expansion never ran"
+    # graph node ids are the STORED drawer ids (a chunk's own id), never the parent the result reports
+    assert seen_seeds[0] == ["logical-parent_chunk_000001", "single-drawer"]
+    assert all(not any(k == "_stored_drawer_id" for k in hit) for hit in result["results"])
+
+
+class _Cur:
+    def __init__(self, rows_for):
+        self.rows_for, self.sql, self.last = rows_for, [], ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+        self.last = sql
+
+    def fetchall(self):
+        return self.rows_for(self.last)
+
+
+class _Conn:
+    def __init__(self, cur):
+        self.cur, self.autocommit = cur, False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def cursor(self):
+        return self.cur
+
+    def transaction(self):
+        return self
+
+
+def _fake_psycopg(rows_for):
+    cur = _Cur(rows_for)
+    mod = types.ModuleType("psycopg")
+    mod.connect = lambda dsn: _Conn(cur)
+    return mod, cur
+
+
+def _rows(sql):
+    if "e.name AS name" in sql:
+        return [('"Raven"',)]
+    if "r.source AS source" in sql:
+        return [('"drawer:seed-drawer"',), ('"drawer:other-drawer"',), ('"other-plain"',), ("null",)]
+    return []
+
+
+def test_seed_expansion_matches_drawer_prefixed_sources_and_returns_plain_drawer_ids():
+    mod, cur = _fake_psycopg(_rows)
+    with patch.dict(sys.modules, {"psycopg": mod}):
+        out = searcher._graph_expand_from_seeds(["seed-drawer"], "postgresql://unused")
+    seed_sql = [s for s in cur.sql if "WHERE r.source IN" in s]
+    assert seed_sql, "no seed Cypher ran"
+    assert all("'drawer:seed-drawer'" in s for s in seed_sql)
+    assert "other-drawer" in out
+    assert "other-plain" in out
+    assert "seed-drawer" not in out
+    assert not any(d.startswith("drawer:") for d in out)
+
+
+def test_entity_expansion_returns_plain_drawer_ids():
+    mod, _cur = _fake_psycopg(_rows)
+    with patch.dict(sys.modules, {"psycopg": mod}):
+        out = searcher._graph_expand_from_entities(["Raven"], "postgresql://unused")
+    assert "other-drawer" in out and "seed-drawer" in out
+    assert not any(d.startswith("drawer:") for d in out)
