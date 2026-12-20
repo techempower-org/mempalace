@@ -699,8 +699,9 @@ FIXED = bytes([0x3C, 0x91, 0x07, 0xE2, 0x5A, 0xB8, 0x14, 0x6F])
         "GROUP_KEY=[" + _hex(FIXED, sep=",") + "]",  # one identifier, no space, not a path
         "GROUP_KEY = [" + _hex(FIXED) + "]",  # a statement with spaces, not a path
         "notes:GROUP_KEY=[" + _dec(FIXED, sep=",") + "]",
+        "GROUP_KEY = [" + _hex(FIXED) + "]; // from the device",  # a separator only after the array
     ],
-    ids=["identifier", "spaced", "relative"],
+    ids=["identifier", "spaced", "relative", "trailing-comment"],
 )
 def test_a_key_literal_in_an_identity_field_that_is_no_path_is_redacted(field, value):
     out = R.redact_metadatas({field: value})[field]
@@ -797,3 +798,48 @@ def test_an_unnamed_array_taken_in_by_a_fallback_tail_does_not_grow_the_span():
     )
     out = R.redact(text)
     assert out.endswith("\n" + counts + "];")
+
+
+# --- round 1 of the follow-up: no opener budget to exhaust; a path is any one line with a separator before the array
+
+
+def test_many_openers_before_the_next_array_never_exhaust_the_extension():
+    text = (
+        "GROUP_KEY = [0,1,2,3,4,5,6,7, Byte::<'a>::VALUE, b']', 'b [ c', 9]; /* "
+        + "[" * 300
+        + " */ OTHER_KEY = [\n"
+        + _dec(SECOND, sep=",")
+        + "];"
+    )
+    out = R.redact(text)
+    assert _dec(SECOND, sep=",") not in out
+    assert out.endswith("[redacted bytes sha256:" + out.rsplit("sha256:", 1)[1])
+
+
+def test_a_swallowed_brace_array_is_covered_and_a_later_array_keeps_its_own_span():
+    third = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x99])
+    first = "GROUP_KEY = [0,1,2,3,4,5,6,7, Byte::<'a>::VALUE, b']', 'b [ c', 9]; OTHER_KEY = {\n"
+    swallowed = first + _hex(SECOND, sep=",") + "}"
+    later = "{\n" + _hex(third, sep=",") + "}"
+    text = swallowed + ";\nSECRET_KEY = " + later + ";"
+    out = R.redact(text)
+    assert _hex(SECOND, sep=",") not in out and _hex(third, sep=",") not in out
+    start = text.index("[")
+    assert out == text[:start] + P(swallowed[start:]) + ";\nSECRET_KEY = " + P(later) + ";"
+
+
+@pytest.mark.parametrize("field", ["source_file", "source_path"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "data/key=[" + _dec(FIXED, sep=",") + "].bin",
+        "./data/key=[" + _dec(FIXED, sep=",") + "].bin",
+        "../key=[" + _dec(FIXED, sep=",") + "].bin",
+        "\\\\host\\share\\key=[" + _dec(FIXED, sep=",") + "].bin",
+        "file:///srv/key=[" + _dec(FIXED, sep=",") + "].bin",
+        "s3://bucket/key=[" + _dec(FIXED, sep=",") + "].bin",
+    ],
+    ids=["relative", "dot-relative", "parent", "unc", "file-uri", "s3-uri"],
+)
+def test_relative_unc_and_uri_paths_keep_their_bytes(field, path):
+    assert R.redact_metadatas({field: path}) == {field: path}

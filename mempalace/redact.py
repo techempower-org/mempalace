@@ -2130,9 +2130,6 @@ def _bytes_close(text: str, end: int, opener: str, token: re.Pattern) -> int:
     return -1
 
 
-_BYTES_EXTEND_OPENERS = 256  # openers looked at inside one span, at most
-
-
 def _bytes_candidate(text: str, i: int) -> "re.Match | None":
     """The byte array opening at ``i`` when the byte pass would redact it on its own, else None."""
     n = _BYTE_ARRAY.match(text, i)
@@ -2144,27 +2141,28 @@ def _bytes_candidate(text: str, i: int) -> "re.Match | None":
     return n if _bytes_named_key(text, i) else None
 
 
+_BYTES_OPENER = re.compile(r"[\[{]")
+
+
 def _bytes_extend(text: str, lo: int, end: int) -> int:
     """``end``, moved past every named array whose opener the span ``[lo, end)`` takes in.
 
     A tail read that found no closer runs to the end of its line (``_bytes_tail``), and that can take in the
     opener of the next named array while its values stay on the following lines; the scan then resumes after
     the opener and never finds that array (post-merge review of #746: ``'b [ c'`` in a conflicting tail).
-    The span grows to that array's own end instead, so it only ever covers more: nothing between the two
-    arrays or after the opener is left in clear, nested arrays included."""
-    seen = 0
+    The span grows to that array's own end instead, so it only ever covers more. Every opener inside the
+    span is tried once, in one forward pass with no budget: openers in a comment or a string cannot use up
+    a count and hide the array after them (review of the follow-up, round 1). An unnamed array does not
+    grow the span. This is not a nested-array parser: the original array's own raw tail (#767) is unchanged."""
     i = lo
-    while seen < _BYTES_EXTEND_OPENERS:
-        hits = [x for x in (text.find("[", i, end), text.find("{", i, end)) if x >= 0]
-        if not hits:
+    while True:
+        o = _BYTES_OPENER.search(text, i, end)
+        if o is None:
             return end
-        i = min(hits)
-        seen += 1
-        n = _bytes_candidate(text, i)
+        n = _bytes_candidate(text, o.start())
         if n is not None:
             end = max(end, _bytes_tail(text, n))
-        i += 1
-    return end
+        i = o.start() + 1
 
 
 def _redact_byte_arrays(text: str) -> str:
@@ -2836,7 +2834,11 @@ _PATH_FIELD = re.compile(r"source_file|source_path")
 # reads as one path (absolute, home-relative or a drive letter, one line) keeps it. Any other value under
 # an identity key, a key literal written straight into source_file for one, goes through the byte pass.
 # Bound: a path whose own name spells a key-named byte array keeps it, since that path is the identity.
-_PATH_VALUE = re.compile(r"(?:/|~/|[A-Za-z]:[\\/])[^\n\r]*")
+# One line, and a path separator (/ or \\) before the first opener: absolute, relative, UNC and URI paths
+# all qualify; a key statement ("GROUP_KEY=[...]", "notes:KEY = [...]") has no separator before its
+# array and goes through the byte pass. Writers store an absolute path here (the miners resolve it), so
+# the wider shape only keeps other writers' paths from being rewritten (review round 1 of the follow-up).
+_PATH_VALUE = re.compile(r"[^\n\r\[{]*[/\\][^\n\r]*")
 
 
 def _redact_metadata(meta):
