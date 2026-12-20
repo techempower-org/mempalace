@@ -282,6 +282,7 @@ markers = [
     "benchmark: scale/performance benchmark tests",
     "slow: tests that take more than 30 seconds",
     "stress: destructive scale tests (100K+ drawers)",
+    "network: may open non-loopback sockets (the no-phone-home guard, tests/_no_network.py, lets it)",
 ]
 filterwarnings = [
     # Many tests build raw-chromadb palaces directly (no recorded embedder

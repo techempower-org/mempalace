@@ -22,6 +22,7 @@ import tempfile
 # user cache. Only when TMPDIR's own chain would fail the checkpoint store's
 # rule do the session's HOME and pytest's basetemp move.
 from _private_tmp import header_line, private_tmp_root  # noqa: E402
+import _no_network  # noqa: E402  (no phone-home: installed in pytest_configure)
 
 _PRIVATE_TMP_ROOT, _PRIVATE_TMP_STATE = private_tmp_root()
 _private_basetemp = None
@@ -168,6 +169,32 @@ def _stable_embedding_function_for_tests(request, monkeypatch):
     )
     monkeypatch.setattr(embedding_wrapper, "_embed_texts", lambda texts, **_: ef(input=list(texts)))
     yield
+
+
+def pytest_collection_modifyitems(config, items):
+    """The modules that load the real ONNX embedder may download its model on a cold cache: they are ``network``."""
+    for item in items:
+        module_name = getattr(getattr(item, "module", None), "__name__", "")
+        if module_name in _REAL_EMBEDDING_TEST_MODULES:
+            item.add_marker(pytest.mark.network)
+
+
+@pytest.fixture(autouse=True)
+def _no_phone_home(request):
+    """CLAUDE.md "Privacy by architecture": a non-loopback connect fails the test (tests/_no_network.py) unless the
+    test is marked ``network``. The failure comes at teardown, so a client that swallows the refusal still fails."""
+    _no_network.begin(allow=request.node.get_closest_marker("network") is not None)
+    yield
+    blocked = _no_network.end()
+    if blocked:
+        where = ", ".join(sorted({a for a, _in_test in blocked}))
+        between = any(not in_test for _a, in_test in blocked)
+        pytest.fail(
+            f"{len(blocked)} non-loopback connect(s) refused: {where}"
+            + (" (some made between tests, likely an earlier test's background thread)" if between else "")
+            + "; mark the test @pytest.mark.network if it must reach the network",
+            pytrace=False,
+        )
 
 
 def _reset_loaded_mcp_writer_state(mcp_server) -> None:
@@ -643,6 +670,7 @@ def pytest_configure(config):
     0700 directory per run, so two runs never share one; never on an xdist worker (the controller's basetemp holds
     the workers'), never over an explicit --basetemp."""
     global _private_basetemp
+    _no_network.install()
     if _PRIVATE_TMP_ROOT and config.option.basetemp is None and not hasattr(config, "workerinput"):
         _private_basetemp = tempfile.mkdtemp(prefix="mempalace_pytest_", dir=_PRIVATE_TMP_ROOT)
         config.option.basetemp = _private_basetemp
