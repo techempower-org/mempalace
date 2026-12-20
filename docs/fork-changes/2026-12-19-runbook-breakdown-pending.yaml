@@ -3,6 +3,7 @@ id: runbook-breakdown-pending
 date: '2026-12-19'
 bucket: Changed
 commit: HEAD
+fork_pr: 758
 area: Docs
 summary: The two pg-upgrade runbooks read the KG backfill status the way the daemon now reports it
 body: |
