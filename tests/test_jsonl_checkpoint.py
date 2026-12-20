@@ -467,7 +467,7 @@ def _forge(path, mutate, *, remac=True, verbatim=False, body=None):
     signed = jc._MAGIC + json.dumps(rec, separators=(",", ":")).encode("ascii") + b"\n" + data
     if remac:
         key = (cp.parent / jc._KEY_NAME).read_bytes()
-        mac = hmac.new(key, signed, hashlib.sha256).hexdigest().encode()
+        mac = hmac.new(key, signed + b"\n", hashlib.sha256).hexdigest().encode()
     cp.write_bytes(gzip.compress(signed + b"\n" + mac))  # keeps 0600
 
 
@@ -961,3 +961,30 @@ def test_a_rewrite_stops_if_the_store_moved_before_it(tmp_path, cp_dir, monkeypa
     with pytest.raises(jc.CheckpointDirUnsafe, match="moved"):
         with jc.checkpoint_dropped(str(path)):
             pytest.fail("the rewrite ran after the store moved")
+
+
+def _swap_open_text(rec):
+    # same length, valid UTF-8, schema-valid: only the MAC can tell
+    role, text = rec["open"][-1]
+    rec["open"][-1] = [role, "X" * len(text)]
+
+
+def test_a_header_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
+    """Round 1 review: an equal-length, schema-valid header change with the old MAC kept falls back to a full read."""
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, _swap_open_text, remac=False)
+    fed["bytes"] = 0
+    got = jc.read_claude_code_jsonl(str(path))
+    assert got == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_the_same_header_change_re_signed_is_used_control(tmp_path, cp_dir, fed):
+    """Control for the test above: re-signed with the key, the changed header is read, so that test can see a
+    reader that skips the header's MAC."""
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, _swap_open_text, remac=True)
+    fed["bytes"] = 0
+    got = jc.read_claude_code_jsonl(str(path))
+    assert got != _full(path)
+    assert fed["bytes"] < len(data)

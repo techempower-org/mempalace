@@ -770,6 +770,7 @@ def _read_record(dfd: int, gz, cap: int):
             return None
         del data
     trailer = gz.read(1 + _MAC_HEX + 1)
+    mac.update(b"\n")  # the separator is signed too: the MAC covers every byte before it
     want = mac.hexdigest().encode("ascii")
     if len(trailer) != 1 + _MAC_HEX or trailer[:1] != b"\n":
         return None
@@ -826,6 +827,7 @@ def _save(
                 data = text.encode("utf-8", "surrogatepass")
                 mac.update(data)
                 gz.write(data)
+            mac.update(b"\n")
             gz.write(b"\n" + mac.hexdigest().encode("ascii"))
 
     tmp = _write_new_stream(dfd, write)
