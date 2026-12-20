@@ -2,8 +2,7 @@ seq: 239
 id: incremental-only-guard
 date: '2026-12-19'
 bucket: Added
-commit: HEAD
-fork_pr: 757
+commit: 7e6bdb2
 area: Testing
 summary: Tests that a crash mid-mine leaves the palace untouched, and that no new code drops a collection
 body: |
@@ -27,6 +26,7 @@ body: |
   exists. A positive control proves the scan sees each kind and ignores
   `ContextVar.reset(token)` and the word "truncate" in prose.
 tests: 7 cases in 4 functions (test_incremental_only.py)
+fork_pr: 757
 files:
 - tests/test_incremental_only.py
 - CLAUDE.md

@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| Tests that a crash mid-mine leaves the palace untouched, and that no new code drops a collection | — | [`7e6bdb2`](https://github.com/techempower-org/mempalace/commit/7e6bdb2) |
 | A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default) | — | [`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330) |
 | AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s | — | [`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08) |
 | `mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits | — | [`17bcd95`](https://github.com/techempower-org/mempalace/commit/17bcd95) |
