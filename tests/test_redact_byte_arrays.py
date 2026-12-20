@@ -361,3 +361,52 @@ def test_a_statement_ended_by_a_line_break_still_names_the_list_below_the_bound(
     # opens on the line after its declaration.
     body = "[" + _dec(_key(8)) + "]"
     assert R.redact('key = "public"\n' + body) == 'key = "public"\n' + P(body)
+
+
+# --- review threads on 35934ab8: an ellipsis before the closer, an identifier that is a modifier word, a far name -----
+
+
+@pytest.mark.parametrize("dots", ["...", "\u2026"], ids=["three-dots", "ellipsis-char"])
+def test_an_ellipsis_inside_a_closed_array_does_not_end_the_span(dots):
+    # the ellipsis elides values, it does not cut the quote: the array closes later, so its values after the
+    # ellipsis are redacted with the rest
+    k = _key(16)
+    body = "[" + _dec(k[:8], sep=",") + ", " + dots + ", " + _dec(k[8:], sep=",") + "]"
+    assert R.redact("GROUP_KEY = " + body + ";") == "GROUP_KEY = " + P(body) + ";"
+
+
+def test_an_ellipsis_with_no_closer_after_it_still_keeps_the_ellipsis():
+    # control: a quote cut short on purpose, more prose after it on the line and none of the array's closer
+    span = "[" + _hex(_key()[:12]) + ","
+    text = f"GROUP_KEY was {span} ... and so on\nnext line"
+    assert R.redact(text) == f"GROUP_KEY was {P(span)} ... and so on\nnext line"
+
+
+@pytest.mark.parametrize(
+    "decl, named",
+    [
+        ("private = ", True),  # valid Python: the identifier itself is the modifier word
+        ("private static final byte[] HMAC_KEY = ", True),
+        ("public = ", False),  # a modifier word that is no key name stays
+        ("static const uint8_t table[16] PROGMEM = ", False),
+    ],
+    ids=["private-alone", "java-modifiers", "public-alone", "progmem-table"],
+)
+def test_a_modifier_word_is_the_name_only_when_nothing_else_is(decl, named):
+    body = "[" + _dec(_key(8)) + "]"
+    want = decl + (P(body) if named else body)
+    assert R.redact(decl + body) == want
+
+
+def test_a_name_beyond_the_look_back_is_found_in_one_call_once_a_long_run_is_shortened():
+    # the reviewer's repro: the 360-character run puts GROUP_KEY past the 256-character look back until the shape
+    # pass replaces the run; the byte pass then runs again inside the settling loop, so one call redacts the array
+    # and a second call changes nothing
+    run = "AbcdefgH0123456789" * 20
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    text = 'GROUP_KEY = make_bytes("' + run + '", ' + body + ");"
+    once = R.redact(text)
+    assert (
+        once == 'GROUP_KEY = make_bytes("' + R._placeholder("token", run) + '", ' + P(body) + ");"
+    )
+    assert R.redact(once) == once

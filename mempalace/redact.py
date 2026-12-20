@@ -1611,7 +1611,9 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     # nothing.
     # The passes after the assignments (bare key values, webhook ids, shapes) can make a list the assignments
     # rejected readable: a long reference shortened to a placeholder fits the reference form, an encoded run that
-    # broke a list item becomes a placeholder item (xreview r8 of #717). So when one of them changes the text, the
+    # broke a list item becomes a placeholder item (xreview r8 of #717). A shortened run can also bring a byte
+    # array's name within its look back, so the byte arrays run again after the shapes; their placeholders hold no
+    # byte value, so a later round finds nothing new for them either. So when one of them changes the text, the
     # assignments run again on the result, until a round in which the later passes change nothing: then the
     # assignments are settled and so are they. Their placeholders hold no long run, no digit after a webhook label
     # and no 28-character id, so a later round finds nothing new for them; two rounds settle it, and the cap is a
@@ -1632,6 +1634,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         clean = _redact_webhook_ids(clean)
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex)
+        clean = _redact_byte_arrays(clean)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -1786,7 +1789,8 @@ CODE_PLACEHOLDER = "[redacted code]"
 # The operator is the last = := => or label colon in it; a path separator (alloc::vec::Vec) is never one:
 # - a declaration (= := =>): the last identifier left of the operator, less a ": type" annotation (cut at its own
 #   single colon, so "let secret: std::vec::Vec<u8> =" keeps secret) and declaration words (const, static,
-#   PROGMEM, __attribute__ ...); whatever is right of it (vec!, bytes(, new byte[], a + ...) does not matter. So a
+#   PROGMEM, __attribute__ ...) unless no other word is left (private = [ is named by private); whatever is right
+#   of it (vec!, bytes(, new byte[], a + ...) does not matter. So a
 #   statement that ended at a line break still names the array on the next line: key = "public" then [0, 1, ...]
 #   is two statements in Python, yet the list is taken as key's. That is a bound, in the safe direction: the reader
 #   does not know the language, the same text indexes the string in JavaScript, and a C++ brace initialiser often
@@ -1800,13 +1804,18 @@ CODE_PLACEHOLDER = "[redacted code]"
 # are not. Without a key name an array stays: lookup tables, pixels and glyphs are byte arrays too.
 # The span: the values through the closing bracket. An array cut short by text that is not a byte value (16 as u8, a
 # name) runs on to its own closing bracket (nesting counted, brackets inside comments and quoted literals of up to
-# 256 characters not counted) within _BYTES_TAIL_MAX characters, else to the end of that line, so a valid prefix is
-# never redacted with the rest of the secret left after it. A quote that stops at
-# "...", or at the end of the text, keeps that ending. Not matched (the bound): an array of fewer than _BYTES_MIN
-# values (up to 7 bytes stay visible), a key name further back than the statement, an array spelled as a string
-# ("\x01\x02"), base64 or a hex string (the shapes see some of those), and a comment longer than 256 characters
-# inside the array (comments are bounded so that a failed match costs a constant per opener: a long line comment
-# after many openers, "key = [# " repeated, is measured by the scaling tests, family by family).
+# 256 characters not counted) within _BYTES_TAIL_MAX characters, else to the end of that line; so when the closing
+# bracket is within _BYTES_TAIL_MAX characters, a valid prefix is never redacted with the rest of the secret left
+# after it. An ellipsis (... or the one-character form) elides values: an array that closes after it is redacted
+# through the closer; only when no closer follows within the bound is the quote taken as cut short, the prefix
+# redacted and the ellipsis kept. A quote that stops at the end of the text keeps that ending. Not matched (the
+# bound): an array of fewer than _BYTES_MIN values (up to 7 bytes stay visible), a key name further back than the
+# statement (one brought nearer by a shortened run is found in the same call: redact() runs this rule again after
+# the shapes), an array spelled as a string ("\x01\x02"), base64 or a hex string (the shapes see some of those),
+# and a comment longer than 256 characters inside the array (each comment is bounded at 256 characters so that a
+# failed match does not rescan an unbounded comment per opener; the whitespace gaps are not bounded, and a long one
+# after many openers, like a long line comment after "key = [# " repeated, is measured by the scaling tests,
+# family by family).
 _BYTE_VALUE = (
     r"(?:0[xX][0-9A-Fa-f]{1,2}|25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:_?u8)?(?![0-9A-Za-z])"
 )
@@ -1882,8 +1891,9 @@ def _bytes_named_key(text: str, start: int) -> bool:
         cuts = list(_BYTES_ANNOTATION.finditer(left))
         if cuts:  # a "name: type" annotation
             left = left[: cuts[-1].start()]
-        words = [w for w in _BYTES_WORD.findall(left) if w.lower() not in _BYTES_DECL_WORDS]
-        return bool(words) and _bytes_key_name(words[-1])
+        words = _BYTES_WORD.findall(left)
+        names = [w for w in words if w.lower() not in _BYTES_DECL_WORDS] or words[-1:]
+        return bool(names) and _bytes_key_name(names[-1])
     left = (stmt[: ops[-1].start()] if ops else stmt).rstrip()
     left = left[left.rfind("\n") + 1 :]  # the label's own line
     left = left[left.rfind(",") + 1 :]  # the array's own field, not the one before it
@@ -1899,8 +1909,8 @@ def _bytes_tail(text: str, m: re.Match) -> int:
     if text[end - 1] in "]}":
         return end
     rest = _BYTES_GAP_RX.match(text, end).end()
-    if rest >= len(text) or text.startswith(("...", "\u2026"), rest):
-        return end  # a quote cut short on purpose
+    if rest >= len(text):
+        return end  # a quote cut short at the end of the text
     opener = text[m.start()]
     closer = "]" if opener == "[" else "}"
     depth = 1
@@ -1912,6 +1922,8 @@ def _bytes_tail(text: str, m: re.Match) -> int:
             depth -= 1
             if not depth:
                 return b.end()
+    if text.startswith(("...", "\u2026"), rest):
+        return end  # a quote cut short on purpose: no closer follows the ellipsis
     line_end = text.find("\n", end)
     return len(text) if line_end < 0 else line_end
 
