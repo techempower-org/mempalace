@@ -127,6 +127,36 @@ class TestValidation:
 
         assert [e["id"] for e in fork_changes.load_entries(tmp_path)] == ["real"]
 
+    @pytest.mark.parametrize("bucket", ["Bogus", "fixed", None, 3])
+    def test_a_bucket_outside_the_documented_four_is_rejected(self, tmp_path, bucket):
+        """A ``bucket: Bogus`` entry passed check-docs in CI and locally: the renderer filed it under
+        a heading nobody reads. The four buckets are the changelog's sections."""
+        e = _entry("odd", 1, bucket=bucket)
+        if bucket is None:
+            del e["bucket"]
+        _write(tmp_path, e)
+
+        with pytest.raises(fork_changes.ManifestError, match="'bucket' must be one of"):
+            fork_changes.load_entries(tmp_path)
+
+    @pytest.mark.parametrize("area", ["", "  ", None, 7])
+    def test_an_entry_needs_an_area_but_any_name_is_allowed(self, tmp_path, area):
+        e = _entry("odd", 1, area=area)
+        if area is None:
+            del e["area"]
+        _write(tmp_path, e)
+
+        with pytest.raises(fork_changes.ManifestError, match="'area'"):
+            fork_changes.load_entries(tmp_path)
+
+    def test_an_area_off_the_common_list_still_loads(self, tmp_path):
+        _write(tmp_path, _entry("kg", 1, area="Knowledge graph"))
+
+        assert [e["area"] for e in fork_changes.load_entries(tmp_path)] == ["Knowledge graph"]
+
+    def test_every_entry_on_this_branch_passes_the_checks(self):
+        assert len(fork_changes.load_entries()) > 0
+
     def test_missing_directory_is_an_explicit_error(self, tmp_path):
         with pytest.raises(fork_changes.ManifestError, match="not found"):
             fork_changes.load_entries(tmp_path / "nope")
