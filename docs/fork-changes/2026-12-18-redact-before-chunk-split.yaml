@@ -5,7 +5,7 @@ bucket: Fixed
 commit: HEAD
 fork_pr: 741
 area: Reliability
-summary: a drawer above chunk_size is redacted whole before it is split, so a secret across a cut is no longer stored
+summary: drawers above chunk_size are redacted whole before splitting, so no secret straddles a cut
 body: |
   add_drawer, update_drawer and diary_write split text above chunk_size at
   fixed offsets, and the backend redacts each stored chunk on its own (#596).
