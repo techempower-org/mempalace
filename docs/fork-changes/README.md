@@ -125,6 +125,13 @@ Before opening the sweep pull request, check:
 - running the three renderers a second time changes nothing;
 - `scripts/check-docs.sh` exits 0 both plain and with `--strict-resolved`.
 
+⚠️ A pull request is **never checked for a stale render**. On a pull request
+CI sets `FORK_DOCS_RENDER_AFTER_MERGE=1`, so `check-docs.sh` only checks that
+the entries render, not that `FORK_CHANGELOG.md` matches them; the outputs
+are refreshed on `main` after the merge. An entry edited without re-rendering
+therefore passes CI. Run the three renderers locally if you want to see the
+result before merging.
+
 Until that sweep runs, an entry on main legitimately reads
 `commit: HEAD`. It renders as plain text, never as a link — see below.
 
@@ -157,9 +164,9 @@ forever.
 | `seq` | yes | `--next-seq`; see ordering above |
 | `id` | yes | kebab-case, unique, used as the changelog anchor |
 | `date` | yes | `YYYY-MM-DD`, also the filename prefix |
-| `bucket` | yes | `Added` / `Changed` / `Fixed` / `Performance` |
+| `bucket` | yes | `Added` / `Changed` / `Fixed` / `Performance`; any other value fails the loader (and so `check-docs.sh`) |
 | `commit` | yes | `HEAD` on a branch; a 7-char sha after merge |
-| `area` | yes | `Reliability` / `Search` / `Performance` / `CLI` / `Docs` / `Testing` |
+| `area` | yes | free text, not checked against a list; the common ones are `Reliability` / `Search` / `Performance` / `CLI` / `Docs` / `Testing` |
 | `summary` | yes | one line, < 100 chars |
 | `body` | no | markdown paragraphs, block scalar (`body: \|`) |
 | `tests` | no | count + class names |

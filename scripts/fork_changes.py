@@ -79,6 +79,11 @@ FIELD_ORDER = (
 )
 
 
+#: The changelog sections; ``bucket`` must be one of them. ``area`` is free text (the README lists the
+#: common ones; 248 entries used 27 names on 2026-12-20), so only its presence is checked.
+BUCKETS = ("Added", "Changed", "Fixed", "Performance")
+
+
 class ManifestError(RuntimeError):
     """A fork-change entry file is missing, malformed, or duplicated."""
 
@@ -151,6 +156,15 @@ def load_entries(dirpath: Path | str = ENTRIES_DIR) -> list[dict]:
                 f"{path.name}: 'commit' must be a string, but YAML read {type(commit).__name__} "
                 f"{commit!r}; quote the sha (commit: '0123456')"
             )
+        if data.get("bucket") not in BUCKETS:
+            # the buckets are the changelog's sections: an unknown one rendered under a heading
+            # nobody reads, and check-docs passed it (bucket: Bogus, 2026-11-17)
+            raise ManifestError(
+                f"{path.name}: 'bucket' must be one of {', '.join(BUCKETS)}; got {data.get('bucket')!r}"
+            )
+        area = data.get("area")
+        if not isinstance(area, str) or not area.strip():
+            raise ManifestError(f"{path.name}: 'area' must be a non-empty string; got {area!r}")
         data["date"] = _date_str(data.get("date"))
         data.setdefault("_path", str(path))
         entries.append(data)
