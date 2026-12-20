@@ -18,7 +18,10 @@ SSN, passport and licence numbers, and in an item's notes each "label: value" li
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word (``context_only``) is written ``c &lt;hex>``, matched only
-after a credential cue.
+after a credential cue. The same build first writes ``&lt;config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
+strong value's first 10 characters with the lengths of the values that start that way, never a value, so a strong
+value glued inside a longer token is found too; the list then names that file (``mempalace.redact``,
+``VAULT_PREFIX_FILE``: its leakage and the generation marks).
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``&lt;config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -124,7 +127,10 @@ Report-only: how far the list on disk is from the vault now, as counts. It never
 creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
 has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
 when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
-the other tier), 4 when it cannot tell.
+the other tier, or a prefix file missing, unreadable or not the one the list names, which redaction refuses
+until a rebuild), 4 when it cannot tell. The list's two prefix-file entries are never counted as vault
+values; with a mismatched prefix file the list's generation entry cannot be told apart, and is left out of
+the count of listed values no longer in the vault.
 
 ### `status`
 

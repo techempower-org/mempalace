@@ -14,7 +14,10 @@ SSN, passport and licence numbers, and in an item's notes each "label: value" li
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word (``context_only``) is written ``c <hex>``, matched only
-after a credential cue.
+after a credential cue. The same build first writes ``<config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
+strong value's first 10 characters with the lengths of the values that start that way, never a value, so a strong
+value glued inside a longer token is found too; the list then names that file (``mempalace.redact``,
+``VAULT_PREFIX_FILE``: its leakage and the generation marks).
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -43,7 +46,9 @@ import time
 from typing import Any, Iterable, List, Optional, Tuple
 
 from .redact import (
+    _PREFIX_LEN,
     VAULT_HASHES_HEADER,
+    VAULT_PREFIX_HEADER,
     _HASH_MAX,
     _HASH_MIN,
     _HASH_TOKENS,
@@ -51,8 +56,12 @@ from .redact import (
     SecretPatternsUnavailable,
     _hash_files,
     _load_hashes,
+    _prefix_file,
+    _prefix_key,
+    _prefix_marks,
     _secret_field,
     private_dir_problem,
+    prefix_hash,
     read_private,
     vault_hash,
 )
@@ -461,8 +470,10 @@ def _unlink_quiet(p: str) -> None:
 
 def _remove_leftovers(list_path: str, key_path: str) -> None:
     """Temp files a killed build left (``<file>.tmp.<pid>``) whose pid no longer runs."""
-    for p in glob.glob(glob.escape(list_path) + ".tmp.*") + glob.glob(
-        glob.escape(key_path) + ".tmp.*"
+    for p in (
+        glob.glob(glob.escape(list_path) + ".tmp.*")
+        + glob.glob(glob.escape(key_path) + ".tmp.*")
+        + glob.glob(glob.escape(_prefix_file()) + ".tmp.*")
     ):
         pid = p.rsplit(".", 1)[-1]
         if not pid.isdigit() or int(pid) == os.getpid():
@@ -489,6 +500,38 @@ def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
     return hashes, sorted({vault_hash(key, v) for v in cue} - set(hashes))
 
 
+def _prefix_text(items: List[Any], key: bytes) -> Tuple[str, int]:
+    """The prefix file for ``items`` (``mempalace.redact``, VAULT_PREFIX_FILE) and the most lengths under one
+    prefix (the probe's confirmation work per prefix hit). Values shorter than _PREFIX_LEN, or holding a character
+    that ends the widest token, are left out: the first are matched only as whole tokens, the second never inside
+    one token."""
+    words = dictionary_words()
+    always = {v for v, kind in secret_fields(items) if not context_only(v, kind, words)}
+    pk = _prefix_key(key)
+    by_prefix: dict = {}
+    for v in always:
+        if len(v) >= _PREFIX_LEN and _HASH_TOKENS[0].fullmatch(v):
+            by_prefix.setdefault(prefix_hash(pk, v[:_PREFIX_LEN]), set()).add(len(v))
+    body = "".join(
+        f"p {h} {','.join(str(n) for n in sorted(ns))}\n" for h, ns in sorted(by_prefix.items())
+    )
+    return VAULT_PREFIX_HEADER + "\n" + body, max((len(ns) for ns in by_prefix.values()), default=0)
+
+
+def _write_private(path: str, text: str) -> None:
+    """``text`` to ``path`` (0600) through a temp file named for this pid, replaced in one step."""
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        _unlink_quiet(tmp)
+
+
 def build() -> int:
     list_path, key_path = _hash_files()
     d = os.path.dirname(list_path)
@@ -509,6 +552,16 @@ def build() -> int:
     hashes, cue_hashes = _entries(items, key)
     if not hashes and not cue_hashes:
         raise BuildFailed("no secret field found; old list kept")
+    # The prefix file first, then the list that names it: a build killed between the two leaves a list naming
+    # another file, which readers refuse until a rebuild (never a list whose probe silently misses).
+    prefix_text, most = _prefix_text(items, key)
+    marks: List[str] = []
+    if prefix_text.count("\n") > 1:
+        _write_private(_prefix_file(), prefix_text)
+        marks = list(_prefix_marks(key, prefix_text))
+    else:
+        _unlink_quiet(_prefix_file())  # no value to probe for: no file, and a list with no mark
+    hashes = sorted(set(hashes) | set(marks))
     tmp = f"{list_path}.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
@@ -521,8 +574,9 @@ def build() -> int:
     finally:
         _unlink_quiet(tmp)
     print(
-        f"vault_hashes: {len(hashes) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
-        f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords)"
+        f"vault_hashes: {len(hashes) - len(marks) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
+        f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords); prefix file: "
+        f"{'none' if not marks else f'{prefix_text.count(chr(10)) - 1} prefixes, at most {most} lengths under one'}"
     )
     return 0
 
@@ -535,7 +589,10 @@ def diff() -> int:
     creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
     has nothing to compare). The vault CLI's own ``sync`` does update the CLI's local copy of the vault. Exit 0
     when every vault secret is listed in its tier, 1 when the list is stale (a vault secret missing, or listed in
-    the other tier), 4 when it cannot tell."""
+    the other tier, or a prefix file missing, unreadable or not the one the list names, which redaction refuses
+    until a rebuild), 4 when it cannot tell. The list's two prefix-file entries are never counted as vault
+    values; with a mismatched prefix file the list's generation entry cannot be told apart, and is left out of
+    the count of listed values no longer in the vault."""
     list_path, key_path = _hash_files()
     if not (os.path.lexists(list_path) and os.path.lexists(key_path)):
         raise BuildFailed("no list or no key to compare with (run build); list and key untouched")
@@ -552,15 +609,32 @@ def diff() -> int:
     want_strong, want_cue = (frozenset(x) for x in _entries(items, key))
     if not want_strong and not want_cue:
         raise BuildFailed("no secret field found; nothing compared")
-    listed = strong | cue
+    # The prefix-file entries are not vault values (mempalace.redact, VAULT_PREFIX_FILE). A build writes both or
+    # neither: the mark, and the generation of the file it wrote. With that file missing, unreadable or replaced,
+    # the generation on the list is one entry this cannot recognise: it is left out of ``gone``.
+    prefix_path = _prefix_file()
+    has_file = os.path.lexists(prefix_path)
+    try:
+        mark, gen = _prefix_marks(key, read_private(prefix_path) if has_file else None)
+    except (OSError, ValueError, SecretPatternsUnavailable):
+        mark, gen = _prefix_marks(key, None)
+    named = mark in strong
+    prefix_ok = gen in strong if named else not has_file
+    listed = (strong | cue) - {mark, gen}
     missing = len((want_strong | want_cue) - listed)
     retier = len((want_strong & cue) | (want_cue & strong))
-    gone = len(listed - (want_strong | want_cue))
-    stale = missing or retier
+    gone = max(0, len(listed - (want_strong | want_cue)) - (1 if named and not prefix_ok else 0))
+    stale = missing or retier or not prefix_ok
     print(
         f"vault_hashes diff: {'STALE' if stale else 'current'}: {missing} vault secrets not on the list, "
         f"{retier} listed in the other tier, {gone} listed values no longer in the vault; "
         f"list built {age_h:.1f} h ago from {len(items)} items now in the vault; list and key untouched"
+        + (
+            ""
+            if prefix_ok
+            else "; the prefix file is missing, unreadable or not the one the list names "
+            "(redaction refuses the list until `build`)"
+        )
     )
     return EXIT_STALE if stale else 0
 

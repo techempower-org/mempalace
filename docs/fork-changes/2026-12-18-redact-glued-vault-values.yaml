@@ -1,0 +1,53 @@
+seq: 236
+id: redact-glued-vault-values
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+fork_pr: 748
+area: Reliability
+summary: A strong vault value glued inside a longer token is redacted
+body: |
+  The vault hash pass judges whole tokens, so a 10-character password glued
+  after 9 letters (one 19-character token) was stored as written. The build
+  now first writes `vault-hash-prefixes` (0600) beside the list: for each
+  strong value of 10+ characters that can sit inside one token, a keyed hash
+  of its first 10 characters with the lengths of the values that start that
+  way, never a value. The hash pass slides one 10-character window per offset
+  over every token of the widest cut, of any length, and on a prefix hit
+  confirms the full value against the list at that prefix's lengths, so the
+  value alone becomes `[redacted vault listed]` (the text around it stays).
+  Work per write, per view of the text: at most one prefix hash per
+  character, plus that prefix's lengths per hit, with every cache empty.
+  Memoization is per call and bounded (each cache at most 16384 entries,
+  emptied when full; tokens cached up to 64 characters): a repeated short
+  token is probed once while its entry lasts, a longer one at every
+  occurrence.
+  Measured worst case 0.20 MB/s (every token a hit on a prefix with 40
+  lengths); 1 MB of distinct 500-character tokens went from 0.65 s to 2.57 s.
+  The prefix hash is keyed BLAKE2b under a key derived from the list key, so
+  a prefix entry has no systematic relation to the list entry for the same
+  text. Leakage beyond the list: how strong values group by prefix and the
+  set of their lengths in each group (one prefix and one length are one
+  entry, so not an exact count of values); and to a reader holding the key, a
+  test of guesses at a value's first 10 characters alone.
+  Generations: the list then gets two entries that name the prefix file (an
+  older reader sees two more hashes of strings no token holds). A list that
+  names a missing or different prefix file, as a build killed between the two
+  writes leaves, fails closed until rebuilt; a list from an older build, with
+  no prefix file, runs with no probe as before. `diff` does not count the two
+  entries as vault values; a prefix file missing, unreadable, non-ASCII or
+  not the one the list names makes it report the list stale (exit 1, with a
+  line saying so), and the list's generation entry is left out of its counts.
+  A warm reader sees the prefix file deleted, replaced or loosened at its
+  next call, with no cache reset (the file is in the config signature).
+  Not matched: a value holding a character that ends the widest token
+  (whitespace, a quote, a comma, a backslash, a bracket), never inside one
+  token, glued or not, and no other rule is promised to match it (one is
+  matched only if it is also a configured `secret_vault_items` needle); a
+  value under 10 characters glued to other text; a
+  case variant or another Unicode normal form of a value (exact strings only).
+tests: 52 cases in 28 functions (test_redact_glued_vault_values.py)
+files:
+- mempalace/redact.py
+- mempalace/vault_hashes.py
+- tests/test_redact_glued_vault_values.py

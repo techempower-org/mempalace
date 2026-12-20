@@ -658,7 +658,11 @@ def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]], Tuple[Any, ...]
         dir_sig: Tuple[int, ...] = (dst.st_mode, dst.st_uid)
     except OSError:
         dir_sig = (-1,)
-    return path, _stat_sig(path), tuple(_stat_sig(p) for p in _hash_files()) + (dir_sig,)
+    return (
+        path,
+        _stat_sig(path),
+        tuple(_stat_sig(p) for p in _hash_files()) + (_stat_sig(_prefix_file()), dir_sig),
+    )
 
 
 def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
@@ -692,8 +696,10 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # once with JSON escapes (\n, \", \b, \f, \uXXXX, ...) blanked in place and once without; a token of 6..512
 # characters, or the same token less up to three trailing . ! ? : characters, is hashed and looked up. A hit
 # becomes ``[redacted vault listed]`` (no hash: the value may be guessable). Not matched: a value holding
-# whitespace, a quote, a comma, a backslash or a bracket (never one token; the five ``secret_vault_items`` needles
-# match those); a value glued to other text or punctuation the cuts above do not separate; a value inside an
+# whitespace, a quote, a comma, a backslash or a bracket (never one token, so this pass never matches it, and no
+# other rule here covers such values in general: one is matched only if it is also one of the at most five
+# ``secret_vault_items`` needles, by that needle); a value glued to other text or punctuation the cuts above do not separate (unless the prefix
+# file below is present and the value is 10+ characters, then in a token of any length); a value inside an
 # existing placeholder; a value spelled another way (URL-encoded, base64); a rotated value until the list is rebuilt;
 # a context-only entry ("c <hex>": a dictionary-word login password or hidden field, see ``mempalace.vault_hashes``)
 # anywhere but right after a credential cue (_HASH_CRED_CUE),
@@ -701,6 +707,42 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 VAULT_HASHES_FILE = "vault-hashes"
 VAULT_HASH_KEY_FILE = "vault-hash.key"
 VAULT_HASHES_HEADER = "mempalace-vault-hashes v2 hmac-sha256-128"
+# A strong value glued inside a longer token (2026-12-18: a 10-character WiFi password glued after 9 letters, in a
+# 19-character token) is found through a second file beside the list, written by the same build. Each line is
+# "p <hex> <n>[,<n>...]": a keyed hash of a strong value's first _PREFIX_LEN characters and the lengths of the
+# strong values that start that way. Values shorter than _PREFIX_LEN, and values holding a character that ends the
+# widest token (whitespace, a quote, a comma, a backslash, a bracket ...: they are never inside one token), are left
+# out, and no other rule is promised to match them. The pass slides one _PREFIX_LEN window per offset over every token of the widest cut (the other cuts are
+# pieces of it) of _PROBE_MIN characters or more, with no upper bound, and on a prefix hit confirms the full value
+# against the list at that prefix's lengths only. Work per write, in each of the two views: at most one prefix
+# hash per character of text, plus, per prefix hit, at most as many list hashes as that prefix has lengths (the
+# build prints the most). That bound holds with every cache empty. Memoization is per call and bounded: tokens of
+# at most _PROBE_CACHE_TOKEN_MAX characters, windows and candidates are each kept in a cache of at most
+# _PROBE_CACHE_MAX entries, emptied when full. A repeated short token is probed once while its entry lasts; a
+# longer token is probed again at every occurrence (only its window and candidate hashes may come from the caches).
+# The prefix hash is keyed BLAKE2b-128 under a key derived from the list key (_prefix_key: HMAC of a fixed label),
+# so a prefix entry has no systematic relation to the list entry for the same text (they meet only by a chance
+# 128-bit collision). What the file adds to what the list leaks: to a reader without the key, how strong values
+# group by prefix and the set of their lengths in each group (values with one prefix and one length are one
+# entry, so it is not an exact count of values); to a reader WITH the key, a way to test guesses at a value's first
+# 10 characters alone, so a long value whose first 10 characters are guessable keeps only the strength of the rest.
+# The file is 0600 beside the list and read like it; that does not reduce what someone holding both files and the
+# key learns.
+# Generations: the build writes the prefix file first, then the list with two extra entries (_prefix_marks): one
+# saying the list has a prefix file, one naming that file's SHA-256. A reader older than this sees two more 32-hex
+# entries (it refuses any other line), and both hash a string with spaces, which no token holds. This reader
+# refuses a list that names a prefix file when the file is missing, and a prefix file the list does not name
+# (another build's, or a build killed between the two writes): both are SecretPatternsUnavailable until rebuilt.
+# A list with no mark (an older build) and no prefix file means no probe, as before.
+VAULT_PREFIX_FILE = "vault-hash-prefixes"
+VAULT_PREFIX_HEADER = "mempalace-vault-hash-prefixes v2 blake2b-128 first-10"
+_PREFIX_LEN = 10
+_PROBE_MIN = _PREFIX_LEN + 1
+_PREFIX_MARK = "mempalace vault-hash-prefixes: this list has a prefix file"
+_PREFIX_GEN = "mempalace vault-hash-prefixes: the prefix file with sha256 "
+# The per-call caches of the probe (tokens probed, windows hashed, candidates confirmed): at most this many
+# entries each, emptied when full; tokens are cached only up to this length.
+_PROBE_CACHE_MAX, _PROBE_CACHE_TOKEN_MAX = 1 << 14, 64
 HASH_KIND = "vault listed"
 _HASH_MIN, _HASH_MAX = 6, 512
 _HASH_HEX = 32  # 16 bytes
@@ -768,11 +810,40 @@ def _hash_files() -> Tuple[str, str]:
     return os.path.join(d, VAULT_HASHES_FILE), os.path.join(d, VAULT_HASH_KEY_FILE)
 
 
+def _prefix_file() -> str:
+    return os.path.join(os.path.dirname(_hash_files()[0]), VAULT_PREFIX_FILE)
+
+
 def vault_hash(key: bytes, value: str) -> str:
     """The list's entry for ``value``: HMAC-SHA256 under ``key``, first 16 bytes as 32 hex."""
     import hmac
 
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:_HASH_HEX]
+
+
+def _prefix_key(key: bytes) -> bytes:
+    """The prefix file's key: derived from the list key under a fixed label (domain separation)."""
+    import hmac
+
+    return hmac.new(key, b"mempalace vault-hash-prefixes v2", hashlib.sha256).digest()
+
+
+def prefix_hash(prefix_key: bytes, window: str) -> str:
+    """The prefix file's entry for ``window`` under ``_prefix_key(key)``: keyed BLAKE2b, 16 bytes as 32 hex."""
+    return hashlib.blake2b(window.encode("utf-8"), key=prefix_key, digest_size=16).hexdigest()
+
+
+def _prefix_marks(key: bytes, prefix_text: Optional[str]) -> Tuple[str, Optional[str]]:
+    """The list entries that tie a list to its prefix file: the mark, and the generation of ``prefix_text``."""
+    gen = None
+    if prefix_text is not None:
+        # A file the build wrote is ASCII; anything else is not its generation.
+        if not prefix_text.isascii():
+            raise SecretPatternsUnavailable(
+                "the vault hash prefix file is not ASCII (rebuild the list)"
+            )
+        gen = vault_hash(key, _PREFIX_GEN + hashlib.sha256(prefix_text.encode("ascii")).hexdigest())
+    return vault_hash(key, _PREFIX_MARK), gen
 
 
 def posix_private_files() -> bool:
@@ -861,6 +932,44 @@ def _load_hashes() -> Tuple[bytes, frozenset, frozenset]:
     return bytes.fromhex(key_text), strong, contextual
 
 
+def _load_prefixes(key: bytes, strong: frozenset) -> Dict[str, Tuple[int, ...]]:
+    """The prefix file's entries (prefix hash -> lengths); {} when the list has no mark and there is no file."""
+    path = _prefix_file()
+    mark, _ = _prefix_marks(key, None)
+    if not os.path.lexists(path):
+        if mark in strong:
+            raise SecretPatternsUnavailable(
+                "the vault hash list names a prefix file that is missing (rebuild the list)"
+            )
+        return {}
+    text = _read_private(path, "vault hash prefix file")
+    if _prefix_marks(key, text)[1] not in strong:
+        raise SecretPatternsUnavailable(
+            "the vault hash prefix file is not the one the list was built with (rebuild the list)"
+        )
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != VAULT_PREFIX_HEADER:
+        raise SecretPatternsUnavailable(
+            "vault hash prefix file has no v2 header (rebuild the list)"
+        )
+    prefixes: Dict[str, Tuple[int, ...]] = {}
+    for ln in (s.strip() for s in lines[1:]):
+        if not ln:
+            continue
+        m = re.fullmatch(r"p ([0-9a-f]{%d}) ([1-9][0-9]{0,2}(?:,[1-9][0-9]{0,2})*)" % _HASH_HEX, ln)
+        lengths = tuple(sorted({int(n) for n in m.group(2).split(",")})) if m else ()
+        if (
+            not m
+            or m.group(1) in prefixes
+            or not all(_PREFIX_LEN <= n <= _HASH_MAX for n in lengths)
+        ):
+            raise SecretPatternsUnavailable("vault hash prefix file is malformed")
+        prefixes[m.group(1)] = lengths
+    if not prefixes:
+        raise SecretPatternsUnavailable("vault hash prefix file is empty")
+    return prefixes
+
+
 class _HashMatch:
     """What the pass loops (redact() and palace-secrets' strong_redact) read from a match: group 0, the keep
     group (never set here) and the one kind group."""
@@ -879,8 +988,16 @@ class _HashMatch:
 class _HashPass:
     """Quacks like a compiled pass: ``sub(repl, text)`` replaces every token whose keyed hash is listed."""
 
-    def __init__(self, key: bytes, hashes: frozenset, contextual: frozenset = frozenset()):
+    def __init__(
+        self,
+        key: bytes,
+        hashes: frozenset,
+        contextual: frozenset = frozenset(),
+        prefixes: Optional[Dict[str, Tuple[int, ...]]] = None,
+    ):
         self._key, self._hashes, self._contextual = key, hashes, contextual
+        self._prefixes = prefixes or {}
+        self._prefix_key = _prefix_key(key) if self._prefixes else b""
         # Tokens already hashed and found in neither list (Flow 49bccf86: two thirds of a palace scan's HMAC calls
         # repeat a token). Only misses are kept, so the set never holds a listed value; one instance serves one key
         # and list (a rebuild of either loads a new instance), so a miss stays a miss. Bounded in count and token
@@ -902,6 +1019,30 @@ class _HashPass:
                     self._misses.clear()
                 self._misses.add(value)
         return None
+
+    def _probe(
+        self, tok: str, windows: Dict[str, Tuple[int, ...]], confirmed: Dict[str, bool]
+    ) -> List[Tuple[int, int]]:
+        """(offset, length) of each strong value inside ``tok`` (see VAULT_PREFIX_FILE). ``windows`` and
+        ``confirmed`` are the call's caches."""
+        found = []
+        for i in range(len(tok) - _PREFIX_LEN + 1):
+            w = tok[i : i + _PREFIX_LEN]
+            lengths = windows.get(w)
+            if lengths is None:
+                lengths = self._prefixes.get(prefix_hash(self._prefix_key, w), ())
+                _bounded_put(windows, w, lengths)
+            for n in lengths:
+                if i + n > len(tok):
+                    break  # lengths are sorted
+                cand = tok[i : i + n]
+                hit = confirmed.get(cand)
+                if hit is None:
+                    hit = vault_hash(self._key, cand) in self._hashes
+                    _bounded_put(confirmed, cand, hit)
+                if hit:
+                    found.append((i, n))
+        return found
 
     @staticmethod
     def _cued(raw: str, start: int, cache: Dict[int, bool]) -> bool:
@@ -925,9 +1066,20 @@ class _HashPass:
             int, bool
         ] = {}  # a cue depends only on where the token starts: one search per start, not per view
         hits = []
+        probed: Dict[str, List[Tuple[int, int]]] = {}
+        windows: Dict[str, Tuple[int, ...]] = {}
+        confirmed: Dict[str, bool] = {}
         for view, rx in [(v, r) for v in (blank, raw) for r in _HASH_TOKENS]:
             for m in rx.finditer(view):
                 tok, end = m.group(0), m.end()
+                # The widest cut only: every other cut's tokens are pieces of its tokens, in the same view.
+                if self._prefixes and rx is _HASH_TOKENS[0] and len(tok) >= _PROBE_MIN:
+                    found = probed.get(tok)
+                    if found is None:
+                        found = self._probe(tok, windows, confirmed)
+                        if len(tok) <= _PROBE_CACHE_TOKEN_MAX:
+                            _bounded_put(probed, tok, found)
+                    hits.extend((m.start() + i, m.start() + i + n) for i, n in found)
                 # the token, then the token less up to three trailing . ! ? : ("…was maple.harbor!." ends a sentence)
                 for k in range(4):
                     if k and (len(tok) <= k or tok[-k] not in _HASH_TRAIL):
@@ -963,13 +1115,20 @@ class _HashPass:
         return "".join(out)
 
 
+def _bounded_put(cache: Dict[str, Any], k: str, v: Any) -> None:
+    if len(cache) >= _PROBE_CACHE_MAX:
+        cache.clear()
+    cache[k] = v
+
+
 def _hash_passes(enabled: Any) -> List[Pass]:
     if enabled is False:
         return []
     if enabled is not True:
         raise SecretPatternsUnavailable("secret_vault_hashes must be true or false")
     key, hashes, contextual = _load_hashes()
-    return [(_HashPass(key, hashes, contextual), [HASH_KIND])]  # type: ignore[list-item]
+    prefixes = _load_prefixes(key, hashes)
+    return [(_HashPass(key, hashes, contextual, prefixes), [HASH_KIND])]  # type: ignore[list-item]
 
 
 _VAULT_LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
