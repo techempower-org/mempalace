@@ -127,6 +127,17 @@ def test_the_decision():
     assert a(socket.AF_INET, ("10.1.2.3", 5432), ips=frozenset({"10.1.2.3"}))
 
 
+def test_an_ipv6_service_matches_in_any_spelling():
+    """The resolved set holds the canonical spelling; a connect in another spelling of that address is allowed."""
+    ips = N._resolve(["2001:0db8:0:0:0:0:0:1"])
+    assert ips == frozenset({"2001:db8::1"})
+    a = N.allowed
+    assert a(socket.AF_INET6, ("2001:0db8:0:0:0:0:0:1", 6333, 0, 0), ips=ips)
+    assert a(socket.AF_INET6, ("2001:db8::1", 6333, 0, 0), ips=ips)
+    assert a(socket.AF_INET6, ("2001:DB8::1", 6333, 0, 0), ips=ips)
+    assert not a(socket.AF_INET6, ("2001:db8::2", 6333, 0, 0), ips=ips)
+
+
 def test_hosts_from_the_operators_test_service_variables_only():
     env = {
         "TEST_POSTGRES_DSN": "postgresql://u:p@pg-one:5432/db",
@@ -212,3 +223,60 @@ def test_a_swallowed_attempt_fails_the_test_at_teardown(tmp_path):
     assert "2 passed, 1 error" in out, out[
         -2000:
     ]  # test_swallows: call passed, teardown errored; test_marked passed
+
+
+_LATE = """
+import socket
+import pytest
+
+@pytest.fixture(scope="session", autouse=True)
+def _late():
+    yield
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.2)
+    try:
+        s.connect(("192.0.2.1", 9))
+    except OSError:
+        pass
+    finally:
+        s.close()
+
+def test_only():
+    pass
+"""
+
+
+def test_a_refusal_after_the_last_teardown_fails_the_run(tmp_path):
+    """Session- and module-scoped cleanup runs after the last test's check; a refusal there still fails the run."""
+    import subprocess
+    import sys
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(here)
+    (tmp_path / "test_late_probe.py").write_text(_LATE)
+    env = dict(os.environ, PYTHONPATH=here + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "conftest",
+            "-c",
+            os.path.join(root, "pyproject.toml"),
+            "--rootdir",
+            str(tmp_path),
+            str(tmp_path / "test_late_probe.py"),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+    )
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out[-2000:]
+    assert "after the last test: 1 non-loopback connect(s) refused: 192.0.2.1:9" in out, out[-2000:]
+    assert "1 passed" in out, out[-2000:]

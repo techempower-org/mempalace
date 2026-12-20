@@ -70,6 +70,14 @@ def hosts_from_env(environ) -> frozenset:
     return frozenset(out)
 
 
+def _canonical(text: str) -> str:
+    """An address in its one canonical spelling (``2001:0db8::0:1`` -> ``2001:db8::1``); other text unchanged."""
+    try:
+        return str(ipaddress.ip_address(text.split("%", 1)[0]))
+    except ValueError:
+        return text
+
+
 def _resolve(names) -> frozenset:
     ips = set()
     for n in names:
@@ -93,7 +101,8 @@ def allowed(family, address, names=frozenset(), ips=frozenset()) -> bool:
     except ValueError:
         h = host.lower()
         return h == "localhost" or h.endswith(".localhost") or h in names
-    return ip.is_loopback or ip.is_unspecified or host in ips
+    # Both sides canonical: an equivalent spelling of an operator-named service is the same address.
+    return ip.is_loopback or ip.is_unspecified or str(ip) in {_canonical(x) for x in ips}
 
 
 def _describe(address) -> str:

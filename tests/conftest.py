@@ -15,6 +15,7 @@ import hashlib
 import math
 import re
 import shutil
+import sys
 import tempfile
 
 # ── A temp root whose ancestors are private (tests/_private_tmp.py) ────
@@ -686,6 +687,23 @@ def pytest_report_header(config):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """The private basetemp goes after a passing run; after a failing one it stays, like the failed tests' dirs."""
+    """The private basetemp goes after a passing run; after a failing one it stays, like the failed tests' dirs.
+
+    It also drains the no-phone-home record once more: module- and session-scoped cleanup runs after the last test's
+    ``_no_phone_home`` check, so a refusal made there (and swallowed) would otherwise leave a green run."""
+    late = _no_network.end()
+    if late:
+        where = ", ".join(sorted({a for a, _in_test in late}))
+        line = (
+            f"no phone-home: after the last test: {len(late)} non-loopback connect(s) refused: {where} "
+            "(made in fixture cleanup after the last test's check)"
+        )
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(line, red=True)
+        else:
+            print(line, file=sys.stderr)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        exitstatus = session.exitstatus
     if _private_basetemp and exitstatus == 0 and not hasattr(session.config, "workerinput"):
         shutil.rmtree(_private_basetemp, ignore_errors=True)
