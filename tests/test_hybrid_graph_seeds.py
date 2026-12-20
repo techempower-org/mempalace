@@ -150,3 +150,38 @@ def test_entity_expansion_returns_plain_drawer_ids():
         out = searcher._graph_expand_from_entities(["Raven"], "postgresql://unused")
     assert "other-drawer" in out and "seed-drawer" in out
     assert not any(d.startswith("drawer:") for d in out)
+
+
+def _one_drawer_sqlite(tmp_path):
+    import sqlite3
+
+    conn = sqlite3.connect(tmp_path / "chroma.sqlite3")
+    conn.executescript(
+        """
+        CREATE VIRTUAL TABLE embedding_fulltext_search USING fts5(string_value, tokenize='trigram');
+        CREATE TABLE embedding_metadata (id INTEGER, key TEXT, string_value TEXT, int_value INTEGER);
+        CREATE TABLE collections (id TEXT PRIMARY KEY, name TEXT);
+        CREATE TABLE segments (id TEXT PRIMARY KEY, collection TEXT);
+        CREATE TABLE embeddings (id INTEGER PRIMARY KEY, segment_id TEXT, embedding_id TEXT, created_at TEXT);
+        INSERT INTO collections VALUES ('c1', 'mempalace_drawers');
+        INSERT INTO segments VALUES ('s1', 'c1');
+        INSERT INTO embeddings VALUES (1, 's1', 'drawer-cat-1', '2026-05-03');
+        INSERT INTO embedding_fulltext_search (rowid, string_value) VALUES (1, 'the cat sat');
+        INSERT INTO embedding_metadata VALUES (1, 'chroma:document', 'the cat sat', NULL);
+        INSERT INTO embedding_metadata VALUES (1, 'wing', 'general', NULL);
+        INSERT INTO embedding_metadata VALUES (1, 'room', 'inbox', NULL);
+        INSERT INTO embedding_metadata VALUES (1, 'source_file', '/x/cat.md', NULL);
+        INSERT INTO embedding_metadata VALUES (1, 'filed_at', '2026-05-03', NULL);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_bm25_only_fallback_never_carries_the_stored_id(tmp_path):
+    # The BM25-only fallback (vector search disabled; cli_search) is a public response: the internal stored id is
+    # never carried (each hit is rebuilt from named fields; the stored id lives only on the intermediate row). A pin, green at base.
+    _one_drawer_sqlite(tmp_path)
+    out = searcher._bm25_only_via_sqlite("cat sat", str(tmp_path), n_results=5, collection_name="mempalace_drawers")
+    assert out["results"], "the fixture drawer was not found"
+    assert all("_stored_drawer_id" not in h for h in out["results"])
