@@ -16,6 +16,7 @@ import hashlib
 import math
 import re
 import shutil
+import sys
 import tempfile
 
 # ── A temp root whose ancestors are private (tests/_private_tmp.py) ────
@@ -23,6 +24,7 @@ import tempfile
 # user cache. Only when TMPDIR's own chain would fail the checkpoint store's
 # rule do the session's HOME and pytest's basetemp move.
 from _private_tmp import header_line, private_tmp_root  # noqa: E402
+import _no_network  # noqa: E402  (no phone-home: installed in pytest_configure)
 
 _PRIVATE_TMP_ROOT, _PRIVATE_TMP_STATE = private_tmp_root()
 _private_basetemp = None
@@ -173,6 +175,51 @@ def _stable_embedding_function_for_tests(request, monkeypatch):
     )
     monkeypatch.setattr(embedding_wrapper, "_embed_texts", lambda texts, **_: ef(input=list(texts)))
     yield
+
+
+def pytest_collection_modifyitems(config, items):
+    """The modules that load the real ONNX embedder may download its model on a cold cache: they are ``network``."""
+    for item in items:
+        module_name = getattr(getattr(item, "module", None), "__name__", "")
+        if module_name in _REAL_EMBEDDING_TEST_MODULES:
+            item.add_marker(pytest.mark.network)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    """The ``network`` exemption covers the test's whole setup, module and session fixtures included."""
+    _no_network.set_allow(item.get_closest_marker("network") is not None)
+    yield
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """...and its whole teardown: higher-scoped cleanup that runs after this test keeps its marker; then it ends."""
+    _no_network.set_allow(item.get_closest_marker("network") is not None)
+    yield
+    _no_network.set_allow(False)
+
+
+@pytest.fixture(autouse=True)
+def _no_phone_home(request):
+    """CLAUDE.md "Privacy by architecture": a non-loopback connect fails the test (tests/_no_network.py) unless the
+    test is marked ``network``. The failure comes at teardown, so a client that swallows the refusal still fails."""
+    _no_network.begin(allow=request.node.get_closest_marker("network") is not None)
+    yield
+    blocked = _no_network.end()
+    if blocked:
+        where = ", ".join(sorted({a for a, _in_test in blocked}))
+        between = any(not in_test for _a, in_test in blocked)
+        pytest.fail(
+            f"{len(blocked)} non-loopback connect(s) refused: {where}"
+            + (
+                " (some made between tests, likely an earlier test's background thread)"
+                if between
+                else ""
+            )
+            + "; mark the test @pytest.mark.network if it must reach the network",
+            pytrace=False,
+        )
 
 
 def _reset_loaded_mcp_writer_state(mcp_server) -> None:
@@ -648,6 +695,7 @@ def pytest_configure(config):
     0700 directory per run, so two runs never share one; never on an xdist worker (the controller's basetemp holds
     the workers'), never over an explicit --basetemp."""
     global _private_basetemp
+    _no_network.install()
     if _PRIVATE_TMP_ROOT and config.option.basetemp is None and not hasattr(config, "workerinput"):
         _private_basetemp = tempfile.mkdtemp(prefix="mempalace_pytest_", dir=_PRIVATE_TMP_ROOT)
         config.option.basetemp = _private_basetemp
@@ -659,6 +707,23 @@ def pytest_report_header(config):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """The private basetemp goes after a passing run; after a failing one it stays, like the failed tests' dirs."""
+    """The private basetemp goes after a passing run; after a failing one it stays, like the failed tests' dirs.
+
+    It also drains the no-phone-home record once more: module- and session-scoped cleanup runs after the last test's
+    ``_no_phone_home`` check, so a refusal made there (and swallowed) would otherwise leave a green run."""
+    late = _no_network.end()
+    if late:
+        where = ", ".join(sorted({a for a, _in_test in late}))
+        line = (
+            f"no phone-home: after the last test: {len(late)} non-loopback connect(s) refused: {where} "
+            "(made in fixture cleanup after the last test's check)"
+        )
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(line, red=True)
+        else:
+            print(line, file=sys.stderr)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        exitstatus = session.exitstatus
     if _private_basetemp and exitstatus == 0 and not hasattr(session.config, "workerinput"):
         shutil.rmtree(_private_basetemp, ignore_errors=True)

@@ -1,0 +1,32 @@
+seq: 238
+id: no-phone-home-guard
+date: '2026-12-19'
+bucket: Added
+commit: HEAD
+fork_pr: 756
+area: Privacy
+summary: The test suite fails any test that connects to a host other than this machine
+body: |
+  CLAUDE.md's "Privacy by architecture" rule (no telemetry, no phone-home)
+  had no mechanism. Now the suite refuses, for the whole session, a Python
+  socket connect to an address that is not this machine: loopback,
+  unspecified addresses and Unix sockets pass. The refusal raises an OSError,
+  so the caller sees what it would see offline, and it is recorded. A test
+  with a recorded attempt fails at teardown, so a client that swallows the
+  error (telemetry clients do) still fails the run. An attempt made between
+  tests (a background thread) fails the next test, and its message says so.
+  A test that must reach the network says so with `@pytest.mark.network`. The
+  modules that load the real ONNX embedder carry the marker, because a cold
+  model cache downloads the model. The hosts named in the operator's own test
+  service variables (`TEST_*_DSN`/`_URL`, `MEMPALACE_*_LIVE_DSN`/`_URL`) are
+  allowed.
+  Known limit: only Python-level sockets are seen. A client whose sockets live
+  in C (libpq under psycopg, grpc core) is not covered; those connect only
+  where those variables point them.
+tests: 12 cases (test_no_network_guard.py)
+files:
+- tests/_no_network.py
+- tests/conftest.py
+- tests/test_no_network_guard.py
+- pyproject.toml
+- CLAUDE.md
