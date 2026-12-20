@@ -1250,3 +1250,46 @@ def test_a_judged_flag_survives_a_sliced_postgres_upsert(monkeypatch):
         assert all("judged_class" not in by_id[i] for i in ids if i != "judged_slice_3")
     finally:
         col.delete(ids=ids)
+
+
+def test_a_document_update_never_rolls_back_a_newer_verdict_on_postgres(monkeypatch):
+    """A verdict written between a document update's read and its write stays, and is marked.
+
+    The base update reads the row, merges, then upserts. If a triage run writes a newer verdict in
+    between, the copied (older) verdict must not replace it: the update copies no judged key the
+    caller did not send, and the upsert statement carries the stored ones and marks the new text.
+    """
+    from mempalace.backends.judged import needs_rejudge
+
+    backend = get_backend("postgres")
+    col = backend.get_collection(
+        palace=_palace_ref("judged_carry_palace"),
+        collection_name="judged_carry_drawers",
+        create=True,
+        options={"dsn": POSTGRES_DSN},
+    )
+    rid = "judged_race_d1"
+    col.delete(ids=[rid])
+    try:
+        col.upsert(
+            ids=[rid],
+            documents=["old text"],
+            metadatas=[{"wing": "w"}],
+            embeddings=[[0.2] + [0.0] * 383],
+        )
+        col.update(
+            ids=[rid], metadatas=[{"judged_class": "stale", "judged_at": "t1", "judges": ["a"]}]
+        )
+        stale_read = col.get(ids=[rid], include=["documents", "metadatas"])
+        # The triage run's newer verdict lands after the update has read the row.
+        col.update(ids=[rid], metadatas=[{"judged_class": "chatter", "judged_at": "t2"}])
+        monkeypatch.setattr(PostgresCollection, "get", lambda self, **kw: stale_read)
+
+        col.update(ids=[rid], documents=["new text"], embeddings=[[0.3] + [0.0] * 383])
+
+        monkeypatch.undo()
+        meta = col.get(ids=[rid], include=["metadatas"]).metadatas[0]
+        assert (meta["judged_class"], meta["judged_at"]) == ("chatter", "t2")
+        assert needs_rejudge(meta)
+    finally:
+        col.delete(ids=[rid])

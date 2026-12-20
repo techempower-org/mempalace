@@ -337,3 +337,42 @@ def test_milvus_upsert_checks_batch_lengths_before_the_carry(tmp_path):
         col.upsert(ids=["m1", "m2"], documents=["t"], metadatas=[{}, {}], embeddings=vec * 2)
     with pytest.raises(ValueError, match="metadatas length"):
         col.upsert(ids=["m1"], documents=["t"], metadatas=[], embeddings=vec)
+
+
+class _Got:
+    def __init__(self, ids, documents, metadatas):
+        self.ids, self.documents, self.metadatas = ids, documents, metadatas
+
+
+class _MergeRecorder:
+    """Enough of a collection for BaseCollection.update: one stored row, records the upsert."""
+
+    def __init__(self, carries):
+        self._upsert_carries_judged = carries
+        self.written = None
+
+    def get(self, *, ids, include):
+        return _Got(["d1"], ["old"], [{"wing": "w", **FLAG}])
+
+    def upsert(self, *, documents, ids, metadatas, embeddings=None):
+        self.written = metadatas
+
+
+def test_a_document_update_copies_no_judged_key_when_the_upsert_carries_them():
+    from mempalace.backends.base import BaseCollection
+
+    col = _MergeRecorder(carries=True)
+    BaseCollection.update(col, ids=["d1"], documents=["new"])
+    assert col.written == [{"wing": "w"}]
+
+    col = _MergeRecorder(carries=True)
+    BaseCollection.update(col, ids=["d1"], documents=["new"], metadatas=[{"judged_at": "t9"}])
+    assert col.written == [{"wing": "w", "judged_at": "t9"}]
+
+
+def test_a_document_update_still_copies_them_when_the_upsert_does_not_carry():
+    from mempalace.backends.base import BaseCollection
+
+    col = _MergeRecorder(carries=False)
+    BaseCollection.update(col, ids=["d1"], documents=["new"])
+    assert col.written == [{"wing": "w", **FLAG}]
