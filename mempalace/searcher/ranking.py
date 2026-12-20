@@ -391,20 +391,48 @@ def _hybrid_rank(
     return results
 
 
+def _candidate_drawer_key(r: dict):
+    """The chunk-precise key the union merger, the hybrid graph arm and RRF
+    fusion share, or None when the hit carries neither form.
+
+    ``("drawer", drawer_id, source_file_full, chunk_index)`` when the hit
+    names its resolved drawer id, its full source path and a chunk index.
+    Drawers filed one at a time (``file_conversation_exchange``,
+    ``tool_add_drawer``, the Hermes provider) share a ``source_file`` and all
+    carry ``chunk_index`` 0, so the path and index alone cannot tell them
+    apart. The logical drawer id plus the full path and chunk index names one
+    stored chunk: chunks of one chunked drawer share the id but not the
+    index, and the path keeps apart rows of one parent filed under two
+    sources (xreview 731 r1 2). Without a chunk index the id alone would
+    collapse a parent's legacy rows, and without a full path it would
+    collapse rows the basename kept apart (xreview 731 r2 3), so both take
+    the caller's own fallback.
+
+    ``(source_file_full, chunk_index)`` when the hit has no drawer id, so two
+    files sharing a basename don't collide and distinct chunks of one file
+    stay distinct.
+    """
+    drawer_id = r.get("drawer_id")
+    full = r.get("_source_file_full")
+    ci = r.get("_chunk_index")
+    if not full or ci is None:
+        return None
+    if drawer_id:
+        return ("drawer", drawer_id, full, ci)
+    return (full, ci)
+
+
 def _candidate_identity(r: dict):
     """Stable per-candidate identity for cross-list RRF fusion.
 
-    Chunk-precise: ``(source_file_full, chunk_index)`` when present so two
-    files sharing a basename don't collide and distinct chunks of one file
-    stay distinct. Falls back to the drawer ``id`` then ``source_file`` for
-    legacy rows missing the richer metadata. Mirrors the dedup key used by
-    the candidate mergers so RRF fuses on the same identity the union/hybrid
-    strategies dedup on.
+    ``_candidate_drawer_key`` when the hit carries it, so RRF fuses on the
+    same identity the union/hybrid strategies dedup on and two live-filed
+    drawers of one source stay two candidates. Falls back to the drawer
+    ``id`` then ``source_file`` for legacy rows missing the richer metadata.
     """
-    full = r.get("_source_file_full")
-    ci = r.get("_chunk_index")
-    if full and ci is not None:
-        return (full, ci)
+    key = _candidate_drawer_key(r)
+    if key is not None:
+        return key
     return r.get("id") or r.get("source_file") or id(r)
 
 
