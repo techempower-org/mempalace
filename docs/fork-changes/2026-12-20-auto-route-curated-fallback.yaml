@@ -1,0 +1,24 @@
+seq: 240
+id: auto-route-curated-fallback
+date: '2026-12-20'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: '`--mode auto` tries hybrid when bm25-fast filled the limit but found nothing curated'
+body: |
+  `--mode auto` picked its route on hit count alone: when bm25-fast
+  returned at least `--limit` hits it was served as-is, even when its deep
+  fetch held no curated (`file`/`memory`) hit. Measured on wing `2g`, the
+  query `cmhs inbound parameter handler binary` had no curated hit within
+  depth 30 on bm25-fast and curated hits at ranks 14, 15, 24, 25 and 30
+  on hybrid.
+
+  Now a full fast list with `curated_first_rank: null` also tries hybrid,
+  and hybrid is returned (labelled "hybrid (auto-fallback from
+  bm25-fast)") only when it found a curated hit. Otherwise the fast list
+  stands; a hybrid error keeps it and adds a "hybrid fallback
+  unavailable" warning. `--mode fast` never reaches this path.
+tests: 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
+files:
+- mempalace/cli/cmd_sync.py
+- tests/test_cli_daemon.py
