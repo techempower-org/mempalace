@@ -1,4 +1,4 @@
-"""A resumed mine parse holds O(tail) beyond the transcript it returns.
+"""A resumed mine parse holds about one more copy of the closed text, plus O(tail).
 
 The incremental read parses only the bytes after its checkpoint, yet
 a resumed mine held a whole-transcript-sized state on top of the transcript it
@@ -209,3 +209,49 @@ def test_a_lone_surrogate_survives_a_resume(tmp_path, cp_dir, no_speller):
     got, _ = jc.read_claude_code_jsonl(str(path))
     assert "\ud800" in got
     assert got == normalize_conversations(str(path))[0]
+
+
+def _user_heavy_turns(tag: str, start: int, n: int) -> bytes:
+    """n exchanges whose text is all in the user turn: a long question, a short answer."""
+    out = []
+    for i in range(start, start + n):
+        text = " ".join(f"{tag}{i}q{k}" for k in range(WORDS))
+        out.append(_line({"type": "user", "message": {"content": text}}))
+        out.append(_line({"type": "assistant", "message": {"content": f"answer {i} for {tag}"}}))
+    return b"".join(out)
+
+
+@pytest.fixture
+def grown_user_heavy(tmp_path, cp_dir, no_speller):
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(_user_heavy_turns("old", 0, OLD_TURNS))
+    assert jc.read_claude_code_jsonl(str(path)) is not None
+    tail = _user_heavy_turns("new", OLD_TURNS, TAIL_TURNS)
+    with open(path, "ab") as f:
+        f.write(tail)
+    return path, len(tail)
+
+
+def test_a_resumed_read_of_user_heavy_text_holds_about_three_transcripts(grown_user_heavy, fed):
+    """Round 1 review: user text is stored raw and rendered at read time, so for a transcript that is mostly
+    user turns the read holds the stored pieces, the rendered user text and the joined transcript at once:
+    about three times the transcript, not two. Pinned at that measured bound (3x plus the tail allowance);
+    rendering and dropping each piece as it is joined is follow-up work."""
+    path, tail_bytes = grown_user_heavy
+    gc.collect()
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        transcript, _ = jc.read_claude_code_jsonl(str(path))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert fed["bytes"] == tail_bytes, "the read did not resume from the checkpoint"
+    assert transcript == normalize_conversations(str(path))[0]
+    size = sys.getsizeof(transcript)
+    print(f"user-heavy peak/size = {peak / size:.2f}")
+    bound = 3 * size + 64 * tail_bytes + (1 << 20)
+    assert peak <= bound, (
+        f"peak {peak / 2**20:.1f} MiB for a {size / 2**20:.1f} MiB transcript "
+        f"and a {tail_bytes / 2**10:.0f} KiB tail (bound {bound / 2**20:.1f} MiB)"
+    )
