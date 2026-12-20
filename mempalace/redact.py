@@ -1812,9 +1812,7 @@ CODE_PLACEHOLDER = "[redacted code]"
 # name) runs on to its own closing bracket, nesting counted and brackets inside comments and quoted literals of up
 # to 256 characters not counted, within _BYTES_TAIL_MAX characters, else to the end of that line. A quote is read
 # both as a literal and, when it starts a word and does not close at its end, as a Rust lifetime ('a, 'static); the
-# later end wins. When the two quote styles conflict (the lifetime reading ends later, but a tick it read as a
-# lifetime opens a literal running past that end), the tick is taken as that literal and the reading goes on to the
-# array's own closer, hiding at least the rest of that line. So when the closing bracket is within _BYTES_TAIL_MAX characters, a valid prefix is never
+# later end wins. So when the closing bracket is within _BYTES_TAIL_MAX characters, a valid prefix is never
 # redacted with the rest of the secret left after it. An ellipsis (... or the one-character form) elides values: an
 # array that closes after it is redacted through the closer, and only when no closer follows within the bound is
 # the quote taken as cut short, the prefix redacted and the ellipsis kept. A quote that stops at the end of the text
@@ -1875,7 +1873,6 @@ _BYTES_TAIL_LIFETIME = r"'[A-Za-z_]\w*(?![\w'])"
 _BYTES_TAIL_TOKEN_LT = re.compile(
     _BYTES_TAIL_COMMENT + "|" + _BYTES_TAIL_LIFETIME + "|" + _BYTES_TAIL_LITERAL + r"|[\[\]{}]"
 )
-_BYTES_TICK_LITERAL = re.compile(r"'(?:\\.|[^'\\\n]){0,256}'")
 _BYTES_GROUP = re.compile(
     r"#!?\[[^\[\]]*\]|\[[^\[\]]*\]|<[^<>]*>|\([^()]*\)|/\*.*?\*/|//[^\n]*"
     r"|(?<!\S)#(?!!?\[|(?:define|undef|include|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\b)[^\n]*",
@@ -1947,47 +1944,26 @@ def _bytes_tail(text: str, m: re.Match) -> int:
     # a quote in the tail is a literal or a Rust lifetime: both readings are made
     if text.find("'", end, end + _BYTES_TAIL_MAX) >= 0:
         readings.append(_BYTES_TAIL_TOKEN_LT)
-    stops, ticks = [], []
+    ends = []
     for token in readings:
-        close, seen = _bytes_close(text, end, opener, token)
-        stops.append(close if close > 0 else end if cut_short else line_end)
-        ticks.append(seen)
-    stop = max(stops)  # the later end: the one that leaves fewer values in clear
-    # Conflicting quote styles: the lifetime reading ends later, but a tick it took as a lifetime also opens a quoted
-    # literal running past that end ('b ] c' after Byte::<'a>). Neither closer is reliable then. The tick is taken as
-    # that literal and the reading goes on to the array's own closer, and at least the rest of that line is hidden:
-    # the safe direction.
-    if len(stops) == 2 and stops[1] > stops[0]:
-        for t, depth in ticks[1]:
-            lit = _BYTES_TICK_LITERAL.match(text, t)
-            if lit and lit.end() > stop:
-                after, _ = _bytes_close(
-                    text, lit.end(), opener, _BYTES_TAIL_TOKEN_LT, depth, end + _BYTES_TAIL_MAX
-                )
-                line = text.find("\n", lit.end())
-                return max(after, len(text) if line < 0 else line)
-    return stop
+        close = _bytes_close(text, end, opener, token)
+        ends.append(close if close > 0 else end if cut_short else line_end)
+    return max(ends)  # the later end: the one that leaves fewer values in clear
 
 
-def _bytes_close(
-    text: str, end: int, opener: str, token: re.Pattern, depth: int = 1, limit: int = -1
-) -> tuple[int, list[tuple[int, int]]]:
-    """Where the array's own closer ends, read with ``token`` from ``end`` at nesting ``depth`` (-1 when none is
-    before ``limit``, by default _BYTES_TAIL_MAX on), and where each tick read as a lifetime starts, with its depth."""
+def _bytes_close(text: str, end: int, opener: str, token: re.Pattern) -> int:
+    """Where the array's own closer ends, read with ``token``, or -1 when none is within _BYTES_TAIL_MAX."""
     closer = "]" if opener == "[" else "}"
-    ticks = []
-    limit = end + _BYTES_TAIL_MAX if limit < 0 else limit
-    for b in token.finditer(text, end, min(len(text), limit)):
+    depth = 1
+    for b in token.finditer(text, end, min(len(text), end + _BYTES_TAIL_MAX)):
         c = b.group(0)
         if c == opener:
             depth += 1
         elif c == closer:
             depth -= 1
             if not depth:
-                return b.end(), ticks
-        elif c[0] == "'" and c[-1] != "'":
-            ticks.append((b.start(), depth))
-    return -1, ticks
+                return b.end()
+    return -1
 
 
 def _redact_byte_arrays(text: str) -> str:

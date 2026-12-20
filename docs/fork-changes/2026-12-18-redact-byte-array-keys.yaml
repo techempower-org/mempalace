@@ -39,8 +39,7 @@ body: |
   short by other text (`16 as u8`) runs on to its own closing bracket within
   4096 characters (brackets inside comments and quoted literals of up to 256
   characters are not counted; a quote is read both as a literal and as a Rust
-  lifetime, and the later end wins; where the two quote styles conflict, the
-  rest of that line is hidden as well), else to the end of its line. An ellipsis
+  lifetime, and the later end wins), else to the end of its line. An ellipsis
   elides values: an array that closes after it is redacted through the
   closer, and only a quote with no closer after its `...` keeps it. A name
   that a shortened run brings within the 256 characters is found in the same
@@ -54,12 +53,14 @@ body: |
   statement that ended at a line break (`key = "public"`, then a list on the
   next line: the same text continues in JavaScript, and a C++ initialiser
   often opens on the next line); a comment longer than 256 characters inside
-  an array ends the match. Cost: comments are bounded at 256 characters, the
+  an array ends the match; left in clear (follow-up #767): a Rust lifetime
+  and a single-quoted string holding `]` in one array's tail, which ends
+  the array early. Cost: comments are bounded at 256 characters, the
   look back at 256 and the tail at 4096 per array, read at most twice; the
   whitespace gaps are not bounded. Isolated scaling tests measure each
   near-miss family, repeated openers inside one long `#` or `//` line comment
   included; no general bound is claimed beyond those.
-tests: 136 cases in 48 functions (test_redact_byte_arrays.py)
+tests: 135 cases in 47 functions (test_redact_byte_arrays.py)
 files:
 - mempalace/redact.py
 - tests/test_redact_byte_arrays.py
