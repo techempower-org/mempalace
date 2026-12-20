@@ -47,6 +47,31 @@ def needs_rejudge(meta: Optional[dict]) -> bool
 
 True when a judged drawer's text changed after its verdict (see the module docstring).
 
+### `snapshot_judged`
+
+```python
+def snapshot_judged(collection: Any, where: dict, page: int = 1000) -> dict
+```
+
+The judged rows matching ``where``, as ``&#123;id: (document, metadata)}``, read before a purge.
+
+A miner that deletes a source's drawers and files them again (a purge, then an insert)
+leaves the backends' upsert nothing to carry from. It reads this snapshot first and passes it
+to :func:`carry_from_snapshot` for the fresh rows. Metadata is read page by page; documents
+only for the rows that carry a judged key, so a source with no flag costs one metadata read.
+A read that fails raises: the caller must not purge then.
+
+### `carry_from_snapshot`
+
+```python
+def carry_from_snapshot(snapshot: dict, ids: list, documents: list, metadatas: list) -> list
+```
+
+Apply :func:`carry_judged` to fresh rows whose id is in a :func:`snapshot_judged` answer.
+
+Rows whose id is not in the snapshot pass through unchanged, and so does the whole batch when
+the snapshot is empty. A chunk that no longer exists has no fresh row and gets nothing.
+
 ### `carry_judged_batch`
 
 ```python

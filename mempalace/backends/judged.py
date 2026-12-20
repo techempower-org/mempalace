@@ -66,6 +66,69 @@ def needs_rejudge(meta: Optional[dict]) -> bool:
     return meta[REJUDGE_KEY] == meta.get("judged_at", "")
 
 
+def _rows(result: Any) -> tuple:
+    """``(ids, documents, metadatas)`` of a ``get`` answer, a GetResult or a plain dict."""
+    if isinstance(result, dict):
+        return (
+            result.get("ids") or [],
+            result.get("documents") or [],
+            result.get("metadatas") or [],
+        )
+    return (
+        getattr(result, "ids", None) or [],
+        getattr(result, "documents", None) or [],
+        getattr(result, "metadatas", None) or [],
+    )
+
+
+def snapshot_judged(collection: Any, where: dict, page: int = 1000) -> dict:
+    """The judged rows matching ``where``, as ``{id: (document, metadata)}``, read before a purge.
+
+    A miner that deletes a source's drawers and files them again (a purge, then an insert)
+    leaves the backends' upsert nothing to carry from. It reads this snapshot first and passes it
+    to :func:`carry_from_snapshot` for the fresh rows. Metadata is read page by page; documents
+    only for the rows that carry a judged key, so a source with no flag costs one metadata read.
+    A read that fails raises: the caller must not purge then.
+    """
+    flagged: list = []
+    offset = 0
+    while True:
+        ids, _docs, metas = _rows(
+            collection.get(where=where, include=["metadatas"], limit=page, offset=offset)
+        )
+        for rid, meta in zip(ids, metas):
+            if meta and any(key in meta for key in CARRIED_KEYS):
+                flagged.append(rid)
+        if len(ids) < page:
+            break
+        offset += page
+    if not flagged:
+        return {}
+    ids, docs, metas = _rows(collection.get(ids=flagged, include=["documents", "metadatas"]))
+    return {
+        rid: (docs[i] if i < len(docs) else None, metas[i] if i < len(metas) else None)
+        for i, rid in enumerate(ids)
+    }
+
+
+def carry_from_snapshot(snapshot: dict, ids: list, documents: list, metadatas: list) -> list:
+    """Apply :func:`carry_judged` to fresh rows whose id is in a :func:`snapshot_judged` answer.
+
+    Rows whose id is not in the snapshot pass through unchanged, and so does the whole batch when
+    the snapshot is empty. A chunk that no longer exists has no fresh row and gets nothing.
+    """
+    if not snapshot:
+        return metadatas
+    out = []
+    for rid, doc, meta in zip(ids, documents, metadatas):
+        if rid in snapshot:
+            prev_doc, prev_meta = snapshot[rid]
+            out.append(carry_judged(prev_meta, prev_doc, meta, doc))
+        else:
+            out.append(meta)
+    return out
+
+
 def carry_judged_batch(
     collection: Any,
     ids: list,

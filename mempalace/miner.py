@@ -51,6 +51,7 @@ from .palace import (
 # ``_compute_topic_tunnels_for_wing`` post-mine block.
 from .collision_scan import assert_no_collisions
 from .hallways import compute_hallways_for_wing
+from .backends.judged import carry_from_snapshot, snapshot_judged
 from .ids import ID_RECIPE, make_drawer_id_from_chunk
 
 # Re-exported: callers and tests import these from the miner (#2676).
@@ -2173,7 +2174,13 @@ def process_file(
         #
         # It is a failure, not a skip: tagged so the mine counts it as an
         # error and does not report success.
+        #
+        # The judged-class keys of this source's drawers are read first and
+        # carried onto the fresh rows that keep their id (#639): after the
+        # purge the upsert has no stored row to carry them from. A failed
+        # read aborts like a failed purge, so a flag is never dropped.
         try:
+            judged = snapshot_judged(collection, {"source_file": source_file})
             collection.delete(where={"source_file": source_file})
         except Exception as exc:
             print(
@@ -2255,6 +2262,7 @@ def process_file(
                         )
                     )
                 assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
+                batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
                 collection.upsert(
                     documents=batch_docs,
                     ids=batch_ids,
@@ -2476,6 +2484,22 @@ def _write_prepared(
         if file_already_mined(collection, source_file, check_mtime=True):
             return 0, room
 
+        # Read the judged-class keys before the purge and carry them onto the
+        # fresh rows (#639), as process_file does. Without the snapshot the
+        # purge would drop every flag, so a failed read leaves the stored
+        # drawers as they are; their old mtime makes the next mine retry.
+        try:
+            judged = snapshot_judged(collection, {"source_file": source_file})
+        except Exception as exc:
+            print(
+                f"  ! [error] {prepared.filepath.name[:50]:50} judged-key read failed "
+                f"({exc!r}); leaving existing drawers untouched, will retry "
+                f"on the next mine",
+                file=sys.stderr,
+            )
+            logger.debug("Judged-key read failed for %s", source_file, exc_info=True)
+            return 0, room
+
         try:
             collection.delete(where={"source_file": source_file})
         except Exception:
@@ -2517,6 +2541,7 @@ def _write_prepared(
                     )
                 )
             assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
+            batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
             collection.upsert(
                 documents=batch_docs,
                 ids=batch_ids,

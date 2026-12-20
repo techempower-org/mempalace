@@ -29,8 +29,19 @@ body: |
   production palace is postgres). Metadata-only update() already merged on every
   backend; a document update on sqlite_exact and the get-merge-upsert backends
   now marks too.
-tests: test_judged_keys_survive_upsert.py (one scenario on sqlite_exact, rust_exact, qdrant, pgvector, milvus-lite; chroma keeps the flag) and two postgres cases in test_backends_postgres.py
+  The project miner re-files a changed source by deleting all its drawers and
+  inserting the fresh chunks, so the upsert there finds no stored row to carry
+  from. Both of its write paths (process_file and the prepared-file path) now
+  read the judged rows of the source before the purge (snapshot_judged) and
+  apply the same rule to every fresh chunk whose drawer id comes back
+  (carry_from_snapshot); a chunk that is gone keeps nothing. If that read
+  fails, nothing is purged and the next mine retries. Bound: when the rebuild
+  itself fails after the purge, its cleanup deletes the source's drawers and
+  the flags go with them, as the drawers do. The incremental convo miner
+  already upserts over existing ids, so the backends' carry covers it.
+tests: test_judged_keys_survive_upsert.py (one scenario on sqlite_exact, rust_exact, qdrant, pgvector, milvus-lite; chroma keeps the flag), two postgres cases in test_backends_postgres.py, and test_judged_keys_survive_purge.py (both project-miner paths, a changed chunk, a gone chunk, a failed read, paging)
 files:
+- mempalace/miner.py
 - mempalace/backends/judged.py
 - mempalace/backends/postgres.py
 - mempalace/backends/sqlite_exact.py
@@ -39,3 +50,4 @@ files:
 - mempalace/backends/milvus.py
 - tests/test_judged_keys_survive_upsert.py
 - tests/test_backends_postgres.py
+- tests/test_judged_keys_survive_purge.py
