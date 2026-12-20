@@ -535,6 +535,23 @@ class TestUnionDedupKey:
         _merge_bm25_union_candidates(hits, col, "QUUXALPHA", None, None, n_results=10)
         assert sorted(h["source_file"] for h in hits) == ["one.md", "two.md"], hits
 
+    def test_a_legacy_row_without_source_or_chunk_index_keeps_the_old_skip(self, tmp_path):
+        """A legacy row that resolves to a parent but has neither a source_file nor a chunk_index takes the old
+        fallback, whose key is empty, so it is skipped as before; a drawer key without a chunk index would admit it
+        (the mutant the 731 r1 fix run left alive)."""
+        col = get_collection(str(tmp_path / "palace"), create=True)
+        col.upsert(
+            ids=["L1", "S1"],
+            documents=["QUUXDELTA legacy row with no source.", "QUUXDELTA row with a source."],
+            metadatas=[
+                {"wing": "w", "room": "r", "parent_drawer_id": "P"},
+                {"wing": "w", "room": "r", "source_file": "/p/s.md", "parent_drawer_id": "S"},
+            ],
+        )
+        hits = []
+        _merge_bm25_union_candidates(hits, col, "QUUXDELTA", None, None, n_results=10)
+        assert [h.get("source_file") for h in hits] == ["s.md"], hits
+
     def test_one_parent_and_chunk_index_under_two_paths_are_both_kept(self, tmp_path):
         """Same resolved drawer id and chunk index but different full paths: two stored chunks, both kept."""
         col = get_collection(str(tmp_path / "palace"), create=True)
