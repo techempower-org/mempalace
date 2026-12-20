@@ -129,7 +129,19 @@ def _merge_hybrid_candidates(
 
     # Step 2: vector-seeded graph expansion. Use top-5 vector hits (those
     # with a real distance, not distance=None BM25-only entries).
-    seed_ids = [h.get("id") for h in hits[:5] if h.get("distance") is not None and h.get("id")]
+    # The seed is the graph's node id: the stored row id the vector arm
+    # keeps as _stored_drawer_id (a chunk's own id; its reported drawer_id
+    # is the parent), else a stored ``id`` (issue 768: vector hits carry no
+    # ``id``, so seeding on it never ran).
+    seed_ids = [
+        sid
+        for sid in (
+            h.get("_stored_drawer_id") or h.get("id")
+            for h in hits[:5]
+            if h.get("distance") is not None
+        )
+        if sid
+    ]
     seed_expanded = _graph_expand_from_seeds(seed_ids, dsn) if seed_ids else []
 
     # Step 3: NER-based graph expansion
@@ -663,6 +675,7 @@ def _finalize_candidate_hits(
         hit.pop("_source_file_full", None)
         hit.pop("_chunk_index", None)
         hit.pop("_parent_drawer_id", None)
+        hit.pop("_stored_drawer_id", None)
 
     return hits, None
 
