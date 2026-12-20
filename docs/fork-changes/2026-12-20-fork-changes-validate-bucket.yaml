@@ -1,0 +1,21 @@
+seq: 242
+id: fork-changes-validate-bucket
+date: '2026-12-20'
+bucket: Fixed
+commit: HEAD
+area: Docs
+summary: A fork-change entry with an unknown bucket or no area now fails the loader and check-docs
+body: |
+  An entry with `bucket: Bogus` passed `check-docs.sh` locally and in CI,
+  and the renderer filed it under a section nobody reads. The loader now
+  refuses any bucket other than Added, Changed, Fixed or Performance, and an
+  entry whose area is missing or empty. The area itself stays free text: the
+  248 entries use 27 names, so the README now calls its list the common
+  ones. The README also says that a pull request is never checked for a
+  stale render (CI renders after the merge).
+tests: 9 cases (test_fork_changes_loader.py TestValidation)
+fork_pr: 770
+files:
+- scripts/fork_changes.py
+- tests/test_fork_changes_loader.py
+- docs/fork-changes/README.md

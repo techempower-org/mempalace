@@ -127,6 +127,78 @@ class TestValidation:
 
         assert [e["id"] for e in fork_changes.load_entries(tmp_path)] == ["real"]
 
+    @pytest.mark.parametrize("bucket", ["Bogus", "fixed", None, 3])
+    def test_a_bucket_outside_the_documented_four_is_rejected(self, tmp_path, bucket):
+        """A ``bucket: Bogus`` entry passed check-docs in CI and locally: the renderer filed it under
+        a heading nobody reads. The four buckets are the changelog's sections."""
+        e = _entry("odd", 1, bucket=bucket)
+        if bucket is None:
+            del e["bucket"]
+        _write(tmp_path, e)
+
+        with pytest.raises(fork_changes.ManifestError, match="'bucket' must be one of"):
+            fork_changes.load_entries(tmp_path)
+
+    @pytest.mark.parametrize("area", ["", "  ", None, 7])
+    def test_an_entry_needs_an_area_but_any_name_is_allowed(self, tmp_path, area):
+        e = _entry("odd", 1, area=area)
+        if area is None:
+            del e["area"]
+        _write(tmp_path, e)
+
+        with pytest.raises(fork_changes.ManifestError, match="'area'"):
+            fork_changes.load_entries(tmp_path)
+
+    def test_an_area_off_the_common_list_still_loads(self, tmp_path):
+        _write(tmp_path, _entry("kg", 1, area="Knowledge graph"))
+
+        assert [e["area"] for e in fork_changes.load_entries(tmp_path)] == ["Knowledge graph"]
+
+    @pytest.mark.parametrize("bad", [{"bucket": "Bogus"}, {"area": " "}])
+    def test_next_seq_never_turns_an_invalid_entry_into_sequence_one(self, tmp_path, bad):
+        """Review 4994251827: next_seq swallowed every ManifestError and answered 1, so a lane
+        would copy seq 1 into its new entry while an invalid one sat in the directory."""
+        _write(tmp_path, _entry("good", 100))
+        _write(tmp_path, _entry("bad", 7, date="2026-09-11", **bad))
+
+        with pytest.raises(fork_changes.ManifestError):
+            fork_changes.next_seq(tmp_path)
+
+    def test_next_seq_is_one_for_an_empty_or_missing_directory(self, tmp_path):
+        assert fork_changes.next_seq(tmp_path) == 1
+        assert fork_changes.next_seq(tmp_path / "nope") == 1
+        _write(tmp_path, _entry("only", 41))
+        assert fork_changes.next_seq(tmp_path) == 42
+
+    def test_next_seq_on_a_file_is_an_error_not_sequence_one(self, tmp_path):
+        """Review 4994582090: only a missing path answers 1; a regular file is an error."""
+        f = tmp_path / "not-a-dir.yaml"
+        f.write_text("id: x\n")
+        with pytest.raises(fork_changes.ManifestError, match="is not a directory"):
+            fork_changes.next_seq(f)
+
+    def test_the_cli_names_the_invalid_entry_and_exits_1(self, tmp_path):
+        import subprocess
+
+        _write(tmp_path, _entry("bad", 3, bucket="Bogus"))
+        out = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "fork_changes.py"),
+                "--next-seq",
+                "--dir",
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert out.returncode == 1
+        assert out.stdout == ""
+        assert "'bucket' must be one of" in out.stderr
+
+    def test_every_entry_on_this_branch_passes_the_checks(self):
+        assert len(fork_changes.load_entries()) > 0
+
     def test_missing_directory_is_an_explicit_error(self, tmp_path):
         with pytest.raises(fork_changes.ManifestError, match="not found"):
             fork_changes.load_entries(tmp_path / "nope")

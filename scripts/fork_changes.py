@@ -79,6 +79,11 @@ FIELD_ORDER = (
 )
 
 
+#: The changelog sections; ``bucket`` must be one of them. ``area`` is free text (the README lists the
+#: common ones; 248 entries used 27 names on 2026-12-20), so only its presence is checked.
+BUCKETS = ("Added", "Changed", "Fixed", "Performance")
+
+
 class ManifestError(RuntimeError):
     """A fork-change entry file is missing, malformed, or duplicated."""
 
@@ -123,7 +128,8 @@ def load_entries(dirpath: Path | str = ENTRIES_DIR) -> list[dict]:
     """Every entry in ``dirpath``, in presentation order."""
     d = Path(dirpath)
     if not d.is_dir():
-        raise ManifestError(f"fork-change entry directory not found: {d}")
+        what = "is not a directory" if d.exists() else "not found"
+        raise ManifestError(f"fork-change entry directory {what}: {d}")
 
     entries: list[dict] = []
     seen: dict[str, Path] = {}
@@ -151,6 +157,15 @@ def load_entries(dirpath: Path | str = ENTRIES_DIR) -> list[dict]:
                 f"{path.name}: 'commit' must be a string, but YAML read {type(commit).__name__} "
                 f"{commit!r}; quote the sha (commit: '0123456')"
             )
+        if data.get("bucket") not in BUCKETS:
+            # the buckets are the changelog's sections: an unknown one rendered under a heading
+            # nobody reads, and check-docs passed it (bucket: Bogus, 2026-11-17)
+            raise ManifestError(
+                f"{path.name}: 'bucket' must be one of {', '.join(BUCKETS)}; got {data.get('bucket')!r}"
+            )
+        area = data.get("area")
+        if not isinstance(area, str) or not area.strip():
+            raise ManifestError(f"{path.name}: 'area' must be a non-empty string; got {area!r}")
         data["date"] = _date_str(data.get("date"))
         data.setdefault("_path", str(path))
         entries.append(data)
@@ -203,10 +218,12 @@ def next_seq(dirpath: Path | str = ENTRIES_DIR) -> int:
     Two lanes calling this concurrently get the same number, which is
     fine — see the module docstring.
     """
-    try:
-        entries = load_entries(dirpath)
-    except ManifestError:
+    # only a missing path answers 1; a file is an error (review 4994582090)
+    if not Path(dirpath).exists():
         return 1
+    # any other ManifestError (an invalid entry) propagates: answering 1 would hand a new entry a
+    # sequence that collides with the oldest ones (review 4994251827)
+    entries = load_entries(dirpath)
     best = 0
     for e in entries:
         try:
@@ -304,7 +321,11 @@ if __name__ == "__main__":  # small CLI so shell callers need no inline python
     args = ap.parse_args()
 
     if args.next_seq:
-        print(next_seq(args.dir))
+        try:
+            print(next_seq(args.dir))
+        except ManifestError as exc:  # name the entry, print no number
+            print(f"fork_changes: {exc}", file=sys.stderr)
+            sys.exit(1)
     elif args.count:
         print(len(load_entries(args.dir)))
     elif args.commit_refs:
