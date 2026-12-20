@@ -18,6 +18,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-20]
+
+
+### Fixed
+
+
+- **A pytest run with no test no longer leaves an empty mempalace_session_ dir in TMPDIR** ([`9a94b92`](https://github.com/techempower-org/mempalace/commit/9a94b92))
+  tests/conftest.py makes the session's HOME with mkdtemp when it is
+  imported, and only the session fixture's teardown removed it. A run that
+  sets up no test never sets that fixture up: --collect-only, a -k that
+  selects nothing, a collection error, or a nested pytest that a test
+  starts. Each left an empty mempalace_session_<random> directory behind;
+  one host collected 213 in a night. The directory is now also removed at
+  process exit (atexit), whatever ran. A process killed with SIGKILL still
+  leaves it.
+
+  *Tests:* 2 cases (test_session_tmp_cleanup.py)
+  *Files:* `tests/conftest.py`, `tests/test_session_tmp_cleanup.py`
+
+
 ## [2026-12-19]
 
 
