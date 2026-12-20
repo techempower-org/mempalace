@@ -477,12 +477,11 @@ def test_a_repeated_short_token_is_probed_once_per_call(probes):
     tok = "Q" * 10 + v + "Q" * 10  # 32 characters: within the token cache
     assert len(tok) <= R._PROBE_CACHE_TOKEN_MAX
     assert R.redact(tok) == "Q" * 10 + GONE + "Q" * 10
-    once = len(probes)
-    assert once >= 1 and set(probes) == {tok}
+    assert probes == [tok]  # one call, one probe
     del probes[:]
     out = R.redact(" ".join([tok] * 5_000))
     assert out.count(GONE) == 5_000
-    assert probes == [tok] * once  # 5,000 occurrences, probed as often as one
+    assert probes == [tok]  # 5,000 occurrences in one call, one probe
 
 
 def test_a_token_over_the_cache_limit_is_probed_at_every_occurrence(probes):
