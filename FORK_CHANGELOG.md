@@ -122,6 +122,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **A strong vault value glued inside a longer token is redacted** ([`0ff37c0`](https://github.com/techempower-org/mempalace/commit/0ff37c0))
+  The vault hash pass judges whole tokens, so a 10-character password glued
+  after 9 letters (one 19-character token) was stored as written. The build
+  now first writes `vault-hash-prefixes` (0600) beside the list: for each
+  strong value of 10+ characters that can sit inside one token, a keyed hash
+  of its first 10 characters with the lengths of the values that start that
+  way, never a value. The hash pass slides one 10-character window per offset
+  over every token of the widest cut, of any length, and on a prefix hit
+  confirms the full value against the list at that prefix's lengths, so the
+  value alone becomes `[redacted vault listed]` (the text around it stays).
+  Work per write, per view of the text: at most one prefix hash per
+  character, plus that prefix's lengths per hit, with every cache empty.
+  Memoization is per call and bounded (each cache at most 16384 entries,
+  emptied when full; tokens cached up to 64 characters): a repeated short
+  token is probed once while its entry lasts, a longer one at every
+  occurrence.
+  Measured worst case 0.20 MB/s (every token a hit on a prefix with 40
+  lengths); 1 MB of distinct 500-character tokens went from 0.65 s to 2.57 s.
+  The prefix hash is keyed BLAKE2b under a key derived from the list key, so
+  a prefix entry has no systematic relation to the list entry for the same
+  text. Leakage beyond the list: how strong values group by prefix and the
+  set of their lengths in each group (one prefix and one length are one
+  entry, so not an exact count of values); and to a reader holding the key, a
+  test of guesses at a value's first 10 characters alone.
+  Generations: the list then gets two entries that name the prefix file (an
+  older reader sees two more hashes of strings no token holds). A list that
+  names a missing or different prefix file, as a build killed between the two
+  writes leaves, fails closed until rebuilt; a list from an older build, with
+  no prefix file, runs with no probe as before. `diff` does not count the two
+  entries as vault values; a prefix file missing, unreadable, non-ASCII or
+  not the one the list names makes it report the list stale (exit 1, with a
+  line saying so), and the list's generation entry is left out of its counts.
+  A warm reader sees the prefix file deleted, replaced or loosened at its
+  next call, with no cache reset (the file is in the config signature).
+  Not matched: a value holding a character that ends the widest token
+  (whitespace, a quote, a comma, a backslash, a bracket), never inside one
+  token, glued or not, and no other rule is promised to match it (one is
+  matched only if it is also a configured `secret_vault_items` needle); a
+  value under 10 characters glued to other text; a
+  case variant or another Unicode normal form of a value (exact strings only).
+
+  *Tests:* 52 cases in 28 functions (test_redact_glued_vault_values.py)
+  *Files:* `mempalace/redact.py`, `mempalace/vault_hashes.py`, `tests/test_redact_glued_vault_values.py`
+
+
 - **AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s** ([`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08))
   The agtype `->>` reads in the AGE stats fast path failed, and each
   `stats()` fell through to a full graph walk (10-20 s on about 1.6M
@@ -219,6 +264,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* 3 new cases, 1 updated (tests/test_failure_shape_recall.py)
   *Files:* `scripts/failure_shape_recall.py`, `tests/test_failure_shape_recall.py`, `docs/failure-shapes/README.md`
+
+
+- **a drawer above chunk_size is redacted whole before it is split, so a secret across a cut is no longer stored** ([`6c03766`](https://github.com/techempower-org/mempalace/commit/6c03766))
+  add_drawer, update_drawer and diary_write split text above chunk_size at
+  fixed offsets, and the backend redacts each stored chunk on its own (#596).
+  A secret that crossed a cut reached the redactor as two fragments, and a
+  fragment shorter than its rule's minimum was stored as it was. A fake
+  GitHub-shaped token placed across the first cut leaked at 21 of 39 cut
+  positions.
+  The new mempalace/chunk_split.py redacts the whole text once and then splits
+  it: on whitespace within the last quarter of chunk_size when there is any,
+  never inside a placeholder, and at chunk_size for a run with no whitespace.
+  A chunk that starts with a placeholder runs to its end, even past
+  chunk_size, so a placeholder is never cut at any chunk size.
+  All three writers use it. A drawer's id is still computed from its content
+  as given. add_drawer's idempotency check counts a chunked drawer as
+  already stored only when every chunk id of its new layout, or of the old
+  fixed-offset layout, is present. So content stored before this change is
+  not written a second time when it is added again. A torn write made after
+  this change, one that left only some rows, is written again, not taken for
+  done. Every new split row records split_total, the count of its own layout:
+  where the layouts overlap, a torn new write that kept rows 0..n-1 fills every
+  id of an n-row old layout, and a layout counts as stored only when no row of
+  it names a different total. Rows written before the marker carry none and
+  are still judged by their ids alone, so a torn write from before this change
+  can still pass as an old layout; this change does not repair or prove those.
+  add_drawer and an oversized diary_write report success, and update_drawer
+  deletes the stale rows, only after every new row reads back holding this
+  write's document and its split_total. A failed update keeps the stale rows,
+  but rows it did write may already hold new text until it is retried.
+  A check that judges each stored row on its own cannot see such a secret
+  either; drawers already stored this way need a separate repair.
+
+  *Tests:* 33 cases (tests/mcp/test_chunk_split_redaction.py)
+  *Files:* `mempalace/chunk_split.py`, `mempalace/mcp_server/tools_write.py`, `mempalace/mcp_server/tools_diary.py`, `mempalace/mcp_server/_guards.py`, `tests/mcp/test_chunk_split_redaction.py`
 
 
 ## [2026-12-17]

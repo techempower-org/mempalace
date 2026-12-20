@@ -2,8 +2,7 @@ seq: 236
 id: redact-glued-vault-values
 date: '2026-12-18'
 bucket: Fixed
-commit: HEAD
-fork_pr: 748
+commit: 0ff37c0
 area: Reliability
 summary: A strong vault value glued inside a longer token is redacted
 body: |
@@ -47,6 +46,7 @@ body: |
   value under 10 characters glued to other text; a
   case variant or another Unicode normal form of a value (exact strings only).
 tests: 52 cases in 28 functions (test_redact_glued_vault_values.py)
+fork_pr: 748
 files:
 - mempalace/redact.py
 - mempalace/vault_hashes.py

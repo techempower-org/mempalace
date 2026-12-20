@@ -2,8 +2,7 @@ seq: 231
 id: redact-before-chunk-split
 date: '2026-12-18'
 bucket: Fixed
-commit: HEAD
-fork_pr: 741
+commit: 6c03766
 area: Reliability
 summary: a drawer above chunk_size is redacted whole before it is split, so a secret across a cut is no longer stored
 body: |
@@ -37,6 +36,7 @@ body: |
   A check that judges each stored row on its own cannot see such a secret
   either; drawers already stored this way need a separate repair.
 tests: 33 cases (tests/mcp/test_chunk_split_redaction.py)
+fork_pr: 741
 files:
 - mempalace/chunk_split.py
 - mempalace/mcp_server/tools_write.py

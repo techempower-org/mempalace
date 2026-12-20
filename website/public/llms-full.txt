@@ -318,6 +318,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 |---|---|---|
 | Tests that a crash mid-mine leaves the palace untouched, and that no new code drops a collection | — | [`7e6bdb2`](https://github.com/techempower-org/mempalace/commit/7e6bdb2) |
 | A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default) | — | [`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330) |
+| A strong vault value glued inside a longer token is redacted | — | [`0ff37c0`](https://github.com/techempower-org/mempalace/commit/0ff37c0) |
 | AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s | — | [`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08) |
 | `mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits | — | [`17bcd95`](https://github.com/techempower-org/mempalace/commit/17bcd95) |
 | A palace-public declaration also leaves out a hidden custom field equal to a declared value | — | [`c9a0dcf`](https://github.com/techempower-org/mempalace/commit/c9a0dcf) |
@@ -325,6 +326,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is | — | [`2fc7b64`](https://github.com/techempower-org/mempalace/commit/2fc7b64) |
 | the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug | — | [`6d03565`](https://github.com/techempower-org/mempalace/commit/6d03565) |
 | auto-query fires on design intent (design, propose, a new hook/guard/tool) and searches all wings for prior art | — | [`c309d0b`](https://github.com/techempower-org/mempalace/commit/c309d0b) |
+| a drawer above chunk_size is redacted whole before it is split, so a secret across a cut is no longer stored | — | [`6c03766`](https://github.com/techempower-org/mempalace/commit/6c03766) |
 | backfill-age: an interrupt raised while reading the error still gives the fallback line | — | [`3882d06`](https://github.com/techempower-org/mempalace/commit/3882d06) |
 | backfill-age failure-line tests cover non-Exception errors, long names, a broken stderr and Windows | — | [`6e7cc1c`](https://github.com/techempower-org/mempalace/commit/6e7cc1c) |
 | backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv | — | [`077e6e8`](https://github.com/techempower-org/mempalace/commit/077e6e8) |
