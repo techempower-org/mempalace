@@ -1,0 +1,25 @@
+seq: 240
+id: mine-stack-on-sigusr1
+date: '2026-12-20'
+bucket: Added
+commit: HEAD
+area: Mining
+summary: a convo mine that reports its phase also dumps every thread's stack to `<phase file>.stack` on SIGUSR1, so a stuck mine can say what it is waiting on without py-spy or ptrace
+body: |
+  The 11 h 26 m wait in #548 left no stack: `strace` lost the race and
+  `py-spy` was not in the daemon venv. The phase file (#564) says which
+  phase a mine is in, not what it is blocked on.
+
+  With `MEMPALACE_MINE_PHASE_FILE` set, the first phase report now arms
+  `faulthandler` on SIGUSR1, writing all thread stacks to
+  `<phase file>.stack`, and the phase record names it (`stack_file`,
+  `stack_signal`). `kill -USR1 <pid>` then dumps the stack; the handler runs
+  from C, so it works while the main thread is blocked in a socket read and
+  needs no ptrace permission. The stack file is opened O_NOFOLLOW; where it
+  cannot be armed (no SIGUSR1, open failed) the phase report still lands
+  without the two fields. Unset, nothing changes and SIGUSR1 keeps its
+  default action. The daemon side that sends the signal is palace-daemon's.
+tests: '2 new in test_mine_phase (SIGUSR1 writes a stack naming the running test into the named file and later reports do not truncate it; a link planted at the stack name is not written through and the phase report still lands). Dropping O_NOFOLLOW or the arming each turns one or more red'
+files:
+- mempalace/mine_phase.py
+- tests/test_mine_phase.py
