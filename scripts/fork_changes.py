@@ -128,7 +128,8 @@ def load_entries(dirpath: Path | str = ENTRIES_DIR) -> list[dict]:
     """Every entry in ``dirpath``, in presentation order."""
     d = Path(dirpath)
     if not d.is_dir():
-        raise ManifestError(f"fork-change entry directory not found: {d}")
+        what = "is not a directory" if d.exists() else "not found"
+        raise ManifestError(f"fork-change entry directory {what}: {d}")
 
     entries: list[dict] = []
     seen: dict[str, Path] = {}
@@ -217,7 +218,8 @@ def next_seq(dirpath: Path | str = ENTRIES_DIR) -> int:
     Two lanes calling this concurrently get the same number, which is
     fine — see the module docstring.
     """
-    if not Path(dirpath).is_dir():
+    # only a missing path answers 1; a file is an error (review 4994582090)
+    if not Path(dirpath).exists():
         return 1
     # any other ManifestError (an invalid entry) propagates: answering 1 would hand a new entry a
     # sequence that collides with the oldest ones (review 4994251827)

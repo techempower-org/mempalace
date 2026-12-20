@@ -170,6 +170,13 @@ class TestValidation:
         _write(tmp_path, _entry("only", 41))
         assert fork_changes.next_seq(tmp_path) == 42
 
+    def test_next_seq_on_a_file_is_an_error_not_sequence_one(self, tmp_path):
+        """Review 4994582090: only a missing path answers 1; a regular file is an error."""
+        f = tmp_path / "not-a-dir.yaml"
+        f.write_text("id: x\n")
+        with pytest.raises(fork_changes.ManifestError, match="is not a directory"):
+            fork_changes.next_seq(f)
+
     def test_the_cli_names_the_invalid_entry_and_exits_1(self, tmp_path):
         import subprocess
 
