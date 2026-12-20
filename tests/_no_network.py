@@ -18,6 +18,7 @@ embedder carry it from conftest, because a cold model cache downloads the model:
 Known limit: only Python-level sockets are seen. A client whose sockets live in C (libpq under psycopg, grpc core)
 is not covered; those connect only where the operator points them (the test service variables above).
 """
+
 from __future__ import annotations
 
 import ipaddress
@@ -109,7 +110,9 @@ def _check(sock, address) -> None:
         return
     with STATE.lock:
         STATE.blocked.append((_describe(address), STATE.in_test))
-    raise NetworkBlocked(f"non-loopback connect refused during the test suite: {_describe(address)}")
+    raise NetworkBlocked(
+        f"non-loopback connect refused during the test suite: {_describe(address)}"
+    )
 
 
 def install(environ=None) -> None:

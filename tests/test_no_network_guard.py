@@ -1,4 +1,5 @@
 """The no-phone-home guard (tests/_no_network.py): CLAUDE.md "Privacy by architecture"."""
+
 import os
 import socket
 import tempfile
@@ -98,7 +99,9 @@ def test_a_unix_socket_is_allowed():
 @pytest.mark.network
 def test_a_network_marked_test_is_let_through():
     assert N.STATE.allow is True
-    assert N.allowed(socket.AF_INET, OUTSIDE) is False, "the decision itself is unchanged; only the test is exempt"
+    assert N.allowed(socket.AF_INET, OUTSIDE) is False, (
+        "the decision itself is unchanged; only the test is exempt"
+    )
 
 
 def test_an_attempt_between_tests_is_charged_with_its_origin():
@@ -140,13 +143,17 @@ def test_the_real_embedding_modules_are_marked_network():
     import conftest
 
     added = []
-    item = types.SimpleNamespace(module=types.SimpleNamespace(__name__="test_embedding"), add_marker=added.append)
-    other = types.SimpleNamespace(module=types.SimpleNamespace(__name__="test_config"), add_marker=added.append)
+    item = types.SimpleNamespace(
+        module=types.SimpleNamespace(__name__="test_embedding"), add_marker=added.append
+    )
+    other = types.SimpleNamespace(
+        module=types.SimpleNamespace(__name__="test_config"), add_marker=added.append
+    )
     conftest.pytest_collection_modifyitems(None, [item, other])
     assert [m.name for m in added] == ["network"]
 
 
-_SWALLOWS = '''
+_SWALLOWS = """
 import socket
 import pytest
 
@@ -166,7 +173,7 @@ def test_swallows():
 @pytest.mark.network
 def test_marked():
     _try()
-'''
+"""
 
 
 def test_a_swallowed_attempt_fails_the_test_at_teardown(tmp_path):
@@ -179,11 +186,29 @@ def test_a_swallowed_attempt_fails_the_test_at_teardown(tmp_path):
     (tmp_path / "test_swallow_probe.py").write_text(_SWALLOWS)
     env = dict(os.environ, PYTHONPATH=here + os.pathsep + os.environ.get("PYTHONPATH", ""))
     r = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "conftest",
-         "-c", os.path.join(root, "pyproject.toml"), "--rootdir", str(tmp_path), str(tmp_path / "test_swallow_probe.py")],
-        capture_output=True, text=True, env=env, timeout=300,
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "conftest",
+            "-c",
+            os.path.join(root, "pyproject.toml"),
+            "--rootdir",
+            str(tmp_path),
+            str(tmp_path / "test_swallow_probe.py"),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
     )
     out = r.stdout + r.stderr
     assert r.returncode != 0, out[-2000:]
     assert "1 non-loopback connect(s) refused: 192.0.2.1:9" in out, out[-2000:]
-    assert "2 passed, 1 error" in out, out[-2000:]  # test_swallows: call passed, teardown errored; test_marked passed
+    assert "2 passed, 1 error" in out, out[
+        -2000:
+    ]  # test_swallows: call passed, teardown errored; test_marked passed

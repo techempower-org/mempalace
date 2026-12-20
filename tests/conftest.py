@@ -191,7 +191,11 @@ def _no_phone_home(request):
         between = any(not in_test for _a, in_test in blocked)
         pytest.fail(
             f"{len(blocked)} non-loopback connect(s) refused: {where}"
-            + (" (some made between tests, likely an earlier test's background thread)" if between else "")
+            + (
+                " (some made between tests, likely an earlier test's background thread)"
+                if between
+                else ""
+            )
             + "; mark the test @pytest.mark.network if it must reach the network",
             pytrace=False,
         )
