@@ -18,6 +18,7 @@ body: |
   bm25-fast)") only when it found a curated hit. Otherwise the fast list
   stands; a hybrid error keeps it and adds a "hybrid fallback
   unavailable" warning. `--mode fast` never reaches this path.
+fork_pr: 763
 tests: 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
 files:
 - mempalace/cli/cmd_sync.py
