@@ -1,0 +1,21 @@
+seq: 241
+id: session-tmp-cleanup
+date: '2026-12-20'
+bucket: Fixed
+commit: HEAD
+fork_pr: 0
+area: Tests
+summary: A pytest run with no test no longer leaves an empty mempalace_session_ dir in TMPDIR
+body: |
+  tests/conftest.py makes the session's HOME with mkdtemp when it is
+  imported, and only the session fixture's teardown removed it. A run that
+  sets up no test never sets that fixture up: --collect-only, a -k that
+  selects nothing, a collection error, or a nested pytest that a test
+  starts. Each left an empty mempalace_session_<random> directory behind;
+  one host collected 213 in a night. The directory is now also removed at
+  process exit (atexit), whatever ran. A process killed with SIGKILL still
+  leaves it.
+tests: 2 cases (test_session_tmp_cleanup.py)
+files:
+- tests/conftest.py
+- tests/test_session_tmp_cleanup.py
