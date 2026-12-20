@@ -17,6 +17,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.backfill_age`](./backfill_age) — Backfill the AGE graph from an existing drawer table.
 - [`mempalace.backups`](./backups) — Writing and pruning palace backups.
 - [`mempalace.calibration`](./calibration) — Calibrated confidence for search results.
+- [`mempalace.chunk_split`](./chunk_split) — Split a drawer's text for storage without cutting a secret in two (#667).
 - [`mempalace.cli`](./cli) — MemPalace — Give your AI a memory. No API key required.
 - [`mempalace.cli_write_routing`](./cli_write_routing) — CLI adapter for the shared daemon write-routing policy.
 - [`mempalace.closet_llm`](./closet_llm) — closet_llm.py — Generate closets via a user-configured LLM for richer indexing.

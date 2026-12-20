@@ -18,6 +18,59 @@ def _get_result_ids(result) -> list:
     return []
 
 
+def _get_result_metadatas(result) -> list:
+    """Return ``get()`` result metadatas (aligned with the ids) for typed and dict-like results."""
+    if result is None:
+        return []
+    metas = getattr(result, "metadatas", None)
+    if metas is None and isinstance(result, dict):
+        metas = result.get("metadatas")
+    if metas is None:
+        getter = getattr(result, "get", None)
+        if callable(getter) and not isinstance(result, dict):
+            metas = getter("metadatas")
+    return list(metas or [])
+
+
+def _get_result_documents(result) -> list:
+    """Return ``get()`` result documents (aligned with the ids) for typed and dict-like results."""
+    if result is None:
+        return []
+    docs = getattr(result, "documents", None)
+    if docs is None and isinstance(result, dict):
+        docs = result.get("documents")
+    if docs is None:
+        getter = getattr(result, "get", None)
+        if callable(getter) and not isinstance(result, dict):
+            docs = getter("documents")
+    return list(docs or [])
+
+
+def _unlanded_rows(col, ids: list, docs: list) -> list:
+    """The ids of a split write that do not hold what this write stored (xreview r3).
+
+    An id alone is not proof: an update that reuses ids (a 3-row drawer rewritten as 2 rows) finds
+    the OLD row under a new id when the backend dropped that part of the batch. So each row must
+    hold this write's document, as the redacting backend stored it, and this layout's
+    ``split_total``. A row whose document or marker cannot be read back counts as not landed.
+    """
+    from ..redact import redact_documents
+
+    expected = dict(zip(ids, redact_documents(list(docs))))
+    result = col.get(ids=list(ids), include=["documents", "metadatas"])
+    got_ids = _get_result_ids(result)
+    got_docs = _get_result_documents(result)
+    got_metas = _get_result_metadatas(result)
+    landed = set()
+    for i, rid in enumerate(got_ids):
+        doc = got_docs[i] if i < len(got_docs) else None
+        meta = got_metas[i] if i < len(got_metas) else None
+        total = meta.get("split_total") if isinstance(meta, dict) else None
+        if rid in expected and doc == expected[rid] and total == len(ids):
+            landed.add(rid)
+    return [rid for rid in ids if rid not in landed]
+
+
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description="MemPalace MCP Server")
     parser.add_argument(
