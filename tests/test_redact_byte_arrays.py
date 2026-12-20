@@ -602,6 +602,23 @@ def test_conflicting_quote_styles_the_bound():
     assert not any(f",{x}," in out or f",{x}]" in out for x in k[8:])
 
 
+def test_conflict_recovery_never_swallows_the_next_arrays_opener():
+    # review 4993189166: a conflict fallback that read past this array's closer ran over `OTHER_KEY = [` and left the
+    # second array's values in clear; the next named array is redacted through its own closer, whatever the first does
+    k, kk = _key(8), _key(8)
+    body2 = "[\n" + _dec(kk, sep=",") + "]"
+    first = (
+        "GROUP_KEY = ["
+        + _dec(k, sep=",")
+        + ", Byte::<'a>::VALUE, b']', 'b ] c', "
+        + str(secrets.randbelow(200) + 30)
+        + "]; "
+    )
+    out = R.redact(first + "OTHER_KEY = " + body2 + ";")
+    assert out.endswith("; OTHER_KEY = " + P(body2) + ";")
+    assert _dec(k, sep=",") not in out
+
+
 @pytest.mark.parametrize(
     "between",
     [
