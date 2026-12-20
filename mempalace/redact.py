@@ -2627,12 +2627,15 @@ def _redact_value(value, skip_hex: bool = False):
 # still replaced (a real secret there is a leak, and identity loses to it). It skips the byte-array
 # rule too (#746): a path whose name holds a key-named byte array ("key=[1,2,...]") is an identity,
 # and rewriting it stored a source that differed from the one the drawer id derives from, so re-mine,
-# purge and the collision guard missed those rows and sync could take them for missing. Free text
+# purge and the collision guard missed those rows and sync could take them for missing. A path field
+# (source_file, source_path) with a space in it is still a path: every rule but the byte-array one
+# applies to it. drawer_id and ids are generated without a space, so a spaced one is free text. Free text
 # under an id-named key is redacted in full, and so is any other key (an explicit list, never a
 # suffix rule).
 # CHECK palace-secrets scans every value.
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
+_PATH_FIELD = re.compile(r"source_file|source_path")
 
 
 def _redact_metadata(meta):
@@ -2647,6 +2650,9 @@ def _redact_metadata(meta):
             and _ONE_IDENTIFIER.fullmatch(v)
         ):
             out[k] = redact(v, skip_shapes=True, skip_bytes=True)
+        elif isinstance(k, str) and _PATH_FIELD.fullmatch(k) and isinstance(v, str):
+            # a path with a space is still the drawer's identity: every rule but the byte-array one applies
+            out[k] = redact(v, skip_bytes=True)
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out

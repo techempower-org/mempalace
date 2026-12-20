@@ -638,3 +638,33 @@ def test_the_same_text_under_any_other_key_is_still_redacted():
     body = "[" + _dec(_key(8), sep=",") + "]"
     text = "/srv/data/key=" + body + ".bin"
     assert R.redact_metadatas({"note": text}) == {"note": "/srv/data/key=" + P(body) + ".bin"}
+
+
+@pytest.mark.parametrize("field", ["source_file", "source_path"])
+def test_a_key_shaped_path_with_a_space_keeps_its_stored_source_identity(field):
+    # a path may hold a space; it is still the drawer's identity, so the byte-array rule never rewrites it
+    path = "/srv/my data/key=[" + _dec(_key(8), sep=",") + "].jsonl"
+    assert R.redact_metadatas({field: path}) == {field: path}
+
+
+def test_a_spaced_path_still_loses_a_provider_key_and_free_text_its_array():
+    # controls: every other rule still applies to a spaced path, and the same text under another key is redacted
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    text = "/srv/my data/key=" + body + ".jsonl"
+    assert R.redact_metadatas({"document": text}) == {
+        "document": "/srv/my data/key=" + P(body) + ".jsonl"
+    }
+    key = "AKIA" + "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
+    assert R.redact(key) != key, "precondition: the aws shape takes it"
+    out = R.redact_metadatas({"source_file": f"/srv/my data/{key}/notes.jsonl"})
+    assert key not in out["source_file"]
+
+
+def test_a_spaced_drawer_id_is_free_text_and_still_redacted_the_bound():
+    # drawer ids are generated (drawer_<wing>_<room>_<hash>), one identifier with no space, so a spaced value under
+    # drawer_id or ids is free text and stays fully redacted; record ids themselves are never redacted
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    text = "/srv/my data/key=" + body + ".jsonl"
+    assert R.redact_metadatas({"drawer_id": text}) == {
+        "drawer_id": "/srv/my data/key=" + P(body) + ".jsonl"
+    }

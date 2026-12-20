@@ -46,8 +46,9 @@ body: |
   call: the rule runs again in redact()'s settling loop, after the shapes, so
   a second call changes nothing. The placeholder is
   `[redacted bytes sha256:...]` and the name stays. An identity metadata
-  field holding one identifier (source_file, source_path, drawer_id, ids)
-  never goes through this rule: a path whose name looks like a key-named
+  field holding one identifier (source_file, source_path, drawer_id, ids),
+  and a source_file or source_path with a space in it, never goes through
+  this rule: a path whose name looks like a key-named
   array is the drawer's identity, and rewriting it would store a source
   that differs from the one its id derives from.
   Bounds: up to 7 bytes stay visible; an array with no key name stays (lookup
@@ -64,7 +65,7 @@ body: |
   whitespace gaps are not bounded. Isolated scaling tests measure each
   near-miss family, repeated openers inside one long `#` or `//` line comment
   included; no general bound is claimed beyond those.
-tests: 141 cases in 49 functions (test_redact_byte_arrays.py)
+tests: 145 cases in 52 functions (test_redact_byte_arrays.py)
 files:
 - mempalace/redact.py
 - tests/test_redact_byte_arrays.py
