@@ -180,6 +180,21 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.network)
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    """The ``network`` exemption covers the test's whole setup, module and session fixtures included."""
+    _no_network.set_allow(item.get_closest_marker("network") is not None)
+    yield
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """...and its whole teardown: higher-scoped cleanup that runs after this test keeps its marker; then it ends."""
+    _no_network.set_allow(item.get_closest_marker("network") is not None)
+    yield
+    _no_network.set_allow(False)
+
+
 @pytest.fixture(autouse=True)
 def _no_phone_home(request):
     """CLAUDE.md "Privacy by architecture": a non-loopback connect fails the test (tests/_no_network.py) unless the

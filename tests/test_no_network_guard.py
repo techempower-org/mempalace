@@ -127,6 +127,16 @@ def test_the_decision():
     assert a(socket.AF_INET, ("10.1.2.3", 5432), ips=frozenset({"10.1.2.3"}))
 
 
+def test_ipv4_literal_forms_and_bytes_hosts():
+    """What connect() itself accepts: a bytes host, and the short IPv4 forms inet_aton reads (no DNS)."""
+    a = N.allowed
+    assert a(socket.AF_INET, (b"127.0.0.1", 1))
+    assert a(socket.AF_INET, ("127.1", 1)), "inet_aton's short form of 127.0.0.1"
+    assert not a(socket.AF_INET, ("10.1", 1)), "the short form of 10.0.0.1 is not this machine"
+    assert not a(socket.AF_INET, (b"192.0.2.1", 1))
+    assert a(socket.AF_INET, ("10.1", 5432), ips=frozenset({"10.0.0.1"}))
+
+
 def test_an_ipv6_service_matches_in_any_spelling():
     """The resolved set holds the canonical spelling; a connect in another spelling of that address is allowed."""
     ips = N._resolve(["2001:0db8:0:0:0:0:0:1"])
@@ -279,4 +289,42 @@ def test_a_refusal_after_the_last_teardown_fails_the_run(tmp_path):
     out = r.stdout + r.stderr
     assert r.returncode != 0, out[-2000:]
     assert "after the last test: 1 non-loopback connect(s) refused: 192.0.2.1:9" in out, out[-2000:]
+    assert "1 passed" in out, out[-2000:]
+
+
+def test_a_network_marked_test_keeps_its_exemption_through_cleanup(tmp_path):
+    """A session fixture's cleanup after a marked last test runs under that test's marker, so it is not refused."""
+    import subprocess
+    import sys
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(here)
+    marked = _LATE.replace("def test_only():", "@pytest.mark.network\ndef test_only():")
+    assert marked != _LATE
+    (tmp_path / "test_late_marked_probe.py").write_text(marked)
+    env = dict(os.environ, PYTHONPATH=here + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "conftest",
+            "-c",
+            os.path.join(root, "pyproject.toml"),
+            "--rootdir",
+            str(tmp_path),
+            str(tmp_path / "test_late_marked_probe.py"),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+    )
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-2000:]
+    assert "after the last test" not in out, out[-2000:]
     assert "1 passed" in out, out[-2000:]

@@ -89,16 +89,33 @@ def _resolve(names) -> frozenset:
     return frozenset(ips)
 
 
+def _literal_ip(family, host: str):
+    """The address ``host`` spells, or None for a name. IPv4 also takes the short forms connect() accepts
+    (``127.1``), read with inet_aton, which does no DNS lookup."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    if family == socket.AF_INET:
+        try:
+            return ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(host)))
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 def allowed(family, address, names=frozenset(), ips=frozenset()) -> bool:
     """True when a connect to ``address`` keeps to this machine or to an operator-named test service."""
     if family not in (socket.AF_INET, socket.AF_INET6):
         return True
     if not isinstance(address, tuple) or not address:
         return True
-    host = str(address[0]).split("%", 1)[0]
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
+    raw = address[0]
+    # connect() takes a bytes host too; decode it rather than test the text "b'...'".
+    text = raw.decode("ascii", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    host = text.split("%", 1)[0]
+    ip = _literal_ip(family, host)
+    if ip is None:
         h = host.lower()
         return h == "localhost" or h.endswith(".localhost") or h in names
     # Both sides canonical: an equivalent spelling of an operator-named service is the same address.
@@ -153,9 +170,15 @@ def begin(allow: bool) -> None:
 
 
 def end() -> list:
-    """The attempts since the last end(), and resets for the next test."""
+    """The attempts since the last end(). The exemption is left as it is: conftest clears it after the whole
+    teardown, so a marked test's module and session fixture cleanup stays exempt too."""
     with STATE.lock:
         got, STATE.blocked = STATE.blocked, []
-        STATE.allow = False
         STATE.in_test = False
     return got
+
+
+def set_allow(allow: bool) -> None:
+    """The exemption for everything until the next call: set per test around its whole setup and teardown."""
+    with STATE.lock:
+        STATE.allow = allow
