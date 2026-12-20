@@ -1,0 +1,31 @@
+seq: 239
+id: incremental-only-guard
+date: '2026-12-19'
+bucket: Added
+commit: HEAD
+area: Testing
+summary: Tests that a crash mid-mine leaves the palace untouched, and that no new code drops a collection
+body: |
+  CLAUDE.md's "Incremental only" rule (never destroy existing data to
+  rebuild; a crash mid-operation leaves the existing palace untouched) had no
+  mechanism. `tests/test_incremental_only.py` adds two.
+
+  Crash injection: a project is mined, two files are added, and the second
+  mine runs through a collection whose upsert raises part-way through. Cases:
+  before the first new write; inside the first new file, after one of its
+  sub-batches; later; and inside a file with the miner's partial-file cleanup
+  failing too, so the file really is left half-written. In every case each
+  drawer that existed before keeps its id, text and metadata. A rerun
+  completes to exactly the drawers one clean mine of all four files makes.
+
+  A source scan (`ast`) lists every call that drops a collection, a table or
+  a graph, and every SQL string that does (`DROP TABLE`, `TRUNCATE`,
+  `drop_graph(`). Each site must be on a list, with its reason: the backends'
+  own delete verbs, repair's rebuild and temp cleanup, and the AGE graph's
+  test reset. A new site fails, and so does a listed site that no longer
+  exists. A positive control proves the scan sees each kind and ignores
+  `ContextVar.reset(token)` and the word "truncate" in prose.
+tests: 7 cases in 4 functions (test_incremental_only.py)
+files:
+- tests/test_incremental_only.py
+- CLAUDE.md
