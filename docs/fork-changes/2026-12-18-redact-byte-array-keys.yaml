@@ -45,7 +45,11 @@ body: |
   that a shortened run brings within the 256 characters is found in the same
   call: the rule runs again in redact()'s settling loop, after the shapes, so
   a second call changes nothing. The placeholder is
-  `[redacted bytes sha256:...]` and the name stays.
+  `[redacted bytes sha256:...]` and the name stays. An identity metadata
+  field holding one identifier (source_file, source_path, drawer_id, ids)
+  never goes through this rule: a path whose name looks like a key-named
+  array is the drawer's identity, and rewriting it would store a source
+  that differs from the one its id derives from.
   Bounds: up to 7 bytes stay visible; an array with no key name stays (lookup
   tables, pixels and glyphs are byte arrays too); over-redacted, in the safe
   direction: a name ending in "key" such as `monkey_patch_count`, a type
@@ -60,7 +64,7 @@ body: |
   whitespace gaps are not bounded. Isolated scaling tests measure each
   near-miss family, repeated openers inside one long `#` or `//` line comment
   included; no general bound is claimed beyond those.
-tests: 135 cases in 47 functions (test_redact_byte_arrays.py)
+tests: 141 cases in 49 functions (test_redact_byte_arrays.py)
 files:
 - mempalace/redact.py
 - tests/test_redact_byte_arrays.py

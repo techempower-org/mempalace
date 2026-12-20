@@ -619,3 +619,22 @@ def test_one_quote_style_keeps_its_closer_and_the_rest_of_the_line(between):
     assert (
         R.redact("GROUP_KEY = " + body + "; keep = 42") == "GROUP_KEY = " + P(body) + "; keep = 42"
     )
+
+
+# --- identity fields: a path is an identity, never a byte array -------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["source_file", "source_path", "drawer_id", "id", "ids"])
+def test_a_key_shaped_path_keeps_its_stored_source_identity(field):
+    # A drawer is found again by its source file and ids (re-mine, purge, the collision guard, sync). A path whose name
+    # holds a key-named byte array is that identity, not a secret: rewriting it would store a source that differs from
+    # the one the drawer id derives from. Identity fields never go through the byte-array pass.
+    path = "/srv/data/key=[" + _dec(_key(8), sep=",") + "].bin"
+    assert R.redact_metadatas({field: path}) == {field: path}
+
+
+def test_the_same_text_under_any_other_key_is_still_redacted():
+    # control: only the one-identifier identity fields are exempt; every other value goes through the byte pass
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    text = "/srv/data/key=" + body + ".bin"
+    assert R.redact_metadatas({"note": text}) == {"note": "/srv/data/key=" + P(body) + ".bin"}

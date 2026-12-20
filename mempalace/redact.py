@@ -1582,12 +1582,15 @@ def _placeholder(kind: str, value: str) -> str:
     return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
 
 
-def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
+def redact(
+    text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
+) -> str:
     """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
     only the #619 ``hex`` shape, and is used only for a whole-hex value under a metadata key that
     names a digest or an id (a content hash for dedup); every other rule still applies.
-    ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else; it is
-    used only for one identifier in an identity metadata field (``_redact_metadata``)."""
+    ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else, and
+    ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
+    one identifier in an identity metadata field (``_redact_metadata``)."""
     passes = patterns()
     if not text:
         return text
@@ -1602,7 +1605,8 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 
         clean = combined.sub(replace, clean)
     clean = _redact_codes(clean)
-    clean = _redact_byte_arrays(clean)
+    if not skip_bytes:
+        clean = _redact_byte_arrays(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1634,7 +1638,8 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         clean = _redact_webhook_ids(clean)
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex)
-        clean = _redact_byte_arrays(clean)
+        if not skip_bytes:
+            clean = _redact_byte_arrays(clean)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -2619,8 +2624,12 @@ def _redact_value(value, skip_hex: bool = False):
 # so a re-mine looked for the real path, saw none of the file's stored drawers, and its failed write
 # deleted them. A top-level identity field holding one identifier (no whitespace) skips only the
 # broad shapes: provider keys, configured patterns, vault values, codes and named assignments are
-# still replaced (a real secret there is a leak, and identity loses to it). Free text under an
-# id-named key is redacted in full, and so is any other key (an explicit list, never a suffix rule).
+# still replaced (a real secret there is a leak, and identity loses to it). It skips the byte-array
+# rule too (#746): a path whose name holds a key-named byte array ("key=[1,2,...]") is an identity,
+# and rewriting it stored a source that differed from the one the drawer id derives from, so re-mine,
+# purge and the collision guard missed those rows and sync could take them for missing. Free text
+# under an id-named key is redacted in full, and so is any other key (an explicit list, never a
+# suffix rule).
 # CHECK palace-secrets scans every value.
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
@@ -2637,7 +2646,7 @@ def _redact_metadata(meta):
             and isinstance(v, str)
             and _ONE_IDENTIFIER.fullmatch(v)
         ):
-            out[k] = redact(v, skip_shapes=True)
+            out[k] = redact(v, skip_shapes=True, skip_bytes=True)
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out
