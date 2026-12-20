@@ -1,0 +1,24 @@
+seq: 238
+id: mine-resume-parse-holds-tail
+date: '2026-12-19'
+bucket: Fixed
+commit: HEAD
+fork_pr: 759
+area: Performance
+summary: A resumed transcript parse holds O(tail) beyond its result, not the whole transcript again
+body: |
+  A resumed mine of a growing Claude Code transcript reads only the bytes
+  after its checkpoint, but its parse still held a whole-transcript-sized
+  state beside the transcript it returns. The checkpoint stored every
+  message, and a resume held the decompressed record and the parsed one at
+  once, rebuilt the message list, re-joined it, then serialised it all again
+  to save. Checkpoint format 3 keeps the blocks that can no longer change
+  (every block but the last) as pieces of text: assistant and tool text
+  literal, user text raw, so the speller in force at read time still decides
+  it, as in a full read. Only the last block's messages are fold state. The
+  record (a magic line, a JSON header, the pieces' UTF-8 bytes and an HMAC
+  trailer) is read and written a piece at a time. A resumed read of an
+  8.6M-character fake peaked at 59.5 MiB before (3.4x its result) and 35.3
+  MiB after (2x: the stored text once plus the transcript); the fold holds at
+  most 10 messages instead of 808. A format 2 checkpoint is read in full once.
+tests: 'tests/test_mine_resume_memory.py (44: the peak bound, the fold bound, the speller at read time, 40 render-equivalence cases, a lone surrogate); tests/test_jsonl_checkpoint.py schema cases for format 3'
