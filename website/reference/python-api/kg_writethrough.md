@@ -79,7 +79,7 @@ Returns:
 ### `make_age_batch_writethrough`
 
 ```python
-def make_age_batch_writethrough(kg: Any, extractor: Extractor, *, relation_type: str = 'mentions', confidence: float = 0.5, max_entities_per_drawer: int = 100)
+def make_age_batch_writethrough(kg: Any, extractor: Extractor, *, relation_type: str = 'mentions', confidence: float = 0.5, max_entities_per_drawer: int = 100, max_transaction_seconds: float = 5.0, clock: Callable[[], float] = time.monotonic)
 ```
 
 Like :func:`make_age_writethrough`, but one commit for the whole batch.
@@ -141,6 +141,17 @@ re-filed drawer ends with exactly its current edges: rerunning a drawer is
 idempotent. A KG without it falls back to ``add_mention``, whose edges are
 ``CREATE``-always, so there a partially-applied batch is a state the system
 tolerates, and nothing retries: a retry would duplicate what it wrote.
+
+"One commit per batch" is bounded by time, not only by the batch (#556).
+One KG transaction once stayed open 3-4 minutes (familiar, 2026-09-28);
+its RowExclusiveLock on the label tables queued the ``CREATE UNIQUE
+INDEX`` of a new KG connection and made the daemon's ``kg_stats`` time
+out. Insert slices of at most 100 drawers (#644) shortened that, but the
+bound was still drawers times per-drawer cost, which a loaded host
+stretches. The hook now commits as soon as the open transaction is
+``max_transaction_seconds`` old: a fast batch still costs one commit (the
+#265 win), a slow one a commit every few seconds, and a rollback loses at
+most that window's edges rather than the batch's.
 
 ### `make_null_writethrough`
 
