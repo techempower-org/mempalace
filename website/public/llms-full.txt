@@ -317,7 +317,9 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | Description | Upstream PR | Fork commit |
 |---|---|---|
 | A pytest run with no test no longer leaves an empty mempalace_session_ dir in TMPDIR | — | [`9a94b92`](https://github.com/techempower-org/mempalace/commit/9a94b92) |
+| The pg-upgrade runbooks check the KG extraction queue itself, and only after the workers restart | — | [`5ddbcb5`](https://github.com/techempower-org/mempalace/commit/5ddbcb5) |
 | Tests that a crash mid-mine leaves the palace untouched, and that no new code drops a collection | — | [`7e6bdb2`](https://github.com/techempower-org/mempalace/commit/7e6bdb2) |
+| The test suite fails any test that connects to a host other than this machine | — | [`6c7b7e6`](https://github.com/techempower-org/mempalace/commit/6c7b7e6) |
 | A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default) | — | [`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330) |
 | A strong vault value glued inside a longer token is redacted | — | [`0ff37c0`](https://github.com/techempower-org/mempalace/commit/0ff37c0) |
 | AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s | — | [`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08) |
@@ -801,7 +803,7 @@ These are non-negotiable. Every PR, every feature, every refactor must honor the
 - **Entity-first** — Everything is keyed by real names with disambiguation by DOB, ID, or context. People matter more than topics.
 - **Local-first, zero external API by default** — All extraction, chunking, embedding, and LLM-assisted refinement happens on the user's machine by default, using locally-hosted runtimes (Ollama, LM Studio, llama.cpp, vLLM, unsloth studio, etc.). External providers (Anthropic, OpenAI, Google) are supported via BYOK but are never required and never enabled silently. The system never sends user content to a service the user has not explicitly configured. "Local LLM" is not an external API — Ollama and equivalents running on localhost are part of the user's machine. External BYOK is always a deliberate user choice, never a default and never a silent fallback.
 - **Performance budgets** — Hooks under 500ms. Startup injection under 100ms. Memory should feel instant.
-- **Privacy by architecture** — The system physically cannot send your data because it never leaves your machine. No telemetry, no phone-home, no external service dependencies for core operations. Mechanism: none yet (2026-12-10).
+- **Privacy by architecture** — The system physically cannot send your data because it never leaves your machine. No telemetry, no phone-home, no external service dependencies for core operations. Mechanism: the test suite's no-phone-home guard, `tests/_no_network.py`: a test that connects from Python to a host other than this machine fails unless marked `network` (C-level clients such as libpq are not seen).
 - **Background everything** — Filing, indexing, timestamps, and pipeline work happen via hooks in the background. Nothing interrupts the user's conversation. Zero tokens spent on bookkeeping in the chat window.
 
 ## Contributing

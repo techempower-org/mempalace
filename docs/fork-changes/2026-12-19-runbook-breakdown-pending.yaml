@@ -2,8 +2,7 @@ seq: 240
 id: runbook-breakdown-pending
 date: '2026-12-19'
 bucket: Changed
-commit: HEAD
-fork_pr: 758
+commit: 5ddbcb5
 area: Docs
 summary: The pg-upgrade runbooks check the KG extraction queue itself, and only after the workers restart
 body: |
@@ -27,6 +26,7 @@ body: |
   pre-flight pause step now says to confirm the stop with `systemctl
   is-active`, because the backfill status route cannot see those units.
 tests: none (docs only)
+fork_pr: 758
 files:
 - docs/operators/2026-05-26-pg-major-upgrade-plan.md
 - docs/operators/2026-05-26-pg18-age1.7-upgrade-plan.md

@@ -2,8 +2,7 @@ seq: 238
 id: no-phone-home-guard
 date: '2026-12-19'
 bucket: Added
-commit: HEAD
-fork_pr: 756
+commit: 6c7b7e6
 area: Privacy
 summary: The test suite fails any test that connects to a host other than this machine
 body: |
@@ -24,6 +23,7 @@ body: |
   in C (libpq under psycopg, grpc core) is not covered; those connect only
   where those variables point them.
 tests: 12 cases (test_no_network_guard.py)
+fork_pr: 756
 files:
 - tests/_no_network.py
 - tests/conftest.py

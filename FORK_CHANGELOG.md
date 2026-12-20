@@ -69,6 +69,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `tests/test_incremental_only.py`, `CLAUDE.md`
 
 
+- **The test suite fails any test that connects to a host other than this machine** ([`6c7b7e6`](https://github.com/techempower-org/mempalace/commit/6c7b7e6))
+  CLAUDE.md's "Privacy by architecture" rule (no telemetry, no phone-home)
+  had no mechanism. Now the suite refuses, for the whole session, a Python
+  socket connect to an address that is not this machine: loopback,
+  unspecified addresses and Unix sockets pass. The refusal raises an OSError,
+  so the caller sees what it would see offline, and it is recorded. A test
+  with a recorded attempt fails at teardown, so a client that swallows the
+  error (telemetry clients do) still fails the run. An attempt made between
+  tests (a background thread) fails the next test, and its message says so.
+  A test that must reach the network says so with `@pytest.mark.network`. The
+  modules that load the real ONNX embedder carry the marker, because a cold
+  model cache downloads the model. The hosts named in the operator's own test
+  service variables (`TEST_*_DSN`/`_URL`, `MEMPALACE_*_LIVE_DSN`/`_URL`) are
+  allowed.
+  Known limit: only Python-level sockets are seen. A client whose sockets live
+  in C (libpq under psycopg, grpc core) is not covered; those connect only
+  where those variables point them.
+
+  *Tests:* 12 cases (test_no_network_guard.py)
+  *Files:* `tests/_no_network.py`, `tests/conftest.py`, `tests/test_no_network_guard.py`, `pyproject.toml`, `CLAUDE.md`
+
+
+### Changed
+
+
+- **The pg-upgrade runbooks check the KG extraction queue itself, and only after the workers restart** ([`5ddbcb5`](https://github.com/techempower-org/mempalace/commit/5ddbcb5))
+  Smoke test 15 of both pg-upgrade runbooks (pg-major and pg18-age1.7),
+  "KG extraction queue resumes", said to watch `/backfill-age/status` for
+  `unprocessed_drawers` decreasing. That route reports the AGE backfill
+  (`mempalace.backfill_age` workers), not the extraction queue the
+  `kg-extract` workers drain. Since palace-daemon #411 it also leaves the
+  field out (`breakdown_pending: true`) right after a restart, and a cached
+  value can be served up to three TTLs old while a refresh runs. An operator
+  following the old row could read a healthy queue as stalled, or a stalled
+  one as healthy.
+
+  Test 15 now queries `mempalace_kg_extraction_queue` directly, twice, 5 minutes
+  apart: the total completed without error must grow and the pending count must
+  not. An empty queue proves nothing, so the row says to keep the idle sample as
+  the baseline, check the daemon logged `EXTRACTION_QUEUE=on`, and enqueue one
+  test drawer before the second sample. It is marked
+  post-cutover only, after the phase that restarts extraction, since the
+  pre-cutover gate ran before the workers were back and could not pass. The
+  pre-flight pause step now says to confirm the stop with `systemctl
+  is-active`, because the backfill status route cannot see those units.
+
+  *Tests:* none (docs only)
+  *Files:* `docs/operators/2026-05-26-pg-major-upgrade-plan.md`, `docs/operators/2026-05-26-pg18-age1.7-upgrade-plan.md`
+
+
 ### Fixed
 
 

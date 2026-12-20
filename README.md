@@ -298,7 +298,9 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | Description | Upstream PR | Fork commit |
 |---|---|---|
 | A pytest run with no test no longer leaves an empty mempalace_session_ dir in TMPDIR | — | [`9a94b92`](https://github.com/techempower-org/mempalace/commit/9a94b92) |
+| The pg-upgrade runbooks check the KG extraction queue itself, and only after the workers restart | — | [`5ddbcb5`](https://github.com/techempower-org/mempalace/commit/5ddbcb5) |
 | Tests that a crash mid-mine leaves the palace untouched, and that no new code drops a collection | — | [`7e6bdb2`](https://github.com/techempower-org/mempalace/commit/7e6bdb2) |
+| The test suite fails any test that connects to a host other than this machine | — | [`6c7b7e6`](https://github.com/techempower-org/mempalace/commit/6c7b7e6) |
 | A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default) | — | [`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330) |
 | A strong vault value glued inside a longer token is redacted | — | [`0ff37c0`](https://github.com/techempower-org/mempalace/commit/0ff37c0) |
 | AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s | — | [`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08) |
