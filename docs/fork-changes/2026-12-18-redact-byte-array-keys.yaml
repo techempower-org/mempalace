@@ -1,0 +1,71 @@
+seq: 235
+id: redact-byte-array-keys
+date: '2026-12-18'
+bucket: Fixed
+commit: HEAD
+fork_pr: 746
+area: Reliability
+summary: A key written as a byte-array literal is redacted when its name is a key name
+body: |
+  A 32-byte firmware key written as a Rust `[u8; 32]` literal was stored as
+  written: each element is one to four characters, so no shape matched it. The
+  redactor now replaces an array of 8 or more byte values, 5 or more of them
+  distinct by spelling, in square brackets or braces, with whitespace and
+  comments (`#`, `//`, `/* */`) allowed around each comma, when the array's
+  name is a key name. A byte value is 0-255 in decimal (leading zeros
+  allowed), `0x` hex, C octal, Rust `0o` or `0b`, with an optional sign, an
+  optional `u8`, `i8` or `U` suffix and an optional cast such as `(byte)`.
+  Where text can be read two ways, every reading is tried and the one that
+  redacts more wins. The name is found in the statement before the array, up
+  to 256 characters back; it runs across line breaks and stops at `;`, `{` or
+  `}`, with bracket, generic and paren groups and comments dropped (a `#`
+  comment with or without a space after the `#`, but not a C preprocessor
+  line such as `#define`; a Rust attribute `#[...]` is dropped as a group). A
+  Rust path such as `alloc::vec::Vec::from(` is never taken for an operator.
+  For a declaration (`=`, `:=`, `=>`) the left side is read whole and cut at
+  its last single colon (a type annotation, or a statement above such as
+  `x: int = 1`); the last word and the last word that is no declaration word
+  (const, static, PROGMEM, private ...) of each reading are candidates, and
+  any key name among them names the array, so
+  `let secret: std::vec::Vec<u8> =`, `private = [` and
+  `uint8_t key[16] PROGMEM = {` are named. For a label, either of the last two
+  words on the label's own line after its last comma (a JSON key,
+  `GROUP_KEY prefix:`, `GROUP_KEY was`; in `{"secret": 0, "pixels": [...]}`
+  the name is `pixels`). A key name has a segment (split at `_ - .` and
+  camelCase) that is key, secret, psk, seed, salt, token, password, cred, priv
+  and the like, or ends in key, secret or token: `apiKey`, `signingKey`,
+  `groupkey` are named; `keyboard_image`, and a `CRC_TABLE` after prose that
+  says "key", are not. The span runs through the closing bracket; an array cut
+  short by other text (`16 as u8`) runs on to its own closing bracket within
+  4096 characters (brackets inside comments and quoted literals of up to 256
+  characters are not counted; a quote is read both as a literal and as a Rust
+  lifetime, and the later end wins), else to the end of its line. An ellipsis
+  elides values: an array that closes after it is redacted through the
+  closer, and only a quote with no closer after its `...` keeps it. A name
+  that a shortened run brings within the 256 characters is found in the same
+  call: the rule runs again in redact()'s settling loop, after the shapes, so
+  a second call changes nothing. The placeholder is
+  `[redacted bytes sha256:...]` and the name stays. An identity metadata
+  field holding one identifier (source_file, source_path, drawer_id, ids),
+  and a source_file or source_path with a space in it, never goes through
+  this rule: a path whose name looks like a key-named
+  array is the drawer's identity, and rewriting it would store a source
+  that differs from the one its id derives from.
+  Bounds: up to 7 bytes stay visible; an array with no key name stays (lookup
+  tables, pixels and glyphs are byte arrays too); over-redacted, in the safe
+  direction: a name ending in "key" such as `monkey_patch_count`, a type
+  holding a key word (`let table: KeyTable = [`), and a list under a
+  statement that ended at a line break (`key = "public"`, then a list on the
+  next line: the same text continues in JavaScript, and a C++ initialiser
+  often opens on the next line); a comment longer than 256 characters inside
+  an array ends the match; left in clear (follow-up #767): a Rust lifetime
+  and a single-quoted string holding `]` in one array's tail, which ends
+  the array early. Cost: comments are bounded at 256 characters, the
+  look back at 256 and the tail at 4096 per array, read at most twice; the
+  whitespace gaps are not bounded. Isolated scaling tests measure each
+  near-miss family, repeated openers inside one long `#` or `//` line comment
+  included; no general bound is claimed beyond those.
+tests: 145 cases in 52 functions (test_redact_byte_arrays.py)
+files:
+- mempalace/redact.py
+- tests/test_redact_byte_arrays.py

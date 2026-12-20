@@ -1741,12 +1741,15 @@ def _placeholder(kind: str, value: str) -> str:
     return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
 
 
-def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
+def redact(
+    text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
+) -> str:
     """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
     only the #619 ``hex`` shape, and is used only for a whole-hex value under a metadata key that
     names a digest or an id (a content hash for dedup); every other rule still applies.
-    ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else; it is
-    used only for one identifier in an identity metadata field (``_redact_metadata``)."""
+    ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else, and
+    ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
+    one identifier in an identity metadata field (``_redact_metadata``)."""
     passes = patterns()
     if not text:
         return text
@@ -1761,6 +1764,8 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 
         clean = combined.sub(replace, clean)
     clean = _redact_codes(clean)
+    if not skip_bytes:
+        clean = _redact_byte_arrays(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1769,7 +1774,9 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     # nothing.
     # The passes after the assignments (bare key values, webhook ids, shapes) can make a list the assignments
     # rejected readable: a long reference shortened to a placeholder fits the reference form, an encoded run that
-    # broke a list item becomes a placeholder item (xreview r8 of #717). So when one of them changes the text, the
+    # broke a list item becomes a placeholder item (xreview r8 of #717). A shortened run can also bring a byte
+    # array's name within its look back, so the byte arrays run again after the shapes; their placeholders hold no
+    # byte value, so a later round finds nothing new for them either. So when one of them changes the text, the
     # assignments run again on the result, until a round in which the later passes change nothing: then the
     # assignments are settled and so are they. Their placeholders hold no long run, no digit after a webhook label
     # and no 28-character id, so a later round finds nothing new for them; two rounds settle it, and the cap is a
@@ -1790,6 +1797,8 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         clean = _redact_webhook_ids(clean)
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex)
+        if not skip_bytes:
+            clean = _redact_byte_arrays(clean)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -1930,6 +1939,219 @@ _CODE = re.compile(
     + r"[ \t]+code(?:[ \t]+is)?[ \t]*(?:[:=][ \t]*)?(?:G-)?(?P<b>[0-9]{4,8})(?![0-9]))"
 )
 CODE_PLACEHOLDER = "[redacted code]"
+
+
+# A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
+# drawers): no shape sees it, each element being one to four characters. An array of _BYTES_MIN or more byte values,
+# _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with whitespace and comments (# ..., // ..., /* ... */ up
+# to 256 characters) allowed around each comma, is redacted when the NAME of the array is a key name
+# (_bytes_named_key). A byte value is 0-255 in decimal (leading zeros allowed), 0x hex, C octal (0377), Rust 0o or 0b
+# (with _ separators), with an optional sign (Java bytes, i8), an optional u8, i8 or U suffix and an optional cast
+# ((byte), (uint8_t) ...); distinct is counted by spelling, so a mix of spellings only counts more.
+# Where text can be read two ways, every reading is tried and the one that redacts more wins.
+# The name is found in the statement before the array: bracket, generic and paren groups and comments dropped (a #
+# comment with or without a space after the #, but not a C preprocessor line such as #define; a Rust attribute,
+# #[...] or #![...], is dropped as a group), cut at the last ; { or }, up to _BYTES_LOOKBACK characters back. A line
+# break does not cut it, so "GROUP_KEY =" or "apiKey": names the array with a comment line between them, a ":" or "="
+# inside that comment not taken for the operator. The operator is the last = := => or label colon in it; a path
+# separator (alloc::vec::Vec) is never one:
+# - a declaration (= := =>): the left side is read whole and, when it holds a single colon, cut at its last one (a
+#   "name: type" annotation, its type on that line or the next; or the colon of a statement above, x: int = 1 then
+#   GROUP_KEY =). In each reading the last word and the last word that is no declaration word (const, static,
+#   PROGMEM, __attribute__, private ...) are candidates, and any key name among them names the array: so
+#   "let secret: std::vec::Vec<u8> =", "private = [" and "uint8_t key[16] PROGMEM = {" are named. Whatever is right
+#   of the operator (vec!, bytes(, new byte[], a + ...) does not matter;
+# - a label (: or no operator, as in JSON, YAML or prose): either of the last two words or quoted keys on the
+#   label's own line, after its last comma, less trailing connectors (is, was ...). So "GROUP_KEY prefix: [" and
+#   "GROUP_KEY was [" are named, and in {"secret": 0, "pixels": [ the array's name is "pixels", not "secret".
+# A name is a key name when one of its segments (split at _ - . spaces and camelCase) is a key word (key, secret,
+# psk, seed, salt, token, password, cred, priv ..., _BYTES_KEY_WORDS) or ends in key, secret or token (groupkey). So
+# "apiKey": [ and signingKey = [ are named, and keyboard_image = [ or a CRC_TABLE = [ after prose that says "key"
+# are not. Without a key name an array stays: lookup tables, pixels and glyphs are byte arrays too.
+# Bounds in the safe direction (pinned by tests): a statement that ended at a line break still names the array on
+# the next line (key = "public" then [0, 1, ...] is two statements in Python, but the same text indexes the string
+# in JavaScript, and a C++ brace initialiser often opens on the next line); a type holding a key word names the
+# array (let table: KeyTable = [); a name ending in "key" (monkey_patch_count) is a key name.
+# The span: the values through the closing bracket. An array cut short by text that is not a byte value (16 as u8, a
+# name) runs on to its own closing bracket, nesting counted and brackets inside comments and quoted literals of up
+# to 256 characters not counted, within _BYTES_TAIL_MAX characters, else to the end of that line. A quote is read
+# both as a literal and, when it starts a word and does not close at its end, as a Rust lifetime ('a, 'static); the
+# later end wins. So when the closing bracket is within _BYTES_TAIL_MAX characters, a valid prefix is never
+# redacted with the rest of the secret left after it. An ellipsis (... or the one-character form) elides values: an
+# array that closes after it is redacted through the closer, and only when no closer follows within the bound is
+# the quote taken as cut short, the prefix redacted and the ellipsis kept. A quote that stops at the end of the text
+# keeps that ending. Not matched (the bound): an array of fewer than _BYTES_MIN values (up to 7 bytes stay
+# visible), a key name further back than the statement (one brought nearer by a shortened run is found in the same
+# call: redact() runs this rule again after the shapes), an array spelled as a string ("\x01\x02"), base64 or a hex
+# string (the shapes see some of those), and a comment longer than 256 characters inside the array (each comment is
+# bounded at 256 characters so that a failed match does not rescan an unbounded comment per opener; the whitespace
+# gaps are not bounded, and a long one after many openers, like a long line comment after "key = [# " repeated, is
+# measured by the scaling tests, family by family).
+_BYTES_CAST = r"(?:\(\s*(?:unsigned\s+char|signed\s+char|u?int8_t|byte|char|u8|i8)\s*\)\s*)?"
+_BYTE_VALUE = (
+    _BYTES_CAST + r"-?(?:0[xX][0-9A-Fa-f]{1,2}|0[oO][0-7]{1,3}|0[bB][01_]{1,9}|0[0-7]{1,3}"
+    r"|0*(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))(?:_?[ui]8|[uU])?(?![0-9A-Za-z])"
+)
+_BYTES_NUMBER = re.compile(
+    r"(?<![A-Za-z0-9_])-?(?:0[xX][0-9A-Fa-f]+|0[oO][0-7]+|0[bB][01_]+|[0-9]+)"
+)
+_BYTES_MIN = 8
+_BYTES_MIN_DISTINCT = 5
+_BYTES_LOOKBACK = 256
+_BYTES_TAIL_MAX = 4096
+_BYTES_COMMENT = r"(?:#[^\n]{0,256}(?![^\n])|//[^\n]{0,256}(?![^\n])|/\*(?:[^*]|\*(?!/)){0,256}\*/)"
+_BYTES_GAP = r"(?:\s|" + _BYTES_COMMENT + r")*"
+_BYTE_ARRAY = re.compile(
+    r"[\[{]"
+    + _BYTES_GAP
+    + _BYTE_VALUE
+    + r"(?:"
+    + _BYTES_GAP
+    + ","
+    + _BYTES_GAP
+    + _BYTE_VALUE
+    + r"){%d,}" % (_BYTES_MIN - 1)
+    + r"(?:"
+    + _BYTES_GAP
+    + r",)?(?:"
+    + _BYTES_GAP
+    + r"[\]}])?"
+)
+_BYTES_GAP_RX = re.compile(_BYTES_GAP)
+_BYTES_COMMENT_RX = re.compile(_BYTES_COMMENT)
+_BYTES_KEY_WORDS = frozenset(
+    "key keys secret secrets psk seed seeds salt token tokens password passwords passwd pwd pass passphrase cred "
+    "creds credential credentials priv private privkey nonce hmac".split()
+)
+_BYTES_DECL_WORDS = frozenset(
+    "const static volatile final readonly mut pub let var auto constexpr inline extern unsigned signed private "
+    "public protected progmem attribute __attribute__ aligned packed section used alignas".split()
+)
+_BYTES_CONNECTORS = frozenset("is was are were reads equals of as now then".split())
+_BYTES_OP = re.compile(r"=>|:=|(?<![=!<>:])=(?!=)|(?<!:):(?![:=])")
+_BYTES_TAIL_COMMENT = r"//[^\n]{0,256}|#[^\n]{0,256}|/\*(?:[^*]|\*(?!/)){0,256}\*/"
+_BYTES_TAIL_LITERAL = r"\"(?:\\.|[^\"\\\n]){0,256}\"|'(?:\\.|[^'\\\n]){0,256}'"
+_BYTES_TAIL_TOKEN = re.compile(_BYTES_TAIL_COMMENT + "|" + _BYTES_TAIL_LITERAL + r"|[\[\]{}]")
+# the second reading of a quote: one that starts a word and does not close at its end is a Rust lifetime ('a, 'static)
+_BYTES_TAIL_LIFETIME = r"'[A-Za-z_]\w*(?![\w'])"
+_BYTES_TAIL_TOKEN_LT = re.compile(
+    _BYTES_TAIL_COMMENT + "|" + _BYTES_TAIL_LIFETIME + "|" + _BYTES_TAIL_LITERAL + r"|[\[\]{}]"
+)
+_BYTES_GROUP = re.compile(
+    r"#!?\[[^\[\]]*\]|\[[^\[\]]*\]|<[^<>]*>|\([^()]*\)|/\*.*?\*/|//[^\n]*"
+    r"|(?<!\S)#(?!!?\[|(?:define|undef|include|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\b)[^\n]*",
+    re.S,
+)
+_BYTES_ANNOTATION = re.compile(r"(?<!:):(?!:)")  # a single colon: never one of a :: path
+_BYTES_WORD = re.compile(r"\"[^\"\n]{1,128}\"|'[^'\n]{1,128}'|[A-Za-z_][A-Za-z0-9_]*")
+_BYTES_SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+
+
+def _bytes_key_name(name: str) -> bool:
+    for seg in _BYTES_SEGMENT.findall(name):
+        s = seg.lower()
+        if s in _BYTES_KEY_WORDS or (len(s) > 3 and s.endswith(("key", "keys", "secret", "token"))):
+            return True
+    return False
+
+
+def _bytes_named_key(text: str, start: int) -> bool:
+    """Whether the array at ``start`` is named by a key name (see _BYTE_ARRAY)."""
+    stmt = text[max(0, start - _BYTES_LOOKBACK) : start]
+    for _ in range(8):  # innermost groups first; each round removes one level
+        reduced = _BYTES_GROUP.sub(" ", stmt)
+        if reduced == stmt:
+            break
+        stmt = reduced
+    stmt = stmt.rstrip()
+    stmt = stmt[max(stmt.rfind(c) for c in ";{}") + 1 :]
+    ops = list(_BYTES_OP.finditer(stmt))
+    if ops and ops[-1].group(0) != ":":
+        # Each reading is tried, and a key name in any of them names the array (the safe direction): the whole
+        # left side, and the part before its last single colon (a "name: type" annotation, its type on the same line
+        # or the next; or a statement above, x: int = 1); in each, the last word and the last that is no
+        # declaration word (private = [ is named by private, uint8_t key[16] PROGMEM = { by key).
+        left = stmt[: ops[-1].start()]
+        parts = [left]
+        cuts = list(_BYTES_ANNOTATION.finditer(left))
+        if cuts:
+            parts.append(left[: cuts[-1].start()])
+        for part in parts:
+            words = _BYTES_WORD.findall(part)
+            plain = [w for w in reversed(words) if w.lower() not in _BYTES_DECL_WORDS][:1]
+            if any(_bytes_key_name(w) for w in words[-1:] + plain):
+                return True
+        return False
+    left = (stmt[: ops[-1].start()] if ops else stmt).rstrip()
+    left = left[left.rfind("\n") + 1 :]  # the label's own line
+    left = left[left.rfind(",") + 1 :]  # the array's own field, not the one before it
+    words = _BYTES_WORD.findall(left)
+    while words and words[-1].lower() in _BYTES_CONNECTORS:
+        words.pop()
+    return any(_bytes_key_name(w) for w in words[-2:])
+
+
+def _bytes_tail(text: str, m: re.Match) -> int:
+    """Where the redacted span of the array matched by ``m`` ends (see _BYTE_ARRAY)."""
+    end = m.end()
+    if text[end - 1] in "]}":
+        return end
+    rest = _BYTES_GAP_RX.match(text, end).end()
+    if rest >= len(text):
+        return end  # a quote cut short at the end of the text
+    opener = text[m.start()]
+    line_end = text.find("\n", end)
+    line_end = len(text) if line_end < 0 else line_end
+    # an ellipsis: a quote cut short on purpose, when no closer follows it
+    cut_short = text.startswith(("...", "\u2026"), rest)
+    readings = [_BYTES_TAIL_TOKEN]
+    # a quote in the tail is a literal or a Rust lifetime: both readings are made
+    if text.find("'", end, end + _BYTES_TAIL_MAX) >= 0:
+        readings.append(_BYTES_TAIL_TOKEN_LT)
+    ends = []
+    for token in readings:
+        close = _bytes_close(text, end, opener, token)
+        ends.append(close if close > 0 else end if cut_short else line_end)
+    return max(ends)  # the later end: the one that leaves fewer values in clear
+
+
+def _bytes_close(text: str, end: int, opener: str, token: re.Pattern) -> int:
+    """Where the array's own closer ends, read with ``token``, or -1 when none is within _BYTES_TAIL_MAX."""
+    closer = "]" if opener == "[" else "}"
+    depth = 1
+    for b in token.finditer(text, end, min(len(text), end + _BYTES_TAIL_MAX)):
+        c = b.group(0)
+        if c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if not depth:
+                return b.end()
+    return -1
+
+
+def _redact_byte_arrays(text: str) -> str:
+    if "[" not in text and "{" not in text:
+        return text
+    out, pos, scan = [], 0, 0
+    while True:
+        m = _BYTE_ARRAY.search(text, scan)
+        if not m:
+            break
+        scan = m.end()
+        found = _BYTES_NUMBER.findall(_BYTES_COMMENT_RX.sub(" ", m.group(0)))
+        # distinct by spelling: a mix of spellings only counts more
+        values = {v.lower().replace("_", "") for v in found}
+        if len(values) < _BYTES_MIN_DISTINCT or not _bytes_named_key(text, m.start()):
+            continue
+        end = _bytes_tail(text, m)
+        out.append(text[pos : m.start()])
+        out.append(_placeholder("bytes", text[m.start() : end]))
+        pos = scan = end
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _redact_codes(text: str) -> str:
@@ -2561,11 +2783,18 @@ def _redact_value(value, skip_hex: bool = False):
 # so a re-mine looked for the real path, saw none of the file's stored drawers, and its failed write
 # deleted them. A top-level identity field holding one identifier (no whitespace) skips only the
 # broad shapes: provider keys, configured patterns, vault values, codes and named assignments are
-# still replaced (a real secret there is a leak, and identity loses to it). Free text under an
-# id-named key is redacted in full, and so is any other key (an explicit list, never a suffix rule).
+# still replaced (a real secret there is a leak, and identity loses to it). It skips the byte-array
+# rule too (#746): a path whose name holds a key-named byte array ("key=[1,2,...]") is an identity,
+# and rewriting it stored a source that differed from the one the drawer id derives from, so re-mine,
+# purge and the collision guard missed those rows and sync could take them for missing. A path field
+# (source_file, source_path) with a space in it is still a path: every rule but the byte-array one
+# applies to it. drawer_id and ids are generated without a space, so a spaced one is free text. Free text
+# under an id-named key is redacted in full, and so is any other key (an explicit list, never a
+# suffix rule).
 # CHECK palace-secrets scans every value.
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
+_PATH_FIELD = re.compile(r"source_file|source_path")
 
 
 def _redact_metadata(meta):
@@ -2579,7 +2808,10 @@ def _redact_metadata(meta):
             and isinstance(v, str)
             and _ONE_IDENTIFIER.fullmatch(v)
         ):
-            out[k] = redact(v, skip_shapes=True)
+            out[k] = redact(v, skip_shapes=True, skip_bytes=True)
+        elif isinstance(k, str) and _PATH_FIELD.fullmatch(k) and isinstance(v, str):
+            # a path with a space is still the drawer's identity: every rule but the byte-array one applies
+            out[k] = redact(v, skip_bytes=True)
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out
