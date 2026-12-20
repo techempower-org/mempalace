@@ -266,7 +266,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `scripts/failure_shape_recall.py`, `tests/test_failure_shape_recall.py`, `docs/failure-shapes/README.md`
 
 
-- **a drawer above chunk_size is redacted whole before it is split, so a secret across a cut is no longer stored** ([`6c03766`](https://github.com/techempower-org/mempalace/commit/6c03766))
+- **drawers above chunk_size are redacted whole before splitting, so no secret straddles a cut** ([`6c03766`](https://github.com/techempower-org/mempalace/commit/6c03766))
   add_drawer, update_drawer and diary_write split text above chunk_size at
   fixed offsets, and the backend redacts each stored chunk on its own (#596).
   A secret that crossed a cut reached the redactor as two fragments, and a
