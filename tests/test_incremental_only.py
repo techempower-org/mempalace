@@ -7,6 +7,7 @@ leaves the existing palace untouched. Two mechanisms:
    with its reason. A new site anywhere else fails, and so does a listed site that no longer exists (the list
    cannot rot into a blanket allowance).
 """
+
 from __future__ import annotations
 
 import ast
@@ -72,11 +73,17 @@ def _drawers(palace: Path) -> dict:
 def _comparable(drawers: dict) -> dict:
     """id -> (text, metadata without the run's own clock fields)."""
     skip = {"filed_at", "added_at", "mined_at", "last_modified", "source_mtime"}
-    return {i: (d, {k: v for k, v in (m or {}).items() if k not in skip}) for i, (d, m) in drawers.items()}
+    return {
+        i: (d, {k: v for k, v in (m or {}).items() if k not in skip})
+        for i, (d, m) in drawers.items()
+    }
 
 
 def _body(tag: str, n: int) -> str:
-    return "".join(f"def {tag}_{i}():\n    return '{tag} line {i} with enough words to chunk'\n\n" for i in range(n))
+    return "".join(
+        f"def {tag}_{i}():\n    return '{tag} line {i} with enough words to chunk'\n\n"
+        for i in range(n)
+    )
 
 
 OLD = {"src/a.py": _body("alpha", 60), "src/b.py": _body("beta", 60)}
@@ -118,7 +125,9 @@ def test_a_crash_inside_upsert_leaves_the_existing_palace_and_a_rerun_completes(
     after_crash = _drawers(palace)
     for i, row in _comparable(before).items():
         assert i in after_crash, "a drawer that existed before the crash is gone"
-        assert _comparable({i: after_crash[i]})[i] == row, "a drawer that existed before the crash changed"
+        assert _comparable({i: after_crash[i]})[i] == row, (
+            "a drawer that existed before the crash changed"
+        )
 
     clean_project, clean_palace = tmp_path / "clean", tmp_path / "clean_palace"
     _project(clean_project, {**OLD, **NEW})
@@ -136,22 +145,34 @@ def test_a_crash_inside_upsert_leaves_the_existing_palace_and_a_rerun_completes(
     new_sources = {os.path.basename(p) for p in NEW}
     if ok_upserts == 1 and not delete_fails:
         # a batch of the first new file was written, then the crash: the miner's cleanup removes the partial file
-        assert all(len(crashed.get(s, [])) == 0 for s in new_sources), "a partial new file was left behind"
+        assert all(len(crashed.get(s, [])) == 0 for s in new_sources), (
+            "a partial new file was left behind"
+        )
     if delete_fails:
         # the cleanup died with the process: a file IS left partial, and the rerun below must still complete it
-        assert any(0 < len(crashed.get(s, [])) < len(whole[s]) for s in new_sources), "fixture: a file was left partial"
+        assert any(0 < len(crashed.get(s, [])) < len(whole[s]) for s in new_sources), (
+            "fixture: a file was left partial"
+        )
 
     mine(str(project), str(palace))
     final = _comparable(_drawers(palace))
 
-    assert by_source(final) == by_source(clean), "the rerun did not complete to what one clean mine makes"
+    assert by_source(final) == by_source(clean), (
+        "the rerun did not complete to what one clean mine makes"
+    )
     for i, row in _comparable(before).items():
         assert final[i] == row, "a drawer that existed before the crash changed in the rerun"
 
 
 # --------------------------------------------------------------------------- 2. the destructive call sites
 
-_DESTRUCTIVE_CALLS = {"delete_collection", "drop_collection", "drop_table", "delete_table", "clear_collection"}
+_DESTRUCTIVE_CALLS = {
+    "delete_collection",
+    "drop_collection",
+    "drop_table",
+    "delete_table",
+    "clear_collection",
+}
 _DESTRUCTIVE_SQL = re.compile(
     r"\bDROP\s+(?:TABLE|SCHEMA|DATABASE|GRAPH)\b|\bTRUNCATE\s+(?:TABLE\b|[a-z_\"{])|\bdrop_graph\s*\("
 )
@@ -159,22 +180,46 @@ _DESTRUCTIVE_SQL = re.compile(
 # (module, enclosing function, what) -> why it may destroy. Each backend's own delete verb is the primitive; the
 # callers of that primitive are what this list governs.
 ALLOWED = {
-    ("mempalace/backends/chroma.py", "ChromaBackend.delete_collection", "delete_collection"):
-        "the chroma backend's delete verb (the primitive)",
-    ("mempalace/backends/milvus.py", "MilvusBackend.delete_collection", "drop_collection"):
-        "the milvus backend's delete verb (the primitive)",
-    ("mempalace/backends/qdrant.py", "QdrantBackend.delete_collection", "delete_collection"):
-        "the qdrant backend's delete verb (the primitive)",
-    ("mempalace/backends/pgvector.py", "PgVectorBackend.delete_collection", "drop_table"):
-        "the pgvector backend's delete verb (the primitive)",
-    ("mempalace/backends/pgvector.py", "_PgVectorClient.drop_table", "sql:DROP"):
-        "the pgvector client's table drop, called only by its delete verb",
-    ("mempalace/knowledge_graph_age.py", "KnowledgeGraphAGE.clear", "sql:DROP_GRAPH("):
-        "drop and recreate the graph: test isolation and migrate's documented reset only",
-    ("mempalace/repair.py", "_delete_collection_if_exists", "delete_collection"):
-        "repair's temp-collection cleanup: an explicit operator verb, never the live collection",
-    ("mempalace/repair.py", "_rebuild_collection_via_temp", "delete_collection"):
-        "repair --rebuild: an explicit operator verb that extracts every drawer first and refuses on a short read",
+    (
+        "mempalace/backends/chroma.py",
+        "ChromaBackend.delete_collection",
+        "delete_collection",
+    ): "the chroma backend's delete verb (the primitive)",
+    (
+        "mempalace/backends/milvus.py",
+        "MilvusBackend.delete_collection",
+        "drop_collection",
+    ): "the milvus backend's delete verb (the primitive)",
+    (
+        "mempalace/backends/qdrant.py",
+        "QdrantBackend.delete_collection",
+        "delete_collection",
+    ): "the qdrant backend's delete verb (the primitive)",
+    (
+        "mempalace/backends/pgvector.py",
+        "PgVectorBackend.delete_collection",
+        "drop_table",
+    ): "the pgvector backend's delete verb (the primitive)",
+    (
+        "mempalace/backends/pgvector.py",
+        "_PgVectorClient.drop_table",
+        "sql:DROP",
+    ): "the pgvector client's table drop, called only by its delete verb",
+    (
+        "mempalace/knowledge_graph_age.py",
+        "KnowledgeGraphAGE.clear",
+        "sql:DROP_GRAPH(",
+    ): "drop and recreate the graph: test isolation and migrate's documented reset only",
+    (
+        "mempalace/repair.py",
+        "_delete_collection_if_exists",
+        "delete_collection",
+    ): "repair's temp-collection cleanup: an explicit operator verb, never the live collection",
+    (
+        "mempalace/repair.py",
+        "_rebuild_collection_via_temp",
+        "delete_collection",
+    ): "repair --rebuild: an explicit operator verb that extracts every drawer first and refuses on a short read",
 }
 
 
@@ -195,8 +240,17 @@ def _sites() -> set:
 
             def visit_Call(self, node):
                 f = node.func
-                name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else None)
-                wipe = name == "reset" and isinstance(f, ast.Attribute) and not node.args and not node.keywords
+                name = (
+                    f.attr
+                    if isinstance(f, ast.Attribute)
+                    else (f.id if isinstance(f, ast.Name) else None)
+                )
+                wipe = (
+                    name == "reset"
+                    and isinstance(f, ast.Attribute)
+                    and not node.args
+                    and not node.keywords
+                )
                 if name in _DESTRUCTIVE_CALLS or wipe:
                     found.add((rel, ".".join(stack) or "<module>", name))
                 self.generic_visit(node)
@@ -205,7 +259,13 @@ def _sites() -> set:
                 if isinstance(node.value, str):
                     m = _DESTRUCTIVE_SQL.search(node.value)
                     if m:
-                        found.add((rel, ".".join(stack) or "<module>", "sql:" + m.group(0).upper().split()[0]))
+                        found.add(
+                            (
+                                rel,
+                                ".".join(stack) or "<module>",
+                                "sql:" + m.group(0).upper().split()[0],
+                            )
+                        )
 
         Visitor().visit(tree)
     return found
@@ -222,7 +282,9 @@ def test_no_new_code_path_drops_a_collection_table_or_graph():
 
 def test_every_listed_site_still_exists():
     gone = set(ALLOWED) - _sites()
-    assert not gone, "listed sites that no longer exist: " + "; ".join(" ".join(s) for s in sorted(gone))
+    assert not gone, "listed sites that no longer exist: " + "; ".join(
+        " ".join(s) for s in sorted(gone)
+    )
 
 
 def test_the_scan_sees_each_kind_of_site(tmp_path, monkeypatch):
