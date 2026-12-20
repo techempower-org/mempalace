@@ -813,7 +813,9 @@ def test_many_openers_before_the_next_array_never_exhaust_the_extension():
     )
     out = R.redact(text)
     assert _dec(SECOND, sep=",") not in out
-    assert out.endswith("[redacted bytes sha256:" + out.rsplit("sha256:", 1)[1])
+    start = text.index("[")
+    end = text.rindex("]") + 1
+    assert out == text[:start] + P(text[start:end]) + ";"
 
 
 def test_a_swallowed_brace_array_is_covered_and_a_later_array_keeps_its_own_span():
