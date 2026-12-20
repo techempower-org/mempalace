@@ -314,6 +314,14 @@ def test_the_rule_scales_linearly_on_near_misses(scales_linearly, family):
     scales_linearly(family, R._redact_byte_arrays, n=2_000)
 
 
+def test_both_tail_readings_scale_linearly(scales_linearly):
+    # a quote in every interrupted, unclosed array: the tail is read twice (as a literal and as a lifetime), each
+    # reading bounded at _BYTES_TAIL_MAX; a smaller n, the per-array cost being twice the unclosed family's
+    scales_linearly(
+        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x 'a\n" * n, R._redact_byte_arrays, n=500
+    )
+
+
 def test_byte_array_scan_is_linear_end_to_end(scales_linearly):
     scales_linearly(
         lambda n: "key = [" + ", ".join("1" for _ in range(n)) + "\n" + "secret [0x1, " * n,
@@ -410,3 +418,164 @@ def test_a_name_beyond_the_look_back_is_found_in_one_call_once_a_long_run_is_sho
         once == 'GROUP_KEY = make_bytes("' + R._placeholder("token", run) + '", ' + P(body) + ");"
     )
     assert R.redact(once) == once
+
+
+# --- review threads on f35e6552: zero-padded values, Rust lifetimes and attributes, statements above the name ------
+
+
+@pytest.mark.parametrize("suffix", ["u8", ""], ids=["u8", "bare"])
+def test_zero_padded_decimal_values_are_byte_values(suffix):
+    k = _key(8)
+    body = "[" + ",".join(f"{x:03d}{suffix}" for x in k) + "]"
+    assert R.redact("GROUP_KEY = " + body + ";") == "GROUP_KEY = " + P(body) + ";"
+
+
+def test_a_rust_lifetime_in_the_tail_is_not_a_quoted_literal():
+    # 'a> is a lifetime, not the start of a literal running to the next quote; the ] inside b']' is in a literal,
+    # so the array runs on to its own closer and the values after it are redacted too
+    k = _key(16)
+    body = "[" + _dec(k[:8], sep=",") + ", Byte::<'a>::VALUE, b']', " + _dec(k[8:], sep=",") + "]"
+    assert R.redact("GROUP_KEY = " + body + ";") == "GROUP_KEY = " + P(body) + ";"
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ["'a ] b'", "']'", "'a'"],
+    ids=["single-quoted-string", "bracket-char", "letter-char"],
+)
+def test_a_single_quoted_literal_in_the_tail_still_hides_its_brackets(literal):
+    # control for the lifetime rule: a quote that starts a word is still a literal when no lifetime reading fits
+    k = _key(16)
+    body = "[" + _dec(k[:8], sep=",") + ", " + literal + ", " + _dec(k[8:], sep=",") + "]"
+    assert R.redact("GROUP_KEY = " + body + ";") == "GROUP_KEY = " + P(body) + ";"
+
+
+@pytest.mark.parametrize(
+    "attr",
+    ["#[rustfmt::skip] ", "#[rustfmt::skip]\n", "#![allow(dead_code)]\n"],
+    ids=["outer-same-line", "outer-line-above", "inner-line-above"],
+)
+def test_a_rust_attribute_is_not_a_hash_comment(attr):
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    decl = attr + "const GROUP_KEY: [u8; 8] = "
+    assert R.redact(decl + body + ";") == decl + P(body) + ";"
+
+
+@pytest.mark.parametrize(
+    "above",
+    ["x: int = 1\n", "name: public\n", "let x: u32 = 1\n"],
+    ids=["python-annotated", "yaml-label", "rust-annotated"],
+)
+def test_a_colon_in_the_statement_above_is_not_the_annotation_of_the_name(above):
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    assert R.redact(above + "GROUP_KEY = " + body) == above + "GROUP_KEY = " + P(body)
+
+
+def test_a_type_annotation_on_the_line_after_the_name_still_names_the_array():
+    # control for the annotation scope: the colon ends its line and the type is on the next one
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    decl = "let signing_seed:\n    std::vec::Vec<u8> = vec!"
+    assert R.redact(decl + body + ";") == decl + P(body) + ";"
+
+
+def test_a_modifier_word_that_is_a_key_name_is_the_name_after_an_earlier_statement():
+    body = "[" + _dec(_key(8), sep=",") + "]"
+    assert R.redact("x = 1\nprivate = " + body) == "x = 1\nprivate = " + P(body)
+
+
+# --- the shapes nearest those fixes, each failing toward redacting more -------------------------------------------
+
+
+def _signed(x):
+    return x - 256 if x > 127 else x
+
+
+@pytest.mark.parametrize(
+    "spell",
+    [
+        lambda x: f"{x:04d}",  # four digits, zero-padded
+        lambda x: f"0{x:03o}",  # C octal
+        lambda x: f"0o{x:o}u8",  # Rust octal
+        lambda x: f"0b{x >> 4:04b}_{x & 15:04b}",  # Rust binary with a digit separator
+        lambda x: f"0x{x:02X}U",  # C unsigned suffix
+        lambda x: f"{_signed(x)}i8",  # Rust i8
+        lambda x: f"{_signed(x)}",  # Java signed bytes
+        lambda x: f"(byte)0x{x:02X}",  # a Java cast
+        lambda x: f"(uint8_t) {x}",  # a C cast
+    ],
+    ids=[
+        "four-digit",
+        "c-octal",
+        "rust-octal",
+        "rust-binary",
+        "c-unsigned",
+        "rust-i8",
+        "java-signed",
+        "java-cast",
+        "c-cast",
+    ],
+)
+def test_other_spellings_of_a_byte_value_are_byte_values(spell):
+    body = "{" + ", ".join(spell(x) for x in _key(16)) + "}"
+    assert R.redact("GROUP_KEY = " + body + ";") == "GROUP_KEY = " + P(body) + ";"
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "X::<'a, 'b, T>::V, b']', ",  # a lifetime after a comma
+        "X::<'a, 'b, 'c>::V, b']', ",  # three of them
+        "v as &'static [u8], ",  # 'static before a bracket group
+        "m as HashMap<&'a str, Vec<u8>>, b']', ",  # a lifetime after & inside generics
+        "it's [x] now\n  ",  # an apostrophe in prose, the closer on the next line
+    ],
+    ids=[
+        "comma-lifetime",
+        "three-lifetimes",
+        "static-lifetime",
+        "hashmap-lifetime",
+        "apostrophe-next-line",
+    ],
+)
+def test_a_quote_read_either_way_leaves_no_value_after_it_in_clear(between):
+    k = _key(16)
+    body = "[" + _dec(k[:8], sep=",") + ", " + between + _dec(k[8:], sep=",") + "]"
+    assert R.redact("GROUP_KEY = " + body + ";") == "GROUP_KEY = " + P(body) + ";"
+
+
+@pytest.mark.parametrize(
+    "decl",
+    [
+        "defaults:\nGROUP_KEY = ",  # a label with no value on the line above
+        "let signing_seed: alloc::vec\n    ::Vec<u8> = vec!",  # the type's words on two lines
+        "const groupKey: Uint8Array = new Uint8Array(",
+        "GROUP_KEY: bytes = bytes(",
+        "pub(crate) static GROUP_KEY: [u8; 16] = ",
+        "static mut SECRET: [u8; 16] = ",
+        "#[cfg(test)] #[allow(dead_code)] const GROUP_KEY: [u8; 16] = ",
+        '#[doc = "]"] const GROUP_KEY: [u8; 16] = ',
+        '#[cfg_attr(test, doc = "[x]")] const GROUP_KEY: [u8; 16] = ',
+    ],
+    ids=[
+        "yaml-label-above",
+        "type-on-two-lines",
+        "ts-annotation",
+        "python-annotation",
+        "rust-pub-crate",
+        "rust-static-mut",
+        "two-attributes",
+        "attribute-with-bracket-string",
+        "attribute-with-nested-bracket",
+    ],
+)
+def test_the_names_nearest_the_review_cases_are_found(decl):
+    body = "[" + _dec(_key(16)) + "]"
+    assert R.redact(decl + body) == decl + P(body)
+
+
+def test_a_type_with_a_key_word_names_the_array_the_bound():
+    # Pinned bound, the safe direction: the left side is read whole as well as cut at the annotation, so a type name
+    # holding a key word (KeyTable) names an array whose own name (table) is not one: over-redaction, listed in the
+    # PR's known bounds.
+    body = "[" + _dec(_key(16)) + "]"
+    assert R.redact("let table: KeyTable = " + body) == "let table: KeyTable = " + P(body)
