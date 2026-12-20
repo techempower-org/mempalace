@@ -1,0 +1,25 @@
+seq: 240
+id: kg-writethrough-short-transactions
+date: '2026-12-20'
+bucket: Fixed
+commit: HEAD
+area: Performance
+summary: The batched KG write-through commits once its transaction is 5 s old, not only at the end of a slice
+body: |
+  The batched MENTIONS write-through committed once per write-through call.
+  On the production graph one KG transaction stayed open 3-4 minutes
+  (familiar, 2026-09-28), and its lock on the Drawer table queued the
+  CREATE UNIQUE INDEX of a new KG connection and timed out the daemon's
+  kg_stats. Slices of at most 100 drawers (#644) and one UNWIND per drawer
+  (#581) shortened that, but the bound was still drawers times per-drawer
+  cost, which a loaded host stretches.
+  The hook now also commits as soon as its open transaction is 5 s old
+  (max_transaction_seconds): a fast slice still costs one commit (the #491
+  win), a slow one a commit every 5 s, and a statement error's rollback loses
+  at most that window's edges instead of the slice's.
+  Not changed: the mine lock is still held while the write-through runs, so
+  total mine time is the same; the setup-time index lock_timeout is #657.
+tests: 3 new cases (test_kg_writethrough_batch.py)
+files:
+- mempalace/kg_writethrough.py
+- tests/test_kg_writethrough_batch.py
