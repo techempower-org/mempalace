@@ -11,12 +11,25 @@ familiar 2026-12-12 that was 30-48 MB/s of reads for files of 479 MB and
 state at the last complete line it read, and the next mine reads only the
 bytes after it.
 
-What is stored is a function of the file's bytes: the
-:class:`~mempalace.normalize._ClaudeCodeFold` state (messages and
-tool_use_map) and the newest ``timestamp``, both at a byte offset that ends
-on a line feed. Nothing about the palace is in it, so a mine that fails
-after the read leaves a checkpoint that is still true, and the drawer
-reconcile in ``convo_miner._file_chunks_locked`` is unchanged.
+What is stored is a function of the file's bytes, at a byte offset that
+ends on a line feed: the transcript of the blocks that can no longer change
+(every block but the last; see ``normalize._final_block_start``) as pieces,
+the :class:`~mempalace.normalize._ClaudeCodeFold` state of the last block
+(its one or two messages, and tool_use_map), and the newest ``timestamp``.
+Nothing about the palace is in it, so a mine that fails after the read leaves
+a checkpoint that is still true, and the drawer reconcile in
+``convo_miner._file_chunks_locked`` is unchanged.
+
+A resume holds O(tail) beyond the transcript it returns.
+Format 2 stored every message and rebuilt the whole fold: the decompressed
+record and the parsed one at once, the message list, a re-join of all of it,
+and on save a second serialisation, about 7x the transcript at its peak. Now
+the closed blocks stay pieces of text: assistant and tool text literal, user
+text raw (the speller reads the entity registry's known names, which change
+between mines, so user turns are spellchecked at read time, as in a full
+read). The record is read and written as a stream, a piece at a time, and the
+pieces are joined once, into the transcript. ``tool_use_map`` (id -> tool
+name) still grows with the file; it is small beside the text.
 
 The contract: sources are append-only
 -------------------------------------
@@ -71,9 +84,12 @@ The checkpoint holds transcript text
 * A checkpoint is written to a fresh temp name (``O_CREAT|O_EXCL``), synced,
   then renamed into place.
 * Each record carries an HMAC-SHA256 under a 32-byte key in the same
-  directory (``checkpoint.key``, 0600). A record whose MAC, schema or size
+  directory (``checkpoint.key``, 0600), over everything before it: a magic
+  line, a JSON header line, then the pieces' UTF-8 bytes (lengths in the
+  header), then a line feed and the MAC. A record whose MAC, schema or size
   (decompressed: at most 4x the transcript plus 1 MiB) is wrong is deleted
-  and the file read in full. The MAC detects corruption and any change made
+  and the file read in full. The pieces are decoded before the MAC is checked
+  (within that size), and none is used unless it holds. The MAC detects corruption and any change made
   without the key; a process running as this user can read the key and
   forge a record, so it is no defence against that user.
 * Two locks, always taken in this order: an ``flock`` on the transcript's
