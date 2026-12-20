@@ -13,8 +13,8 @@ seed, every hidden custom field (less one the item declares "palace-public") and
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
-login password or hidden field that is an ordinary word (``context_only``) is written ``c <hex>``, matched only
-after a credential cue.
+login password or hidden field that is an ordinary word, or all digits and shorter than 9 (``context_only``), is
+written ``c <hex>``, matched only after a credential cue.
 The config dir must be a directory only this user can write. The key, 32 random bytes, is made once in
 ``<config dir>/vault-hash.key`` (0600) and kept across rebuilds: it is written whole to a private temp file and
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
@@ -375,9 +375,29 @@ def ordinary_word(value: str, words: frozenset) -> bool:
     return value.lower() in words
 
 
+# A short all-digit value (row fe1e83a8, 2026-12-17): a PIN or a numeric password of fewer than 9 digits is one of
+# at most 10^8 strings, and digit runs of that length fill every write: the microseconds of every ISO timestamp (6
+# digits, uniform), dates (8), counts, ports, pids and ids. Listed strong, a 6-digit value takes the fraction of about
+# one timestamp in a million: it did, in 11 metadata leaves of 6 drawers ("...T08:15:06.[redacted vault listed]"). The
+# floor is where an exact collision becomes negligible over a whole palace: at 9 digits one random 9-digit run in
+# 10^9 matches, and a palace of about 2M drawers holds well under 10^8 runs of exactly 9 digits (one per drawer would
+# be 2*10^6, an expected 0.002 false hits); at 8 digits the same count gives 0.02, and 8-digit runs (YYYYMMDD dates)
+# are common. So below 9 a FREE digit value is context-only: taken right after a credential cue ("pin 123456",
+# "password: 123456"), never in prose, a timestamp or a count. FIXED values keep their kind at every length (a card,
+# an identity number, a TOTP seed or a note's token is never demoted): an all-digit FIXED value of 6-8 digits, such as
+# a short licence number, stays strong and can still take an equal digit run anywhere in a document, the safe
+# direction; in metadata the typed values below are out of the hash pass's reach (redact._typed_value).
+_DIGITS_FLOOR = 9
+
+
+def short_digits(value: str) -> bool:
+    """All ASCII digits, fewer than _DIGITS_FLOOR of them (a value of 6+ characters: shorter ones are never listed)."""
+    return value.isascii() and value.isdigit() and len(value) < _DIGITS_FLOOR
+
+
 def context_only(value: str, kind: str, words: frozenset) -> bool:
-    """Listed "c <hex>": a login password or hidden field (FREE) that is an ordinary word."""
-    return kind == FREE and ordinary_word(value, words)
+    """Listed "c <hex>": a login password or hidden field (FREE) that is an ordinary word or a short digit run."""
+    return kind == FREE and (ordinary_word(value, words) or short_digits(value))
 
 
 def _key(path: str) -> bytes:
@@ -522,7 +542,7 @@ def build() -> int:
         _unlink_quiet(tmp)
     print(
         f"vault_hashes: {len(hashes) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
-        f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords)"
+        f"{len(cue_hashes)} context-only (ordinary words or short digit runs: rotate those passwords)"
     )
     return 0
 
