@@ -1,0 +1,18 @@
+seq: 240
+id: plugin-hooks-single-session-end
+date: '2026-12-20'
+bucket: Fixed
+commit: HEAD
+area: Hooks
+summary: The Claude plugin's hooks.json declares SessionEnd once, not three times
+body: |
+  `.claude-plugin/hooks/hooks.json` carried three identical `SessionEnd`
+  blocks. JSON parsers keep only the last of a repeated key, so the plugin
+  behaved the same, but the file was not what it read as, and an edit to
+  any one block but the last would have been silently discarded. It now has
+  one, and a test parses the file with a duplicate-key check, since a plain
+  `json.loads` cannot see the repeat.
+tests: 1 function (test_claude_plugin_hook_config.py)
+files:
+- .claude-plugin/hooks/hooks.json
+- tests/test_claude_plugin_hook_config.py
