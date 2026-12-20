@@ -231,9 +231,15 @@ def test_a_name_on_the_line_above_the_array_names_it(decl, opener, closer, betwe
     assert R.redact(text) == decl + between + P(body) + closer[1:]
 
 
-def test_a_label_on_an_earlier_line_of_prose_does_not_name_a_table():
-    # control for the line-spanning statement: a key word in a heading two lines up is not the array's name
-    text = "## Group key\n\nfont_table: [" + _hex(_key(16)) + "]"
+@pytest.mark.parametrize(
+    "earlier",
+    ["## Group key\n\n", "Signing key\n\n", "the group key\n"],
+    ids=["heading", "prose-line", "prose-adjacent"],
+)
+def test_a_label_on_an_earlier_line_of_prose_does_not_name_a_table(earlier):
+    # control for the line-spanning statement: a key word on a line above is not the array's name. The heading is
+    # also a # comment and dropped as one; the prose lines are not comments, so only the label's own line keeps them out
+    text = earlier + "font_table: [" + _hex(_key(16)) + "]"
     assert R.redact(text) == text
 
 
@@ -314,3 +320,44 @@ def test_byte_array_scan_is_linear_end_to_end(scales_linearly):
         R.redact,
         n=2_000,
     )
+
+
+# --- review round 3 ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, typed",
+    [
+        # the reviewer's line: "secret: <value>" is also the assignment rule's shape, and that rule replaces the type
+        # path itself (it did before this change too); the array is this rule's
+        ("secret", "[redacted assignment]<u8>"),
+        ("group_key", "std::vec::Vec<u8>"),
+        ("signing_seed", "std::vec::Vec<u8>"),
+    ],
+)
+def test_a_rust_type_path_in_the_annotation_keeps_the_declared_name(name, typed):
+    # the annotation is cut at its own single colon, never at the last colon of a :: path
+    body = "[" + _dec(_key(8)) + "]"
+    text = f"let {name}: std::vec::Vec<u8> = vec!{body};"
+    assert R.redact(text) == f"let {name}: {typed} = vec!{P(body)};"
+
+
+@pytest.mark.parametrize("comment", ["#metadata: public", "#note=public", "#: vendor = v2"])
+def test_a_hash_comment_with_no_space_after_the_hash_does_not_name_the_array(comment):
+    body = "[" + _dec(_key(8)) + "]"
+    head = "token = (\n    " + comment + "\n    "
+    assert R.redact(head + body + "\n)") == head + P(body) + "\n)"
+
+
+def test_a_define_line_still_names_its_array():
+    # control for the # comment rule: a C preprocessor line is not a comment
+    body = "{" + _hex(_key(8)) + "}"
+    assert R.redact("#define GROUP_KEY " + body) == "#define GROUP_KEY " + P(body)
+
+
+def test_a_statement_ended_by_a_line_break_still_names_the_list_below_the_bound():
+    # Pinned bound, the safe direction: two Python statements, yet the list is taken as key's. The reader does
+    # not know the language: in JavaScript the same text indexes the string, and a C++ brace initialiser often
+    # opens on the line after its declaration.
+    body = "[" + _dec(_key(8)) + "]"
+    assert R.redact('key = "public"\n' + body) == 'key = "public"\n' + P(body)

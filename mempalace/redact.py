@@ -1779,13 +1779,18 @@ CODE_PLACEHOLDER = "[redacted code]"
 # (0-255, decimal or 0x hex, an optional u8 suffix), _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with
 # whitespace and comments (# ..., // ..., /* ... */ up to 256 characters) allowed around each comma, is redacted when
 # the NAME of the array is a key name (_bytes_named_key). The name is found in the statement before the array
-# (bracket, generic and paren groups and comments dropped, cut at the last ; { or }, up to _BYTES_LOOKBACK
+# (bracket, generic and paren groups and comments dropped, a # comment with or without a space after the # but not a
+# C preprocessor line such as #define; cut at the last ; { or }, up to _BYTES_LOOKBACK
 # characters back; a line break does not cut it, so "GROUP_KEY =" or "apiKey": names the array with a comment line
 # between them, a ":" or "=" inside that comment not taken for the operator).
 # The operator is the last = := => or label colon in it; a path separator (alloc::vec::Vec) is never one:
-# - a declaration (= := =>): the last identifier left of the operator, less a ": type" annotation and declaration
-#   words (const, static, PROGMEM, __attribute__ ...); whatever is right of it (vec!, bytes(, new byte[], a + ...)
-#   does not matter;
+# - a declaration (= := =>): the last identifier left of the operator, less a ": type" annotation (cut at its own
+#   single colon, so "let secret: std::vec::Vec<u8> =" keeps secret) and declaration words (const, static,
+#   PROGMEM, __attribute__ ...); whatever is right of it (vec!, bytes(, new byte[], a + ...) does not matter. So a
+#   statement that ended at a line break still names the array on the next line: key = "public" then [0, 1, ...]
+#   is two statements in Python, yet the list is taken as key's. That is a bound, in the safe direction: the reader
+#   does not know the language, the same text indexes the string in JavaScript, and a C++ brace initialiser often
+#   opens on the next line (a test pins it);
 # - a label (: or no operator, as in JSON, YAML or prose): either of the last two words or quoted keys on the
 #   label's own line, after its last comma, less trailing connectors (is, was ...). So "GROUP_KEY prefix: [" and
 #   "GROUP_KEY was [" are named, and in {"secret": 0, "pixels": [ the array's name is "pixels", not "secret".
@@ -1844,8 +1849,11 @@ _BYTES_TAIL_TOKEN = re.compile(
     r"|\"(?:\\.|[^\"\\\n]){0,256}\"|'(?:\\.|[^'\\\n]){0,256}'|[\[\]{}]"
 )
 _BYTES_GROUP = re.compile(
-    r"\[[^\[\]]*\]|<[^<>]*>|\([^()]*\)|/\*.*?\*/|//[^\n]*|(?<!\S)#\s[^\n]*", re.S
+    r"\[[^\[\]]*\]|<[^<>]*>|\([^()]*\)|/\*.*?\*/|//[^\n]*"
+    r"|(?<!\S)#(?!(?:define|undef|include|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\b)[^\n]*",
+    re.S,
 )
+_BYTES_ANNOTATION = re.compile(r"(?<!:):(?!:)")  # a single colon: never one of a :: path
 _BYTES_WORD = re.compile(r"\"[^\"\n]{1,128}\"|'[^'\n]{1,128}'|[A-Za-z_][A-Za-z0-9_]*")
 _BYTES_SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 
@@ -1871,8 +1879,9 @@ def _bytes_named_key(text: str, start: int) -> bool:
     ops = list(_BYTES_OP.finditer(stmt))
     if ops and ops[-1].group(0) != ":":
         left = stmt[: ops[-1].start()]
-        if ":" in left:
-            left = left[: left.rindex(":")]  # a "name: type" annotation
+        cuts = list(_BYTES_ANNOTATION.finditer(left))
+        if cuts:  # a "name: type" annotation
+            left = left[: cuts[-1].start()]
         words = [w for w in _BYTES_WORD.findall(left) if w.lower() not in _BYTES_DECL_WORDS]
         return bool(words) and _bytes_key_name(words[-1])
     left = (stmt[: ops[-1].start()] if ops else stmt).rstrip()
