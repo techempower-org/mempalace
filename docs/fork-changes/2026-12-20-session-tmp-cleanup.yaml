@@ -3,7 +3,7 @@ id: session-tmp-cleanup
 date: '2026-12-20'
 bucket: Fixed
 commit: HEAD
-fork_pr: 0
+fork_pr: 766
 area: Tests
 summary: A pytest run with no test no longer leaves an empty mempalace_session_ dir in TMPDIR
 body: |
