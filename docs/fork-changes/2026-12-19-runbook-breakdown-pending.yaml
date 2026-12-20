@@ -19,8 +19,9 @@ body: |
 
   Test 15 now queries `mempalace_kg_extraction_queue` directly, twice, 5 minutes
   apart: the total completed without error must grow and the pending count must
-  not. An empty queue proves nothing, so the row says to enqueue one test drawer
-  first (after checking the daemon logged `EXTRACTION_QUEUE=on`). It is marked
+  not. An empty queue proves nothing, so the row says to keep the idle sample as
+  the baseline, check the daemon logged `EXTRACTION_QUEUE=on`, and enqueue one
+  test drawer before the second sample. It is marked
   post-cutover only, after the phase that restarts extraction, since the
   pre-cutover gate ran before the workers were back and could not pass. The
   pre-flight pause step now says to confirm the stop with `systemctl
