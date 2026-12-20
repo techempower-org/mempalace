@@ -125,12 +125,14 @@ Before opening the sweep pull request, check:
 - running the three renderers a second time changes nothing;
 - `scripts/check-docs.sh` exits 0 both plain and with `--strict-resolved`.
 
-⚠️ A pull request is **never checked for a stale render**. On a pull request
-CI sets `FORK_DOCS_RENDER_AFTER_MERGE=1`, so `check-docs.sh` only checks that
-the entries render, not that `FORK_CHANGELOG.md` matches them; the outputs
-are refreshed on `main` after the merge. An entry edited without re-rendering
-therefore passes CI. Run the three renderers locally if you want to see the
-result before merging.
+⚠️ A pull request is **never checked for a stale fork-change render**. On a
+pull request CI sets `FORK_DOCS_RENDER_AFTER_MERGE=1`, so `check-docs.sh`
+only checks that the entries render, not that `FORK_CHANGELOG.md` and
+`llms-full.txt` match them; those outputs are refreshed on `main` after the
+merge. An entry edited without re-rendering therefore passes CI. The Python
+API reference is different: CI still fails a pull request whose
+`website/reference/python-api/` is stale, so run `scripts/render-api-docs.py`
+when you change a docstring.
 
 Until that sweep runs, an entry on main legitimately reads
 `commit: HEAD`. It renders as plain text, never as a link — see below.

@@ -154,6 +154,41 @@ class TestValidation:
 
         assert [e["area"] for e in fork_changes.load_entries(tmp_path)] == ["Knowledge graph"]
 
+    @pytest.mark.parametrize("bad", [{"bucket": "Bogus"}, {"area": " "}])
+    def test_next_seq_never_turns_an_invalid_entry_into_sequence_one(self, tmp_path, bad):
+        """Review 4994251827: next_seq swallowed every ManifestError and answered 1, so a lane
+        would copy seq 1 into its new entry while an invalid one sat in the directory."""
+        _write(tmp_path, _entry("good", 100))
+        _write(tmp_path, _entry("bad", 7, date="2026-09-11", **bad))
+
+        with pytest.raises(fork_changes.ManifestError):
+            fork_changes.next_seq(tmp_path)
+
+    def test_next_seq_is_one_for_an_empty_or_missing_directory(self, tmp_path):
+        assert fork_changes.next_seq(tmp_path) == 1
+        assert fork_changes.next_seq(tmp_path / "nope") == 1
+        _write(tmp_path, _entry("only", 41))
+        assert fork_changes.next_seq(tmp_path) == 42
+
+    def test_the_cli_names_the_invalid_entry_and_exits_1(self, tmp_path):
+        import subprocess
+
+        _write(tmp_path, _entry("bad", 3, bucket="Bogus"))
+        out = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "fork_changes.py"),
+                "--next-seq",
+                "--dir",
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert out.returncode == 1
+        assert out.stdout == ""
+        assert "'bucket' must be one of" in out.stderr
+
     def test_every_entry_on_this_branch_passes_the_checks(self):
         assert len(fork_changes.load_entries()) > 0
 

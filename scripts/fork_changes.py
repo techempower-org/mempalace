@@ -217,10 +217,11 @@ def next_seq(dirpath: Path | str = ENTRIES_DIR) -> int:
     Two lanes calling this concurrently get the same number, which is
     fine — see the module docstring.
     """
-    try:
-        entries = load_entries(dirpath)
-    except ManifestError:
+    if not Path(dirpath).is_dir():
         return 1
+    # any other ManifestError (an invalid entry) propagates: answering 1 would hand a new entry a
+    # sequence that collides with the oldest ones (review 4994251827)
+    entries = load_entries(dirpath)
     best = 0
     for e in entries:
         try:
@@ -318,7 +319,11 @@ if __name__ == "__main__":  # small CLI so shell callers need no inline python
     args = ap.parse_args()
 
     if args.next_seq:
-        print(next_seq(args.dir))
+        try:
+            print(next_seq(args.dir))
+        except ManifestError as exc:  # name the entry, print no number
+            print(f"fork_changes: {exc}", file=sys.stderr)
+            sys.exit(1)
     elif args.count:
         print(len(load_entries(args.dir)))
     elif args.commit_refs:
