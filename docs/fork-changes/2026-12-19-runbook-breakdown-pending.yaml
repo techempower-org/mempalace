@@ -5,20 +5,24 @@ bucket: Changed
 commit: HEAD
 fork_pr: 758
 area: Docs
-summary: The two pg-upgrade runbooks read the KG backfill status the way the daemon now reports it
+summary: The pg-upgrade runbooks check the KG extraction queue itself, and only after the workers restart
 body: |
-  Step 15 of both pg-upgrade runbooks (pg-major and pg18-age1.7) said to
-  watch `/backfill-age/status` for `unprocessed_drawers` decreasing. Since
-  palace-daemon #411 the status call never waits for that breakdown: right
-  after a restart the field is absent and `breakdown_pending: true` is set
-  while the first breakdown is read, and after that the breakdown is cached
-  for up to 5 minutes by default (`breakdown_age_s`). An operator following
-  the old row would see the field missing, or a number that does not move,
-  and read a healthy queue as stalled.
+  Smoke test 15 of both pg-upgrade runbooks (pg-major and pg18-age1.7),
+  "KG extraction queue resumes", said to watch `/backfill-age/status` for
+  `unprocessed_drawers` decreasing. That route reports the AGE backfill
+  (`mempalace.backfill_age` workers), not the extraction queue the
+  `kg-extract` workers drain. Since palace-daemon #411 it also leaves the
+  field out (`breakdown_pending: true`) right after a restart, and a cached
+  value can be served up to three TTLs old while a refresh runs. An operator
+  following the old row could read a healthy queue as stalled, or a stalled
+  one as healthy.
 
-  The row now names `checkpointed_drawers` rising (cached up to 30 s,
-  `counts_age_s`) as the progress signal, and says when `unprocessed_drawers`
-  is absent and how often it can change.
+  Test 15 now queries `mempalace_kg_extraction_queue` directly: rows completed
+  without error in the last 5 minutes, and the pending count. It is marked
+  post-cutover only, after the phase that restarts extraction, since the
+  pre-cutover gate ran before the workers were back and could not pass. The
+  pre-flight pause step now says to confirm the stop with `systemctl
+  is-active`, because the backfill status route cannot see those units.
 tests: none (docs only)
 files:
 - docs/operators/2026-05-26-pg-major-upgrade-plan.md

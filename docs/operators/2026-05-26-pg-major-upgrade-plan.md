@@ -194,6 +194,9 @@ curl -sf -H "X-API-Key: $PALACE_API_KEY" \
     http://familiar:8085/backfill-age/status | jq .
 ```
 
+`/backfill-age/status` reports the AGE backfill workers, not `kg-extract`: confirm the stop with
+`systemctl is-active` on each unit (expect `inactive`).
+
 ### 5. Verify upstream test state on a recent commit
 
 ```bash
@@ -380,7 +383,8 @@ ssh familiar 'sudo rm -rf /var/lib/mempalace-db.pre-pg17-*'
 ## Smoke-test matrix
 
 Run every test on the new container BEFORE cutover (Phase D), then
-re-run them all post-cutover. Block on a clean pass.
+re-run them all post-cutover. Block on a clean pass. Row 15 is the
+exception: it needs the extraction workers, so it runs only after Phase F.
 
 | # | Test | Command | Pass condition |
 |---|---|---|---|
@@ -398,7 +402,7 @@ re-run them all post-cutover. Block on a clean pass.
 | 12 | Daemon search path (fast) | `curl -sf -H "X-API-Key: $KEY" "http://familiar:8085/search/fast?q=mempalace&limit=3"` | Returns 3 results, no error |
 | 13 | Daemon search path (AGE-fused) | `curl -sf -H "X-API-Key: $KEY" "http://familiar:8085/search/age-fused?q=mempalace&limit=3"` | Returns 3 results, AGE entity expansion populated |
 | 14 | Statement timeout still applied | `psql -c "LOAD 'age'; BEGIN; SET LOCAL statement_timeout = '3s'; SELECT pg_sleep(5);"` | Errors with `statement timeout` after ~3s |
-| 15 | KG extraction queue resumes | After daemon + workers restart, watch `/backfill-age/status` for 5 min | `in_progress: true` and `checkpointed_drawers` rising (counts cached up to 30 s by default: `counts_age_s`). Right after the restart `unprocessed_drawers` is absent and `breakdown_pending: true` while the first breakdown is read (tens of seconds on a cold cache); after that it is cached for up to 5 min by default (`breakdown_age_s`), so in this window it falls once or twice at most |
+| 15 | KG extraction queue resumes | Post-cutover only, after Phase F; not part of the pre-cutover gate (it needs the extraction workers running). For 5 min, in psql: `SELECT count(*) FILTER (WHERE completed_at > now() - interval '5 minutes' AND error IS NULL) AS done_5m, count(*) FILTER (WHERE completed_at IS NULL) AS pending FROM mempalace_kg_extraction_queue;` | `done_5m` above 0 and rising; `pending` not growing. Not `/backfill-age/status`: that reports the AGE backfill (`mempalace.backfill_age` workers), not this queue. Right after a daemon restart it also leaves out `unprocessed_drawers` and sets `breakdown_pending: true` until the first breakdown is read, and a cached value can be served up to 3x its TTL old while a refresh runs (by default counts up to 90 s, the breakdown up to 15 min) |
 
 Tests 4, 5, 14 cover the same surface that
 [PR #228](https://github.com/techempower-org/mempalace/pull/228) and
