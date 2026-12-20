@@ -323,6 +323,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default) | — | [`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330) |
 | A strong vault value glued inside a longer token is redacted | — | [`0ff37c0`](https://github.com/techempower-org/mempalace/commit/0ff37c0) |
 | AGE `stats()` never walks the graph in a request path: a failed count is null with a reason, and the MCP server's KG statements time out after 5 s | — | [`b6d8e08`](https://github.com/techempower-org/mempalace/commit/b6d8e08) |
+| A key written as a byte-array literal is redacted when its name is a key name | — | [`ae682a9`](https://github.com/techempower-org/mempalace/commit/ae682a9) |
 | `mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits | — | [`17bcd95`](https://github.com/techempower-org/mempalace/commit/17bcd95) |
 | A palace-public declaration also leaves out a hidden custom field equal to a declared value | — | [`c9a0dcf`](https://github.com/techempower-org/mempalace/commit/c9a0dcf) |
 | a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path | — | [`070eb9b`](https://github.com/techempower-org/mempalace/commit/070eb9b) |

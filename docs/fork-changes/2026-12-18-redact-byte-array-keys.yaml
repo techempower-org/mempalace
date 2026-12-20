@@ -2,8 +2,7 @@ seq: 235
 id: redact-byte-array-keys
 date: '2026-12-18'
 bucket: Fixed
-commit: HEAD
-fork_pr: 746
+commit: ae682a9
 area: Reliability
 summary: A key written as a byte-array literal is redacted when its name is a key name
 body: |
@@ -66,6 +65,7 @@ body: |
   near-miss family, repeated openers inside one long `#` or `//` line comment
   included; no general bound is claimed beyond those.
 tests: 145 cases in 52 functions (test_redact_byte_arrays.py)
+fork_pr: 746
 files:
 - mempalace/redact.py
 - tests/test_redact_byte_arrays.py
