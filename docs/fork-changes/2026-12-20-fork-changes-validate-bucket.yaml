@@ -14,6 +14,7 @@ body: |
   ones. The README also says that a pull request is never checked for a
   stale render (CI renders after the merge).
 tests: 9 cases (test_fork_changes_loader.py TestValidation)
+fork_pr: 770
 files:
 - scripts/fork_changes.py
 - tests/test_fork_changes_loader.py
