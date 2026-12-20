@@ -3,6 +3,7 @@ id: no-phone-home-guard
 date: '2026-12-19'
 bucket: Added
 commit: HEAD
+fork_pr: 756
 area: Privacy
 summary: The test suite fails any test that connects to a host other than this machine
 body: |
