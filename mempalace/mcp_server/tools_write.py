@@ -726,12 +726,12 @@ def tool_add_drawer(
         col.upsert(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
         # Read back EVERY chunk id: not every backend commits a batch whole, and
         # success is reported only for a write that landed whole (xreview r2).
-        landed = set(_get_result_ids(col.get(ids=chunk_ids, include=[])))
-        missing = [cid for cid in chunk_ids if cid not in landed]
+        missing = _unlanded_rows(col, chunk_ids, chunk_docs)
         if missing:
             raise RuntimeError(
                 f"Drawer write was acknowledged but {len(missing)} of {len(chunk_ids)} chunk "
-                "ids are not readable. The palace index may be stale; run reconnect or repair."
+                "rows do not read back as written. The palace index may be stale; run reconnect "
+                "or repair."
             )
         _invalidate_overview_caches()
         logger.info(f"Filed drawer: {drawer_id} -> {wing}/{room} ({len(chunk_ids)} chunks)")
@@ -1679,14 +1679,16 @@ def tool_update_drawer(
             )
 
             col.upsert(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
-            # Every new row must be readable before any old row is deleted: a batch a
-            # backend committed in part, followed by the stale delete, would lose text.
-            landed = set(_get_result_ids(col.get(ids=chunk_ids, include=[])))
-            missing = [cid for cid in chunk_ids if cid not in landed]
+            # Every new row must read back as this write stored it before any stale row is
+            # deleted. An id alone is not enough: a new layout reuses the old layout's ids, so a
+            # row the backend dropped can still show the old text under its id (xreview r3).
+            missing = _unlanded_rows(col, chunk_ids, chunk_docs)
             if missing:
                 raise RuntimeError(
                     f"Drawer update was acknowledged but {len(missing)} of {len(chunk_ids)} "
-                    "chunk ids are not readable; old rows were kept. Run reconnect or repair."
+                    "chunk rows do not read back as written. Stale rows were not deleted, but "
+                    "rows the update did write may already hold new text: the drawer can mix "
+                    "old and new rows until it is updated again or repaired."
                 )
 
             keep_ids = set(chunk_ids)

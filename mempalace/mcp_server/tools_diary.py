@@ -157,9 +157,9 @@ def tool_diary_write(
         # ``mempalace_get_drawer`` / ``update_drawer`` / ``delete_drawer``
         # to the whole entry, exactly as an oversized ``add_drawer`` id
         # does. The physical drawer ids remain available in ``chunk_ids``.
-        # Use a single batched ``add`` so the embedding pass either
-        # commits all chunks or none — avoids a half-written palace
-        # if the embedding model fails mid-loop. ``col.add`` (not
+        # Use a single batched ``add`` so an embedding failure mid-loop
+        # stops before any chunk on backends that commit a batch whole;
+        # the read-back below does not rely on that. ``col.add`` (not
         # ``upsert``) is intentional here: ``entry_id`` is timestamp-
         # based with microsecond precision, so every call generates a
         # fresh id and a duplicate is by definition a same-microsecond
@@ -187,6 +187,14 @@ def tool_diary_write(
         for chunk_meta in chunk_metas:
             chunk_meta["split_total"] = len(chunk_metas)  # the split's own count
         col.add(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
+        # Not every backend commits a batch whole: success only for an entry that landed whole,
+        # as add_drawer and update_drawer check (xreview r3).
+        missing = _unlanded_rows(col, chunk_ids, chunk_docs)
+        if missing:
+            raise RuntimeError(
+                f"Diary write was acknowledged but {len(missing)} of {len(chunk_ids)} chunk rows "
+                "do not read back as written. The palace index may be stale; run reconnect or repair."
+            )
         logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic} ({len(chunk_ids)} chunks)")
         for _w in warnings:
             logger.warning("room taxonomy: %s (entry=%s)", _w, entry_id)

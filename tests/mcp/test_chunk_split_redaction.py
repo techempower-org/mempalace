@@ -500,6 +500,14 @@ class _KeepsOnly:
             metadatas=[metadatas[i] for i in keep] if metadatas else None,
         )
 
+    def add(self, *, ids, documents, metadatas=None, embeddings=None):
+        keep = [i for i, rid in enumerate(ids) if not self._drop(i, len(ids))]
+        self._inner.add(
+            ids=[ids[i] for i in keep],
+            documents=[documents[i] for i in keep],
+            metadatas=[metadatas[i] for i in keep] if metadatas else None,
+        )
+
 
 class TestAWriteMustLandWhole:
     """xreview r2, finding 4: success is reported only when every intended row is readable."""
@@ -522,7 +530,7 @@ class TestAWriteMustLandWhole:
 
         self._install(monkeypatch, lambda i, n: n > 1 and i == 0)
         got = tool_add_drawer(wing="w", room="r", content="word " * (3 * config.chunk_size))
-        assert got["success"] is False and "not readable" in got.get("error", ""), got
+        assert got["success"] is False and "read back" in got.get("error", ""), got
 
     def test_update_keeps_the_old_rows_when_the_new_batch_lands_in_part(
         self, monkeypatch, config, palace_path, seeded_collection, kg
@@ -539,6 +547,110 @@ class TestAWriteMustLandWhole:
         after = _rows(palace_path, "drawer_proj_backend_aaa")
         for rid, doc in before.items():
             assert after.get(rid) == doc, "an old row was deleted or changed after a partial write"
+
+    def test_update_of_a_chunked_drawer_fails_when_a_reused_row_is_lost(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """xreview r3, finding 2: a 3-row drawer rewritten as 2 rows reuses ids 0 and 1. With the
+        new row 1 dropped, the OLD row 1 still answers to its id, so an id-only check passed and
+        the stale delete ran: mixed text reported as success."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer, tool_update_drawer
+
+        size = config.chunk_size
+        added = tool_add_drawer(wing="w", room="r", content="alpha " * (size * 5 // 12))
+        assert added["success"] and added["chunks"] == 3, added
+        drawer_id = added["drawer_id"]
+        before = _rows(palace_path, drawer_id)
+        assert len(before) == 3
+
+        self._install(monkeypatch, lambda i, n: n == 2 and i == 1)
+        got = tool_update_drawer(drawer_id, content="bravo " * (size * 3 // 12))
+        assert got["success"] is False and "read back" in got.get("error", ""), got
+        after = _rows(palace_path, drawer_id)
+        assert set(after) == set(before), "a stale row was deleted after a partial update"
+        third = f"{drawer_id}_chunk_000002"
+        assert after[third] == before[third]
+
+    def test_same_row_count_new_text_fails_when_a_row_is_lost(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """Same layout size, new text: the old row under the reused id carries the right
+        split_total, so only its document shows the write did not land."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer, tool_update_drawer
+
+        size = config.chunk_size
+        added = tool_add_drawer(wing="w", room="r", content="alpha " * (size * 5 // 12))
+        assert added["success"] and added["chunks"] == 3, added
+        drawer_id = added["drawer_id"]
+
+        self._install(monkeypatch, lambda i, n: n == 3 and i == 1)
+        got = tool_update_drawer(drawer_id, content="bravo " * (size * 5 // 12))
+        assert got["success"] is False and "read back" in got.get("error", ""), got
+
+    def test_same_text_shorter_layout_fails_when_a_row_is_lost(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """New text whose first rows equal the old ones: the old row under the reused id has the
+        same document, so only its split_total (3, not 2) shows it is not this write's row."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer, tool_update_drawer
+
+        size = config.chunk_size
+        old = "alpha " * (size * 5 // 12)
+        added = tool_add_drawer(wing="w", room="r", content=old)
+        assert added["success"] and added["chunks"] == 3, added
+        drawer_id = added["drawer_id"]
+        rows = _rows(palace_path, drawer_id)
+        first_two = rows[f"{drawer_id}_chunk_000000"] + rows[f"{drawer_id}_chunk_000001"]
+        from mempalace.chunk_split import storage_chunks
+
+        assert old.startswith(first_two)
+        assert storage_chunks(first_two, size) == [
+            rows[f"{drawer_id}_chunk_000000"],
+            rows[f"{drawer_id}_chunk_000001"],
+        ], "precondition: the new layout's rows are the old first two, text for text"
+
+        self._install(monkeypatch, lambda i, n: n == 2 and i == 1)
+        got = tool_update_drawer(drawer_id, content=first_two)
+        assert got["success"] is False and "read back" in got.get("error", ""), got
+
+    def test_an_oversized_diary_entry_fails_when_a_row_is_lost(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """xreview r3, finding 7: the oversized diary add had no read-back."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_diary_write
+
+        self._install(monkeypatch, lambda i, n: n > 1 and i == 0)
+        got = tool_diary_write(
+            agent_name="TestAgent", entry="word " * (3 * config.chunk_size), topic="general"
+        )
+        assert got["success"] is False, got
+
+    def test_an_oversized_diary_entry_that_lands_whole_succeeds(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """The control: the same entry with nothing dropped reports success."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_diary_write
+
+        self._install(monkeypatch, lambda i, n: False)
+        got = tool_diary_write(
+            agent_name="TestAgent", entry="word " * (3 * config.chunk_size), topic="general"
+        )
+        assert got["success"] is True and got["chunks"] > 1, got
 
 
 class TestBackendRedactorFails:
