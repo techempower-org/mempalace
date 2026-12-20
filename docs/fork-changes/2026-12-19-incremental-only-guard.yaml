@@ -3,6 +3,7 @@ id: incremental-only-guard
 date: '2026-12-19'
 bucket: Added
 commit: HEAD
+fork_pr: 757
 area: Testing
 summary: Tests that a crash mid-mine leaves the palace untouched, and that no new code drops a collection
 body: |
