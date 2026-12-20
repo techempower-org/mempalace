@@ -123,7 +123,9 @@ def carry_from_snapshot(snapshot: dict, ids: list, documents: list, metadatas: l
     for rid, doc, meta in zip(ids, documents, metadatas):
         if rid in snapshot:
             prev_doc, prev_meta = snapshot[rid]
-            out.append(carry_judged(prev_meta, prev_doc, meta, doc))
+            merged = carry_judged(prev_meta, prev_doc, meta, doc)
+            snapshot[rid] = (doc, merged)  # a repeated id carries from its earlier write
+            out.append(merged)
         else:
             out.append(meta)
     return out
@@ -144,6 +146,7 @@ def carry_judged_batch(
 
     ``normalize`` is the backend's own storage cleaning (NUL bytes, lone surrogates): the incoming
     text is compared as it will be stored, so text the backend stores unchanged is not marked.
+    An id repeated in the batch carries from its earlier occurrence, as a sequential write would.
     The caller validates batch lengths first.
     """
     if not ids:
@@ -164,7 +167,11 @@ def carry_judged_batch(
         if rid in found:
             prev_doc, prev_meta = found[rid]
             new_doc = normalize(documents[index]) if normalize else documents[index]
-            out.append(carry_judged(prev_meta, prev_doc, new_meta, new_doc))
+            merged = carry_judged(prev_meta, prev_doc, new_meta, new_doc)
+            # A later occurrence of the same id in this batch carries from this one, as a
+            # sequential write would.
+            found[rid] = (new_doc, merged)
+            out.append(merged)
         else:
             out.append(dict(new_meta or {}))
     return out

@@ -571,6 +571,10 @@ def _validate_write_lengths(
 class PostgresCollection(BaseCollection):
     """PostgreSQL collection adapter implementing the RFC 001 collection contract."""
 
+    # The upsert statement carries the stored judged keys (_JUDGED_CARRY_SQL), so update()'s
+    # read-merge-upsert sends none it did not get from its caller (#639).
+    _upsert_carries_judged = True
+
     def __init__(self, dsn: str, table_name: str = "mempalace_drawers"):
         self.dsn = dsn
         self.table_name = table_name

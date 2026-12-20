@@ -376,3 +376,15 @@ def test_a_document_update_still_copies_them_when_the_upsert_does_not_carry():
     col = _MergeRecorder(carries=False)
     BaseCollection.update(col, ids=["d1"], documents=["new"])
     assert col.written == [{"wing": "w", **FLAG}]
+
+
+def test_a_repeated_id_in_one_batch_carries_from_the_earlier_occurrence():
+    """Sequential semantics: the second write of an id sees the first one's verdict, not the stored one."""
+    rows = _Rows({"a": ("t", dict(FLAG))})
+    out = carry_judged_batch(rows, ["a", "a"], ["t", "t"], [{"judged_at": "t2"}, {}])
+    assert out[0]["judged_at"] == "t2"
+    assert out[1]["judged_at"] == "t2" and REJUDGE_KEY not in out[1]
+
+    changed = carry_judged_batch(rows, ["a", "a"], ["t", "u"], [{}, {}])
+    assert REJUDGE_KEY not in changed[0]
+    assert changed[1][REJUDGE_KEY] == FLAG["judged_at"]

@@ -39,10 +39,20 @@ body: |
   itself fails after the purge, its cleanup deletes the source's drawers and
   the flags go with them, as the drawers do. The incremental convo miner
   already upserts over existing ids, so the backends' carry covers it.
-tests: test_judged_keys_survive_upsert.py (one scenario on sqlite_exact, rust_exact, qdrant, pgvector, milvus-lite; chroma keeps the flag), two postgres cases in test_backends_postgres.py, and test_judged_keys_survive_purge.py (both project-miner paths, a changed chunk, a gone chunk, a failed read, paging)
+  A document update on postgres goes through the base read-merge-upsert. It
+  used to copy the judged keys it had read, so a verdict written between that
+  read and the write was replaced by the older copy, and the new text was not
+  marked. A collection whose upsert carries the stored keys itself (postgres)
+  now gets none of them copied: the statement carries the current verdict and
+  marks the text. An id repeated in one batch carries from its earlier
+  occurrence, as a sequential write would. Bound: on pgvector, qdrant and
+  milvus the carry is a read and then a separate write, so a verdict cleared in
+  between can come back; closing that needs a version check in each adapter.
+tests: test_judged_keys_survive_upsert.py (one scenario on sqlite_exact, rust_exact, qdrant, pgvector, milvus-lite; chroma keeps the flag; the update merge; a repeated id), three postgres cases in test_backends_postgres.py (one a verdict written mid-update), and test_judged_keys_survive_purge.py (both project-miner paths, a changed chunk, a gone chunk, a failed read, paging)
 files:
 - mempalace/miner.py
 - mempalace/backends/judged.py
+- mempalace/backends/base.py
 - mempalace/backends/postgres.py
 - mempalace/backends/sqlite_exact.py
 - mempalace/backends/pgvector.py

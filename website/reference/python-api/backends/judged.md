@@ -86,4 +86,5 @@ judged key, so an ordinary first mine pays one lookup and no copy.
 
 ``normalize`` is the backend's own storage cleaning (NUL bytes, lone surrogates): the incoming
 text is compared as it will be stored, so text the backend stores unchanged is not marked.
+An id repeated in the batch carries from its earlier occurrence, as a sequential write would.
 The caller validates batch lengths first.
