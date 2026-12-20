@@ -20,6 +20,7 @@ body: |
   Not changed: the mine lock is still held while the write-through runs, so
   total mine time is the same; the setup-time index lock_timeout is #657.
 tests: 3 new cases (test_kg_writethrough_batch.py)
+fork_pr: 762
 files:
 - mempalace/kg_writethrough.py
 - tests/test_kg_writethrough_batch.py
