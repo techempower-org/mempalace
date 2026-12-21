@@ -517,6 +517,9 @@ class BaseCollection(ABC):
 
     # Chroma retains omitted metadata fields on upsert; replacing backends do not.
     upsert_merges_metadata = False
+    # True when upsert itself carries the judged keys stored at write time (#639; postgres does it
+    # in its INSERT statement). The default update() then copies none of them from its earlier read.
+    _upsert_carries_judged = False
 
     def __init_subclass__(cls, **kwargs):
         # Every backend's writes redact secrets before they run, so no caller can skip it
@@ -896,10 +899,18 @@ class BaseCollection(ABC):
         }
         merged_docs: list[str] = []
         merged_metas: list[dict] = []
+        from .judged import CARRIED_KEYS
+
+        carries = getattr(self, "_upsert_carries_judged", False)
         for i, rid in enumerate(ids):
             prev_doc, prev_meta = by_id.get(rid, ("", {}))
             merged_docs.append(documents[i] if documents is not None else prev_doc)
             new_meta = dict(prev_meta or {})
+            if carries:
+                # The upsert carries the judged keys it finds stored at write time (#639). A copy
+                # read here could be older than a verdict written since, so none is sent.
+                for key in CARRIED_KEYS:
+                    new_meta.pop(key, None)
             if metadatas is not None:
                 new_meta.update(metadatas[i] or {})
             merged_metas.append(new_meta)

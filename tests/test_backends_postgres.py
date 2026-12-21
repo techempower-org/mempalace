@@ -1189,3 +1189,107 @@ def test_an_invalid_index_of_another_definition_is_not_dropped_as_a_leftover(tmp
             assert cur.fetchone() == (2,), "the two-column index was dropped"
     finally:
         _drop_lookup_table(col, conn)
+
+
+def test_a_re_mine_keeps_the_judged_flag_on_postgres():
+    """The upsert statement carries judged_class / judged_at / judges and marks new text (#639)."""
+    from test_judged_keys_survive_upsert import run_scenario
+
+    backend = get_backend("postgres")
+    col = backend.get_collection(
+        palace=_palace_ref("judged_carry_palace"),
+        collection_name="judged_carry_drawers",
+        create=True,
+        options={"dsn": POSTGRES_DSN},
+    )
+    ids = ["judged_pg_d1", "plain_judged_pg_d1"]
+    col.delete(ids=ids)
+    try:
+        run_scenario(col, dim=384, drawer_id="judged_pg_d1")
+    finally:
+        col.delete(ids=ids)
+
+
+def test_a_judged_flag_survives_a_sliced_postgres_upsert(monkeypatch):
+    """The same carry holds when a large write goes in several INSERT statements."""
+    from mempalace.backends.judged import needs_rejudge
+
+    backend = get_backend("postgres")
+    col = backend.get_collection(
+        palace=_palace_ref("judged_carry_palace"),
+        collection_name="judged_carry_drawers",
+        create=True,
+        options={"dsn": POSTGRES_DSN},
+    )
+    monkeypatch.setattr(PostgresCollection, "INSERT_STATEMENT_ROWS", 2)
+    ids = [f"judged_slice_{i}" for i in range(5)]
+    col.delete(ids=ids)
+    try:
+        vecs = [[0.1 * (i + 1)] + [0.0] * 383 for i in range(5)]
+        col.upsert(
+            ids=ids,
+            documents=[f"t{i}" for i in range(5)],
+            metadatas=[{"wing": "w"}] * 5,
+            embeddings=vecs,
+        )
+        col.update(
+            ids=ids[3:4],
+            metadatas=[{"judged_class": "stale", "judged_at": "2026-11-16", "judges": ["a"]}],
+        )
+        col.upsert(
+            ids=ids,
+            documents=["t0", "t1", "t2", "t3 grown", "t4"],
+            metadatas=[{"wing": "w"}] * 5,
+            embeddings=vecs,
+        )
+        got = col.get(ids=ids, include=["metadatas"])
+        by_id = dict(zip(got.ids, got.metadatas))
+        assert by_id["judged_slice_3"]["judged_class"] == "stale" and needs_rejudge(
+            by_id["judged_slice_3"]
+        )
+        assert all("judged_class" not in by_id[i] for i in ids if i != "judged_slice_3")
+    finally:
+        col.delete(ids=ids)
+
+
+def test_a_document_update_never_rolls_back_a_newer_verdict_on_postgres(monkeypatch):
+    """A verdict written between a document update's read and its write stays, and is marked.
+
+    The base update reads the row, merges, then upserts. If a triage run writes a newer verdict in
+    between, the copied (older) verdict must not replace it: the update copies no judged key the
+    caller did not send, and the upsert statement carries the stored ones and marks the new text.
+    """
+    from mempalace.backends.judged import needs_rejudge
+
+    backend = get_backend("postgres")
+    col = backend.get_collection(
+        palace=_palace_ref("judged_carry_palace"),
+        collection_name="judged_carry_drawers",
+        create=True,
+        options={"dsn": POSTGRES_DSN},
+    )
+    rid = "judged_race_d1"
+    col.delete(ids=[rid])
+    try:
+        col.upsert(
+            ids=[rid],
+            documents=["old text"],
+            metadatas=[{"wing": "w"}],
+            embeddings=[[0.2] + [0.0] * 383],
+        )
+        col.update(
+            ids=[rid], metadatas=[{"judged_class": "stale", "judged_at": "t1", "judges": ["a"]}]
+        )
+        stale_read = col.get(ids=[rid], include=["documents", "metadatas"])
+        # The triage run's newer verdict lands after the update has read the row.
+        col.update(ids=[rid], metadatas=[{"judged_class": "chatter", "judged_at": "t2"}])
+        monkeypatch.setattr(PostgresCollection, "get", lambda self, **kw: stale_read)
+
+        col.update(ids=[rid], documents=["new text"], embeddings=[[0.3] + [0.0] * 383])
+
+        monkeypatch.undo()
+        meta = col.get(ids=[rid], include=["metadatas"]).metadatas[0]
+        assert (meta["judged_class"], meta["judged_at"]) == ("chatter", "t2")
+        assert needs_rejudge(meta)
+    finally:
+        col.delete(ids=[rid])
