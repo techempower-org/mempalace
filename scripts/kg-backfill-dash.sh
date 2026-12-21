@@ -18,9 +18,14 @@ if [ -z "${MEMPALACE_POSTGRES_DSN:-}" ]; then
     # shellcheck source=/dev/null
     . "$HOME/.mempalace/dsn.env"
   elif [ -r "$DAEMON_ENV" ]; then
-    MEMPALACE_POSTGRES_DSN="$(sed -n -E 's/^(export[[:space:]]+)?MEMPALACE_POSTGRES_DSN=//p' "$DAEMON_ENV" | head -n 1)"
-    MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN%\"}"; MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN#\"}"
-    MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN%\'}"; MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN#\'}"
+    # The last assignment wins, as it would when the file is sourced; indentation and trailing blanks are allowed.
+    dsn="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?MEMPALACE_POSTGRES_DSN=//p' "$DAEMON_ENV" | tail -n 1)"
+    dsn="${dsn%"${dsn##*[![:space:]]}"}"
+    # Remove one matching outer quote pair only; quotes inside the DSN (dbname='x') stay.
+    case "$dsn" in
+      \"*\" | \'*\') dsn="${dsn:1:${#dsn}-2}" ;;
+    esac
+    MEMPALACE_POSTGRES_DSN="$dsn"
   fi
 fi
 if [ -z "${MEMPALACE_POSTGRES_DSN:-}" ]; then

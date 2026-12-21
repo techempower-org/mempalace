@@ -36,11 +36,11 @@ def _run(
     fake = bin_dir / "python3"
     fake.write_text(
         "#!/bin/sh\n"
-        f'if [ "$MEMPALACE_POSTGRES_DSN" = "{FAKE_DSN}" ]; then echo dsn-ok; else echo dsn-other; fi\n'
+        'if [ "$MEMPALACE_POSTGRES_DSN" = "$EXPECT_DSN" ]; then echo dsn-ok; else echo dsn-other; fi\n'
         'if [ -n "$SOURCED_MARK" ]; then echo sourced; fi\n'
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
-    env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"}
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "EXPECT_DSN": FAKE_DSN}
     if env_file_text is not None:
         f = tmp_path / "daemon.env"
         f.write_text(env_file_text)
@@ -94,3 +94,35 @@ def test_the_operator_env_file_still_comes_first(tmp_path):
         home_files={".mempalace/dsn.env": f"MEMPALACE_POSTGRES_DSN={FAKE_DSN}\n"},
     )
     assert r.stdout.split() == ["dsn-ok"], "the operator file wins over the daemon env file"
+
+
+def test_the_last_assignment_wins_as_when_sourced(tmp_path):
+    r = _run(tmp_path, f"MEMPALACE_POSTGRES_DSN=postgresql://old/x\nMEMPALACE_POSTGRES_DSN={FAKE_DSN}\n")
+    assert r.stdout.split() == ["dsn-ok"], "a later assignment replaces an earlier one"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'  MEMPALACE_POSTGRES_DSN="{FAKE_DSN}"   ',
+        f"\texport MEMPALACE_POSTGRES_DSN={FAKE_DSN}  ",
+        f"MEMPALACE_POSTGRES_DSN='{FAKE_DSN}'\t",
+    ],
+)
+def test_indentation_and_trailing_blanks_are_allowed(tmp_path, line):
+    r = _run(tmp_path, f"{line}\n")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["dsn-ok"]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("MEMPALACE_POSTGRES_DSN=\"host=127.0.0.1 port=1 dbname='fake'\"", "host=127.0.0.1 port=1 dbname='fake'"),
+        ("MEMPALACE_POSTGRES_DSN='host=127.0.0.1 options=\"-c x\"'", 'host=127.0.0.1 options="-c x"'),
+    ],
+)
+def test_only_one_matching_outer_quote_pair_is_removed(tmp_path, line, expected):
+    r = _run(tmp_path, f"{line}\n", {"EXPECT_DSN": expected})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["dsn-ok"], "quotes inside the DSN are kept"
