@@ -14,8 +14,12 @@ miner and is the only change allowed:
   is not stored as written. ``test_paragraph_breaks_are_kept_exactly`` pins the exact form as a strict xfail, so it
   turns red (XPASS) the day the chunker keeps them and the bound can go.
 
-A drawer that summarizes, reorders, joins non-adjacent text or adds words of its own fails. Sources are generated at
-run time (hypothesis), including a fake AWS-shaped key so a placeholder is exercised; nothing real is read.
+This is a membership check: a drawer that summarizes, reorders, joins non-adjacent text or adds words of its own fails
+unless the result happens to equal another span of the source; it does not prove a drawer came from the place the
+chunker chose. Coverage (the union of the drawers' possible places covers every character but line breaks) is checked
+on the two fixed sources only. The generated mining properties check every drawer that is filed, and allow a mine
+that files none; they check no coverage. Sources are generated at run time (hypothesis), including a fake AWS-shaped
+key so a placeholder is exercised; nothing real is read.
 """
 
 from __future__ import annotations
@@ -85,7 +89,9 @@ def _verbatim(drawer: str, source: str) -> bool:
 
 
 def _spans(drawer: str, source: str) -> list[tuple[int, int]]:
-    """Every place the drawer is verbatim in the source, as (start, end)."""
+    """The places this matcher accepts the drawer in the source, as (start, end): at each position only the first
+    token allocation is tried (see _verbatim's bound), so a valid place with an unusual placeholder layout can be
+    missed."""
     pattern, placeholders = _pattern(drawer)
     out = []
     for m in pattern.finditer(source):
@@ -99,8 +105,9 @@ def _uncovered(drawers: list[str], source: str) -> str:
     """The source characters that no possible place of any drawer covers, every line break excepted.
 
     A union over possible places, not occurrence-preserving: one stored copy of repeated text covers every
-    occurrence, and any line break counts as a legitimate boundary. It errs toward covered, never toward a false
-    loss, and catches what "is a span" cannot: text lost at a drawer's edge (a truncated drawer is still a span).
+    occurrence, and any line break counts as a legitimate boundary. Over the places _spans accepts, the union errs
+    toward covered; a place _spans misses (its bound) can show as a loss. It catches what "is a span" cannot: text
+    lost at a drawer's edge (a truncated drawer is still a span).
     The fixed sources are made of unique lines so each drawer has one place there."""
     seen = bytearray(len(source))
     for d in drawers:
@@ -155,6 +162,7 @@ def test_the_instrument_sees_a_change():
         "a span with unredacted text left over is no match"
     )
     assert _stands_for(_KEY, placeholder)
+    assert not _stands_for(_KEY, "[redacted code]"), "another kind alone is no match"
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
