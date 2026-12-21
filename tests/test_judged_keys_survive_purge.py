@@ -224,3 +224,101 @@ def test_the_snapshot_reads_every_page():
 
     assert list(snap) == ["d4"]
     assert snap["d4"][0] == "text 4"
+
+
+class _ShortReads(_StoreCollection):
+    """Answers metadata reads with fewer entries than ids, or leaves a flagged row out of the document read."""
+
+    def __init__(self, mode):
+        super().__init__()
+        self.mode = mode
+
+    def get(self, ids=None, where=None, include=None, limit=None, offset=0, **kw):
+        got = super().get(ids=ids, where=where, include=include, limit=limit, offset=offset, **kw)
+        if (
+            self.mode == "short_metas"
+            and where is not None
+            and include == ["metadatas"]
+            and got["ids"]
+        ):
+            got["metadatas"] = got["metadatas"][:-1]
+        if (
+            self.mode == "missing_flagged"
+            and ids is not None
+            and include == ["documents", "metadatas"]
+        ):
+            got = {k: v[1:] for k, v in got.items()}
+        return got
+
+
+def test_an_incomplete_snapshot_read_purges_nothing():
+    from mempalace.backends.judged import snapshot_judged
+
+    for mode in ("short_metas", "missing_flagged"):
+        col = _ShortReads(mode)
+        for i in range(3):
+            col.rows[f"d{i}"] = (f"t{i}", {"source_file": "/s", **FLAG})
+        try:
+            snapshot_judged(col, {"source_file": "/s"})
+        except Exception:
+            continue
+        raise AssertionError(f"{mode}: an incomplete read was taken as a snapshot")
+
+
+class _AtomicCarryStore(_StoreCollection):
+    """A store whose upsert carries the judged keys stored at write time, as postgres's statement does; a triage
+    write can be made to land right before the first upsert (after the miner's reads)."""
+
+    _upsert_carries_judged = True
+
+    def __init__(self):
+        super().__init__()
+        self.before_first_upsert = None
+
+    def update(self, *, ids, metadatas, **_kwargs):
+        for rid, meta in zip(ids, metadatas):
+            if rid in self.rows:  # a row that is gone takes no update, as in SQL
+                doc, old = self.rows[rid]
+                self.rows[rid] = (doc, {**old, **meta})
+
+    def upsert(self, *, documents, ids, metadatas, **_kwargs):
+        from mempalace.backends.judged import carry_judged
+
+        hook, self.before_first_upsert = self.before_first_upsert, None
+        if hook:
+            hook()
+        for rid, doc, meta in zip(ids, documents, metadatas):
+            if rid in self.rows:
+                old_doc, old_meta = self.rows[rid]
+                meta = carry_judged(old_meta, old_doc, meta, doc)
+            self.rows[rid] = (doc, dict(meta))
+
+
+def test_a_verdict_written_while_the_mine_runs_is_kept_on_an_atomic_carry_backend(
+    tmp_path, monkeypatch
+):
+    """Round 1 review: snapshot -> purge -> insert restored the snapshot's verdict over a newer one."""
+    source = tmp_path / "notes.md"
+    source.write_text("x" * 400, encoding="utf-8")
+    col = _AtomicCarryStore()
+    _mine(source, tmp_path, col, monkeypatch, A)
+    first = _flag_first(col)  # chatter at FLAG's judged_at
+
+    newer = {"judged_class": "keep", "judged_at": "2026-11-17T09:00:00Z", "judges": ["j3"]}
+    col.before_first_upsert = lambda: col.update(ids=[first], metadatas=[dict(newer)])
+    _bump(source)
+    _mine(source, tmp_path, col, monkeypatch, A)
+
+    meta = col.rows[first][1]
+    assert (meta["judged_class"], meta["judged_at"]) == ("keep", newer["judged_at"])
+
+
+def test_an_atomic_carry_backend_deletes_only_the_chunks_that_are_gone(tmp_path, monkeypatch):
+    source = tmp_path / "notes.md"
+    source.write_text("x" * 400, encoding="utf-8")
+    col = _AtomicCarryStore()
+    _mine(source, tmp_path, col, monkeypatch, A)
+    assert len(col.rows) == 3
+    _bump(source)
+    _mine(source, tmp_path, col, monkeypatch, A[:2])
+    assert len(col.rows) == 2 and all(m["chunk_index"] in (0, 1) for _d, m in col.rows.values())

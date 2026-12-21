@@ -388,3 +388,37 @@ def test_a_repeated_id_in_one_batch_carries_from_the_earlier_occurrence():
     changed = carry_judged_batch(rows, ["a", "a"], ["t", "u"], [{}, {}])
     assert REJUDGE_KEY not in changed[0]
     assert changed[1][REJUDGE_KEY] == FLAG["judged_at"]
+
+
+def test_a_repeated_id_whose_first_occurrence_brings_the_flag_keeps_it():
+    """Round 1 review: no stored row, ids [a, a], the first write flags it: the second must carry that flag."""
+    rows = _Rows({})
+    out = carry_judged_batch(rows, ["a", "a"], ["t", "u"], [dict(FLAG), {}])
+    assert out[1]["judged_class"] == FLAG["judged_class"]
+    assert out[1][REJUDGE_KEY] == FLAG["judged_at"]  # the text changed under the new verdict
+
+    other = _Rows({"b": ("x", dict(FLAG))})  # a stored flag elsewhere does not change it
+    out = carry_judged_batch(other, ["a", "a"], ["t", "t"], [dict(FLAG), {}])
+    assert out[1]["judged_class"] == FLAG["judged_class"] and REJUDGE_KEY not in out[1]
+
+
+def test_snapshot_carry_follows_a_repeated_id_absent_from_the_snapshot():
+    from mempalace.backends.judged import carry_from_snapshot
+
+    out = carry_from_snapshot({"z": ("q", dict(FLAG))}, ["a", "a"], ["t", "t"], [dict(FLAG), {}])
+    assert out[1]["judged_class"] == FLAG["judged_class"]
+
+
+def test_the_embedding_wrapper_reports_its_inner_collections_carry():
+    """The miner asks the wrapped collection; a BaseCollection class attribute must not shadow the inner one."""
+    from mempalace.backends.embedding_wrapper import EmbeddingCollection
+
+    class Inner:
+        _upsert_carries_judged = True
+
+    assert EmbeddingCollection(Inner())._upsert_carries_judged is True
+
+    class Plain:
+        pass
+
+    assert EmbeddingCollection(Plain())._upsert_carries_judged is False

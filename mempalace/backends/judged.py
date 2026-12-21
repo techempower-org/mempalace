@@ -96,6 +96,10 @@ def snapshot_judged(collection: Any, where: dict, page: int = 1000) -> dict:
         ids, _docs, metas = _rows(
             collection.get(where=where, include=["metadatas"], limit=page, offset=offset)
         )
+        if len(metas) != len(ids):
+            # An answer whose metadata does not line up with its ids proves nothing about the rows it
+            # left out: no snapshot, so the caller purges nothing (xreview r1 of #752).
+            raise ValueError("judged snapshot: metadata does not line up with ids")
         for rid, meta in zip(ids, metas):
             if meta and any(key in meta for key in CARRIED_KEYS):
                 flagged.append(rid)
@@ -105,10 +109,26 @@ def snapshot_judged(collection: Any, where: dict, page: int = 1000) -> dict:
     if not flagged:
         return {}
     ids, docs, metas = _rows(collection.get(ids=flagged, include=["documents", "metadatas"]))
-    return {
-        rid: (docs[i] if i < len(docs) else None, metas[i] if i < len(metas) else None)
-        for i, rid in enumerate(ids)
-    }
+    if len(docs) != len(ids) or len(metas) != len(ids) or set(ids) != set(flagged):
+        # Every flagged row must come back whole: a row missing here would be purged with its flag.
+        raise ValueError("judged snapshot: a flagged row did not come back whole")
+    return {rid: (docs[i], metas[i]) for i, rid in enumerate(ids)}
+
+
+def source_ids(collection: Any, where: dict, page: int = 1000) -> list:
+    """Every id matching ``where``, read page by page; raises when an answer does not line up."""
+    out: list = []
+    offset = 0
+    while True:
+        ids, _docs, metas = _rows(
+            collection.get(where=where, include=["metadatas"], limit=page, offset=offset)
+        )
+        if len(metas) != len(ids):
+            raise ValueError("source ids: metadata does not line up with ids")
+        out.extend(ids)
+        if len(ids) < page:
+            return out
+        offset += page
 
 
 def carry_from_snapshot(snapshot: dict, ids: list, documents: list, metadatas: list) -> list:
@@ -117,17 +137,20 @@ def carry_from_snapshot(snapshot: dict, ids: list, documents: list, metadatas: l
     Rows whose id is not in the snapshot pass through unchanged, and so does the whole batch when
     the snapshot is empty. A chunk that no longer exists has no fresh row and gets nothing.
     """
-    if not snapshot:
+    if not snapshot and len(set(ids)) == len(ids):
         return metadatas
+    state = dict(
+        snapshot
+    )  # stored rows, then each write of this batch: a repeated id carries in order
     out = []
     for rid, doc, meta in zip(ids, documents, metadatas):
-        if rid in snapshot:
-            prev_doc, prev_meta = snapshot[rid]
+        if rid in state:
+            prev_doc, prev_meta = state[rid]
             merged = carry_judged(prev_meta, prev_doc, meta, doc)
-            snapshot[rid] = (doc, merged)  # a repeated id carries from its earlier write
-            out.append(merged)
         else:
-            out.append(meta)
+            merged = meta
+        state[rid] = (doc, merged)
+        out.append(merged)
     return out
 
 
@@ -159,19 +182,22 @@ def carry_judged_batch(
         )
         for i, rid in enumerate(existing.ids or [])
     }
-    if not any(meta and any(key in meta for key in CARRIED_KEYS) for _doc, meta in found.values()):
+    repeated = len(set(ids)) != len(ids)
+    if not repeated and not any(
+        meta and any(key in meta for key in CARRIED_KEYS) for _doc, meta in found.values()
+    ):
         return metadatas
     out = []
     for index, rid in enumerate(ids):
         new_meta = metadatas[index] if metadatas is not None else None
+        new_doc = normalize(documents[index]) if normalize else documents[index]
         if rid in found:
             prev_doc, prev_meta = found[rid]
-            new_doc = normalize(documents[index]) if normalize else documents[index]
             merged = carry_judged(prev_meta, prev_doc, new_meta, new_doc)
-            # A later occurrence of the same id in this batch carries from this one, as a
-            # sequential write would.
-            found[rid] = (new_doc, merged)
-            out.append(merged)
         else:
-            out.append(dict(new_meta or {}))
+            merged = dict(new_meta or {})
+        # Every write of this batch is the stored row for a later occurrence of its id, the
+        # first one included (a verdict it brings is carried), as a sequential write would be.
+        found[rid] = (new_doc, merged)
+        out.append(merged)
     return out

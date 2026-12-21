@@ -51,7 +51,7 @@ from .palace import (
 # ``_compute_topic_tunnels_for_wing`` post-mine block.
 from .collision_scan import assert_no_collisions
 from .hallways import compute_hallways_for_wing
-from .backends.judged import carry_from_snapshot, snapshot_judged
+from .backends.judged import carry_from_snapshot, snapshot_judged, source_ids
 from .ids import ID_RECIPE, make_drawer_id_from_chunk
 
 # Re-exported: callers and tests import these from the miner (#2676).
@@ -2175,13 +2175,10 @@ def process_file(
         # It is a failure, not a skip: tagged so the mine counts it as an
         # error and does not report success.
         #
-        # The judged-class keys of this source's drawers are read first and
-        # carried onto the fresh rows that keep their id (#639): after the
-        # purge the upsert has no stored row to carry them from. A failed
-        # read aborts like a failed purge, so a flag is never dropped.
+        # Judged-class keys survive the rebuild (#639); see _purge_for_rebuild.
+        # A failed read aborts like a failed purge, so a flag is never dropped.
         try:
-            judged = snapshot_judged(collection, {"source_file": source_file})
-            collection.delete(where={"source_file": source_file})
+            judged = _purge_for_rebuild(collection, source_file, wing, room, chunks)
         except Exception as exc:
             print(
                 f"  ! [error] {filepath.name[:50]:50} stale-drawer purge failed "
@@ -2348,6 +2345,30 @@ def process_file(
 # its CPU on a multi-core box.
 
 
+def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunks: list) -> dict:
+    """Clear a changed source's stale drawers before its fresh chunks go in; the judged snapshot to carry.
+
+    On a backend whose upsert carries the judged keys stored at write time (postgres: inside its
+    INSERT ... ON CONFLICT), only the source's drawers the fresh chunks do not reuse are deleted, and the
+    rest are rewritten in place by the upsert, which carries their verdicts atomically: a triage write
+    made while the mine runs is neither undone nor lost (xreview r1 of #752). Elsewhere every drawer of
+    the source is deleted, as before, after its judged rows are read (:func:`snapshot_judged`) to be
+    carried onto the fresh chunks; a verdict written between that read and the insert is the stated
+    bound of those backends' non-atomic carry. Any failed or incomplete read raises before anything is
+    deleted."""
+    if getattr(collection, "_upsert_carries_judged", False):
+        keep = {
+            make_drawer_id_from_chunk(wing, room, source_file, c["chunk_index"]) for c in chunks
+        }
+        stale = [i for i in source_ids(collection, {"source_file": source_file}) if i not in keep]
+        if stale:
+            collection.delete(ids=stale)
+        return {}
+    judged = snapshot_judged(collection, {"source_file": source_file})
+    collection.delete(where={"source_file": source_file})
+    return judged
+
+
 class _PreparedFile:
     """Result of :func:`_prepare_file` — everything the serial write needs.
 
@@ -2489,21 +2510,16 @@ def _write_prepared(
         # purge would drop every flag, so a failed read leaves the stored
         # drawers as they are; their old mtime makes the next mine retry.
         try:
-            judged = snapshot_judged(collection, {"source_file": source_file})
+            judged = _purge_for_rebuild(collection, source_file, wing, room, chunks)
         except Exception as exc:
             print(
-                f"  ! [error] {prepared.filepath.name[:50]:50} judged-key read failed "
+                f"  ! [error] {prepared.filepath.name[:50]:50} judged-key read or purge failed "
                 f"({exc!r}); leaving existing drawers untouched, will retry "
                 f"on the next mine",
                 file=sys.stderr,
             )
             logger.debug("Judged-key read failed for %s", source_file, exc_info=True)
             return 0, room
-
-        try:
-            collection.delete(where={"source_file": source_file})
-        except Exception:
-            logger.debug("Stale-drawer purge failed for %s", source_file, exc_info=True)
 
         from .room_taxonomy import validate_room
 

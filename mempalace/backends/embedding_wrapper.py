@@ -144,6 +144,11 @@ class EmbeddingCollection(BaseCollection):
         return self._inner.upsert_merges_metadata
 
     @property
+    def _upsert_carries_judged(self):
+        # A class attribute on BaseCollection would shadow __getattr__: the inner collection decides.
+        return getattr(self._inner, "_upsert_carries_judged", False)
+
+    @property
     def distance_metric(self) -> str:
         # Explicit delegation: ``BaseCollection`` defines ``distance_metric``
         # as a property, so it resolves on this subclass and ``__getattr__``

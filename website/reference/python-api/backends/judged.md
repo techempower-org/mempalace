@@ -61,6 +61,14 @@ to :func:`carry_from_snapshot` for the fresh rows. Metadata is read page by page
 only for the rows that carry a judged key, so a source with no flag costs one metadata read.
 A read that fails raises: the caller must not purge then.
 
+### `source_ids`
+
+```python
+def source_ids(collection: Any, where: dict, page: int = 1000) -> list
+```
+
+Every id matching ``where``, read page by page; raises when an answer does not line up.
+
 ### `carry_from_snapshot`
 
 ```python
