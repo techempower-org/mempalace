@@ -1,0 +1,32 @@
+seq: 244
+id: verbatim-always-property-test
+date: '2026-12-20'
+bucket: Added
+commit: HEAD
+area: Tests
+summary: Verbatim always gets a mechanism, a property test that every mined drawer is a span of its source
+body: |
+  CLAUDE.md's first design principle, Verbatim always, said "Mechanism: none
+  yet". tests/test_verbatim_always.py now checks it for the project miner and
+  the conversation miner: every drawer's text, with each redaction placeholder
+  read as "some non-empty text was here", must be one contiguous span of the
+  normalized source. Normalized is named per miner and is the only change
+  allowed: a project file as the miner reads it, stripped at both ends; a
+  transcript as normalize() renders it; NUL removed in both (the backends
+  refuse it). Sources are generated with hypothesis (punctuation, unicode,
+  tabs, long lines, a fake AWS-shaped key built at run time); two fixed
+  sources prove the check is not vacuous (several drawers each, one with a
+  placeholder, the raw key nowhere). The matcher has its own controls: a
+  dropped word, a changed space, a reordering and a changed letter all fail.
+  Found by the property, kept as a stated bound: the conversation miner's
+  paragraph chunker splits on blank lines, strips each paragraph and rejoins
+  them with one blank line, so a longer run of blank lines, or indentation at
+  a paragraph's start, is not stored as written (every word is). The test
+  reads paragraph breaks as one blank line on both sides for that miner only,
+  and a strict xfail pins the exact form so it turns red when fixed.
+  Bound: it checks the two miners' write paths on the test backend (chroma),
+  not every source format normalize() reads, and not the closets.
+tests: 8 cases (test_verbatim_always.py), 3 of them hypothesis properties, 1 a strict xfail naming the bound
+files:
+- tests/test_verbatim_always.py
+- CLAUDE.md

@@ -1,0 +1,223 @@
+"""Verbatim always (CLAUDE.md): every drawer a miner files is the source's own words.
+
+The property, for the project miner and the conversation miner: each drawer's text, with every redaction placeholder
+read as "some non-empty text was here", is one contiguous span of the normalized source. "Normalized" is named per
+miner and is the only change allowed:
+
+- project files: the text as the miner reads it, stripped at both ends, NUL characters removed (the backends refuse
+  NUL; mempalace.convo_miner._chunk_matches_stored names the same rule);
+- conversations: ``mempalace.normalize.normalize(path)`` (the transcript rendered as ``> user`` / reply text), NUL
+  characters removed, and on both sides every paragraph break (a run of line breaks with at least one blank line,
+  with the spaces and tabs around it) read as one blank line (``_paragraph_breaks``). That last one is a stated
+  bound, not the promise: the paragraph chunker (convo_miner._chunk_by_paragraph) splits on blank lines, strips each
+  paragraph and rejoins with one blank line, so a longer run of blank lines, or indentation at a paragraph's start,
+  is not stored as written. ``test_paragraph_breaks_are_kept_exactly`` pins the exact form as a strict xfail, so it
+  turns red (XPASS) the day the chunker keeps them and the bound can go.
+
+A drawer that summarizes, reorders, joins non-adjacent text or adds words of its own fails. Sources are generated at
+run time (hypothesis), including a fake AWS-shaped key so a placeholder is exercised; nothing real is read.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import string
+from pathlib import Path
+
+import chromadb
+import pytest
+import yaml
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from mempalace.convo_miner import mine_convos
+from mempalace.miner import chunk_text, mine
+from mempalace.normalize import normalize
+from mempalace.redact import _PLACEHOLDER_RX, redact
+
+_KEY = "AKIA" + "".join(random.Random(11).choice(string.ascii_uppercase + string.digits) for _ in range(16))
+
+# words with punctuation, unicode, tabs and the odd fake key; lines and paragraphs of varying length
+_word = st.one_of(
+    st.text(alphabet=string.ascii_letters + string.digits + "_-.,;:!?()'\"/", min_size=1, max_size=12),
+    st.sampled_from(["naïve", "café", "日本語", "emoji🙂", "tab\there", "x" * 40, _KEY]),
+)
+_line = st.lists(_word, min_size=0, max_size=25).map(" ".join)
+_para = st.lists(_line, min_size=1, max_size=12).map("\n".join)
+_doc = st.lists(_para, min_size=1, max_size=12).map("\n\n".join)
+
+
+def _pattern(drawer: str) -> re.Pattern:
+    """The drawer as a pattern: literal text, each placeholder a non-empty wildcard."""
+    parts, pos = [], 0
+    for m in _PLACEHOLDER_RX.finditer(drawer):
+        parts.append(re.escape(drawer[pos : m.start()]))
+        parts.append(r"[\s\S]+?")
+        pos = m.end()
+    parts.append(re.escape(drawer[pos:]))
+    return re.compile("".join(parts))
+
+
+def _verbatim(drawer: str, source: str) -> bool:
+    return _pattern(drawer).search(source) is not None
+
+
+_BREAK = re.compile(r"[ \t]*\n(?:[ \t]*\n)+[ \t]*")
+
+
+def _paragraph_breaks(text: str) -> str:
+    """Every paragraph break (line breaks with a blank line among them, and the spaces and tabs around them) as one
+    blank line: the conversation miner's stated bound, see the module docstring."""
+    return _BREAK.sub("\n\n", text)
+
+
+def _drawers(palace: Path) -> list[tuple[str, dict]]:
+    col = chromadb.PersistentClient(path=str(palace)).get_collection("mempalace_drawers")
+    got = col.get(include=["documents", "metadatas"])
+    return list(zip(got["documents"], got["metadatas"]))
+
+
+def test_the_instrument_sees_a_change():
+    """Positive and negative controls for the matcher itself."""
+    src = f"alpha beta {_KEY} gamma\ndelta"
+    assert _verbatim("beta", src)
+    assert _verbatim(redact(f"beta {_KEY} gamma"), src), "a placeholder stands for the value it replaced"
+    assert redact(f"beta {_KEY} gamma") != f"beta {_KEY} gamma", "precondition: the fake key is redacted"
+    assert not _verbatim("beta gamma", src), "a dropped word is caught"
+    assert not _verbatim("alpha  beta", src), "a changed space is caught"
+    assert not _verbatim("delta\nalpha", src), "a reordering is caught"
+    assert not _verbatim("Alpha beta", src), "a changed letter is caught"
+
+
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(_doc, st.sampled_from([(800, 100, 50), (200, 50, 10), (120, 0, 1)]))
+def test_chunk_text_cuts_only(content, sizes):
+    size, overlap, min_size = sizes
+    source = content.strip()
+    for c in chunk_text(content, "f.md", chunk_size=size, chunk_overlap=overlap, min_chunk_size=min_size):
+        assert c["content"] in source
+
+
+def _project(root: Path, files: dict) -> None:
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    (root / "mempalace.yaml").write_text(
+        yaml.dump({"wing": "verbatim", "rooms": [{"name": "general", "description": "General"}]})
+    )
+
+
+@settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture])
+@given(st.lists(_doc, min_size=1, max_size=3))
+def test_project_mine_files_the_source_words(tmp_path_factory, docs):
+    tmp = tmp_path_factory.mktemp("proj")
+    files = {f"src/f{i}.md": d for i, d in enumerate(docs)}
+    _project(tmp / "project", files)
+    mine(str(tmp / "project"), str(tmp / "palace"))
+    sources = {
+        str((tmp / "project" / rel).resolve()): text.strip().replace("\x00", "") for rel, text in files.items()
+    }
+    palace = tmp / "palace"
+    drawers = _drawers(palace) if palace.exists() and any(palace.iterdir()) else []
+    for doc, meta in drawers:
+        src = sources.get(str(Path(meta["source_file"]).resolve()))
+        assert src is not None, "a drawer names a file the test did not write"
+        assert _verbatim(doc, src), f"drawer not verbatim from {Path(meta['source_file']).name}: {doc[:120]!r}"
+
+
+def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
+    rows = []
+    for i, (user, reply) in enumerate(turns):
+        ts = f"2026-12-20T10:{i % 60:02d}:00Z"
+        rows.append({"type": "user", "timestamp": ts, "message": {"role": "user", "content": user}})
+        rows.append(
+            {
+                "type": "assistant",
+                "timestamp": ts,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]},
+            }
+        )
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+
+@settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture])
+@given(st.lists(st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8))
+def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
+    tmp = tmp_path_factory.mktemp("convo")
+    convos = tmp / "convos"
+    convos.mkdir()
+    path = convos / "session.jsonl"
+    _transcript(path, turns)
+    source = _paragraph_breaks(normalize(str(path)).replace("\x00", ""))
+    mine_convos(str(convos), str(tmp / "palace"), wing="verbatim")
+    palace = tmp / "palace"
+    if not (palace.exists() and any(palace.iterdir())):
+        return
+    for doc, _meta in _drawers(palace):
+        assert _verbatim(_paragraph_breaks(doc), source), f"drawer not verbatim from the transcript: {doc[:120]!r}"
+
+
+_FIXED = (
+    "# Notes\n\nThe deploy used " + _KEY + " for the bucket, then café naïve 日本語.\n\n"
+    + "\n".join(f"line {i}: the quick brown fox jumps over the lazy dog {i * 7}" for i in range(120))
+    + "\n\nclosing paragraph with\ttabs and  double  spaces.\n"
+)
+
+
+def test_a_fixed_project_is_filed_verbatim_and_seen(tmp_path):
+    """Non-vacuous: a known source must produce several drawers, each verbatim."""
+    _project(tmp_path / "project", {"docs/notes.md": _FIXED})
+    mine(str(tmp_path / "project"), str(tmp_path / "palace"))
+    drawers = _drawers(tmp_path / "palace")
+    assert len(drawers) >= 5, "the fixture is long enough for several chunks"
+    source = _FIXED.strip()
+    assert any(_PLACEHOLDER_RX.search(d) for d, _m in drawers), "positive control: the fake key was redacted"
+    assert not any(_KEY in d for d, _m in drawers), "the fake key is not stored"
+    for doc, _meta in drawers:
+        assert _verbatim(doc, source), doc[:120]
+
+
+def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / "session.jsonl"
+    turns = [
+        (f"question {i}: what about the bucket {_KEY if i == 3 else ''} and café?",
+         "\n\n".join(f"answer {i}.{j}: " + "words " * 30 for j in range(4)))
+        for i in range(12)
+    ]
+    _transcript(path, turns)
+    source = normalize(str(path)).replace("\x00", "")
+    mine_convos(str(convos), str(tmp_path / "palace"), wing="verbatim")
+    drawers = _drawers(tmp_path / "palace")
+    assert len(drawers) >= 5, "twelve exchanges make several drawers"
+    for doc, _meta in drawers:
+        assert _verbatim(doc, source), doc[:120]
+
+
+def test_paragraph_breaks_bound_is_only_whitespace():
+    """The bound's reader changes whitespace at paragraph breaks and nothing else."""
+    assert _paragraph_breaks("a\n\n\n\n  b") == "a\n\nb"
+    assert _paragraph_breaks("a\nb\tc  d") == "a\nb\tc  d", "single line breaks and inner spaces stay"
+    assert not _verbatim(_paragraph_breaks("a\n\nc"), _paragraph_breaks("a\n\n\nb\n\nc")), "a dropped paragraph still fails"
+
+
+@pytest.mark.xfail(strict=True, reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line")
+def test_paragraph_breaks_are_kept_exactly(tmp_path):
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / "session.jsonl"
+    # two user turns: fewer than three quoted lines, so the paragraph chunker runs; short paragraphs are merged into
+    # the drawer before them, where the break between them is rewritten
+    reply = "\n\n\n".join(f"p{j}" for j in range(40)) + "\n\n" + "word " * 60
+    _transcript(path, [("q", reply), ("q2", "short answer")])
+    source = normalize(str(path)).replace("\x00", "")
+    assert "\n\n\n" in source, "precondition: the rendered transcript keeps the longer breaks"
+    mine_convos(str(convos), str(tmp_path / "palace"), wing="verbatim")
+    drawers = _drawers(tmp_path / "palace")
+    assert drawers
+    for doc, _meta in drawers:
+        assert _verbatim(doc, source), doc[:120]
