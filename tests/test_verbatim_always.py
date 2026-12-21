@@ -67,20 +67,20 @@ def _pattern(drawer: str) -> tuple[re.Pattern, list[str]]:
 
 
 def _stands_for(span: str, placeholder: str) -> bool:
-    """The redactor replaces this span, by itself, with this placeholder (or, for an unhashed placeholder, with
-    any placeholder): a wildcard must not absorb an unredacted word beside the value (CodeRabbit on #775)."""
-    out = redact(span)
-    return out == placeholder or (
-        "sha256:" not in placeholder and out != span and bool(_PLACEHOLDER_RX.search(out))
-    )
+    """The redactor replaces this whole span, on its own, with exactly this placeholder: a wildcard must not absorb
+    unredacted text beside the value (CodeRabbit on #775), nor stand for another kind (review round 1)."""
+    return redact(span) == placeholder
 
 
 def _verbatim(drawer: str, source: str) -> bool:
     """One contiguous span of the source, each placeholder standing for a span the redactor replaces with it.
 
-    Bound: a placeholder's value is read as one whitespace-free token that the redactor replaces on its own, so a
-    value with whitespace, or one redacted only in context (an assignment's value), is not matched; the generated
-    sources here use a bare fake key, which is both."""
+    This is membership: the drawer occurs somewhere in the source. It does not prove the drawer came from the place
+    the chunker chose; a corrupted drawer equal to another span of the source passes (repeated text makes that
+    easy). Bound: a placeholder's value is read as one whitespace-free token that the redactor replaces wholly and on
+    its own, and only the first token allocation the regex finds at a position is tried; a value with whitespace, one
+    redacted only in context (an assignment's value), or adjacent placeholders may not match. The generated sources
+    use a bare fake key, which matches."""
     return bool(_spans(drawer, source))
 
 
@@ -96,9 +96,12 @@ def _spans(drawer: str, source: str) -> list[tuple[int, int]]:
 
 
 def _uncovered(drawers: list[str], source: str) -> str:
-    """The source characters no drawer covers, line breaks excepted (the chunkers drop them between drawers by
-    design). A drawer verbatim at several places covers all of them, so this errs toward covered, never toward a
-    false loss. Catches what "is a span" cannot: text lost at a drawer's edge (a truncated drawer is still a span)."""
+    """The source characters that no possible place of any drawer covers, every line break excepted.
+
+    A union over possible places, not occurrence-preserving: one stored copy of repeated text covers every
+    occurrence, and any line break counts as a legitimate boundary. It errs toward covered, never toward a false
+    loss, and catches what "is a span" cannot: text lost at a drawer's edge (a truncated drawer is still a span).
+    The fixed sources are made of unique lines so each drawer has one place there."""
     seen = bytearray(len(source))
     for d in drawers:
         for a, b in _spans(d, source):
@@ -144,6 +147,14 @@ def test_the_instrument_sees_a_change():
         "a word dropped beside a placeholder is caught"
     )
     assert not _verbatim(f"{placeholder} gamma", f"{_KEY} beta gamma"), "the same at the start"
+    # review round 1 on #775: a placeholder stands only for a span the redactor replaces wholly with that placeholder
+    assert not _stands_for(_KEY + "!", "[redacted code]"), (
+        "another kind, with text left over, is no match"
+    )
+    assert not _stands_for(_KEY + "!", placeholder), (
+        "a span with unredacted text left over is no match"
+    )
+    assert _stands_for(_KEY, placeholder)
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
