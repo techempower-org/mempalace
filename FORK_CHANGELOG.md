@@ -18,6 +18,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-21]
+
+
+### Fixed
+
+
+- **kg-backfill-dash.sh reads its DSN from the daemon's env file, not a vault item that never existed** ([`a041c2e`](https://github.com/techempower-org/mempalace/commit/a041c2e))
+  The script's third DSN source was a vault item read with the vault CLI's
+  notes command. No such item exists, and no vault item holds a DSN (the
+  palace role's items hold its password), so on a host without
+  ~/.mempalace/dsn.env the script always stopped with "not set", and its
+  message sent the operator to create a second copy of the secret. The third
+  source is now the daemon's own env file (PALACE_DAEMON_ENV, default
+  ~/.config/palace-daemon/env): only its MEMPALACE_POSTGRES_DSN= line is read,
+  as sourcing would read it (the last assignment wins; indentation, an
+  optional export and trailing blanks are allowed; one matching outer quote
+  pair is removed, so a libpq DSN keeps dbname='x'), and the file is not
+  sourced. A DSN in the caller's shell still wins, then the operator's
+  ~/.mempalace/dsn.env.
+
+  *Tests:* 12 cases (test_kg_backfill_dash.py), a fake python3 on PATH standing in for the renderer
+  *Files:* `scripts/kg-backfill-dash.sh`, `tests/test_kg_backfill_dash.py`
+
+
 ## [2026-12-20]
 
 

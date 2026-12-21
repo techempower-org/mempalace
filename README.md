@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| kg-backfill-dash.sh reads its DSN from the daemon's env file, not a vault item that never existed | — | [`a041c2e`](https://github.com/techempower-org/mempalace/commit/a041c2e) |
 | Verbatim always gets a mechanism, a property test that every mined drawer is a span of its source | — | [`e0a49a7`](https://github.com/techempower-org/mempalace/commit/e0a49a7) |
 | a key literal under source_file, source_path or an id is redacted unless the value is a path, and a conflicting quote tail never hides the next named byte array | — | [`d156de0`](https://github.com/techempower-org/mempalace/commit/d156de0) |
 | A fork-change entry with an unknown bucket or no area now fails the loader and check-docs | — | [`c8c4a91`](https://github.com/techempower-org/mempalace/commit/c8c4a91) |

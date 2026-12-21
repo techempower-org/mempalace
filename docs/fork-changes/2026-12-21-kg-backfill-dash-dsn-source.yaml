@@ -2,7 +2,7 @@ seq: 245
 id: kg-backfill-dash-dsn-source
 date: '2026-12-21'
 bucket: Fixed
-commit: HEAD
+commit: a041c2e
 area: Operations
 summary: kg-backfill-dash.sh reads its DSN from the daemon's env file, not a vault item that never existed
 body: |
