@@ -24,6 +24,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **mine --dry-run on a convo .jsonl no longer creates, locks or prunes in the checkpoint store** ([`f36e0ed`](https://github.com/techempower-org/mempalace/commit/f36e0ed))
+  The convo miner's preview path calls read_claude_code_jsonl with
+  save=False, but the reader still opened the checkpoint store first: it
+  created the store directory (0700) and a per-transcript lock file, and
+  pruned checkpoints older than 30 days, a delete, before reading. A preview
+  now skips the store entirely (no directory, no lock file, no prune) and
+  reads the file in full, as it already does when the store cannot be used.
+  Found by a downstream test that runs the real miner with --dry-run in a
+  temporary HOME and requires every file to stay unchanged.
+
+  *Tests:* 3 cases (test_jsonl_checkpoint.py), all red on the previous reader
+  *Files:* `mempalace/jsonl_checkpoint.py`, `tests/test_jsonl_checkpoint.py`
+
+
 - **kg-backfill-dash.sh reads its DSN from the daemon's env file, not a vault item that never existed** ([`a041c2e`](https://github.com/techempower-org/mempalace/commit/a041c2e))
   The script's third DSN source was a vault item read with the vault CLI's
   notes command. No such item exists, and no vault item holds a DSN (the
