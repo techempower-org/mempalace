@@ -164,6 +164,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **A resumed transcript parse peaks at about 2x its transcript (about 3x for user-heavy text) plus O(tail), not 7x** ([`402cdd6`](https://github.com/techempower-org/mempalace/commit/402cdd6))
+  A resumed mine of a growing Claude Code transcript reads only the bytes
+  after its checkpoint, but its parse still held a whole-transcript-sized
+  state beside the transcript it returns. The checkpoint stored every
+  message, and a resume held the decompressed record and the parsed one at
+  once, rebuilt the message list, re-joined it, then serialised it all again
+  to save. Checkpoint format 3 keeps the blocks that can no longer change
+  (every block but the last) as pieces of text: assistant and tool text
+  literal, user text raw, so the speller in force at read time still decides
+  it, as in a full read. Only the last block's messages are fold state. The
+  record (a magic line, a JSON header, the pieces' UTF-8 bytes and an HMAC
+  trailer) is read and written a piece at a time. A resumed read of an
+  8.6M-character fake peaked at 59.5 MiB before (3.4x its result) and 35.3
+  MiB after (2x: the stored text once plus the transcript; mostly user text
+  peaks at about 3x, because its raw and spellchecked forms are held while
+  joining, pinned by a test); the fold holds at
+  most 10 messages instead of 808. A format 2 checkpoint is read in full once.
+
+  *Tests:* tests/test_mine_resume_memory.py (45: the peak bound, a user-heavy 3x bound, the fold bound, the speller at read time, 40 render-equivalence cases, a lone surrogate); tests/test_jsonl_checkpoint.py schema cases for format 3
+
+
 - **the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is** ([`2fc7b64`](https://github.com/techempower-org/mempalace/commit/2fc7b64))
   An accepted finding was applied only in the symlinked near-duplicate case;
   every other accepted id waited forever as "needs a lane: not mechanical",

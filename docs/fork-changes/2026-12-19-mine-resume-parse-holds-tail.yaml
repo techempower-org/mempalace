@@ -2,8 +2,7 @@ seq: 238
 id: mine-resume-parse-holds-tail
 date: '2026-12-19'
 bucket: Fixed
-commit: HEAD
-fork_pr: 759
+commit: 402cdd6
 area: Performance
 summary: A resumed transcript parse peaks at about 2x its transcript (about 3x for user-heavy text) plus O(tail), not 7x
 body: |
@@ -24,3 +23,4 @@ body: |
   joining, pinned by a test); the fold holds at
   most 10 messages instead of 808. A format 2 checkpoint is read in full once.
 tests: 'tests/test_mine_resume_memory.py (45: the peak bound, a user-heavy 3x bound, the fold bound, the speller at read time, 40 render-equivalence cases, a lone surrogate); tests/test_jsonl_checkpoint.py schema cases for format 3'
+fork_pr: 759
