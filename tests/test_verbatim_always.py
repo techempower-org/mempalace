@@ -53,19 +53,41 @@ _para = st.lists(_line, min_size=1, max_size=12).map("\n".join)
 _doc = st.lists(_para, min_size=1, max_size=12).map("\n\n".join)
 
 
-def _pattern(drawer: str) -> re.Pattern:
-    """The drawer as a pattern: literal text, each placeholder a non-empty wildcard."""
-    parts, pos = [], 0
+def _pattern(drawer: str) -> tuple[re.Pattern, list[str]]:
+    """The drawer as a pattern (literal text, each placeholder one captured whitespace-free token) and its
+    placeholders in order."""
+    parts, placeholders, pos = [], [], 0
     for m in _PLACEHOLDER_RX.finditer(drawer):
         parts.append(re.escape(drawer[pos : m.start()]))
-        parts.append(r"[\s\S]+?")
+        parts.append(r"(\S+)")
+        placeholders.append(m.group(0))
         pos = m.end()
     parts.append(re.escape(drawer[pos:]))
-    return re.compile("".join(parts))
+    return re.compile("(?=" + "".join(parts) + ")"), placeholders
+
+
+def _stands_for(span: str, placeholder: str) -> bool:
+    """The redactor replaces this span, by itself, with this placeholder (or, for an unhashed placeholder, with
+    any placeholder): a wildcard must not absorb an unredacted word beside the value (CodeRabbit on #775)."""
+    out = redact(span)
+    return out == placeholder or (
+        "sha256:" not in placeholder and out != span and bool(_PLACEHOLDER_RX.search(out))
+    )
 
 
 def _verbatim(drawer: str, source: str) -> bool:
-    return _pattern(drawer).search(source) is not None
+    """One contiguous span of the source, each placeholder standing for a span the redactor replaces with it.
+
+    Bound: a placeholder's value is read as one whitespace-free token that the redactor replaces on its own, so a
+    value with whitespace, or one redacted only in context (an assignment's value), is not matched; the generated
+    sources here use a bare fake key, which is both."""
+    pattern, placeholders = _pattern(drawer)
+    if not placeholders:
+        return drawer in source
+    return any(
+        all(_stands_for(span, ph) for span, ph in zip(m.groups(), placeholders))
+        for m in pattern.finditer(source)
+    )
 
 
 _BREAK = re.compile(r"[ \t]*\n(?:[ \t]*\n)+[ \t]*")
@@ -97,6 +119,15 @@ def test_the_instrument_sees_a_change():
     assert not _verbatim("alpha  beta", src), "a changed space is caught"
     assert not _verbatim("delta\nalpha", src), "a reordering is caught"
     assert not _verbatim("Alpha beta", src), "a changed letter is caught"
+    # CodeRabbit on #775: a placeholder must not absorb an unredacted word beside the value it replaced
+    placeholder = redact(_KEY)
+    assert placeholder != _KEY and _PLACEHOLDER_RX.fullmatch(placeholder)
+    src2 = f"alpha {_KEY} beta gamma"
+    assert _verbatim(f"alpha {placeholder} beta gamma", src2), "the placeholder stands for the key"
+    assert not _verbatim(f"alpha {placeholder} gamma", src2), (
+        "a word dropped beside a placeholder is caught"
+    )
+    assert not _verbatim(f"{placeholder} gamma", f"{_KEY} beta gamma"), "the same at the start"
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -242,8 +273,14 @@ def test_paragraph_breaks_bound_is_only_whitespace():
     )
 
 
+class _ParagraphBreakLost(AssertionError):
+    """Raised only by the final check of the bound test, so its xfail cannot hide a setup failure (CodeRabbit)."""
+
+
 @pytest.mark.xfail(
-    strict=True, reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line"
+    raises=_ParagraphBreakLost,
+    strict=True,
+    reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line",
 )
 def test_paragraph_breaks_are_kept_exactly(tmp_path):
     convos = tmp_path / "convos"
@@ -257,6 +294,10 @@ def test_paragraph_breaks_are_kept_exactly(tmp_path):
     assert "\n\n\n" in source, "precondition: the rendered transcript keeps the longer breaks"
     mine_convos(str(convos), str(tmp_path / "palace"), wing="verbatim")
     drawers = _drawers(tmp_path / "palace")
-    assert drawers
-    for doc, _meta in drawers:
-        assert _verbatim(doc, source), doc[:120]
+    assert len(drawers) >= 1, "the mine filed drawers"
+    assert all(_verbatim(_paragraph_breaks(d), _paragraph_breaks(source)) for d, _m in drawers), (
+        "every drawer is verbatim apart from paragraph breaks"
+    )
+    lost = [d for d, _m in drawers if not _verbatim(d, source)]
+    if lost:
+        raise _ParagraphBreakLost(lost[0][:120])
