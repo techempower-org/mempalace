@@ -9,18 +9,23 @@ cd "$(dirname "$0")/.."
 # DSN for the production mempalace postgres. Provide via one of:
 #   1. Pre-set MEMPALACE_POSTGRES_DSN in the calling shell
 #   2. Operator-local env file at ~/.mempalace/dsn.env (gitignored)
-#   3. Vaultwarden item "kg-backfill-dsn" (requires `bw unlock` first)
+#   3. The daemon's own env file (PALACE_DAEMON_ENV, default ~/.config/palace-daemon/env): only its
+#      MEMPALACE_POSTGRES_DSN= line is read; the file is not sourced. This is the DSN the daemon uses, so there
+#      is no second copy to rotate. (A vault item named here before never existed: no item holds a DSN.)
+DAEMON_ENV="${PALACE_DAEMON_ENV:-$HOME/.config/palace-daemon/env}"
 if [ -z "${MEMPALACE_POSTGRES_DSN:-}" ]; then
   if [ -r "$HOME/.mempalace/dsn.env" ]; then
     # shellcheck source=/dev/null
     . "$HOME/.mempalace/dsn.env"
-  elif command -v bw >/dev/null 2>&1 && bw status 2>/dev/null | grep -q '"status":"unlocked"'; then
-    MEMPALACE_POSTGRES_DSN="$(bw get notes kg-backfill-dsn 2>/dev/null || true)"
+  elif [ -r "$DAEMON_ENV" ]; then
+    MEMPALACE_POSTGRES_DSN="$(sed -n -E 's/^(export[[:space:]]+)?MEMPALACE_POSTGRES_DSN=//p' "$DAEMON_ENV" | head -n 1)"
+    MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN%\"}"; MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN#\"}"
+    MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN%\'}"; MEMPALACE_POSTGRES_DSN="${MEMPALACE_POSTGRES_DSN#\'}"
   fi
 fi
 if [ -z "${MEMPALACE_POSTGRES_DSN:-}" ]; then
   echo "MEMPALACE_POSTGRES_DSN not set." >&2
-  echo "Either export it, write it to ~/.mempalace/dsn.env, or store it in Vaultwarden as 'kg-backfill-dsn'." >&2
+  echo "Either export it, write it to ~/.mempalace/dsn.env, or run where the daemon env file is readable ($DAEMON_ENV)." >&2
   exit 1
 fi
 export MEMPALACE_POSTGRES_DSN
