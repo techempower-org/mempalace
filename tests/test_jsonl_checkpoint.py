@@ -988,3 +988,46 @@ def test_the_same_header_change_re_signed_is_used_control(tmp_path, cp_dir, fed)
     got = jc.read_claude_code_jsonl(str(path))
     assert got != _full(path)
     assert fed["bytes"] < len(data)
+
+
+# ── a preview (mine --dry-run, save=False) writes nothing to the checkpoint store ──
+
+
+def _tree(d):
+    """Every name under ``d`` with its kind, size and mtime (ns); {} when ``d`` is absent."""
+    if not d.exists():
+        return {}
+    out = {}
+    for p in sorted(d.rglob("*")):
+        st = p.lstat()
+        out[str(p.relative_to(d))] = (stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns)
+    return out
+
+
+def test_a_preview_read_creates_no_store_and_no_lock(tmp_path, cp_dir):
+    data = b"".join(_session_lines(8))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    assert jc.read_claude_code_jsonl(str(path), save=False) == _full(path)
+    assert not cp_dir.exists(), f"a preview created the store: {_tree(cp_dir)}"
+
+
+def test_a_preview_read_leaves_an_existing_store_byte_for_byte(tmp_path, cp_dir):
+    data = b"".join(_session_lines(6))
+    other = tmp_path / "other.jsonl"
+    _prime(other, data, len(data))
+    old_cp = jc.checkpoint_path(str(other), False)
+    path, _, _ = _two_part(tmp_path)  # its own priming read prunes: age the other one after it
+    os.utime(old_cp, (1_000_000_000, 1_000_000_000))  # stale: a prune would remove it
+    before = _tree(cp_dir)
+    assert Path(old_cp).name in {Path(k).name for k in before}
+    assert jc.read_claude_code_jsonl(str(path), save=False) == _full(path)
+    assert _tree(cp_dir) == before, "a preview pruned, locked or saved in the store"
+
+
+def test_mine_convos_dry_run_writes_nothing_to_the_store(tmp_path, cp_dir):
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    (convo_dir / "session.jsonl").write_bytes(b"".join(_session_lines(8)))
+    mine_convos(str(convo_dir), str(tmp_path / "palace"), wing="test", dry_run=True)
+    assert not cp_dir.exists(), f"a dry-run mine created the store: {_tree(cp_dir)}"
