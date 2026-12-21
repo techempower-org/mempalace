@@ -37,11 +37,15 @@ from mempalace.miner import chunk_text, mine
 from mempalace.normalize import normalize
 from mempalace.redact import _PLACEHOLDER_RX, redact
 
-_KEY = "AKIA" + "".join(random.Random(11).choice(string.ascii_uppercase + string.digits) for _ in range(16))
+_KEY = "AKIA" + "".join(
+    random.Random(11).choice(string.ascii_uppercase + string.digits) for _ in range(16)
+)
 
 # words with punctuation, unicode, tabs and the odd fake key; lines and paragraphs of varying length
 _word = st.one_of(
-    st.text(alphabet=string.ascii_letters + string.digits + "_-.,;:!?()'\"/", min_size=1, max_size=12),
+    st.text(
+        alphabet=string.ascii_letters + string.digits + "_-.,;:!?()'\"/", min_size=1, max_size=12
+    ),
     st.sampled_from(["naïve", "café", "日本語", "emoji🙂", "tab\there", "x" * 40, _KEY]),
 )
 _line = st.lists(_word, min_size=0, max_size=25).map(" ".join)
@@ -83,8 +87,12 @@ def test_the_instrument_sees_a_change():
     """Positive and negative controls for the matcher itself."""
     src = f"alpha beta {_KEY} gamma\ndelta"
     assert _verbatim("beta", src)
-    assert _verbatim(redact(f"beta {_KEY} gamma"), src), "a placeholder stands for the value it replaced"
-    assert redact(f"beta {_KEY} gamma") != f"beta {_KEY} gamma", "precondition: the fake key is redacted"
+    assert _verbatim(redact(f"beta {_KEY} gamma"), src), (
+        "a placeholder stands for the value it replaced"
+    )
+    assert redact(f"beta {_KEY} gamma") != f"beta {_KEY} gamma", (
+        "precondition: the fake key is redacted"
+    )
     assert not _verbatim("beta gamma", src), "a dropped word is caught"
     assert not _verbatim("alpha  beta", src), "a changed space is caught"
     assert not _verbatim("delta\nalpha", src), "a reordering is caught"
@@ -96,7 +104,9 @@ def test_the_instrument_sees_a_change():
 def test_chunk_text_cuts_only(content, sizes):
     size, overlap, min_size = sizes
     source = content.strip()
-    for c in chunk_text(content, "f.md", chunk_size=size, chunk_overlap=overlap, min_chunk_size=min_size):
+    for c in chunk_text(
+        content, "f.md", chunk_size=size, chunk_overlap=overlap, min_chunk_size=min_size
+    ):
         assert c["content"] in source
 
 
@@ -110,7 +120,11 @@ def _project(root: Path, files: dict) -> None:
     )
 
 
-@settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture])
+@settings(
+    max_examples=12,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
 @given(st.lists(_doc, min_size=1, max_size=3))
 def test_project_mine_files_the_source_words(tmp_path_factory, docs):
     tmp = tmp_path_factory.mktemp("proj")
@@ -118,14 +132,17 @@ def test_project_mine_files_the_source_words(tmp_path_factory, docs):
     _project(tmp / "project", files)
     mine(str(tmp / "project"), str(tmp / "palace"))
     sources = {
-        str((tmp / "project" / rel).resolve()): text.strip().replace("\x00", "") for rel, text in files.items()
+        str((tmp / "project" / rel).resolve()): text.strip().replace("\x00", "")
+        for rel, text in files.items()
     }
     palace = tmp / "palace"
     drawers = _drawers(palace) if palace.exists() and any(palace.iterdir()) else []
     for doc, meta in drawers:
         src = sources.get(str(Path(meta["source_file"]).resolve()))
         assert src is not None, "a drawer names a file the test did not write"
-        assert _verbatim(doc, src), f"drawer not verbatim from {Path(meta['source_file']).name}: {doc[:120]!r}"
+        assert _verbatim(doc, src), (
+            f"drawer not verbatim from {Path(meta['source_file']).name}: {doc[:120]!r}"
+        )
 
 
 def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
@@ -140,10 +157,16 @@ def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
                 "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]},
             }
         )
-    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8"
+    )
 
 
-@settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture])
+@settings(
+    max_examples=12,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
 @given(st.lists(st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8))
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     tmp = tmp_path_factory.mktemp("convo")
@@ -157,12 +180,18 @@ def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     if not (palace.exists() and any(palace.iterdir())):
         return
     for doc, _meta in _drawers(palace):
-        assert _verbatim(_paragraph_breaks(doc), source), f"drawer not verbatim from the transcript: {doc[:120]!r}"
+        assert _verbatim(_paragraph_breaks(doc), source), (
+            f"drawer not verbatim from the transcript: {doc[:120]!r}"
+        )
 
 
 _FIXED = (
-    "# Notes\n\nThe deploy used " + _KEY + " for the bucket, then café naïve 日本語.\n\n"
-    + "\n".join(f"line {i}: the quick brown fox jumps over the lazy dog {i * 7}" for i in range(120))
+    "# Notes\n\nThe deploy used "
+    + _KEY
+    + " for the bucket, then café naïve 日本語.\n\n"
+    + "\n".join(
+        f"line {i}: the quick brown fox jumps over the lazy dog {i * 7}" for i in range(120)
+    )
     + "\n\nclosing paragraph with\ttabs and  double  spaces.\n"
 )
 
@@ -174,7 +203,9 @@ def test_a_fixed_project_is_filed_verbatim_and_seen(tmp_path):
     drawers = _drawers(tmp_path / "palace")
     assert len(drawers) >= 5, "the fixture is long enough for several chunks"
     source = _FIXED.strip()
-    assert any(_PLACEHOLDER_RX.search(d) for d, _m in drawers), "positive control: the fake key was redacted"
+    assert any(_PLACEHOLDER_RX.search(d) for d, _m in drawers), (
+        "positive control: the fake key was redacted"
+    )
     assert not any(_KEY in d for d, _m in drawers), "the fake key is not stored"
     for doc, _meta in drawers:
         assert _verbatim(doc, source), doc[:120]
@@ -185,8 +216,10 @@ def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
     convos.mkdir()
     path = convos / "session.jsonl"
     turns = [
-        (f"question {i}: what about the bucket {_KEY if i == 3 else ''} and café?",
-         "\n\n".join(f"answer {i}.{j}: " + "words " * 30 for j in range(4)))
+        (
+            f"question {i}: what about the bucket {_KEY if i == 3 else ''} and café?",
+            "\n\n".join(f"answer {i}.{j}: " + "words " * 30 for j in range(4)),
+        )
         for i in range(12)
     ]
     _transcript(path, turns)
@@ -201,11 +234,17 @@ def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
 def test_paragraph_breaks_bound_is_only_whitespace():
     """The bound's reader changes whitespace at paragraph breaks and nothing else."""
     assert _paragraph_breaks("a\n\n\n\n  b") == "a\n\nb"
-    assert _paragraph_breaks("a\nb\tc  d") == "a\nb\tc  d", "single line breaks and inner spaces stay"
-    assert not _verbatim(_paragraph_breaks("a\n\nc"), _paragraph_breaks("a\n\n\nb\n\nc")), "a dropped paragraph still fails"
+    assert _paragraph_breaks("a\nb\tc  d") == "a\nb\tc  d", (
+        "single line breaks and inner spaces stay"
+    )
+    assert not _verbatim(_paragraph_breaks("a\n\nc"), _paragraph_breaks("a\n\n\nb\n\nc")), (
+        "a dropped paragraph still fails"
+    )
 
 
-@pytest.mark.xfail(strict=True, reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line")
+@pytest.mark.xfail(
+    strict=True, reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line"
+)
 def test_paragraph_breaks_are_kept_exactly(tmp_path):
     convos = tmp_path / "convos"
     convos.mkdir()
