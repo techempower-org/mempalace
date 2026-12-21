@@ -63,7 +63,7 @@ def _pattern(drawer: str) -> tuple[re.Pattern, list[str]]:
         placeholders.append(m.group(0))
         pos = m.end()
     parts.append(re.escape(drawer[pos:]))
-    return re.compile("(?=" + "".join(parts) + ")"), placeholders
+    return re.compile("(?=(" + "".join(parts) + "))"), placeholders
 
 
 def _stands_for(span: str, placeholder: str) -> bool:
@@ -81,13 +81,29 @@ def _verbatim(drawer: str, source: str) -> bool:
     Bound: a placeholder's value is read as one whitespace-free token that the redactor replaces on its own, so a
     value with whitespace, or one redacted only in context (an assignment's value), is not matched; the generated
     sources here use a bare fake key, which is both."""
+    return bool(_spans(drawer, source))
+
+
+def _spans(drawer: str, source: str) -> list[tuple[int, int]]:
+    """Every place the drawer is verbatim in the source, as (start, end)."""
     pattern, placeholders = _pattern(drawer)
-    if not placeholders:
-        return drawer in source
-    return any(
-        all(_stands_for(span, ph) for span, ph in zip(m.groups(), placeholders))
-        for m in pattern.finditer(source)
-    )
+    out = []
+    for m in pattern.finditer(source):
+        whole, spans = m.group(1), m.groups()[1:]
+        if all(_stands_for(span, ph) for span, ph in zip(spans, placeholders)):
+            out.append((m.start(), m.start() + len(whole)))
+    return out
+
+
+def _uncovered(drawers: list[str], source: str) -> str:
+    """The source characters no drawer covers, line breaks excepted (the chunkers drop them between drawers by
+    design). A drawer verbatim at several places covers all of them, so this errs toward covered, never toward a
+    false loss. Catches what "is a span" cannot: text lost at a drawer's edge (a truncated drawer is still a span)."""
+    seen = bytearray(len(source))
+    for d in drawers:
+        for a, b in _spans(d, source):
+            seen[a:b] = b"\x01" * (b - a)
+    return "".join(ch for i, ch in enumerate(source) if not seen[i] and ch != "\n")
 
 
 _BREAK = re.compile(r"[ \t]*\n(?:[ \t]*\n)+[ \t]*")
@@ -240,6 +256,8 @@ def test_a_fixed_project_is_filed_verbatim_and_seen(tmp_path):
     assert not any(_KEY in d for d, _m in drawers), "the fake key is not stored"
     for doc, _meta in drawers:
         assert _verbatim(doc, source), doc[:120]
+    lost = _uncovered([d for d, _m in drawers], source)
+    assert not lost, f"source text in no drawer: {lost[:80]!r}"
 
 
 def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
@@ -249,7 +267,9 @@ def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
     turns = [
         (
             f"question {i}: what about the bucket {_KEY if i == 3 else ''} and café?",
-            "\n\n".join(f"answer {i}.{j}: " + "words " * 30 for j in range(4)),
+            "\n\n".join(
+                f"answer {i}.{j}: " + " ".join(f"w{i}x{j}x{k}" for k in range(30)) for j in range(4)
+            ),
         )
         for i in range(12)
     ]
@@ -260,6 +280,17 @@ def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
     assert len(drawers) >= 5, "twelve exchanges make several drawers"
     for doc, _meta in drawers:
         assert _verbatim(doc, source), doc[:120]
+    lost = _uncovered([d for d, _m in drawers], source)
+    assert not lost, f"source text in no drawer: {lost[:80]!r}"
+
+
+def test_coverage_sees_an_edge_loss():
+    """Controls for _uncovered: a truncated drawer is still a span, but its lost edge is uncovered."""
+    src = "> q1\nalpha beta\n\n> q2\ngamma"
+    assert _uncovered(["> q1\nalpha beta", "> q2\ngamma"], src) == ""
+    assert _uncovered(["> q1\nalpha bet", "> q2\ngamma"], src) == "a", "a lost last character"
+    assert _uncovered(["q1\nalpha beta", "> q2\ngamma"], src) == "> ", "a lost marker"
+    assert _uncovered(["> q1\nalpha", "beta", "> q2\ngamma"], src) == " ", "a lost space at a cut"
 
 
 def test_paragraph_breaks_bound_is_only_whitespace():

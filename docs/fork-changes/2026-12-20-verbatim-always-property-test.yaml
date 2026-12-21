@@ -16,8 +16,12 @@ body: |
   refuse it). Sources are generated with hypothesis (punctuation, unicode,
   tabs, long lines, a fake AWS-shaped key built at run time); two fixed
   sources prove the check is not vacuous (several drawers each, one with a
-  placeholder, the raw key nowhere). The matcher has its own controls: a
-  dropped word, a changed space, a reordering and a changed letter all fail.
+  placeholder, the raw key nowhere) and that their drawers together cover
+  every character of the source (line breaks between drawers excepted): a
+  span check alone cannot see text lost at a drawer's edge. The matcher has
+  its own controls: a dropped word (also one beside a placeholder), a changed
+  space, a reordering and a changed letter all fail; a placeholder stands only
+  for a span the redactor replaces with it.
   Found by the property, kept as a stated bound: the conversation miner's
   paragraph chunker splits on blank lines, strips each paragraph and rejoins
   them with one blank line, so a longer run of blank lines, or indentation at
@@ -26,7 +30,7 @@ body: |
   and a strict xfail pins the exact form so it turns red when fixed.
   Bound: it checks the two miners' write paths on the test backend (chroma),
   not every source format normalize() reads, and not the closets.
-tests: 8 cases (test_verbatim_always.py), 3 of them hypothesis properties, 1 a strict xfail naming the bound
+tests: 9 cases (test_verbatim_always.py), 3 of them hypothesis properties, 1 a strict xfail naming the bound
 files:
 - tests/test_verbatim_always.py
 - CLAUDE.md
