@@ -1,4 +1,4 @@
-"""A resumed mine parse holds about one more copy of the closed text, plus O(tail).
+"""A resumed mine parse peaks at about 2x its transcript (about 3x for user-heavy text), plus O(tail).
 
 The incremental read parses only the bytes after its checkpoint, yet
 a resumed mine held a whole-transcript-sized state on top of the transcript it
@@ -250,7 +250,7 @@ def test_a_resumed_read_of_user_heavy_text_holds_about_three_transcripts(grown_u
     assert transcript == normalize_conversations(str(path))[0]
     size = sys.getsizeof(transcript)
     print(f"user-heavy peak/size = {peak / size:.2f}")
-    bound = 3 * size + 64 * tail_bytes + (1 << 20)
+    bound = 3 * size + 4 * tail_bytes + (1 << 20)  # a tight allowance: the measured peak is 3.02x
     assert peak <= bound, (
         f"peak {peak / 2**20:.1f} MiB for a {size / 2**20:.1f} MiB transcript "
         f"and a {tail_bytes / 2**10:.0f} KiB tail (bound {bound / 2**20:.1f} MiB)"

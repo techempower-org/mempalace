@@ -16,11 +16,10 @@ Nothing about the palace is in it, so a mine that fails after the read leaves
 a checkpoint that is still true, and the drawer reconcile in
 ``convo_miner._file_chunks_locked`` is unchanged.
 
-A resume holds about one more copy of the closed text beyond the transcript it
-returns, and O(tail) besides: about 2x the transcript at its peak when the text
-is mostly assistant and tool output, about 3x when it is mostly user turns (their
-raw text, the text spellchecked at read time and the joined transcript are held
-at once; measured with tracemalloc, tests/test_mine_resume_memory.py).
+A resume's peak is the transcript it returns, the stored closed text, and for
+user turns that text spellchecked once more, plus O(tail): about 2x the
+transcript when the text is mostly assistant and tool output, about 3x when it
+is mostly user turns (measured with tracemalloc, tests/test_mine_resume_memory.py).
 Format 2 stored every message and rebuilt the whole fold: the decompressed
 record and the parsed one at once, the message list, a re-join of all of it,
 and on save a second serialisation, about 7x the transcript at its peak. Now

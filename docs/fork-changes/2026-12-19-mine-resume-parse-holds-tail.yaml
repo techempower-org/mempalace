@@ -5,7 +5,7 @@ bucket: Fixed
 commit: HEAD
 fork_pr: 759
 area: Performance
-summary: A resumed transcript parse holds about one more copy of the closed text plus O(tail), not the whole transcript several times over
+summary: A resumed transcript parse peaks at about 2x its transcript (about 3x for user-heavy text) plus O(tail), not 7x
 body: |
   A resumed mine of a growing Claude Code transcript reads only the bytes
   after its checkpoint, but its parse still held a whole-transcript-sized
