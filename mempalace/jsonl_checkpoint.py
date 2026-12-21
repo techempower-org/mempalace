@@ -896,7 +896,8 @@ def read_claude_code_jsonl(
     for the bytes read, under the append-only contract in the module
     docstring. When the checkpoint store cannot be used (not private, its
     lock held too long) the file is read in full, in one pass, and nothing is
-    stored.
+    stored. With ``save=False`` (a preview) the store is not touched at all: no
+    directory, no lock file, no prune; the file is read in full.
     """
     if Path(source_file).suffix != ".jsonl":
         return None
@@ -909,6 +910,11 @@ def read_claude_code_jsonl(
         return None
     with fh, contextlib.ExitStack() as held:
         dfd = None
+        if not save:
+            # A preview (mine --dry-run) writes nothing: no store directory, no
+            # lock file, no prune. It reads the file in full, as when the store
+            # cannot be used.
+            return _read_locked(fh, None, source_file, verbatim, save, now)
         try:
             # Lock order, as in checkpoint_dropped: the transcript's inode,
             # then the checkpoint lock.
