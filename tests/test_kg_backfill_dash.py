@@ -97,7 +97,9 @@ def test_the_operator_env_file_still_comes_first(tmp_path):
 
 
 def test_the_last_assignment_wins_as_when_sourced(tmp_path):
-    r = _run(tmp_path, f"MEMPALACE_POSTGRES_DSN=postgresql://old/x\nMEMPALACE_POSTGRES_DSN={FAKE_DSN}\n")
+    r = _run(
+        tmp_path, f"MEMPALACE_POSTGRES_DSN=postgresql://old/x\nMEMPALACE_POSTGRES_DSN={FAKE_DSN}\n"
+    )
     assert r.stdout.split() == ["dsn-ok"], "a later assignment replaces an earlier one"
 
 
@@ -118,8 +120,14 @@ def test_indentation_and_trailing_blanks_are_allowed(tmp_path, line):
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ("MEMPALACE_POSTGRES_DSN=\"host=127.0.0.1 port=1 dbname='fake'\"", "host=127.0.0.1 port=1 dbname='fake'"),
-        ("MEMPALACE_POSTGRES_DSN='host=127.0.0.1 options=\"-c x\"'", 'host=127.0.0.1 options="-c x"'),
+        (
+            "MEMPALACE_POSTGRES_DSN=\"host=127.0.0.1 port=1 dbname='fake'\"",
+            "host=127.0.0.1 port=1 dbname='fake'",
+        ),
+        (
+            "MEMPALACE_POSTGRES_DSN='host=127.0.0.1 options=\"-c x\"'",
+            'host=127.0.0.1 options="-c x"',
+        ),
     ],
 )
 def test_only_one_matching_outer_quote_pair_is_removed(tmp_path, line, expected):
