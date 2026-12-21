@@ -2,7 +2,7 @@ seq: 244
 id: verbatim-always-property-test
 date: '2026-12-20'
 bucket: Added
-commit: HEAD
+commit: e0a49a7
 area: Tests
 summary: Verbatim always gets a mechanism, a property test that every mined drawer is a span of its source
 body: |
