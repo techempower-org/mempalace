@@ -1017,9 +1017,10 @@ def test_a_preview_read_leaves_an_existing_store_byte_for_byte(tmp_path, cp_dir)
     other = tmp_path / "other.jsonl"
     _prime(other, data, len(data))
     old_cp = jc.checkpoint_path(str(other), False)
+    path, _, _ = _two_part(tmp_path)  # its own priming read prunes: age the other one after it
     os.utime(old_cp, (1_000_000_000, 1_000_000_000))  # stale: a prune would remove it
-    path, _, _ = _two_part(tmp_path)
     before = _tree(cp_dir)
+    assert Path(old_cp).name in {Path(k).name for k in before}
     assert jc.read_claude_code_jsonl(str(path), save=False) == _full(path)
     assert _tree(cp_dir) == before, "a preview pruned, locked or saved in the store"
 
