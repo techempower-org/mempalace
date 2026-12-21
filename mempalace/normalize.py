@@ -1150,6 +1150,70 @@ def _format_tool_result(content, tool_name: str, verbatim: bool = False) -> str:
     return "→ " + text
 
 
+def _transcript_pieces(messages: list, last: bool = True) -> list:
+    """The transcript of ``messages`` as pieces, in order: ``("u", text)`` is a
+    user turn, rendered as ``"> " + spellchecked text + "\\n"``, and ``("l",
+    text)`` is literal text. Rendered and joined they give
+    :func:`_messages_to_transcript` exactly; with ``last=False`` the text keeps
+    the newline that function drops at the very end, so the pieces of a
+    prefix of whole blocks can be followed by the pieces of the rest.
+
+    A block is a user turn with the assistant turn after it, or one message
+    alone (:func:`_messages_to_transcript`'s pairing). User text stays raw: the
+    speller in force at render time decides it, as in a full read.
+    """
+    pieces = []
+    i, n = 0, len(messages)
+    while i < n:
+        role, text = messages[i]
+        if role == "user":
+            pieces.append(("u", text))
+            if i + 1 < n and messages[i + 1][0] == "assistant":
+                pieces.append(("l", messages[i + 1][1]))
+                pieces.append(("l", "\n\n"))
+                i += 2
+            else:
+                pieces.append(("l", "\n"))
+                i += 1
+        else:
+            pieces.append(("l", text))
+            pieces.append(("l", "\n\n"))
+            i += 1
+    if last and pieces:
+        pieces[-1] = ("l", pieces[-1][1][:-1])
+    return pieces
+
+
+def _final_block_start(messages: list) -> int:
+    """Where the last block of ``messages`` starts (``len`` when empty). The
+    blocks before it are final: the fold only ever changes the last message,
+    and a role never changes, so their pairing cannot change either."""
+    i, n, start = 0, len(messages), len(messages)
+    while i < n:
+        start = i
+        if messages[i][0] == "user" and i + 1 < n and messages[i + 1][0] == "assistant":
+            i += 2
+        else:
+            i += 1
+    return start
+
+
+def _render_pieces(pieces, spellcheck: bool = True) -> str:
+    """Join pieces (:func:`_transcript_pieces`) into transcript text."""
+    _fix = None
+    if spellcheck:
+        try:
+            from mempalace.spellcheck import spellcheck_user_text
+
+            _fix = spellcheck_user_text
+        except ImportError:
+            _fix = None
+    return "".join(
+        ("> " + (_fix(text) if _fix is not None else text) + "\n") if kind == "u" else text
+        for kind, text in pieces
+    )
+
+
 def _messages_to_transcript(messages: list, spellcheck: bool = True) -> str:
     """Convert [(role, text), ...] to transcript format with > markers."""
     if spellcheck:

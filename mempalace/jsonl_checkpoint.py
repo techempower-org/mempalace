@@ -7,12 +7,28 @@ familiar 2026-12-12 that was 30-48 MB/s of reads for files of 479 MB and
 state at the last complete line it read, and the next mine reads only the
 bytes after it.
 
-What is stored is a function of the file's bytes: the
-:class:`~mempalace.normalize._ClaudeCodeFold` state (messages and
-tool_use_map) and the newest ``timestamp``, both at a byte offset that ends
-on a line feed. Nothing about the palace is in it, so a mine that fails
-after the read leaves a checkpoint that is still true, and the drawer
-reconcile in ``convo_miner._file_chunks_locked`` is unchanged.
+What is stored is a function of the file's bytes, at a byte offset that
+ends on a line feed: the transcript of the blocks that can no longer change
+(every block but the last; see ``normalize._final_block_start``) as pieces,
+the :class:`~mempalace.normalize._ClaudeCodeFold` state of the last block
+(its one or two messages, and tool_use_map), and the newest ``timestamp``.
+Nothing about the palace is in it, so a mine that fails after the read leaves
+a checkpoint that is still true, and the drawer reconcile in
+``convo_miner._file_chunks_locked`` is unchanged.
+
+A resume's peak is the transcript it returns, the stored closed text, and for
+user turns that text spellchecked once more, plus O(tail): about 2x the
+transcript when the text is mostly assistant and tool output, about 3x when it
+is mostly user turns (measured with tracemalloc, tests/test_mine_resume_memory.py).
+Format 2 stored every message and rebuilt the whole fold: the decompressed
+record and the parsed one at once, the message list, a re-join of all of it,
+and on save a second serialisation, about 7x the transcript at its peak. Now
+the closed blocks stay pieces of text: assistant and tool text literal, user
+text raw (the speller reads the entity registry's known names, which change
+between mines, so user turns are spellchecked at read time, as in a full
+read). The record is read and written as a stream, a piece at a time, and the
+pieces are joined once, into the transcript. ``tool_use_map`` (id -> tool
+name) still grows with the file; it is small beside the text.
 
 The contract: sources are append-only
 -------------------------------------
@@ -67,9 +83,12 @@ The checkpoint holds transcript text
 * A checkpoint is written to a fresh temp name (``O_CREAT|O_EXCL``), synced,
   then renamed into place.
 * Each record carries an HMAC-SHA256 under a 32-byte key in the same
-  directory (``checkpoint.key``, 0600). A record whose MAC, schema or size
+  directory (``checkpoint.key``, 0600), over everything before it: a magic
+  line, a JSON header line, then the pieces' UTF-8 bytes (lengths in the
+  header), then a line feed and the MAC. A record whose MAC, schema or size
   (decompressed: at most 4x the transcript plus 1 MiB) is wrong is deleted
-  and the file read in full. The MAC detects corruption and any change made
+  and the file read in full. The pieces are decoded before the MAC is checked
+  (within that size), and none is used unless it holds. The MAC detects corruption and any change made
   without the key; a process running as this user can read the key and
   forge a record, so it is no defence against that user.
 * Two locks, always taken in this order: an ``flock`` on the transcript's
@@ -119,7 +138,7 @@ from . import normalize as _normalize
 
 logger = logging.getLogger(__name__)
 
-CHECKPOINT_FORMAT = 2
+CHECKPOINT_FORMAT = 3
 # Below this a full read is cheap, and no transcript text is copied to disk.
 CHECKPOINT_MIN_BYTES = 4 * 1024 * 1024
 # A checkpoint written longer ago than this belongs to a finished (or
@@ -135,7 +154,9 @@ MINE_LOCK_TIMEOUT_S = 60.0
 SCRUB_LOCK_TIMEOUT_S = 5.0
 _WINDOW = 4096
 _INNER_WINDOWS = 7
-_MAGIC = b"MPCK2\n"
+_MAGIC = b"MPCK3\n"
+_KINDS = ("u", "l")
+_MAC_HEX = 64
 _KEY_NAME = "checkpoint.key"
 _KEY_BYTES = 32
 _CKPT_SUFFIX = ".ckpt"
@@ -337,6 +358,23 @@ def _write_new(dfd: int, data: bytes) -> str:
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view) :]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        _unlink(dfd, tmp)
+        raise
+    os.close(fd)
+    return tmp
+
+
+def _write_new_stream(dfd: int, write) -> str:
+    """As :func:`_write_new`, the content written by ``write(file)``."""
+    tmp = f".{secrets.token_hex(12)}{_TMP_SUFFIX}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+    try:
+        os.fchmod(fd, 0o600)  # whatever the umask
+        with os.fdopen(os.dup(fd), "wb") as out:
+            write(out)
         os.fsync(fd)
     except BaseException:
         os.close(fd)
@@ -575,7 +613,7 @@ def _is_int(x) -> bool:
     return type(x) is int
 
 
-def _valid_record(rec) -> bool:
+def _valid_header(rec) -> bool:
     if not isinstance(rec, dict):
         return False
     try:
@@ -592,11 +630,13 @@ def _valid_record(rec) -> bool:
             and type(rec["saved_at"]) in (int, float)
             and math.isfinite(rec["saved_at"])
             and (rec["latest"] is None or isinstance(rec["latest"], str))
-            and isinstance(rec["messages"], list)
+            and isinstance(rec["open"], list)
+            and len(rec["open"]) <= 2
             and isinstance(rec["tool_use_map"], list)
+            and isinstance(rec["pieces"], list)
         ):
             return False
-        for item in rec["messages"]:
+        for item in rec["open"]:
             if not (
                 isinstance(item, list)
                 and len(item) == 2
@@ -612,6 +652,16 @@ def _valid_record(rec) -> bool:
                 and len(item) == 2
                 and type(item[0]) in (str, int, float, bool)
                 and item[0]
+            ):
+                return False
+        for item in rec["pieces"]:
+            # a user piece is a message's text, never empty
+            if not (
+                isinstance(item, list)
+                and len(item) == 2
+                and item[0] in _KINDS
+                and _is_int(item[1])
+                and item[1] >= (1 if item[0] == "u" else 0)
             ):
                 return False
     except (KeyError, TypeError):
@@ -638,7 +688,7 @@ def _decompressed_cap(source_size: int) -> int:
 
 
 def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
-    """The stored (fold, tsfold, offset) if it is authentic and still
+    """The stored (fold, pieces, tsfold, offset) if it is authentic and still
     describes this file; otherwise None, and a stale or bad checkpoint is
     deleted."""
     name = _ckpt_name(source_file, verbatim)
@@ -652,16 +702,17 @@ def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
     cap = _decompressed_cap(st.st_size)
     try:
         with os.fdopen(cfd, "rb") as raw, gzip.GzipFile(fileobj=raw, mode="rb") as gz:
-            blob = gz.read(cap + 1)
+            got = _read_record(dfd, gz, cap)
     except Exception:  # BadGzipFile, EOFError, zlib.error, OSError
+        got = None
+    if got is None:
         _unlink(dfd, name)
         return None
+    rec, pieces = got
+    offset = rec["offset"]
     try:
-        rec = _authentic_record(dfd, blob, cap)
-        offset = rec["offset"] if rec is not None else None
         ok = (
-            rec is not None
-            and rec["format"] == CHECKPOINT_FORMAT
+            rec["format"] == CHECKPOINT_FORMAT
             and rec["parser"] == _parser_id()
             and rec["path"] == _key_path(source_file)
             and rec["verbatim"] is bool(verbatim)
@@ -678,38 +729,70 @@ def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
         return None
     fold = _normalize._ClaudeCodeFold(
         verbatim=verbatim,
-        messages=[(role, text) for role, text in rec["messages"]],
+        messages=[(role, text) for role, text in rec["open"]],
         tool_use_map={k: v for k, v in rec["tool_use_map"]},
     )
-    return fold, _TimestampFold(rec["latest"]), offset
+    return fold, pieces, _TimestampFold(rec["latest"]), offset
 
 
-def _authentic_record(dfd: int, blob: bytes, cap: int):
-    """The record in ``blob`` if its size, MAC and schema are good, else None."""
-    head = len(_MAGIC) + 64 + 1
-    if len(blob) > cap or len(blob) < head or not blob.startswith(_MAGIC):
-        return None
-    mac, body = blob[len(_MAGIC) : head - 1], blob[head:]
-    if blob[head - 1 : head] != b"\n":
-        return None
+def _read_record(dfd: int, gz, cap: int):
+    """``(header, pieces)`` from the decompressed stream ``gz`` if its size,
+    schema and MAC are good, else None. Read a piece at a time: nothing is
+    held twice."""
     try:
         key = _key(dfd)
     except OSError:
         return None
-    want = hmac.new(key, body, hashlib.sha256).hexdigest().encode("ascii")
-    if not hmac.compare_digest(mac, want):
+    mac = hmac.new(key, digestmod=hashlib.sha256)
+    if gz.read(len(_MAGIC)) != _MAGIC:
         return None
+    mac.update(_MAGIC)
+    left = cap - len(_MAGIC)
+    line = gz.readline(left + 1)
+    if not line.endswith(b"\n") or len(line) > left:
+        return None
+    left -= len(line)
+    mac.update(line)
     try:
-        rec = json.loads(body.decode("ascii"))
+        rec = json.loads(line.decode("ascii"))
     except (UnicodeDecodeError, ValueError):
         return None
-    return rec if _valid_record(rec) else None
+    if not _valid_header(rec):
+        return None
+    if sum(n for _, n in rec["pieces"]) + 1 + _MAC_HEX > left:
+        return None
+    pieces = []
+    for kind, n in rec["pieces"]:
+        data = gz.read(n)
+        if len(data) != n:
+            return None
+        mac.update(data)
+        try:
+            pieces.append((kind, data.decode("utf-8", "surrogatepass")))
+        except UnicodeDecodeError:
+            return None
+        del data
+    trailer = gz.read(1 + _MAC_HEX + 1)
+    mac.update(b"\n")  # the separator is signed too: the MAC covers every byte before it
+    want = mac.hexdigest().encode("ascii")
+    if len(trailer) != 1 + _MAC_HEX or trailer[:1] != b"\n":
+        return None
+    if not hmac.compare_digest(trailer[1:], want):
+        return None
+    return rec, pieces
 
 
-def _save(dfd, source_file, verbatim, st, fd, offset, messages, tool_use_map, latest, now) -> bool:
-    """Publish the state at ``offset``. Called under the transcript's lock;
+def _utf8_len(text: str) -> int:
+    return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
+
+
+def _save(
+    dfd, source_file, verbatim, st, fd, offset, pieces, open_messages, tool_use_map, latest, now
+) -> bool:
+    """Publish the state at ``offset``: the closed blocks' ``pieces`` and the
+    last block's ``open_messages``. Called under the transcript's lock;
     returns False (nothing written) when the path no longer names the inode
-    that was read."""
+    that was read. Written as a stream, a piece at a time."""
     try:
         cur = os.stat(source_file, follow_symlinks=False)
     except OSError:
@@ -731,13 +814,26 @@ def _save(dfd, source_file, verbatim, st, fd, offset, messages, tool_use_map, la
         "fingerprint": _fingerprint(fd, offset),
         "saved_at": now,
         "latest": latest,
-        "messages": [[role, text] for role, text in messages],
+        "open": [[role, text] for role, text in open_messages],
         "tool_use_map": [[k, v] for k, v in tool_use_map.items()],
+        "pieces": [[kind, _utf8_len(text)] for kind, text in pieces],
     }
-    body = json.dumps(rec, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    mac = hmac.new(_key(dfd), body, hashlib.sha256).hexdigest().encode("ascii")
-    data = gzip.compress(_MAGIC + mac + b"\n" + body, compresslevel=1, mtime=0)
-    tmp = _write_new(dfd, data)
+    head = json.dumps(rec, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n"
+    mac = hmac.new(_key(dfd), digestmod=hashlib.sha256)
+
+    def write(out) -> None:
+        with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=1, mtime=0) as gz:
+            for chunk in (_MAGIC, head):
+                mac.update(chunk)
+                gz.write(chunk)
+            for _, text in pieces:
+                data = text.encode("utf-8", "surrogatepass")
+                mac.update(data)
+                gz.write(data)
+            mac.update(b"\n")
+            gz.write(b"\n" + mac.hexdigest().encode("ascii"))
+
+    tmp = _write_new_stream(dfd, write)
     try:
         os.replace(tmp, _ckpt_name(source_file, verbatim), src_dir_fd=dfd, dst_dir_fd=dfd)
     except BaseException:
@@ -834,10 +930,10 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
     size = st.st_size
     loaded = _load(dfd, source_file, verbatim, st, fd, now) if dfd is not None else None
     if loaded is not None:
-        fold, tsfold, offset = loaded
+        fold, prefix, tsfold, offset = loaded
     else:
         fold = _normalize._ClaudeCodeFold(verbatim=verbatim)
-        tsfold, offset = _TimestampFold(), 0
+        prefix, tsfold, offset = [], _TimestampFold(), 0
     fh.seek(offset)
     pos = offset
     complete_end = offset
@@ -853,17 +949,32 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
         pos += len(raw)
         complete_end = pos
 
-    state = (list(fold.messages), dict(fold.tool_use_map), tsfold.latest)
+    # the state at complete_end (the messages are immutable tuples)
+    messages, tool_use_map, latest = list(fold.messages), dict(fold.tool_use_map), tsfold.latest
     if partial:
         _feed_line(fold, tsfold, partial, at_start=complete_end == 0)
-    transcript = fold.result()
-    if transcript is None:
+    if not prefix and len(fold.messages) < 2:
         # Not a Claude Code session (or not yet two messages): the full
         # readers decide, exactly as before.
         return None
+    transcript = _normalize._render_pieces(prefix + _normalize._transcript_pieces(fold.messages))
     if dfd is not None and save and complete_end > offset and size >= CHECKPOINT_MIN_BYTES:
+        cut = _normalize._final_block_start(messages)
+        closed = prefix + _normalize._transcript_pieces(messages[:cut], last=False)
         try:
-            _save(dfd, source_file, verbatim, st, fd, complete_end, *state, now)
+            _save(
+                dfd,
+                source_file,
+                verbatim,
+                st,
+                fd,
+                complete_end,
+                closed,
+                messages[cut:],
+                tool_use_map,
+                latest,
+                now,
+            )
         except OSError:
             logger.warning("mine checkpoint: write failed", exc_info=True)
     return transcript, tsfold.latest

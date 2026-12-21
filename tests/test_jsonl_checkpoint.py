@@ -160,11 +160,19 @@ def fed(monkeypatch):
     return counter
 
 
+def _split(blob):
+    """(header, the pieces' bytes, MAC) of a format-3 record: a magic line, a
+    JSON header line, the pieces, a line feed and the MAC."""
+    assert blob.startswith(jc._MAGIC)
+    nl = blob.index(b"\n", len(jc._MAGIC))
+    end = len(blob) - 1 - jc._MAC_HEX
+    assert blob[end : end + 1] == b"\n"
+    return json.loads(blob[len(jc._MAGIC) : nl]), blob[nl + 1 : end], blob[end + 1 :]
+
+
 def _record(path, verbatim=False):
-    """The stored record (the body after the magic line and the MAC line)."""
-    blob = gzip.decompress(Path(jc.checkpoint_path(str(path), verbatim)).read_bytes())
-    head = len(jc._MAGIC) + 65
-    return json.loads(blob[head:])
+    """The stored record's header."""
+    return _split(gzip.decompress(Path(jc.checkpoint_path(str(path), verbatim)).read_bytes()))[0]
 
 
 def _checkpoint_offset(path):
@@ -444,22 +452,23 @@ def test_a_checkpoint_untouched_for_30_days_is_pruned(tmp_path, cp_dir):
 # ── round 2 (xreview r1 on #698): the store is private, authentic, locked, expiring ──
 
 
-def _forge(path, mutate, *, remac=True, verbatim=False):
-    """Rewrite the stored record through ``mutate(rec)``; re-signed with the
-    directory key when ``remac``, else keeping the old MAC."""
+def _forge(path, mutate, *, remac=True, verbatim=False, body=None):
+    """Rewrite the stored record's header through ``mutate(rec)`` (and its
+    pieces' bytes through ``body(data)``); re-signed with the directory key
+    when ``remac``, else keeping the old MAC."""
     import hashlib
     import hmac
 
     cp = Path(jc.checkpoint_path(str(path), verbatim))
-    blob = gzip.decompress(cp.read_bytes())
-    head = len(jc._MAGIC) + 65
-    mac, rec = blob[len(jc._MAGIC) : head - 1], json.loads(blob[head:])
+    rec, data, mac = _split(gzip.decompress(cp.read_bytes()))
     mutate(rec)
-    body = json.dumps(rec, separators=(",", ":")).encode("ascii")
+    if body is not None:
+        data = body(data)
+    signed = jc._MAGIC + json.dumps(rec, separators=(",", ":")).encode("ascii") + b"\n" + data
     if remac:
         key = (cp.parent / jc._KEY_NAME).read_bytes()
-        mac = hmac.new(key, body, hashlib.sha256).hexdigest().encode()
-    cp.write_bytes(gzip.compress(jc._MAGIC + mac + b"\n" + body))  # keeps 0600
+        mac = hmac.new(key, signed + b"\n", hashlib.sha256).hexdigest().encode()
+    cp.write_bytes(gzip.compress(signed + b"\n" + mac))  # keeps 0600
 
 
 def _two_part(tmp_path, n=10, needle=b"Question 6"):
@@ -559,7 +568,7 @@ def test_a_record_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
     path, data, cut = _two_part(tmp_path)
 
     def invent(rec):
-        rec["messages"][0][1] = "INVENTED"
+        rec["open"][0][1] = "INVENTED"
         rec["latest"] = "2099-01-01T00:00:00Z"
 
     _forge(path, invent, remac=False)
@@ -573,9 +582,16 @@ def test_a_record_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda r: r["messages"].append([7, "x"]),
-        lambda r: r["messages"].append(["system", "x"]),
-        lambda r: r["messages"].append(["user", 3]),
+        lambda r: r["open"].append([7, "x"]),
+        lambda r: r["open"].append(["system", "x"]),
+        lambda r: r["open"].append(["user", 3]),
+        lambda r: r["open"].extend([["user", "x"], ["assistant", "y"]]),  # three open messages
+        lambda r: r["pieces"].append(["x", 0]),
+        lambda r: r["pieces"].append(["l", -1]),
+        lambda r: r["pieces"].append(["u", 0]),  # an empty user turn
+        lambda r: r["pieces"].append(["l", 1.5]),
+        lambda r: r["pieces"][0].__setitem__(1, r["pieces"][0][1] + 1),  # lengths past the pieces
+        lambda r: r.pop("pieces"),
         lambda r: r.__setitem__("latest", 5),
         lambda r: r["tool_use_map"].append([["a"], "Bash"]),
         lambda r: r.__setitem__("offset", "12"),
@@ -586,6 +602,28 @@ def test_a_record_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
 def test_a_signed_record_with_a_bad_schema_is_dropped(tmp_path, cp_dir, fed, mutate):
     path, data, cut = _two_part(tmp_path)
     _forge(path, mutate)
+    fed["bytes"] = 0
+    assert jc.read_claude_code_jsonl(str(path)) == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_pieces_changed_without_the_key_are_dropped(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, lambda r: None, remac=False, body=lambda b: b.replace(b"Question", b"INVENTED"))
+    fed["bytes"] = 0
+    got = jc.read_claude_code_jsonl(str(path))
+    assert got == _full(path)
+    assert "INVENTED" not in got[0]
+    assert fed["bytes"] == len(data)
+
+
+def test_a_signed_piece_that_is_not_utf8_is_dropped(tmp_path, cp_dir, fed):
+    path, data, cut = _two_part(tmp_path)
+
+    def bad(rec):
+        rec["pieces"].append(["l", 2])
+
+    _forge(path, bad, body=lambda b: b + b"\xff\xfe")
     fed["bytes"] = 0
     assert jc.read_claude_code_jsonl(str(path)) == _full(path)
     assert fed["bytes"] == len(data)
@@ -923,3 +961,30 @@ def test_a_rewrite_stops_if_the_store_moved_before_it(tmp_path, cp_dir, monkeypa
     with pytest.raises(jc.CheckpointDirUnsafe, match="moved"):
         with jc.checkpoint_dropped(str(path)):
             pytest.fail("the rewrite ran after the store moved")
+
+
+def _swap_open_text(rec):
+    # same length, valid UTF-8, schema-valid: only the MAC can tell
+    role, text = rec["open"][-1]
+    rec["open"][-1] = [role, "X" * len(text)]
+
+
+def test_a_header_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
+    """Round 1 review: an equal-length, schema-valid header change with the old MAC kept falls back to a full read."""
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, _swap_open_text, remac=False)
+    fed["bytes"] = 0
+    got = jc.read_claude_code_jsonl(str(path))
+    assert got == _full(path)
+    assert fed["bytes"] == len(data)
+
+
+def test_the_same_header_change_re_signed_is_used_control(tmp_path, cp_dir, fed):
+    """Control for the test above: re-signed with the key, the changed header is read, so that test can see a
+    reader that skips the header's MAC."""
+    path, data, cut = _two_part(tmp_path)
+    _forge(path, _swap_open_text, remac=True)
+    fed["bytes"] = 0
+    got = jc.read_claude_code_jsonl(str(path))
+    assert got != _full(path)
+    assert fed["bytes"] < len(data)
