@@ -205,6 +205,63 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/dream/nightly.py`
 
 
+- **a re-mine keeps a drawer's judged_class / judged_at / judges, and new text under a judged drawer is marked for a re-judge** ([`7628458`](https://github.com/techempower-org/mempalace/commit/7628458))
+  A re-mine re-files a drawer under the same id with metadata built from the
+  source alone. The postgres upsert set metadata = EXCLUDED.metadata, so a
+  drawer flagged chatter or stale lost its three judged keys and came back into
+  default search on the next nightly mine of a growing transcript (#639).
+  Every backend now follows one rule (mempalace/backends/judged.py):
+  - a judged key the stored row has and the incoming metadata does not set is
+    carried forward; a key the incoming metadata sets wins; every other key is
+    replaced as before;
+  - when the text under a judged drawer changes and the write brings no new
+    verdict, the flag stays and judged_rejudge is set to the judged_at it no
+    longer covers. A drawer needs a re-judge while judged_rejudge equals its
+    judged_at; a later verdict writes a new judged_at, so the mark goes stale
+    without a delete.
+  postgres does it inside its upsert statement (no extra round trip);
+  sqlite_exact and rust_exact read the stored row inside the write transaction;
+  pgvector, qdrant and milvus read the stored rows by id before the replacing
+  write (one get per upsert, not atomic with it; the incoming text is compared
+  after the backend's own NUL/surrogate cleaning). Chroma's upsert already keeps
+  omitted keys, so the flag survives there; chroma sets no re-judge mark (a read
+  before every chroma write broke its lock and fake-collection contracts; the
+  production palace is postgres). Metadata-only update() already merged on every
+  backend; a document update on sqlite_exact and the get-merge-upsert backends
+  now marks too.
+  The project miner re-files a changed source by deleting its drawers and
+  inserting the fresh chunks, so the upsert there found no stored row to carry
+  from. Both of its write paths (process_file and the prepared-file path) now
+  go through one step (_purge_for_rebuild). On a backend whose upsert carries
+  the stored keys itself (postgres), only the drawers the fresh chunks do not
+  reuse are deleted and the rest are rewritten in place, so the statement
+  carries their verdicts atomically: a triage write made while the mine runs
+  is neither undone nor lost. Elsewhere every drawer of the source is deleted
+  after its judged rows are read (snapshot_judged), and the same rule is
+  applied to every fresh chunk whose drawer id comes back
+  (carry_from_snapshot); a verdict written between that read and the insert is
+  those backends' stated non-atomic bound. A chunk that is gone keeps nothing.
+  A failed or incomplete read (metadata that does not line up with its ids, a
+  flagged row that does not come back) deletes nothing and the next mine
+  retries. Bound: when the rebuild
+  itself fails after the purge, its cleanup deletes the source's drawers and
+  the flags go with them, as the drawers do. The incremental convo miner
+  already upserts over existing ids, so the backends' carry covers it.
+  A document update on postgres goes through the base read-merge-upsert. It
+  used to copy the judged keys it had read, so a verdict written between that
+  read and the write was replaced by the older copy, and the new text was not
+  marked. A collection whose upsert carries the stored keys itself (postgres)
+  now gets none of them copied: the statement carries the current verdict and
+  marks the text. An id repeated in one batch carries from its earlier
+  occurrence, as a sequential write would, a verdict the earlier one brings
+  included. Bound: on pgvector, qdrant and
+  milvus the carry is a read and then a separate write, so a verdict cleared in
+  between can come back; closing that needs a version check in each adapter.
+
+  *Tests:* test_judged_keys_survive_upsert.py (one scenario on sqlite_exact, rust_exact, qdrant, pgvector, milvus-lite; chroma keeps the flag; the update merge; a repeated id), three postgres cases in test_backends_postgres.py (one a verdict written mid-update), and test_judged_keys_survive_purge.py (both project-miner paths, a changed chunk, a gone chunk, a failed or incomplete read, paging, a verdict written while a mine runs on an atomic-carry store, only gone chunks deleted there)
+  *Files:* `mempalace/miner.py`, `mempalace/backends/judged.py`, `mempalace/backends/base.py`, `mempalace/backends/embedding_wrapper.py`, `mempalace/backends/postgres.py`, `mempalace/backends/sqlite_exact.py`, `mempalace/backends/pgvector.py`, `mempalace/backends/qdrant.py`, `mempalace/backends/milvus.py`, `tests/test_judged_keys_survive_upsert.py`, `tests/test_backends_postgres.py`, `tests/test_judged_keys_survive_purge.py`
+
+
 ## [2026-12-18]
 
 

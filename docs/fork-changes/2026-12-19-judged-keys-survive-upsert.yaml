@@ -2,7 +2,7 @@ seq: 232
 id: judged-keys-survive-upsert
 date: '2026-12-19'
 bucket: Fixed
-commit: HEAD
+commit: '7628458'
 area: Reliability
 summary: a re-mine keeps a drawer's judged_class / judged_at / judges, and new text under a judged drawer is marked for a re-judge
 body: |

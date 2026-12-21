@@ -312,6 +312,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | A palace-public declaration also leaves out a hidden custom field equal to a declared value | — | [`c9a0dcf`](https://github.com/techempower-org/mempalace/commit/c9a0dcf) |
 | a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path | — | [`070eb9b`](https://github.com/techempower-org/mempalace/commit/070eb9b) |
 | the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is | — | [`2fc7b64`](https://github.com/techempower-org/mempalace/commit/2fc7b64) |
+| a re-mine keeps a drawer's judged_class / judged_at / judges, and new text under a judged drawer is marked for a re-judge | — | [`7628458`](https://github.com/techempower-org/mempalace/commit/7628458) |
 | the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug | — | [`6d03565`](https://github.com/techempower-org/mempalace/commit/6d03565) |
 | auto-query fires on design intent (design, propose, a new hook/guard/tool) and searches all wings for prior art | — | [`c309d0b`](https://github.com/techempower-org/mempalace/commit/c309d0b) |
 | drawers above chunk_size are redacted whole before splitting, so no secret straddles a cut | — | [`6c03766`](https://github.com/techempower-org/mempalace/commit/6c03766) |
