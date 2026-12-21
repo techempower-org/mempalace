@@ -685,3 +685,163 @@ def test_a_spaced_drawer_id_is_free_text_and_still_redacted_the_bound():
     assert R.redact_metadatas({"drawer_id": text}) == {
         "drawer_id": "/srv/my data/key=" + P(body) + ".jsonl"
     }
+
+
+# --- the identity exemption is by value: only a path keeps it (post-merge review of #746, round 4) ---------------
+# Fixed distinct bytes, so a failure reproduces exactly.
+FIXED = bytes([0x3C, 0x91, 0x07, 0xE2, 0x5A, 0xB8, 0x14, 0x6F])
+
+
+@pytest.mark.parametrize("field", ["source_file", "source_path", "drawer_id", "id", "ids"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "GROUP_KEY=[" + _hex(FIXED, sep=",") + "]",  # one identifier, no space, not a path
+        "GROUP_KEY = [" + _hex(FIXED) + "]",  # a statement with spaces, not a path
+        "notes:GROUP_KEY=[" + _dec(FIXED, sep=",") + "]",
+        "GROUP_KEY = [" + _hex(FIXED) + "]; // from the device",  # a separator only after the array
+    ],
+    ids=["identifier", "spaced", "relative", "trailing-comment"],
+)
+def test_a_key_literal_in_an_identity_field_that_is_no_path_is_redacted(field, value):
+    out = R.redact_metadatas({field: value})[field]
+    assert out != value
+    assert (
+        _hex(FIXED, sep=",") not in out
+        and _hex(FIXED) not in out
+        and _dec(FIXED, sep=",") not in out
+    )
+    assert "[redacted bytes" in out
+
+
+@pytest.mark.parametrize("field", ["source_file", "source_path"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/data/key=[" + _dec(FIXED, sep=",") + "].bin",
+        "~/notes/key=[" + _dec(FIXED, sep=",") + "].md",
+        "C:\\data\\key=[" + _dec(FIXED, sep=",") + "].bin",
+        "C:/data/key=[" + _dec(FIXED, sep=",") + "].bin",
+    ],
+    ids=["absolute", "home", "windows-backslash", "windows-slash"],
+)
+def test_a_path_in_an_identity_field_keeps_its_bytes(field, path):
+    assert R.redact_metadatas({field: path}) == {field: path}
+
+
+def test_a_path_shaped_value_over_two_lines_is_no_path():
+    value = "/srv/data/x.bin\nGROUP_KEY = [" + _hex(FIXED) + "]"
+    out = R.redact_metadatas({"source_file": value})["source_file"]
+    assert _hex(FIXED) not in out
+
+
+# --- a quote conflict with an opening bracket never hides the next named array (round 4 finding 4) ---------------
+SECOND = bytes([0xA1, 0x2B, 0xC3, 0x4D, 0xE5, 0x6F, 0x17, 0x89])
+
+
+def test_an_opening_bracket_in_the_conflict_string_never_hides_the_next_array():
+    text = (
+        "GROUP_KEY = [0,1,2,3,4,5,6,7, Byte::<'a>::VALUE, b']', 'b [ c', 9]; OTHER_KEY = [\n"
+        + _dec(SECOND, sep=",")
+        + "];"
+    )
+    out = R.redact(text)
+    assert _dec(SECOND, sep=",") not in out
+    for x in SECOND:
+        assert f",{x}," not in out and f"\n{x}," not in out and f",{x}]" not in out
+    # the exact output: one span from the first opener through the second array's closer
+    start = text.index("[")
+    end = text.rindex("]") + 1
+    assert out == text[:start] + P(text[start:end]) + text[end:]
+
+
+def test_the_ordinary_two_array_line_still_gives_two_spans():
+    # control: with no conflict each array keeps its own span and the text between stays
+    a = "[" + _hex(FIXED) + "]"
+    b = "[" + _hex(SECOND) + "]"
+    assert R.redact("GROUP_KEY = " + a + "; OTHER_KEY = " + b + ";") == (
+        "GROUP_KEY = " + P(a) + "; OTHER_KEY = " + P(b) + ";"
+    )
+
+
+TAIL = bytes([0x55, 0x66, 0x77, 0x88])
+
+
+def test_a_swallowed_array_is_covered_through_its_own_closer_past_a_char_literal():
+    # the second array's match stops at a char literal; its own tail (not just the match) bounds the span
+    text = (
+        "GROUP_KEY = [0,1,2,3,4,5,6,7, Byte::<'a>::VALUE, b']', 'b [ c', 9]; OTHER_KEY = [\n"
+        + _dec(SECOND, sep=",")
+        + ", b'x', "
+        + _dec(TAIL, sep=",")
+        + "];"
+    )
+    assert R.redact(text[text.index("OTHER_KEY") :]).count("[redacted bytes") == 1, "precondition"
+    out = R.redact(text)
+    for x in SECOND + TAIL:
+        assert (
+            f",{x}," not in out
+            and f" {x}," not in out
+            and f",{x}]" not in out
+            and f"\n{x}," not in out
+        )
+    assert out.endswith(";") and out.count("[redacted bytes") == 1
+
+
+def test_an_unnamed_array_taken_in_by_a_fallback_tail_does_not_grow_the_span():
+    # only a named array grows the span: a plain counts list on the next lines stays in clear
+    counts = _dec(SECOND, sep=",")
+    text = (
+        "GROUP_KEY = [0,1,2,3,4,5,6,7, Byte::<'a>::VALUE, b']', 'b [ c', 9]; counts = [\n"
+        + counts
+        + "];"
+    )
+    out = R.redact(text)
+    assert out.endswith("\n" + counts + "];")
+
+
+# --- round 1 of the follow-up: no opener budget to exhaust; a path is any one line with a separator before the array
+
+
+def test_many_openers_before_the_next_array_never_exhaust_the_extension():
+    text = (
+        "GROUP_KEY = [0,1,2,3,4,5,6,7, Byte::<'a>::VALUE, b']', 'b [ c', 9]; /* "
+        + "[" * 300
+        + " */ OTHER_KEY = [\n"
+        + _dec(SECOND, sep=",")
+        + "];"
+    )
+    out = R.redact(text)
+    assert _dec(SECOND, sep=",") not in out
+    start = text.index("[")
+    end = text.rindex("]") + 1
+    assert out == text[:start] + P(text[start:end]) + ";"
+
+
+def test_a_swallowed_brace_array_is_covered_and_a_later_array_keeps_its_own_span():
+    third = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x99])
+    first = "GROUP_KEY = [0,1,2,3,4,5,6,7, Byte::<'a>::VALUE, b']', 'b [ c', 9]; OTHER_KEY = {\n"
+    swallowed = first + _hex(SECOND, sep=",") + "}"
+    later = "{\n" + _hex(third, sep=",") + "}"
+    text = swallowed + ";\nSECRET_KEY = " + later + ";"
+    out = R.redact(text)
+    assert _hex(SECOND, sep=",") not in out and _hex(third, sep=",") not in out
+    start = text.index("[")
+    assert out == text[:start] + P(swallowed[start:]) + ";\nSECRET_KEY = " + P(later) + ";"
+
+
+@pytest.mark.parametrize("field", ["source_file", "source_path"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "data/key=[" + _dec(FIXED, sep=",") + "].bin",
+        "./data/key=[" + _dec(FIXED, sep=",") + "].bin",
+        "../key=[" + _dec(FIXED, sep=",") + "].bin",
+        "\\\\host\\share\\key=[" + _dec(FIXED, sep=",") + "].bin",
+        "file:///srv/key=[" + _dec(FIXED, sep=",") + "].bin",
+        "s3://bucket/key=[" + _dec(FIXED, sep=",") + "].bin",
+    ],
+    ids=["relative", "dot-relative", "parent", "unc", "file-uri", "s3-uri"],
+)
+def test_relative_unc_and_uri_paths_keep_their_bytes(field, path):
+    assert R.redact_metadatas({field: path}) == {field: path}

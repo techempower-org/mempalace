@@ -2130,6 +2130,41 @@ def _bytes_close(text: str, end: int, opener: str, token: re.Pattern) -> int:
     return -1
 
 
+def _bytes_candidate(text: str, i: int) -> "re.Match | None":
+    """The byte array opening at ``i`` when the byte pass would redact it on its own, else None."""
+    n = _BYTE_ARRAY.match(text, i)
+    if not n:
+        return None
+    found = _BYTES_NUMBER.findall(_BYTES_COMMENT_RX.sub(" ", n.group(0)))
+    if len({v.lower().replace("_", "") for v in found}) < _BYTES_MIN_DISTINCT:
+        return None
+    return n if _bytes_named_key(text, i) else None
+
+
+_BYTES_OPENER = re.compile(r"[\[{]")
+
+
+def _bytes_extend(text: str, lo: int, end: int) -> int:
+    """``end``, moved past every named array whose opener the span ``[lo, end)`` takes in.
+
+    A tail read that found no closer runs to the end of its line (``_bytes_tail``), and that can take in the
+    opener of the next named array while its values stay on the following lines; the scan then resumes after
+    the opener and never finds that array (post-merge review of #746: ``'b [ c'`` in a conflicting tail).
+    The span grows to that array's own end instead, so it only ever covers more. Every opener inside the
+    span is tried once, in one forward pass with no budget: openers in a comment or a string cannot use up
+    a count and hide the array after them (review of the follow-up, round 1). An unnamed array does not
+    grow the span. This is not a nested-array parser: the original array's own raw tail (#767) is unchanged."""
+    i = lo
+    while True:
+        o = _BYTES_OPENER.search(text, i, end)
+        if o is None:
+            return end
+        n = _bytes_candidate(text, o.start())
+        if n is not None:
+            end = max(end, _bytes_tail(text, n))
+        i = o.start() + 1
+
+
 def _redact_byte_arrays(text: str) -> str:
     if "[" not in text and "{" not in text:
         return text
@@ -2144,7 +2179,7 @@ def _redact_byte_arrays(text: str) -> str:
         values = {v.lower().replace("_", "") for v in found}
         if len(values) < _BYTES_MIN_DISTINCT or not _bytes_named_key(text, m.start()):
             continue
-        end = _bytes_tail(text, m)
+        end = _bytes_extend(text, m.end(), _bytes_tail(text, m))
         out.append(text[pos : m.start()])
         out.append(_placeholder("bytes", text[m.start() : end]))
         pos = scan = end
@@ -2795,6 +2830,15 @@ def _redact_value(value, skip_hex: bool = False):
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
 _PATH_FIELD = re.compile(r"source_file|source_path")
+# The byte-array exemption goes by value, not by key alone (post-merge review of #746): only a value that
+# reads as one path (absolute, home-relative or a drive letter, one line) keeps it. Any other value under
+# an identity key, a key literal written straight into source_file for one, goes through the byte pass.
+# Bound: a path whose own name spells a key-named byte array keeps it, since that path is the identity.
+# One line, and a path separator (/ or \\) before the first opener: absolute, relative, UNC and URI paths
+# all qualify; a key statement ("GROUP_KEY=[...]", "notes:KEY = [...]") has no separator before its
+# array and goes through the byte pass. Writers store an absolute path here (the miners resolve it), so
+# the wider shape only keeps other writers' paths from being rewritten (review round 1 of the follow-up).
+_PATH_VALUE = re.compile(r"[^\n\r\[{]*[/\\][^\n\r]*")
 
 
 def _redact_metadata(meta):
@@ -2808,10 +2852,10 @@ def _redact_metadata(meta):
             and isinstance(v, str)
             and _ONE_IDENTIFIER.fullmatch(v)
         ):
-            out[k] = redact(v, skip_shapes=True, skip_bytes=True)
+            out[k] = redact(v, skip_shapes=True, skip_bytes=bool(_PATH_VALUE.fullmatch(v)))
         elif isinstance(k, str) and _PATH_FIELD.fullmatch(k) and isinstance(v, str):
             # a path with a space is still the drawer's identity: every rule but the byte-array one applies
-            out[k] = redact(v, skip_bytes=True)
+            out[k] = redact(v, skip_bytes=bool(_PATH_VALUE.fullmatch(v)))
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out
