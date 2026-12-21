@@ -257,6 +257,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included. Bound: on pgvector, qdrant and
   milvus the carry is a read and then a separate write, so a verdict cleared in
   between can come back; closing that needs a version check in each adapter.
+  Bounds of the atomic-carry rebuild (review round 2): it carries verdicts by
+  drawer id and is not an atomic source rebuild. The gone ids are deleted
+  before any fresh chunk is written; if that delete fails, nothing is written
+  and the next mine retries, but a backend that commits part of a delete
+  before raising can lose some gone rows. A drawer whose id changes (the
+  source is filed to another room, or its chunks shift) is a new drawer: the
+  old id is deleted and its verdict is not carried. Two mines of one source
+  rely on the mine lock to serialize the check, delete, write and cleanup;
+  without it, mines that pick different rooms can interleave into a mixed
+  state.
 
   *Tests:* test_judged_keys_survive_upsert.py (one scenario on sqlite_exact, rust_exact, qdrant, pgvector, milvus-lite; chroma keeps the flag; the update merge; a repeated id), three postgres cases in test_backends_postgres.py (one a verdict written mid-update), and test_judged_keys_survive_purge.py (both project-miner paths, a changed chunk, a gone chunk, a failed or incomplete read, paging, a verdict written while a mine runs on an atomic-carry store, only gone chunks deleted there)
   *Files:* `mempalace/miner.py`, `mempalace/backends/judged.py`, `mempalace/backends/base.py`, `mempalace/backends/embedding_wrapper.py`, `mempalace/backends/postgres.py`, `mempalace/backends/sqlite_exact.py`, `mempalace/backends/pgvector.py`, `mempalace/backends/qdrant.py`, `mempalace/backends/milvus.py`, `tests/test_judged_keys_survive_upsert.py`, `tests/test_backends_postgres.py`, `tests/test_judged_keys_survive_purge.py`
