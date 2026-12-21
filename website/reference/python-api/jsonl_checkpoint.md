@@ -192,4 +192,5 @@ and ``authored_at`` equals ``convo_miner._extract_authored_at(source_file)``
 for the bytes read, under the append-only contract in the module
 docstring. When the checkpoint store cannot be used (not private, its
 lock held too long) the file is read in full, in one pass, and nothing is
-stored.
+stored. With ``save=False`` (a preview) the store is not touched at all: no
+directory, no lock file, no prune; the file is read in full.
