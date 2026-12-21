@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| a key literal under source_file, source_path or an id is redacted unless the value is a path, and a conflicting quote tail never hides the next named byte array | — | [`d156de0`](https://github.com/techempower-org/mempalace/commit/d156de0) |
 | A fork-change entry with an unknown bucket or no area now fails the loader and check-docs | — | [`c8c4a91`](https://github.com/techempower-org/mempalace/commit/c8c4a91) |
 | A pytest run with no test no longer leaves an empty mempalace_session_ dir in TMPDIR | — | [`9a94b92`](https://github.com/techempower-org/mempalace/commit/9a94b92) |
 | The pg-upgrade runbooks check the KG extraction queue itself, and only after the workers restart | — | [`5ddbcb5`](https://github.com/techempower-org/mempalace/commit/5ddbcb5) |

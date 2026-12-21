@@ -2,7 +2,7 @@ seq: 243
 id: redact-identity-by-value
 date: '2026-12-20'
 bucket: Fixed
-commit: HEAD
+commit: d156de0
 area: Security
 summary: a key literal under source_file, source_path or an id is redacted unless the value is a path, and a conflicting quote tail never hides the next named byte array
 body: |

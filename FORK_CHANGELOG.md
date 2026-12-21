@@ -24,6 +24,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **a key literal under source_file, source_path or an id is redacted unless the value is a path, and a conflicting quote tail never hides the next named byte array** ([`d156de0`](https://github.com/techempower-org/mempalace/commit/d156de0))
+  Two gaps in the byte-array rule (#746), found by its post-merge review.
+  - Identity fields (source_file, source_path, drawer_id, id, ids) skipped the
+    byte-array pass by key alone, so a key literal written into one of them was
+    stored raw, and a spaced source_file was exempt whatever it held. The
+    exemption now holds only for a value on one line with a path separator
+    (/ or \) before its first bracket: absolute, relative, UNC and URI paths
+    keep it, because a path is the drawer's identity and must not be rewritten.
+    A key statement ("GROUP_KEY=[...]", "notes:KEY = [...]", one with a
+    trailing // comment) has no separator before its array and goes through the
+    byte pass. Bound: a path whose own name spells a key-named byte array keeps
+    it ("/GROUP_KEY = [...]" is such a path).
+  - A tail with conflicting quote styles ('b [ c' after a Rust lifetime) found no
+    closer in one reading and ran to the end of its line, taking in the opener of
+    the next named array ("OTHER_KEY = [") while that array's values sat on the
+    next lines; the scan resumed after the opener and never redacted them. When a
+    span takes in the opener of a named array, the span now grows to that array's
+    own end, so it only ever covers more. Every opener in the span is tried
+    once in one forward pass with no budget, so openers in a comment or string
+    cannot use up a count and hide the array after them. An unnamed array does
+    not grow it. Measured on opener-dense input: about 1.2 us per character at
+    25k, 49k, 99k and 197k characters (linear).
+  The raw-tail case of #767 (a prefix redacted, a later value left) is unchanged
+  and stays a strict xfail.
+
+  *Tests:* test_redact_byte_arrays.py (a key literal in each identity field that is no path; paths of four kinds keep their bytes; a path over two lines; the 'b [ c' shape with its exact output; a swallowed array past a char literal; 300 openers in a comment; a swallowed brace array and a later array; relative, UNC and URI paths; a trailing-comment key statement; an unnamed array does not grow the span; a two-array control)
+  *Files:* `mempalace/redact.py`, `tests/test_redact_byte_arrays.py`
+
+
 - **A fork-change entry with an unknown bucket or no area now fails the loader and check-docs** ([`c8c4a91`](https://github.com/techempower-org/mempalace/commit/c8c4a91))
   An entry with `bucket: Bogus` passed `check-docs.sh` locally and in CI,
   and the renderer filed it under a section nobody reads. The loader now
