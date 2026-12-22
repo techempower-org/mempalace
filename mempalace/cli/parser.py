@@ -958,6 +958,18 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
     )
     p_mine.add_argument("--limit", type=int, default=0, help="Max files to process (0 = all)")
     p_mine.add_argument(
+        "--max-new-bytes",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "convos mode: parse at most about N new bytes of each Claude Code "
+            ".jsonl, stopping at a line boundary and resuming there on the next "
+            "mine; the phase file's partial_files counts files cut short "
+            "(0 = no bound)"
+        ),
+    )
+    p_mine.add_argument(
         "--no-tunnels",
         action="store_true",
         help=(

@@ -1196,3 +1196,124 @@ def test_the_cli_passes_max_new_bytes_to_the_convo_miner():
         cfg.return_value.daemon_strict = False
         cmd_mine(args)
     assert mock_mine.call_args.kwargs["max_new_bytes"] == 64 * 1024 * 1024
+
+
+def test_a_bounded_read_of_a_file_too_small_to_checkpoint_reads_it_once_in_full(
+    tmp_path, cp_dir, fed, monkeypatch
+):
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 10**12)
+    data = b"".join(_session_lines(12))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    assert jc.read_bounded(str(path), max_new_bytes=len(data) // 4) == (_full(path), False)
+    assert fed["bytes"] == len(data), "the bound applied to a read that could not save"
+
+
+def test_a_bounded_read_whose_checkpoint_write_fails_reads_the_whole_file(
+    tmp_path, cp_dir, monkeypatch
+):
+    def failing_save(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(jc, "_save", failing_save)
+    data = b"".join(_session_lines(12))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    assert jc.read_bounded(str(path), max_new_bytes=len(data) // 4) == (_full(path), False)
+
+
+def _short_turns(n: int) -> list:
+    """Turns too short to make a drawer (under MIN_CHUNK_SIZE)."""
+    out = []
+    for i in range(n):
+        out.append(
+            _line({"type": "user", "timestamp": _ts(i * 2), "message": {"content": "hi"}}) + b"\n"
+        )
+        out.append(
+            _line({"type": "assistant", "timestamp": _ts(i * 2 + 1), "message": {"content": "ok"}})
+            + b"\n"
+        )
+    return out
+
+
+def _bounded_until_whole(convo_dir, palace, n, phase):
+    for _ in range(10):
+        mine_convos(str(convo_dir), palace, wing="test", max_new_bytes=n)
+        if not json.loads(phase.read_text())["partial_files"]:
+            return
+    raise AssertionError("still partial after 10 bounded mines")
+
+
+def test_a_partial_piece_with_no_drawers_is_not_taken_as_mined(tmp_path, cp_dir, monkeypatch):
+    head = b"".join(_short_turns(1))
+    data = head + b"".join(_session_lines(20))
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    path = convo_dir / "session.jsonl"
+    path.write_bytes(data)
+    _bump(path, 1_900_000_000)
+    phase = _phase_file(tmp_path, monkeypatch)
+    palace = str(tmp_path / "inc")
+    # the first piece is the short exchange alone, and it makes no chunk (the
+    # chunker is held to that here: the branch is what is under test)
+    chunker = convo_miner.chunk_exchanges
+
+    def no_chunks_without_a_question(content, **kw):
+        return chunker(content, **kw) if "Question" in content else []
+
+    monkeypatch.setattr(convo_miner, "chunk_exchanges", no_chunks_without_a_question)
+    mine_convos(str(convo_dir), palace, wing="test", max_new_bytes=len(head))
+    assert json.loads(phase.read_text())["partial_files"] == 1
+    assert _drawers(palace) == {}
+    _bounded_until_whole(convo_dir, palace, len(data) // 2, phase)
+    inc = _drawers(palace)
+
+    jc.drop_checkpoint(str(path))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 10**12)
+    mine_convos(str(convo_dir), str(tmp_path / "full"), wing="test")
+    full = _drawers(str(tmp_path / "full"))
+    assert len(full) >= 10
+    assert inc == full
+
+
+def _source_drawers(palace_path, source_file):
+    col = chromadb.PersistentClient(path=palace_path).get_collection("mempalace_drawers")
+    got = col.get(where={"source_file": source_file}, include=["documents", "metadatas"])
+    return sorted(
+        (m.get("chunk_index"), d, m.get("authored_at"))
+        for d, m in zip(got["documents"], got["metadatas"])
+        if m.get("ingest_mode") == "convos"
+    )
+
+
+def test_a_partial_piece_that_duplicates_another_file_is_not_taken_as_mined(
+    tmp_path, cp_dir, monkeypatch
+):
+    # b.jsonl begins with a.jsonl's exact bytes (a session copied, then
+    # continued): b's first piece is a duplicate of a, its rest is not
+    data = b"".join(_session_lines(30))
+    cut = _line_start(data, b"Question 10")
+
+    def palace_with_a(name):
+        convo_dir = tmp_path / name / "convos"
+        convo_dir.mkdir(parents=True)
+        (convo_dir / "a.jsonl").write_bytes(data[:cut])
+        _bump(convo_dir / "a.jsonl", 1_900_000_000)
+        palace = str(tmp_path / name / "palace")
+        mine_convos(str(convo_dir), palace, wing="test")
+        (convo_dir / "b.jsonl").write_bytes(data)
+        _bump(convo_dir / "b.jsonl", 1_900_000_000)
+        return convo_dir, palace
+
+    convo_dir, palace = palace_with_a("inc")
+    phase = _phase_file(tmp_path, monkeypatch)
+    _bounded_until_whole(convo_dir, palace, cut, phase)
+    inc = _source_drawers(palace, str(convo_dir / "b.jsonl"))
+
+    ref_dir, ref = palace_with_a("ref")
+    jc.drop_checkpoint(str(ref_dir / "b.jsonl"))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 10**12)
+    mine_convos(str(ref_dir), ref, wing="test")
+    full = _source_drawers(ref, str(ref_dir / "b.jsonl"))
+    assert len(full) >= 10
+    assert inc == full, "b.jsonl was taken as mined at its first piece"
