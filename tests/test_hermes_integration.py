@@ -961,3 +961,33 @@ def test_tool_search_leaves_a_clean_query_alone(provider, integration_module, mo
     provider._palace_path = "/fake/palace"
     result = provider._tool_search("where is the config?")
     assert "sanitizer" not in result
+
+
+def test_prefetch_searches_the_sanitized_turn_text(
+    initialized_provider, integration_module, monkeypatch
+):
+    """The turn text can carry a system prompt ahead of the question; prefetch searches what the sanitizer extracts."""
+    seen = {}
+
+    def fake_search(query, **kwargs):
+        seen["query"] = query
+        return {"results": [{"text": "hit", "wing": "w", "room": "r"}]}
+
+    monkeypatch.setattr(integration_module, "search_memories", fake_search)
+    out = initialized_provider.prefetch(
+        "You are a helpful assistant. " * 40 + "Where is the config?"
+    )
+    assert seen["query"] == "Where is the config"
+    assert "[w/r] hit" in out
+
+
+def test_prefetch_leaves_a_clean_turn_alone(initialized_provider, integration_module, monkeypatch):
+    seen = {}
+
+    def fake_search(query, **kwargs):
+        seen["query"] = query
+        return {"results": []}
+
+    monkeypatch.setattr(integration_module, "search_memories", fake_search)
+    assert initialized_provider.prefetch("where is the config?") == ""
+    assert seen["query"] == "where is the config?"

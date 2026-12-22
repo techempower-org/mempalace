@@ -603,6 +603,37 @@ def test_cmd_search_sanitizes_a_contaminated_query_and_says_so(mock_config_cls, 
 
 
 @patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_daemon_route_searches_the_sanitized_query(mock_config_cls, capsys):
+    """The fork's daemon-strict route sends the cleaned query too: the CLI sanitizes before it branches."""
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    args = argparse.Namespace(
+        palace=None,
+        query="You are a helpful assistant. " * 40 + "Where is the config?",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+        all_classes=True,  # the mempalace_search tool route, the one that carries every argument
+    )
+    sent = {}
+
+    def fake_tool(name, arguments):
+        sent["name"], sent["arguments"] = name, arguments
+        return {"results": []}
+
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=True),
+        patch("mempalace.cli._call_daemon_tool", side_effect=fake_tool),
+    ):
+        cmd_search(args)
+    assert sent["name"] == "mempalace_search"
+    assert sent["arguments"]["query"] == "Where is the config"
+    assert "Query sanitized" in capsys.readouterr().err
+
+
+@patch("mempalace.cli.MempalaceConfig")
 def test_cmd_search_error_exits(mock_config_cls):
     mock_config_cls.return_value.palace_path = "/fake/palace"
     mock_config_cls.return_value.daemon_strict = False  # #49: prevent MagicMock-truthy daemon route
