@@ -143,7 +143,7 @@ rules. Room is hard-coded ``sessions`` (canonical).
 ### `mine_convos`
 
 ```python
-def mine_convos(convo_dir: str, palace_path: str, wing: str = None, agent: str = 'mempalace', limit: int = 0, dry_run: bool = False, extract_mode: str = 'exchange', include_subagents: bool = False)
+def mine_convos(convo_dir: str, palace_path: str, wing: str = None, agent: str = 'mempalace', limit: int = 0, dry_run: bool = False, extract_mode: str = 'exchange', include_subagents: bool = False, max_new_bytes: int = 0)
 ```
 
 Mine a directory of conversation files into the palace.
@@ -154,6 +154,14 @@ extract_mode:
 include_subagents:
     False (default) — skip Claude Code ``subagents/`` directories
     True            — also mine subagent transcripts
+max_new_bytes:
+    0 (default) — read each file in full
+    N           — parse at most about N new bytes of each Claude Code
+                  ``.jsonl`` (:func:`jsonl_checkpoint.read_bounded`). A file
+                  cut short is filed up to the cut, stamped as not yet
+                  mined (no ``source_mtime``) and counted in the phase
+                  file's ``partial_files``; the next mine resumes it. A
+                  partial pass never removes drawers.
 
 The real work is in :func:`_mine_convos_impl`; this wrapper holds the
 per-palace flock around it so two concurrent ``mempalace mine --mode
