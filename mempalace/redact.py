@@ -1774,9 +1774,19 @@ def _run_start(text: str, pos: int, floor: int) -> int:
     return p
 
 
-def _sub_pass(combined: re.Pattern, kinds: List[str], text: str) -> str:
+def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
     """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
-    run it starts inside (see ``_WHOLE_RUN_KINDS``)."""
+    run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
+    quacks ``sub``: it keeps that call, unchanged."""
+    if not isinstance(combined, re.Pattern):
+
+        def replace(m: Any) -> str:
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            return _placeholder(kind, m.group(0))
+
+        return combined.sub(replace, text)
     out = []
     last = 0
     for m in combined.finditer(text):
