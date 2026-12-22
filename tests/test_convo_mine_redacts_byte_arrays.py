@@ -14,8 +14,7 @@ import re
 import secrets
 from pathlib import Path
 
-import chromadb
-
+from mempalace import palace
 from mempalace import redact as R
 from mempalace.convo_miner import mine_convos
 
@@ -117,7 +116,8 @@ def _windows(b: bytes, fmt, width: int = 4):
 
 
 def _stored_documents(palace_path: Path) -> list[str]:
-    col = chromadb.PersistentClient(path=str(palace_path)).get_collection("mempalace_drawers")
+    # The resolver mine_convos writes through: the configured backend and collection name.
+    col = palace.get_collection(str(palace_path), create=False)
     return col.get(include=["documents"])["documents"]
 
 
