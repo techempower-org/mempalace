@@ -84,6 +84,8 @@ class _Cursor:
         return self.result[0] if self.result else None
 
     def __iter__(self):
+        if self.conn.dict_rows:  # psycopg's dict_row: each row maps column name to value
+            return iter([dict(zip(COLUMNS, r)) for r in self.result])
         return iter(list(self.result))
 
     def __enter__(self):
@@ -94,10 +96,11 @@ class _Cursor:
 
 
 class _Conn:
-    def __init__(self, table):
+    def __init__(self, table, dict_rows=False):
         self.table = table
         self.autocommit = True
         self.pending = None
+        self.dict_rows = dict_rows
 
     def view(self):
         if self.autocommit:
@@ -328,6 +331,34 @@ def test_a_stored_row_with_null_json_columns_compares_equal_to_empty(table):
     assert table.writes == []
 
 
+def test_a_caller_connection_with_dict_rows_reads_the_stored_ids(table):
+    """A caller may pass a connection whose rows are dicts (psycopg's dict_row). The diff must
+    read the stored id and created_at, not the column names."""
+    captured = {}
+    replace_wing = table.store.replace_wing
+
+    def spy(wing, records, *args, **kwargs):
+        captured["records"] = records
+        return replace_wing(wing, records, *args, **kwargs)
+
+    table.store.replace_wing = spy
+    _recompute(_drawers(Aya_Lumi=3, Aya_Kiyo=2))
+    del table.store.replace_wing
+    assert len(table.rows) == 2
+    conn = _Conn(table, dict_rows=True)
+    table.writes.clear()
+
+    counts = table.store.replace_wing("kiyo", captured["records"], conn=conn)
+
+    assert counts == {"inserted": 0, "updated": 0, "deleted": 0, "unchanged": 2}
+    assert table.writes == [], "an identical replace on the caller's connection writes 0 rows"
+
+    counts = table.store.replace_wing("kiyo", [], conn=conn)
+
+    assert counts["deleted"] == 2
+    assert table.rows == {}, "an empty replace clears the wing by its real ids"
+
+
 # ---------------------------------------------------------------------------
 # Live postgres: the same property, checked by xmin
 # ---------------------------------------------------------------------------
@@ -392,5 +423,44 @@ def test_live_an_identical_recompute_rewrites_no_tuple():
         assert {k: v for k, v in after.items() if k != changed} == {
             k: v for k, v in first.items() if k != changed
         }
+    finally:
+        store._run([(f"DELETE FROM {TABLE} WHERE wing = %s", [wing])])
+
+
+@pgmark
+def test_live_a_dict_row_caller_connection_diffs_by_the_stored_ids():
+    import psycopg
+    from psycopg.rows import dict_row
+
+    store = hs.PostgresHallwayStore(dsn=POSTGRES_DSN)
+    store.ensure_schema()
+    wing = f"test_diff_{secrets.token_hex(4)}"
+    records = [
+        {
+            "id": hallways_mod._hallway_id(wing, a, b),
+            "wing": wing,
+            "entity_a": a,
+            "entity_b": b,
+            "co_occurrence_count": 2,
+            "rooms": ["diary"],
+            "label": f"{a} ↔ {b} (2)",
+            "created_at": "t0",
+            "created_by": "auto",
+        }
+        for a, b in (("Aya", "Lumi"), ("Aya", "Kiyo"))
+    ]
+    try:
+        assert store.replace_wing(wing, records)["inserted"] == 2
+        with psycopg.connect(POSTGRES_DSN, row_factory=dict_row) as conn:
+            assert store.replace_wing(wing, records, conn=conn) == {
+                "inserted": 0,
+                "updated": 0,
+                "deleted": 0,
+                "unchanged": 2,
+            }
+            assert store.replace_wing(wing, [], conn=conn)["deleted"] == 2
+            conn.commit()
+        left = store._run([(f"SELECT count(*) FROM {TABLE} WHERE wing = %s", [wing])], fetch="one")
+        assert left[0] == 0
     finally:
         store._run([(f"DELETE FROM {TABLE} WHERE wing = %s", [wing])])

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from typing import Any, Optional
 
 logger = logging.getLogger("mempalace_hallways")
@@ -566,7 +567,7 @@ class PostgresHallwayStore:
 
         The recompute after a mine used to DELETE the wing and re-INSERT every pair, so an
         unchanged wing of 300K pairs rewrote 300K rows on every mine. Now the wing's stored rows
-        are streamed through a server-side cursor, compared with ``records`` column by column
+        are read, compared with ``records`` column by column
         (with the stored ``created_at`` kept), and only the difference is written:
 
         - a pair that is new is inserted;
@@ -578,8 +579,13 @@ class PostgresHallwayStore:
         touched. A transaction-scoped advisory lock on the wing serializes two recomputes of the
         same wing. When the caller passes ``conn`` the caller's transaction governs. An empty
         ``records`` still clears the wing: a wing whose pairs all fell below ``min_count`` must
-        end up with no rows. The client holds the new records plus the difference, never the
-        wing's stored rows.
+        end up with no rows.
+
+        Memory: when the store opens the connection, the stored rows stream through a server-side
+        cursor ``batch_size`` rows at a time, so the client holds the new records plus the
+        difference, never the wing's stored rows. On a caller's connection the read is a plain
+        cursor (the caller's transaction mode may not allow a named one), so the driver may
+        buffer the wing's stored rows and ``batch_size`` is not used.
 
         Returns ``{"inserted", "updated", "deleted", "unchanged"}`` counts.
         """
@@ -608,7 +614,12 @@ class PostgresHallwayStore:
                     f"SELECT {self._SELECT_COLUMNS} FROM {HALLWAY_TABLE} WHERE wing = %s", [wing]
                 )
                 for values in cur:
-                    stored = dict(zip(self._ROW_COLUMNS, values))
+                    # A caller's connection may hand back dicts (psycopg's dict_row); zipping
+                    # one would pair the columns with its keys, not its values.
+                    if isinstance(values, Mapping):
+                        stored = {c: values[c] for c in self._ROW_COLUMNS}
+                    else:
+                        stored = dict(zip(self._ROW_COLUMNS, values))
                     row = new_rows.get(stored["id"])
                     if row is None:
                         gone.append(stored["id"])
