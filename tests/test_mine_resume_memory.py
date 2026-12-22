@@ -255,3 +255,52 @@ def test_a_resumed_read_of_user_heavy_text_holds_about_two_transcripts(grown_use
         f"peak {peak / 2**20:.1f} MiB for a {size / 2**20:.1f} MiB transcript "
         f"and a {tail_bytes / 2**10:.0f} KiB tail (bound {bound / 2**20:.1f} MiB)"
     )
+
+
+def test_draining_render_equals_render_and_empties_its_list():
+    """The renderer the resume uses gives the same text and leaves no piece behind."""
+    pieces = [("a", "one\n"), ("u", "a question"), ("a", "two\n"), ("u", "another")]
+    want = nz._render_pieces(list(pieces), spellcheck=False)
+    work = list(pieces)
+    assert nz._render_pieces_draining(work, spellcheck=False) == want
+    assert work == []
+
+
+def test_a_second_resume_after_the_second_pass_save_gives_the_full_read(grown_user_heavy, fed):
+    """The save after a resume takes the stored pieces in a second pass from the checkpoint: the
+    checkpoint it writes resumes again to the transcript a full read gives."""
+    path, tail_bytes = grown_user_heavy
+    jc.read_claude_code_jsonl(str(path))  # resumes, then saves through the second pass
+    assert fed["bytes"] == tail_bytes
+    more = _user_heavy_turns("more", OLD_TURNS + TAIL_TURNS, 2)
+    with open(path, "ab") as f:
+        f.write(more)
+    fed["bytes"] = 0
+    got, _ = jc.read_claude_code_jsonl(str(path))
+    assert fed["bytes"] == len(more), "the second-pass checkpoint did not resume"
+    assert got == normalize_conversations(str(path))[0]
+
+
+def test_no_save_when_the_stored_pieces_cannot_be_read_again(
+    grown_user_heavy, fed, monkeypatch, caplog
+):
+    """A second pass that finds no checkpoint (not expected under the lock) saves nothing rather than a
+    checkpoint without its stored text: the transcript is still whole, and the next read starts from
+    the old checkpoint."""
+    path, tail_bytes = grown_user_heavy
+    inner = jc._load
+    calls = {"n": 0}
+
+    def first_only(*a, **k):
+        calls["n"] += 1
+        return inner(*a, **k) if calls["n"] == 1 else None
+
+    monkeypatch.setattr(jc, "_load", first_only)
+    ckpt = jc.checkpoint_path(str(path), False)
+    before = open(ckpt, "rb").read()
+    with caplog.at_level("WARNING", logger=jc.logger.name):
+        got, _ = jc.read_claude_code_jsonl(str(path))
+    assert calls["n"] == 2
+    assert got == normalize_conversations(str(path))[0]
+    assert "could not be read again" in caplog.text
+    assert open(ckpt, "rb").read() == before, "a checkpoint was written without the second pass"
