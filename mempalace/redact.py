@@ -1745,8 +1745,8 @@ def _placeholder(kind: str, value: str) -> str:
 # Redaction provenance: the vendor kinds whose pattern anchors at its prefix with no left boundary. A run glued
 # before the prefix ("<head>ghp_…") is part of the same token as far as the text shows, and leaving it put a piece
 # of a longer secret in clear against the placeholder. Such a match is taken from the start of its run instead,
-# by the left boundary the sk-do-/sk- kinds already use (a character outside [A-Za-z0-9_-], a raw JSONL escape
-# "\n" "\r" "\t", a URL escape "%XX"), and its kind says so: "<kind>cut", a lower-case word the placeholder
+# by the left boundary the sk-do-/sk- kinds already use (a character outside [A-Za-z0-9_-], a JSON escape
+# "\b" "\f" "\n" "\r" "\t" "\uXXXX", a URL escape "%XX"), and its kind says so: "<kind>cut", a lower-case word the placeholder
 # grammar and its readers already accept. The guarded kinds (digitalocean, canvas, litellm, pat, blob) never
 # start mid-run, and the structured ones (otpauth, pem, ppk) do not end a run at their start.
 _WHOLE_RUN_KINDS = frozenset(
@@ -1758,10 +1758,18 @@ _HEX_CHARS = frozenset(string.hexdigits)
 
 def _run_start(text: str, pos: int, floor: int) -> int:
     """Where the run that ``text[pos]`` continues starts: walk left over run characters, never below ``floor``
-    (the end of the last match in this pass) and never into a JSONL or URL escape."""
+    (the end of the last match in this pass) and never into a JSON or URL escape: a take that ate an escape's
+    letter or hex left a lone backslash, and the JSON around it no longer parsed."""
     p = pos
     while p > floor and text[p - 1] in _RUN_CHARS:
-        if p - 2 >= floor and text[p - 2] == "\\" and text[p - 1] in "nrt":
+        if p - 2 >= floor and text[p - 2] == "\\" and text[p - 1] in "bfnrt":
+            break
+        if (
+            p - 6 >= floor
+            and text[p - 6] == "\\"
+            and text[p - 5] == "u"
+            and all(c in _HEX_CHARS for c in text[p - 4 : p])
+        ):
             break
         if (
             p - 3 >= floor

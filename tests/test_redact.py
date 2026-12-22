@@ -3720,6 +3720,25 @@ def test_a_glued_head_stops_at_a_jsonl_or_url_escape(lead):
     assert out == f"x {lead}{_placeholder('github', v)} y", out
 
 
+@pytest.mark.parametrize("lead", ["\\b", "\\f", "\\u00e9", "\\u2028", "\\uABCD"])
+def test_a_glued_head_stops_at_any_json_escape(lead):
+    """Every JSON escape is kept whole: a take that ate its letter (or its hex) left a lone backslash."""
+    v = FAKE["github"]
+    out = redact(f"x {lead}q7Zk9w{v} y")
+    assert out == f"x {lead}{_placeholder('githubcut', 'q7Zk9w' + v)} y", out
+    out = redact(f"x {lead}{v} y")
+    assert out == f"x {lead}{_placeholder('github', v)} y", out
+
+
+@pytest.mark.parametrize("esc", ["\b", "\f", "\n", "\t", "\u00e9", "\u2028"])
+def test_a_json_document_with_an_escape_before_a_vendor_value_still_parses(esc):
+    for head in ("", "q7Zk9w"):
+        doc = json.dumps({"note": esc + head + FAKE["github"]})
+        out = redact(doc)
+        assert FAKE["github"] not in out
+        assert json.loads(out)["note"].startswith(esc), out
+
+
 def test_a_glued_head_never_reaches_into_an_earlier_placeholder():
     """A take starts no earlier than the end of the match before it, in the same pass or an earlier one."""
     v, a = FAKE["github"], FAKE["aws"]
