@@ -671,6 +671,23 @@ class TestUnionDedupKey:
         assert [h["_chunk_index"] for h in hits] == [0, 1], hits
         assert hits[0]["matched_via"] == "vector"
 
+    def test_a_lexical_hit_without_a_drawer_id_is_blocked_by_a_vector_hit_on_its_chunk(self):
+        """xreview 731 r2 item 2, the other direction: a lexical hit whose id resolves to "" (no parent id) keys on
+        (full path, chunk index), and the vector side already holds that chunk under resolved id P. The old key
+        matched them; the id-less entry must be blocked by any entry seen on its path (the mutant the r2 fix run
+        left alive: no test fed a lexical hit without an id)."""
+        from mempalace.backends.base import LexicalHit, LexicalResult
+
+        class _Collection:
+            def lexical_search(self, **kwargs):
+                meta = {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 0}
+                return LexicalResult(hits=[LexicalHit(id="", document="QUUXETA chunk zero.", metadata=meta, score=1.0)])
+
+        hits = [_vector_hit("P", "/p/n.md", 0)]
+        _merge_bm25_union_candidates(hits, _Collection(), "QUUXETA", None, None, n_results=10)
+        assert len(hits) == 1, f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+        assert hits[0]["matched_via"] == "vector"
+
     def test_a_row_with_a_chunk_index_but_no_source_keeps_the_old_skip(self, tmp_path):
         """xreview 731 r2 item 3: without a full path the key keeps the old source discriminator. A row that
         resolves to a parent and has a chunk index but no source_file shows "?" as its source; the old key skipped
