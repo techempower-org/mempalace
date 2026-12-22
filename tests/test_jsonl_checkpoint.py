@@ -1031,3 +1031,168 @@ def test_mine_convos_dry_run_writes_nothing_to_the_store(tmp_path, cp_dir):
     (convo_dir / "session.jsonl").write_bytes(b"".join(_session_lines(8)))
     mine_convos(str(convo_dir), str(tmp_path / "palace"), wing="test", dry_run=True)
     assert not cp_dir.exists(), f"a dry-run mine created the store: {_tree(cp_dir)}"
+
+
+# ── a bounded mine: --max-new-bytes ──────────────────────────────────────
+# A transcript too large to mine in one pass is mined in pieces: each pass
+# parses at most about N new bytes, files that prefix and checkpoints at the
+# cut; the next pass resumes there. The pieces end where one full mine ends.
+
+
+def _boundaries(lines) -> set:
+    out, at = {0}, 0
+    for raw in lines:
+        at += len(raw)
+        out.add(at)
+    return out
+
+
+def test_a_bounded_read_stops_at_the_first_line_boundary_past_n_and_resumes_there(
+    tmp_path, cp_dir, fed
+):
+    lines = _session_lines(30)
+    data = b"".join(lines)
+    bounds = _boundaries(lines)
+    longest = max(len(raw) for raw in lines)
+    n = len(data) // 3
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    offset, reads = 0, 0
+    while True:
+        fed["bytes"] = 0
+        result, partial = jc.read_bounded(str(path), max_new_bytes=n)
+        reads += 1
+        cut = _checkpoint_offset(path)
+        assert cut in bounds, "the checkpoint is not at a line boundary"
+        assert fed["bytes"] == cut - offset, "a bounded read parsed bytes outside its piece"
+        assert cut - offset >= min(n, len(data) - offset)
+        assert cut - offset < n + longest, "the read went past the first line boundary past N"
+        # each piece's result is the full read of the transcript up to its cut
+        head = tmp_path / f"head{reads}" / "s.jsonl"
+        head.parent.mkdir()
+        head.write_bytes(data[:cut])
+        assert result == _full(head)
+        assert partial == (cut < len(data))
+        offset = cut
+        if not partial:
+            break
+        assert reads < 10
+    assert 3 <= reads <= 4
+    assert result == _full(path)
+
+
+def test_a_bound_of_zero_reads_the_whole_file(tmp_path, cp_dir):
+    data = b"".join(_session_lines(12))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    assert jc.read_bounded(str(path), max_new_bytes=0) == (_full(path), False)
+    assert _checkpoint_offset(path) == len(data)
+
+
+def test_a_bounded_read_that_cannot_save_reads_the_whole_file(tmp_path, cp_dir):
+    # no checkpoint means no place to resume: a piece would be read again forever
+    data = b"".join(_session_lines(12))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    assert jc.read_bounded(str(path), max_new_bytes=len(data) // 4, save=False) == (
+        _full(path),
+        False,
+    )
+
+
+def _phase_file(tmp_path, monkeypatch):
+    p = tmp_path / "phase.json"
+    monkeypatch.setenv("MEMPALACE_MINE_PHASE_FILE", str(p))
+    return p
+
+
+def test_bounded_mines_of_an_unchanged_file_reach_the_drawers_of_one_full_mine(
+    tmp_path, cp_dir, fed, monkeypatch
+):
+    data = b"".join(_session_lines(30))
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    path = convo_dir / "session.jsonl"
+    path.write_bytes(data)
+    _bump(path, 1_900_000_000)  # the file never changes between the passes
+    phase = _phase_file(tmp_path, monkeypatch)
+    n = len(data) // 3
+    passes = 0
+    while True:
+        mine_convos(str(convo_dir), str(tmp_path / "inc"), wing="test", max_new_bytes=n)
+        passes += 1
+        done = json.loads(phase.read_text())
+        assert done["phase"] == "done"
+        if not done["partial_files"]:
+            break
+        assert done["partial_files"] == 1
+        assert passes < 10
+    assert 3 <= passes <= 4
+    # whole now: the next bounded mine skips the file without reading it
+    fed["bytes"] = 0
+    mine_convos(str(convo_dir), str(tmp_path / "inc"), wing="test", max_new_bytes=n)
+    assert fed["bytes"] == 0
+    assert json.loads(phase.read_text())["partial_files"] == 0
+    inc = _drawers(str(tmp_path / "inc"))
+
+    jc.drop_checkpoint(str(path))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 10**12)
+    mine_convos(str(convo_dir), str(tmp_path / "full"), wing="test")
+    full = _drawers(str(tmp_path / "full"))
+    assert len(full) >= 10
+    assert inc == full  # same ids, same text, same authored_at
+
+
+def test_a_bounded_mine_never_removes_drawers_past_its_cut(tmp_path, cp_dir, monkeypatch):
+    # the checkpoint can be behind the drawers (pruned, refused, an older
+    # format): a piece then covers less than the palace already holds
+    data = b"".join(_session_lines(30))
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    path = convo_dir / "session.jsonl"
+    path.write_bytes(data)
+    _bump(path, 1_900_000_000)
+    palace = str(tmp_path / "palace")
+    mine_convos(str(convo_dir), palace, wing="test")
+    before = _drawers(palace)
+    assert len(before) >= 10
+
+    jc.drop_checkpoint(str(path))
+    _bump(path, 1_900_000_100)
+    phase = _phase_file(tmp_path, monkeypatch)
+    mine_convos(str(convo_dir), palace, wing="test", max_new_bytes=len(data) // 3)
+    assert json.loads(phase.read_text())["partial_files"] == 1
+    assert set(before) <= set(_drawers(palace)), "a partial mine removed drawers past its cut"
+
+    mine_convos(str(convo_dir), palace, wing="test")
+    assert _drawers(palace) == before
+
+
+def test_the_cli_passes_max_new_bytes_to_the_convo_miner():
+    import argparse
+    from unittest.mock import patch
+
+    from mempalace.cli import cmd_mine
+
+    args = argparse.Namespace(
+        dir="/chats",
+        palace=None,
+        mode="convos",
+        wing="w",
+        agent="me",
+        limit=0,
+        dry_run=False,
+        no_gitignore=False,
+        include_ignored=[],
+        extract="exchange",
+        include_subagents=False,
+        max_new_bytes=64 * 1024 * 1024,
+    )
+    with (
+        patch("mempalace.cli.MempalaceConfig") as cfg,
+        patch("mempalace.convo_miner.mine_convos") as mock_mine,
+    ):
+        cfg.return_value.palace_path = "/fake/palace"
+        cfg.return_value.daemon_strict = False
+        cmd_mine(args)
+    assert mock_mine.call_args.kwargs["max_new_bytes"] == 64 * 1024 * 1024
