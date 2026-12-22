@@ -3677,3 +3677,109 @@ def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
     once = redact(build(k))
     assert k not in once
     assert redact(once) == once
+
+
+# Redaction provenance (a vendor match takes its whole run). A vendor pattern anchors at its prefix, so a run
+# glued before the prefix ("<head>ghp_…") was left in clear against the placeholder: the redactor took the tail
+# of a run another reader may have started. It now takes the run from its start (the same left boundary the
+# sk-do-/sk- kinds use: a character outside [A-Za-z0-9_-], a raw JSONL escape, a URL escape), and says so in the
+# kind ("<kind>cut"), so a later sweep can tell such a whole take from an old placeholder that may have a head.
+_WHOLE_RUN_FAKE = ("anthropic", "aws", "bcrypt", "github", "google", "notion", "openai", "slack")
+_GLUED_HEADS = {"alnum6": "q7Zk9w", "alnum12": "q7Zk9wR2mP4x", "dash_us": "q7_Zk-9w"}
+_GLUED_FRAMES = {"prose": "see {h}{v} end", "url": "https://example.test/x?k={h}{v}&y=1"}
+
+
+@pytest.mark.parametrize("frame", sorted(_GLUED_FRAMES))
+@pytest.mark.parametrize("head", sorted(_GLUED_HEADS))
+@pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
+def test_a_vendor_value_with_a_glued_head_is_taken_whole(kind, head, frame):
+    h, v = _GLUED_HEADS[head], FAKE[kind]
+    text = _GLUED_FRAMES[frame].format(h=h, v=v)
+    out = redact(text)
+    assert v not in out
+    assert h not in out
+    assert _placeholder(kind + "cut", h + v) in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
+def test_a_vendor_value_at_a_run_start_keeps_its_kind(kind):
+    v = FAKE[kind]
+    for lead in ("see ", "k=", "/x/", '"', "(", "\t"):
+        text = f"{lead}{v} end"
+        out = redact(text)
+        assert out == f"{lead}{_placeholder(kind, v)} end", (lead, out)
+
+
+@pytest.mark.parametrize("lead", ["\\n", "\\r", "\\t", "%2F", "%3d"])
+def test_a_glued_head_stops_at_a_jsonl_or_url_escape(lead):
+    v = FAKE["github"]
+    out = redact(f"x {lead}q7Zk9w{v} y")
+    assert out == f"x {lead}{_placeholder('githubcut', 'q7Zk9w' + v)} y", out
+    out = redact(f"x {lead}{v} y")
+    assert out == f"x {lead}{_placeholder('github', v)} y", out
+
+
+def test_a_glued_head_never_reaches_into_an_earlier_placeholder():
+    """A take starts no earlier than the end of the match before it, in the same pass or an earlier one."""
+    v, a = FAKE["github"], FAKE["aws"]
+    once = redact(f"a {a}{v} b")
+    assert once == f"a {_placeholder('aws', a)}{_placeholder('github', v)} b", once
+    assert redact(once) == once
+    assert (
+        redact(f"a [redacted token sha256:12345678]{v} b")
+        == f"a [redacted token sha256:12345678]{_placeholder('github', v)} b"
+    )
+
+
+@pytest.mark.parametrize("kind", ["digitalocean", "litellm"])
+def test_the_kinds_that_already_refuse_a_glued_start_are_unchanged(kind):
+    v = FAKE[kind]
+    out = redact(f"see q7Zk9w{v} end")
+    assert v not in out and "q7Zk9w" not in out
+    assert f"[redacted {kind}cut " not in out
+
+
+# #700's collateral shapes (paths, versions, ids next to a stored placeholder), pinned unchanged: a whole-run take
+# starts only from a vendor match, never from text that is already a placeholder.
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        (
+            "see https://example.org/x9Kq2mZ7[redacted token sha256:12345678] now",
+            "https://example.org/x9Kq2mZ7",
+        ),
+        ("file report.x9Kq2mZ7[redacted token sha256:12345678].txt", "report.x9Kq2mZ7"),
+        ("call foo2Bar[redacted token sha256:12345678]()", "foo2Bar"),
+        ("[Docs](https://ex.org/docs/[redacted token sha256:12345678])", "https://ex.org/docs/"),
+        ("path /srv/app/v2/[redacted hex sha256:0a1b2c3d]/log", "/srv/app/v2/"),
+        ("# Heading[redacted token sha256:12345678]", "# Heading"),
+        ("file src/v2[redacted token sha256:12345678] here", "src/v2"),
+        ("see docs/x9Kq2mZ7[redacted token sha256:12345678] here", "docs/x9Kq2mZ7"),
+        ("cd lib/Ab3dEf/build[redacted hex sha256:0a1b2c3d]", "lib/Ab3dEf/build"),
+        ("file src/C++/v2[redacted token sha256:12345678] here", "src/C++/v2"),
+        ("see a+b/c+d/Item2[redacted token sha256:12345678]", "a+b/c+d/Item2"),
+    ],
+)
+def test_700_collateral_next_to_a_placeholder_stays(text, kept):
+    out = redact(text)
+    assert kept in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "file src/C++/Build2[redacted token sha256:12345678] here",
+        "see a+b/c+d/Item12[redacted token sha256:12345678]",
+        "use C++17[redacted token sha256:12345678] now",
+        "use C++20[redacted token sha256:12345678] now",
+        "ver v1.2.3rc4[redacted token sha256:12345678]",
+        "id AB12CD[redacted token sha256:12345678]",
+        "README2[redacted token sha256:12345678]",
+        "build x86_64-linux-gnu[redacted token sha256:12345678]",
+        "k Q2w+E4r/T6[redacted token sha256:12345678] k",
+    ],
+)
+def test_700_versions_paths_and_ids_next_to_a_placeholder_are_unchanged(text):
+    assert redact(text) == text
