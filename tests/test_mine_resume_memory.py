@@ -1,4 +1,4 @@
-"""A resumed mine parse peaks at about 2x its transcript (about 3x for user-heavy text), plus O(tail).
+"""A resumed mine parse peaks at about 2x its transcript, user-heavy text included, plus O(tail).
 
 The incremental read parses only the bytes after its checkpoint, yet
 a resumed mine held a whole-transcript-sized state on top of the transcript it
@@ -232,11 +232,11 @@ def grown_user_heavy(tmp_path, cp_dir, no_speller):
     return path, len(tail)
 
 
-def test_a_resumed_read_of_user_heavy_text_holds_about_three_transcripts(grown_user_heavy, fed):
-    """Round 1 review: user text is stored raw and rendered at read time, so for a transcript that is mostly
-    user turns the read holds the stored pieces, the rendered user text and the joined transcript at once:
-    about three times the transcript, not two. Pinned at that measured bound (3x plus the tail allowance);
-    rendering and dropping each piece as it is joined is follow-up work."""
+def test_a_resumed_read_of_user_heavy_text_holds_about_two_transcripts(grown_user_heavy, fed):
+    """User text is stored raw and rendered at read time. A read that kept the stored pieces while it
+    rendered and joined them held three transcripts at once for text that is mostly user turns (3.02x
+    measured, mempalace#759); each stored piece is dropped once rendered, so the bound is the same 2x as
+    for assistant-heavy text."""
     path, tail_bytes = grown_user_heavy
     gc.collect()
     tracemalloc.start()
@@ -250,7 +250,7 @@ def test_a_resumed_read_of_user_heavy_text_holds_about_three_transcripts(grown_u
     assert transcript == normalize_conversations(str(path))[0]
     size = sys.getsizeof(transcript)
     print(f"user-heavy peak/size = {peak / size:.2f}")
-    bound = 3 * size + 4 * tail_bytes + (1 << 20)  # a tight allowance: the measured peak is 3.02x
+    bound = 2 * size + 4 * tail_bytes + (1 << 20)
     assert peak <= bound, (
         f"peak {peak / 2**20:.1f} MiB for a {size / 2**20:.1f} MiB transcript "
         f"and a {tail_bytes / 2**10:.0f} KiB tail (bound {bound / 2**20:.1f} MiB)"
