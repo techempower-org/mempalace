@@ -13,6 +13,8 @@ Default behavior is unchanged ("vector") — these tests exercise opt-in
 "union" mode.
 """
 
+import pytest
+
 from mempalace.convo_miner import file_conversation_exchange
 from mempalace.palace import get_collection
 from mempalace.searcher import _merge_bm25_union_candidates, search_memories
@@ -519,6 +521,59 @@ class TestUnionDedupKey:
         _merge_bm25_union_candidates(hits, _NoLexicalCollection(), "FROBNITZ_TIMEOUT", "code", "", n_results=5)
         assert len(hits) == 1, f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
 
+    @pytest.mark.parametrize("missing_id", [None, ""])
+    def test_postgres_arm_does_not_duplicate_a_vector_hit_that_lacks_a_drawer_id(self, monkeypatch, missing_id):
+        """xreview 731 r2 item 2, postgres arm: a vector hit with an absent or empty drawer id and the postgres row
+        of the same chunk with a resolved id. The old key matched them on (full path, chunk index); so must this."""
+        import sys
+        import types
+
+        rows = [
+            (
+                "P_c0",
+                "code",
+                "docs",
+                "FROBNITZ_TIMEOUT controls rotation.",
+                {"source_file": "/p/notes.md", "chunk_index": 0, "parent_drawer_id": "P"},
+                0.9,
+            )
+        ]
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params):
+                pass
+
+            def fetchall(self):
+                return rows
+
+        class _Conn(_Cur):
+            def cursor(self):
+                return _Cur()
+
+        fake = types.ModuleType("psycopg")
+        fake.connect = lambda dsn: _Conn()
+        monkeypatch.setitem(sys.modules, "psycopg", fake)
+
+        class _PostgresConfig:
+            backend = "postgres"
+            postgres_dsn = "postgresql://palace@localhost:5433/test"
+
+        monkeypatch.setattr("mempalace.config.MempalaceConfig", lambda: _PostgresConfig())
+
+        class _NoLexicalCollection:
+            def lexical_search(self, **kwargs):
+                raise AssertionError("postgres path must not call the collection's lexical_search")
+
+        hits = [_vector_hit(missing_id, "/p/notes.md", 0)]
+        _merge_bm25_union_candidates(hits, _NoLexicalCollection(), "FROBNITZ_TIMEOUT", "code", "", n_results=5)
+        assert len(hits) == 1, f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+
     def test_rows_of_one_parent_without_chunk_index_are_all_kept(self, tmp_path):
         """Two legacy rows resolving to one parent with no chunk_index and distinct sources: the old key kept
         both (basename fallback); a drawer key with chunk index None made them one."""
@@ -596,3 +651,39 @@ class TestUnionDedupKey:
         hits = [_vector_hit(None, "/a/notes.md", 0)]
         _merge_bm25_union_candidates(hits, col, "QUUXDELTA", None, None, n_results=10)
         assert len(hits) == 2, hits
+
+    @pytest.mark.parametrize("missing_id", [None, ""])
+    def test_a_vector_hit_without_a_drawer_id_blocks_the_lexical_copy(self, tmp_path, missing_id):
+        """xreview 731 r2 item 2, lexical arm: a vector hit with an absent or empty drawer id on chunk 0 of
+        /p/n.md, and the lexical row of that chunk with resolved id P. The old key matched them on (full path,
+        chunk index); a drawer key on one side only lets the chunk in twice. Chunk 1 still comes in."""
+        col = get_collection(str(tmp_path / "palace"), create=True)
+        col.upsert(
+            ids=["P_c0", "P_c1"],
+            documents=["QUUXEPSILON chunk zero.", "QUUXEPSILON chunk one."],
+            metadatas=[
+                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 0, "parent_drawer_id": "P"},
+                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 1, "parent_drawer_id": "P"},
+            ],
+        )
+        hits = [_vector_hit(missing_id, "/p/n.md", 0)]
+        _merge_bm25_union_candidates(hits, col, "QUUXEPSILON", None, None, n_results=10)
+        assert [h["_chunk_index"] for h in hits] == [0, 1], hits
+        assert hits[0]["matched_via"] == "vector"
+
+    def test_a_row_with_a_chunk_index_but_no_source_keeps_the_old_skip(self, tmp_path):
+        """xreview 731 r2 item 3: without a full path the key keeps the old source discriminator. A row that
+        resolves to a parent and has a chunk index but no source_file shows "?" as its source; the old key skipped
+        it, and a drawer key with no path (one key for every pathless chunk 0 of P) admitted it."""
+        col = get_collection(str(tmp_path / "palace"), create=True)
+        col.upsert(
+            ids=["L1", "S1"],
+            documents=["QUUXZETA pathless row.", "QUUXZETA row with a source."],
+            metadatas=[
+                {"wing": "w", "room": "r", "chunk_index": 0, "parent_drawer_id": "P"},
+                {"wing": "w", "room": "r", "source_file": "/p/s.md", "chunk_index": 0, "parent_drawer_id": "S"},
+            ],
+        )
+        hits = []
+        _merge_bm25_union_candidates(hits, col, "QUUXZETA", None, None, n_results=10)
+        assert [h.get("source_file") for h in hits] == ["s.md"], hits
