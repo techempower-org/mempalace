@@ -1368,9 +1368,11 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             n_results=n,
         )
         if isinstance(data, dict) and "error" in data:
-            return data
-        hits = data.get("results", []) if isinstance(data, dict) else []
-        result = {"results": hits, "count": len(hits)}
+            # The failed search still ran on the cleaned query: say so, as MCP does.
+            result = dict(data)
+        else:
+            hits = data.get("results", []) if isinstance(data, dict) else []
+            result = {"results": hits, "count": len(hits)}
         report = sanitizer_report(sanitized)
         if report:
             result["query_sanitized"] = True
