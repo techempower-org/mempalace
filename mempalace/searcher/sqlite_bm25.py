@@ -1098,8 +1098,10 @@ def _merge_bm25_union_candidates(
     drawer doesn't block BM25 from contributing chunk M of the same drawer.
     Both arms (the capability path and postgres) report the resolved drawer
     id the vector side uses. Falls back to ``(_source_file_full,
-    _chunk_index)``, then ``source_file``, when the drawer id or the chunk
-    index is absent.
+    _chunk_index)`` when the drawer id is absent or empty, and to
+    ``source_file`` when the full path or the chunk index is absent. An
+    entry without a drawer id still matches the other side's copy of its
+    chunk on ``(_source_file_full, _chunk_index)``, as the old key did.
 
     BM25-only additions carry ``distance=None`` unless a strict
     ``max_distance`` threshold is set. Under a threshold, union mode loads
@@ -1226,11 +1228,15 @@ def _merge_bm25_union_candidates(
         # bound.
         bm25_extra = []
 
-    def _dedup_key(entry: dict):
-        drawer_id = entry.get("drawer_id")
+    def _path_key(entry: dict):
         full = entry.get("_source_file_full")
         ci = entry.get("_chunk_index")
-        if drawer_id and ci is not None:
+        return (full, ci) if full and ci is not None else None
+
+    def _dedup_key(entry: dict):
+        drawer_id = entry.get("drawer_id")
+        path = _path_key(entry)
+        if drawer_id and path is not None:
             # Drawers filed one at a time (``file_conversation_exchange``,
             # the Hermes provider) share a ``source_file`` and all carry
             # ``chunk_index`` 0, so the pair cannot tell them apart. The
@@ -1238,24 +1244,45 @@ def _merge_bm25_union_candidates(
             # stored chunk: chunks of one chunked drawer share the id but not
             # the index, and the path keeps apart rows of one parent filed
             # under two sources (xreview 731 r1 2). Without a chunk index the
-            # id alone would collapse a parent's legacy rows, so those take
-            # the old fallback below.
-            return ("drawer", drawer_id, full or None, ci)
-        if full and ci is not None:
-            return (full, ci)
+            # id alone would collapse a parent's legacy rows, and without a
+            # full path it would collapse rows the basename kept apart
+            # (xreview 731 r2 3), so both take the old key below.
+            return ("drawer", drawer_id) + path
+        if path is not None:
+            return path
         # Fall back to basename only when richer metadata is missing —
         # avoids silently dropping candidates on legacy data while still
         # giving chunk-precise dedup whenever the metadata is present.
         return entry.get("source_file")
 
-    seen = {_dedup_key(h) for h in hits}
+    # An entry with no drawer id keys on (full path, chunk index) as the old
+    # key did. Its copy on the other side may carry a resolved id, so a path
+    # seen without an id blocks any entry on that path, and an entry without
+    # an id is blocked by any entry seen on its path (xreview 731 r2 2).
+    seen = set()
+    paths_any = set()
+    paths_no_id = set()
+
+    def _note(entry: dict, key) -> None:
+        seen.add(key)
+        path = _path_key(entry)
+        if path is not None:
+            paths_any.add(path)
+            if not entry.get("drawer_id"):
+                paths_no_id.add(path)
+
+    for h in hits:
+        _note(h, _dedup_key(h))
     for bh in bm25_extra:
         key = _dedup_key(bh)
         if not key or key == "?" or key in seen:
             continue
+        path = _path_key(bh)
+        if path is not None and (path in paths_no_id or (not bh.get("drawer_id") and path in paths_any)):
+            continue
         bh["closet_boost"] = 0.0
         hits.append(bh)
-        seen.add(key)
+        _note(bh, key)
 
 
 def _vector_underdelivered_warning(available_in_scope, vector_hit_count):
