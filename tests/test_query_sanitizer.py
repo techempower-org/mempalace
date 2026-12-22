@@ -273,6 +273,14 @@ class TestSanitizerSaysWhatItChanged:
         assert result["replaced_lone_surrogates"] is True
         assert result["truncated"] is False
 
+    def test_a_long_query_kept_whole_is_not_truncated(self):
+        """Over the safe length, tail-sentence extraction can keep every character; nothing was dropped."""
+        query = "a" * 201
+        result = sanitize_query(query)
+        assert result["method"] != "passthrough"
+        assert result["clean_query"] == query
+        assert result["truncated"] is False
+
     def test_original_length_counts_the_raw_input(self):
         assert sanitize_query("  short query  ")["original_length"] == 15
 

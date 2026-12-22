@@ -41,7 +41,11 @@ _SENTENCE_WITH_TERMINATOR = re.compile(r"[^.!?。！？\n]+[.!?。！？]*")
 _QUESTION_MARK = re.compile(r'[?？]\s*["\']?\s*$')
 
 
-def _sanitized(clean_query: str, method: str, original_length: int, replaced: bool) -> dict:
+def _sanitized(
+    clean_query: str, method: str, original_length: int, replaced: bool, source: str
+) -> dict:
+    """The result dict. ``source`` is the text the method read (stripped, lone surrogates
+    replaced); ``truncated`` says whether the clean query dropped any of it."""
     if method != "passthrough":
         logger.warning(
             "Query sanitized: %d → %d chars (method=%s)",
@@ -54,7 +58,7 @@ def _sanitized(clean_query: str, method: str, original_length: int, replaced: bo
         "was_sanitized": method != "passthrough" or replaced,
         "original_length": original_length,
         "clean_length": len(clean_query),
-        "truncated": method != "passthrough",
+        "truncated": clean_query != source,
         "replaced_lone_surrogates": replaced,
         "method": method,
     }
@@ -101,7 +105,9 @@ def sanitize_query(raw_query: str) -> dict:
                 - "tail_truncation": fallback — took the last MAX_QUERY_LENGTH chars
     """
     if not raw_query or not raw_query.strip():
-        return _sanitized(raw_query or "", "passthrough", len(raw_query or ""), False)
+        return _sanitized(
+            raw_query or "", "passthrough", len(raw_query or ""), False, raw_query or ""
+        )
 
     # Replace lone surrogates before any further processing so downstream
     # embed calls don't crash on UTF-8 encode (#1235).
@@ -142,7 +148,7 @@ def sanitize_query(raw_query: str) -> dict:
 
     # --- Step 1: Short query passthrough ---
     if len(raw_query) <= SAFE_QUERY_LENGTH:
-        return _sanitized(raw_query, "passthrough", original_length, replaced)
+        return _sanitized(raw_query, "passthrough", original_length, replaced, raw_query)
 
     # --- Step 2: Question extraction ---
     # Split into sentences and find ones ending with ?
@@ -174,7 +180,9 @@ def sanitize_query(raw_query: str) -> dict:
             # Apply length guard
             if len(candidate) > MAX_QUERY_LENGTH:
                 candidate = _trim_candidate(candidate)
-            return _sanitized(candidate, "question_extraction", original_length, replaced)
+            return _sanitized(
+                candidate, "question_extraction", original_length, replaced, raw_query
+            )
 
     # --- Step 3: Tail sentence extraction ---
     # System prompts are prepended, so the actual query is near the end.
@@ -185,10 +193,14 @@ def sanitize_query(raw_query: str) -> dict:
             candidate = _trim_candidate(seg)
             if len(candidate) < MIN_QUERY_LENGTH:
                 continue
-            return _sanitized(candidate, "tail_sentence", original_length, replaced)
+            return _sanitized(candidate, "tail_sentence", original_length, replaced, raw_query)
 
     # --- Step 4: Tail truncation (fallback) ---
     # Nothing worked — just take the last MAX_QUERY_LENGTH characters.
     return _sanitized(
-        raw_query[-MAX_QUERY_LENGTH:].strip(), "tail_truncation", original_length, replaced
+        raw_query[-MAX_QUERY_LENGTH:].strip(),
+        "tail_truncation",
+        original_length,
+        replaced,
+        raw_query,
     )
