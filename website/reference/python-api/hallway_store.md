@@ -203,7 +203,7 @@ Make one wing's rows equal ``records`` in ONE transaction, writing only what cha
 
 The recompute after a mine used to DELETE the wing and re-INSERT every pair, so an
 unchanged wing of 300K pairs rewrote 300K rows on every mine. Now the wing's stored rows
-are streamed through a server-side cursor, compared with ``records`` column by column
+are read, compared with ``records`` column by column
 (with the stored ``created_at`` kept), and only the difference is written:
 
 - a pair that is new is inserted;
@@ -215,8 +215,13 @@ Still one transaction, so a wing is never observed half-written, and other wings
 touched. A transaction-scoped advisory lock on the wing serializes two recomputes of the
 same wing. When the caller passes ``conn`` the caller's transaction governs. An empty
 ``records`` still clears the wing: a wing whose pairs all fell below ``min_count`` must
-end up with no rows. The client holds the new records plus the difference, never the
-wing's stored rows.
+end up with no rows.
+
+Memory: when the store opens the connection, the stored rows stream through a server-side
+cursor ``batch_size`` rows at a time, so the client holds the new records plus the
+difference, never the wing's stored rows. On a caller's connection the read is a plain
+cursor (the caller's transaction mode may not allow a named one), so the driver may
+buffer the wing's stored rows and ``batch_size`` is not used.
 
 Returns ``&#123;"inserted", "updated", "deleted", "unchanged"}`` counts.
 
