@@ -1278,7 +1278,9 @@ def _merge_bm25_union_candidates(
         if not key or key == "?" or key in seen:
             continue
         path = _path_key(bh)
-        if path is not None and (path in paths_no_id or (not bh.get("drawer_id") and path in paths_any)):
+        if path is not None and (
+            path in paths_no_id or (not bh.get("drawer_id") and path in paths_any)
+        ):
             continue
         bh["closet_boost"] = 0.0
         hits.append(bh)
