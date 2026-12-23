@@ -3001,6 +3001,17 @@ def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
         assert redact(out) == out
 
 
+def test_a_run_whose_inner_equals_tail_has_few_distinct_characters_is_taken_whole():
+    # #784 CodeRabbit: the tail is #619's repetitive sample (7 distinct), which the shape pass now takes;
+    # the inner-equals rule must see it too, or the head stays in clear and a second pass rewrites it.
+    head = _rand_seg(_random.Random(784), 18)
+    run = head + "=" + REPETITIVE
+    out = redact(f"k {run} k")
+    assert head not in out and "qW3eqW3e" not in out
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
 @pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
 @pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
 def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, eq):

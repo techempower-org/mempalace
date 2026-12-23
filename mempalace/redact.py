@@ -520,7 +520,8 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
     combined, kinds = _shape_pass()
     spans = []
     for m in combined.finditer(s):
-        if m.group("_mprkeep") is not None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        # the same few-distinct rule as the shape pass, so a run that pass takes is seen here too (#784)
+        if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if not (skip_hex and kind == "hex"):
