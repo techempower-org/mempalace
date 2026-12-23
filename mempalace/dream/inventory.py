@@ -28,7 +28,7 @@ import re
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .. import _net
 
@@ -52,6 +52,9 @@ class Memory:
     description: str
     type: str
     body: str
+    # The other names this file was found under in other memory folders (symlinks to it), read
+    # once under ``path``: the projects they sit in still count as the memory's projects.
+    links: Tuple[Path, ...] = ()
 
 
 @dataclass
@@ -132,15 +135,48 @@ def memory_folders(root: Path) -> List[Path]:
     return sorted(out)
 
 
+def memory_files_with_links(root: Path) -> List[Tuple[Path, Tuple[Path, ...]]]:
+    """Every memory file under :func:`memory_folders`, each real file once, with the other names it
+    was found under. One memory kept in several projects as symlinks to one file is one memory, not
+    copies of it (Flow b811d413): read through every link, it paired with itself at 1.0 and read
+    "detected" every night. A real file wins over a link to it, else the first in folder order; a
+    dangling link or a link cycle is skipped. The order of the files kept is unchanged."""
+    paths = [
+        path
+        for folder in memory_folders(root)
+        for path in sorted(folder.glob("*.md"))
+        if path.name != INDEX_NAME
+    ]
+    rank = {p: i for i, p in enumerate(paths)}
+    keep: Dict[Path, Path] = {}
+    others: Dict[Path, List[Path]] = {}
+    for path in sorted(paths, key=lambda p: p.is_symlink()):  # stable: real files first
+        try:
+            real = path.resolve(strict=True)
+        except (OSError, RuntimeError):  # a cycle raises RuntimeError before Python 3.13
+            continue
+        if real in keep:
+            others[real].append(path)
+        else:
+            keep[real], others[real] = path, []
+    return [
+        (keep[r], tuple(sorted(others[r], key=rank.__getitem__)))
+        for r in sorted(keep, key=lambda r: rank[keep[r]])
+    ]
+
+
+def memory_files(root: Path) -> List[Path]:
+    """The paths of :func:`memory_files_with_links`: each real memory file once."""
+    return [path for path, _ in memory_files_with_links(root)]
+
+
 def read_memories(root: Path) -> List[Memory]:
     out = []
-    for folder in memory_folders(root):
-        for path in sorted(folder.glob("*.md")):
-            if path.name == INDEX_NAME:
-                continue
-            mem = parse_memory(path)
-            if mem is not None:
-                out.append(mem)
+    for path, links in memory_files_with_links(root):
+        mem = parse_memory(path)
+        if mem is not None:
+            mem.links = links
+            out.append(mem)
     return out
 
 
