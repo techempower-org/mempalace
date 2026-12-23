@@ -29,7 +29,7 @@ from .ids import (
     make_convo_sentinel_id,
     make_exchange_drawer_id,
 )
-from .jsonl_checkpoint import _TimestampFold, prune_checkpoints, read_claude_code_jsonl
+from .jsonl_checkpoint import _TimestampFold, prune_checkpoints, read_bounded
 from .normalize import UnparsedCodexTranscriptError, normalize_conversations
 from .source_identity import identity_metadata, source_directory_identity
 from .entities import entities_metadata
@@ -862,9 +862,16 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
     content_hash=None,
     source_dir_ino=None,
     palace_path=None,
+    partial=False,
 ):
     """Lock the source file, reconcile it against what the palace already
     holds, and upsert only the chunks that are new or changed.
+
+    ``partial``: the chunks are of the transcript up to a bounded read's cut
+    (``mine --max-new-bytes``). The pass stamps no ``source_mtime`` (drawers or
+    manifest), so the next mine reads the file again, and it removes no drawer:
+    a stored drawer it did not plan may be past the cut, not stale. A stored
+    copy marked sensitive is still moved to the private collection.
 
     Sensitive chunks (``mempalace.sensitive``: a pasted call, a private file)
     are filed verbatim into the private collection first and planned out of
@@ -1075,7 +1082,7 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
         # and the missing exchanges never come back.
         filed_at = datetime.now().isoformat()
         try:
-            source_mtime = os.path.getmtime(source_file)
+            source_mtime = None if partial else os.path.getmtime(source_file)
         except OSError:
             source_mtime = None
         # This collection's rows only: completeness counts what is filed here.
@@ -1226,9 +1233,9 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
         # next pass retries); the rows just written stay. Private rows the pass
         # no longer files privately go too.
         try:
-            if orphan_ids:
+            if orphan_ids and not partial:
                 collection.delete(ids=orphan_ids)
-            if private_orphans:
+            if private_orphans and not partial:
                 _delete_private(palace_path, private_orphans)
         except Exception as exc:
             print(
@@ -1778,6 +1785,7 @@ def mine_convos(
     dry_run: bool = False,
     extract_mode: str = "exchange",
     include_subagents: bool = False,
+    max_new_bytes: int = 0,
 ):
     """Mine a directory of conversation files into the palace.
 
@@ -1787,6 +1795,14 @@ def mine_convos(
     include_subagents:
         False (default) — skip Claude Code ``subagents/`` directories
         True            — also mine subagent transcripts
+    max_new_bytes:
+        0 (default) — read each file in full
+        N           — parse at most about N new bytes of each Claude Code
+                      ``.jsonl`` (:func:`jsonl_checkpoint.read_bounded`). A file
+                      cut short is filed up to the cut, stamped as not yet
+                      mined (no ``source_mtime``) and counted in the phase
+                      file's ``partial_files``; the next mine resumes it. A
+                      partial pass never removes drawers.
 
     The real work is in :func:`_mine_convos_impl`; this wrapper holds the
     per-palace flock around it so two concurrent ``mempalace mine --mode
@@ -1814,6 +1830,7 @@ def mine_convos(
             dry_run=dry_run,
             extract_mode=extract_mode,
             include_subagents=include_subagents,
+            max_new_bytes=max_new_bytes,
         )
 
     with mine_palace_lock(palace_path):
@@ -1826,6 +1843,7 @@ def mine_convos(
             dry_run=dry_run,
             extract_mode=extract_mode,
             include_subagents=include_subagents,
+            max_new_bytes=max_new_bytes,
         )
 
 
@@ -1944,6 +1962,7 @@ def _mine_convos_impl(
     dry_run: bool = False,
     extract_mode: str = "exchange",
     include_subagents: bool = False,
+    max_new_bytes: int = 0,
 ):
     from .config import MempalaceConfig
 
@@ -2033,6 +2052,7 @@ def _mine_convos_impl(
     total_drawers = 0
     files_mined = 0
     files_skipped = 0
+    partial_files = 0  # cut short by max_new_bytes; the next mine resumes them
     files_failed: list = []
     files_processed = 0
     room_counts = defaultdict(int)
@@ -2064,7 +2084,10 @@ def _mine_convos_impl(
         # bytes appended since the last mine; it yields the normalized
         # transcript and authored_at in one pass (row a6cabee8). None: any
         # other file, read in full as before.
-        incremental = read_claude_code_jsonl(source_file, verbatim=cfg_verbatim, save=not dry_run)
+        incremental, partial = read_bounded(
+            source_file, max_new_bytes, verbatim=cfg_verbatim, save=not dry_run
+        )
+        partial_files += partial
         conversations = _normalize_convo_conversations(
             filepath,
             source_file,
@@ -2090,7 +2113,7 @@ def _mine_convos_impl(
             conversations, wing, source_file, mined_content_hashes
         )
         if not new_items:
-            if not dry_run:
+            if not dry_run and not partial:
                 _register_file(collection, source_file, wing, agent, extract_mode)
             dup_source = duplicates[0][1]
             print(
@@ -2118,7 +2141,7 @@ def _mine_convos_impl(
             )
 
         if not chunks:
-            if not dry_run:
+            if not dry_run and not partial:
                 _register_file(collection, source_file, wing, agent, extract_mode)
             continue
 
@@ -2169,6 +2192,7 @@ def _mine_convos_impl(
             content_hash=content_hash,
             source_dir_ino=source_directory_identity(filepath),
             palace_path=palace_path,
+            partial=partial,
         )
         if skipped == PURGE_FAILED:
             files_failed.append(source_file)
@@ -2195,7 +2219,7 @@ def _mine_convos_impl(
         _compute_hallways_for_wing_safe(wing, collection, total_drawers, config=palace_config)
         report_phase("validate", drawers_filed=total_drawers)
         _validate_palace_fts5_after_mine(palace_path, writes_since=writes_at_start)
-    report_phase("done", drawers_filed=total_drawers)
+    report_phase("done", drawers_filed=total_drawers, partial_files=partial_files)
 
     print(f"\n{'=' * 55}")
     print("  Done.")

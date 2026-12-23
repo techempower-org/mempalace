@@ -283,6 +283,12 @@ def cmd_mine(args):  # noqa: C901 — fork daemon/hub routing + upstream model/m
                 dry_run=args.dry_run,
                 extract_mode=args.extract,
                 include_subagents=getattr(args, "include_subagents", False),
+                # passed only when set, so an unbounded call is unchanged
+                **(
+                    {"max_new_bytes": args.max_new_bytes}
+                    if getattr(args, "max_new_bytes", 0)
+                    else {}
+                ),
             )
         elif mode == "extract":
             from ..format_miner import mine_formats

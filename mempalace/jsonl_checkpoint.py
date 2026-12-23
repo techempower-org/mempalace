@@ -899,22 +899,52 @@ def read_claude_code_jsonl(
     stored. With ``save=False`` (a preview) the store is not touched at all: no
     directory, no lock file, no prune; the file is read in full.
     """
+    return _read(source_file, verbatim, save, 0)[0]
+
+
+def read_bounded(
+    source_file: str, max_new_bytes: int, verbatim: bool = False, save: bool = True
+) -> Tuple[Optional[Tuple[str, Optional[str]]], bool]:
+    """``(result, partial)``: :func:`read_claude_code_jsonl`, parsing at most
+    about ``max_new_bytes`` new bytes.
+
+    The read stops at the first line boundary at least ``max_new_bytes`` past
+    the checkpoint and saves the checkpoint there; ``result`` is then the read
+    of the transcript up to that boundary and ``partial`` is True. The next
+    read resumes at the boundary, so repeated bounded reads of an unchanged
+    file end with the result one full read gives.
+
+    The bound applies only when the checkpoint is saved: a read that cannot
+    save (a preview, a file under ``CHECKPOINT_MIN_BYTES``, a store it cannot
+    use, a failed write) has nowhere to resume, so it reads the whole file and
+    ``partial`` is False. ``max_new_bytes`` 0 means no bound.
+    """
+    result, partial, saved = _read(source_file, verbatim, save, max_new_bytes)
+    if partial and not saved:
+        # Read again without the bound: a piece that left no checkpoint would
+        # be read again forever.
+        result, partial, saved = _read(source_file, verbatim, save, 0)
+    return result, partial
+
+
+def _read(source_file, verbatim, save, max_new_bytes):
+    """``(result, partial, saved)``; see :func:`read_bounded`."""
     if Path(source_file).suffix != ".jsonl":
-        return None
+        return None, False, False
     now = time.time()
     try:
         fh = _normalize._open_transcript_file(
             source_file, _normalize.JSONL_STREAM_MAX_BYTES, binary=True
         )
     except (IOError, OSError):
-        return None
+        return None, False, False
     with fh, contextlib.ExitStack() as held:
         dfd = None
         if not save:
             # A preview (mine --dry-run) writes nothing: no store directory, no
             # lock file, no prune. It reads the file in full, as when the store
             # cannot be used.
-            return _read_locked(fh, None, source_file, verbatim, save, now)
+            return _read_locked(fh, None, source_file, verbatim, save, now, 0)
         try:
             # Lock order, as in checkpoint_dropped: the transcript's inode,
             # then the checkpoint lock.
@@ -927,13 +957,14 @@ def read_claude_code_jsonl(
             dfd = None
         if dfd is not None:
             _prune_in(dfd, now)
-        return _read_locked(fh, dfd, source_file, verbatim, save, now)
+        return _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes)
 
 
-def _read_locked(fh, dfd, source_file, verbatim, save, now):
+def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes):
     fd = fh.fileno()
     st = os.fstat(fd)
     size = st.st_size
+    can_save = dfd is not None and save and size >= CHECKPOINT_MIN_BYTES
     loaded = _load(dfd, source_file, verbatim, st, fd, now) if dfd is not None else None
     if loaded is not None:
         fold, prefix, tsfold, offset = loaded
@@ -944,7 +975,14 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
     pos = offset
     complete_end = offset
     partial = b""
+    # A bounded read stops at the first line boundary this far in; only a read
+    # that saves its checkpoint there may stop early (read_bounded).
+    stop = offset + max_new_bytes if (max_new_bytes > 0 and can_save) else size
+    cut_early = False
     while pos < size:
+        if pos >= stop:
+            cut_early = True
+            break
         raw = fh.readline(size - pos)
         if not raw:
             break
@@ -962,9 +1000,10 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
     if not prefix and len(fold.messages) < 2:
         # Not a Claude Code session (or not yet two messages): the full
         # readers decide, exactly as before.
-        return None
+        return None, False, False
     transcript = _normalize._render_pieces(prefix + _normalize._transcript_pieces(fold.messages))
-    if dfd is not None and save and complete_end > offset and size >= CHECKPOINT_MIN_BYTES:
+    saved = False
+    if can_save and complete_end > offset:
         cut = _normalize._final_block_start(messages)
         closed = prefix + _normalize._transcript_pieces(messages[:cut], last=False)
         try:
@@ -981,6 +1020,7 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
                 latest,
                 now,
             )
+            saved = True
         except OSError:
             logger.warning("mine checkpoint: write failed", exc_info=True)
-    return transcript, tsfold.latest
+    return (transcript, tsfold.latest), cut_early, saved

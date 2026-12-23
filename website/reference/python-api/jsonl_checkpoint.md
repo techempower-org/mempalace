@@ -194,3 +194,23 @@ docstring. When the checkpoint store cannot be used (not private, its
 lock held too long) the file is read in full, in one pass, and nothing is
 stored. With ``save=False`` (a preview) the store is not touched at all: no
 directory, no lock file, no prune; the file is read in full.
+
+### `read_bounded`
+
+```python
+def read_bounded(source_file: str, max_new_bytes: int, verbatim: bool = False, save: bool = True) -> Tuple[Optional[Tuple[str, Optional[str]]], bool]
+```
+
+``(result, partial)``: :func:`read_claude_code_jsonl`, parsing at most
+about ``max_new_bytes`` new bytes.
+
+The read stops at the first line boundary at least ``max_new_bytes`` past
+the checkpoint and saves the checkpoint there; ``result`` is then the read
+of the transcript up to that boundary and ``partial`` is True. The next
+read resumes at the boundary, so repeated bounded reads of an unchanged
+file end with the result one full read gives.
+
+The bound applies only when the checkpoint is saved: a read that cannot
+save (a preview, a file under ``CHECKPOINT_MIN_BYTES``, a store it cannot
+use, a failed write) has nowhere to resume, so it reads the whole file and
+``partial`` is False. ``max_new_bytes`` 0 means no bound.
