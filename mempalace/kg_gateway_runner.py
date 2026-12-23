@@ -18,8 +18,9 @@ The guards. Each is checked before every call, retries included:
   2. deadline: exit 0;
   3. total cap: spent + reserved + this call's worst case > the cap, so exit 0;
   4. day cap: the same per calendar day in ``DAY_TZ``, so release and sleep to the next day;
-  5. pacer: at most ``RATE_PER_MIN`` call starts in any trailing 60 s (ceiling 50), at most
-     ``CONCURRENCY`` calls in flight (ceiling 2).
+  5. pacer: at most ``RATE_PER_MIN`` call starts in any trailing 60 s, at most ``CONCURRENCY``
+     calls in flight. Both default to the gateway key's own limits (60 a minute, 2 in flight) and
+     carry no coded ceiling: the gateway enforces its per-key limits, and its 429 is waited out.
 
 The spend ledger (SQLite) reserves each call's worst case before it is sent. The worst case is
 every prompt byte as one input token plus ``max_tokens`` out, at the configured price. When the
@@ -76,8 +77,10 @@ from .kg_llm_extractor import (
 logger = logging.getLogger("mempalace.kg_gateway_runner")
 
 ENV_PREFIX = "MEMPALACE_KG_GW_"
-MAX_RATE_PER_MIN = 50  # hard ceiling; config above it is refused
-MAX_CONCURRENCY = 2  # hard ceiling; config above it is refused
+# Defaults: the gateway key's own limits (requests a minute, requests in flight). Config may name
+# any positive value; the gateway enforces the key's limits and answers 429 above them.
+DEFAULT_RATE_PER_MIN = 60
+DEFAULT_CONCURRENCY = 2
 MAX_TOKENS = 1024
 PACER_WINDOW_S = 60.0
 BACKOFF_429_S = 60.0  # a 429 with no readable Retry-After
@@ -199,8 +202,8 @@ class Config:
     state_dir: Path
     stop_file: Path
     day_tz: str = "UTC"
-    rate_per_min: int = MAX_RATE_PER_MIN
-    concurrency: int = MAX_CONCURRENCY
+    rate_per_min: int = DEFAULT_RATE_PER_MIN
+    concurrency: int = DEFAULT_CONCURRENCY
     skip_wings: frozenset = frozenset()
     private_path_prefixes: Tuple[str, ...] = ()
     disable_thinking: bool = True
@@ -210,10 +213,10 @@ class Config:
     claim_lease_s: int = 900
 
     def __post_init__(self) -> None:
-        if not (0 < self.rate_per_min <= MAX_RATE_PER_MIN):
-            raise ConfigError(f"RATE_PER_MIN must be 1..{MAX_RATE_PER_MIN}")
-        if not (0 < self.concurrency <= MAX_CONCURRENCY):
-            raise ConfigError(f"CONCURRENCY must be 1..{MAX_CONCURRENCY}")
+        if not self.rate_per_min > 0:
+            raise ConfigError("RATE_PER_MIN must be 1 or more")
+        if not self.concurrency > 0:
+            raise ConfigError("CONCURRENCY must be 1 or more")
         for name in ("price_in_per_mtok", "price_out_per_mtok", "day_cap_usd", "total_cap_usd"):
             v = getattr(self, name)
             # ``float()`` accepts inf and nan; either would switch a spend guard off.
@@ -282,8 +285,10 @@ class Config:
             day_tz=get("DAY_TZ", False, "UTC"),  # type: ignore[arg-type]
             rate_per_min=int(num("RATE_PER_MIN"))
             if get("RATE_PER_MIN", False)
-            else MAX_RATE_PER_MIN,
-            concurrency=int(num("CONCURRENCY")) if get("CONCURRENCY", False) else MAX_CONCURRENCY,
+            else DEFAULT_RATE_PER_MIN,
+            concurrency=int(num("CONCURRENCY"))
+            if get("CONCURRENCY", False)
+            else DEFAULT_CONCURRENCY,
             skip_wings=frozenset(skip),
             private_path_prefixes=prefixes,
             disable_thinking=(get("DISABLE_THINKING", False, "1") not in ("0", "false", "no")),

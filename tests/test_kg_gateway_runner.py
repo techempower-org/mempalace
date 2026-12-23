@@ -253,9 +253,9 @@ def test_every_limit_and_endpoint_is_required(tmp_path, name):
         G.Config.from_env(env)
 
 
-def test_full_env_parses_and_defaults_to_the_ceilings(tmp_path):
+def test_full_env_parses_and_defaults_to_the_gateway_key_limits(tmp_path):
     cfg = G.Config.from_env(full_env(tmp_path))
-    assert cfg.rate_per_min == 50 and cfg.concurrency == 2
+    assert cfg.rate_per_min == 60 and cfg.concurrency == 2
     assert cfg.stop_file == tmp_path / "xdg" / "mempalace/kg-gateway" / "STOP"
     assert cfg.skip_wings == {"vault_wing", "diary"}
 
@@ -263,18 +263,31 @@ def test_full_env_parses_and_defaults_to_the_ceilings(tmp_path):
 @pytest.mark.parametrize(
     "name,value",
     [
-        ("RATE_PER_MIN", "51"),
-        ("CONCURRENCY", "3"),
+        ("RATE_PER_MIN", "0"),
+        ("RATE_PER_MIN", "-5"),
+        ("RATE_PER_MIN", "fast"),
+        ("CONCURRENCY", "0"),
+        ("CONCURRENCY", "-1"),
         ("DEADLINE", "2027-01-06T12:00"),
         ("DAY_CAP_USD", "400"),
         ("DAY_TZ", "Mars/Olympus"),
     ],
 )
-def test_config_above_the_ceilings_or_malformed_is_refused(tmp_path, name, value):
+def test_config_out_of_range_or_malformed_is_refused(tmp_path, name, value):
     env = full_env(tmp_path)
     env["MEMPALACE_KG_GW_" + name] = value
     with pytest.raises(G.ConfigError):
         G.Config.from_env(env)
+
+
+@pytest.mark.parametrize("rate,conc", [("120", "4"), ("1000", "8"), ("1", "1")])
+def test_rate_and_concurrency_follow_the_config_with_no_coded_ceiling(tmp_path, rate, conc):
+    # The gateway's per-key limits are the ceiling; the runner takes whatever the config names.
+    env = full_env(tmp_path)
+    env["MEMPALACE_KG_GW_RATE_PER_MIN"] = rate
+    env["MEMPALACE_KG_GW_CONCURRENCY"] = conc
+    cfg = G.Config.from_env(env)
+    assert (cfg.rate_per_min, cfg.concurrency) == (int(rate), int(conc))
 
 
 def test_skip_wings_file_adds_wings(tmp_path):
@@ -408,17 +421,22 @@ def test_kill_switch_is_checked_before_the_retry(tmp_path):
 # ── pacer ─────────────────────────────────────────────────────────────
 
 
-def test_pacer_never_exceeds_50_starts_in_any_60s(tmp_path):
-    h = Harness(tmp_path, [drawer(i) for i in range(260)])
+@pytest.mark.parametrize("rate", [None, 120])
+def test_pacer_never_exceeds_the_rate_in_any_60s(tmp_path, rate):
+    # None: the default (the gateway key's 60 a minute); 120: a configured rate above the old 50
+    kw = {} if rate is None else {"rate_per_min": rate}
+    limit = G.DEFAULT_RATE_PER_MIN if rate is None else rate
+    n = 5 * limit + 10
+    h = Harness(tmp_path, [drawer(i) for i in range(n)], **kw)
     assert h.run() == 0
     starts = sorted(c["t"] for c in h.http.calls)
-    assert len(starts) == 260
+    assert len(starts) == n
     j = 0
     for i, t in enumerate(starts):
         while starts[j] <= t - 60.0:
             j += 1
-        assert i - j + 1 <= 50, f"{i - j + 1} starts in the 60 s ending {t - T0:.2f}"
-    # and it is not needlessly slow: 260 calls fit in a bit over 5 windows
+        assert i - j + 1 <= limit, f"{i - j + 1} starts in the 60 s ending {t - T0:.2f}"
+    # and it is not needlessly slow: n calls fit in a bit over 5 windows
     assert starts[-1] - starts[0] < 6 * 60
 
 
