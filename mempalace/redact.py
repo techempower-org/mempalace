@@ -762,8 +762,10 @@ _HASH_TOKENS = tuple(
     for cls in (
         r"[^\s\"'`,;()\[\]{}<>|\\]",
         r"[^\s\"'`,;()\[\]{}<>|\\=:@/]",
-        # \w, not A-Za-z0-9_: a listed value of fullwidth or Arabic-Indic digits (or any script's letters) glued
-        # to a "." is cut out here too (Flow 0fb15145)
+        r"[A-Za-z0-9_-]",
+        # Also \w: a listed value of fullwidth or Arabic-Indic digits (or any script's letters) glued to a "." is
+        # cut out too (Flow 0fb15145). Added, not in place of the ASCII cut: \w also takes CJK letters, so an
+        # ASCII value glued to CJK text ("密码<value>是") is isolated only by the ASCII cut above.
         r"[\w-]",
     )
 )

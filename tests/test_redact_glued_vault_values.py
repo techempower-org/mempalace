@@ -571,3 +571,14 @@ def test_the_same_non_ascii_digits_alone_stay(digits):
     _write([_fake(12, digits)])
     text = f"x abc.{_fake(12, digits)} y"
     assert R.redact(text) == text
+
+
+@pytest.mark.parametrize("prefixes", [False, True], ids=["whole-token", "with-prefix-file"])
+def test_an_ascii_listed_value_glued_to_cjk_text_is_still_redacted(prefixes):
+    """The Unicode cut is added beside the ASCII one, not in its place: [\\w-] also takes CJK letters, so
+    "密码<value>是" is one token to it, and only the ASCII cut still isolates the listed value (review of
+    0fb15145's first draft, which replaced the ASCII cut and lost this case without a prefix file)."""
+    v = _fake(12, string.ascii_letters + string.digits)
+    _write([v], prefixes=prefixes, marks="match" if prefixes else "none")
+    out = R.redact(f"x 密码{v}是 y")
+    assert v not in out and GONE in out
