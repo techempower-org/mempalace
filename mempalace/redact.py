@@ -297,33 +297,21 @@ SHAPE_PATTERNS: Dict[str, str] = {
 }
 _SHAPE_MIN_DISTINCT = 8
 # Under _SHAPE_MIN_DISTINCT, a shape run is still taken when it holds _SHAPE_LOW_DISTINCT or more distinct
-# characters and reads as neither a mask nor a filler: it is not one unit repeated from its start ("Ab1Ab1...")
-# and no one character makes half of it ("AAAAQAAAB..." base64 of zero bytes). That is a key a person typed as a
-# head and a repeated unit, #619's own sample (Flow 5d700cc1). Measured 2026-12-22 over five repos' source
-# (2182 distinct token-shape runs): 10 had fewer than 8 distinct characters; 8 were base64 font data dominated
-# by one letter and 1 a mask repeated from its start, all still kept; the rule takes none of them.
+# characters and no one character makes half of it ("AAAAQAAAB..." base64 of zero bytes). That takes #619's own
+# sample, a key a person typed as a head and a repeated unit (Flow 5d700cc1). A repeated unit alone is not read
+# as a mask: a WPA/WPA2 raw PSK is any 64 hex characters, and one unit repeated ("dead" "beef" x 8) is a key a
+# person may choose (review round 1); a unit of 4 or fewer characters has 4 or fewer distinct ones, which the
+# floor below already keeps. Measured 2026-12-23 over five repos' source (2287 distinct token-shape runs, 1728
+# quoted): 10 have fewer than 8 distinct characters; 9 stay kept (base64 font data dominated by one letter, and
+# one run of 3 distinct) and 1, a mask repeated from its start, is now taken: the cost of taking a repeated key.
 _SHAPE_LOW_DISTINCT = 5
-
-
-def _smallest_period(s: str) -> int:
-    """The smallest p such that s is a prefix of s[:p] repeated (the prefix function, linear time)."""
-    pi = [0] * len(s)
-    k = 0
-    for i in range(1, len(s)):
-        while k and s[i] != s[k]:
-            k = pi[k - 1]
-        if s[i] == s[k]:
-            k += 1
-        pi[i] = k
-    return len(s) - (pi[-1] if s else 0)
 
 
 def _reads_as_filler(s: str) -> bool:
     if len(set(s)) < _SHAPE_LOW_DISTINCT:
         return True
-    if max(s.count(c) for c in set(s)) * 2 >= len(s):
-        return True  # one character makes half the run: a filler or zero-heavy base64
-    return _smallest_period(s) * 2 <= len(s)  # one unit repeated from the start: a mask
+    # one character makes half the run: a filler or zero-heavy base64
+    return max(s.count(c) for c in set(s)) * 2 >= len(s)
 
 
 # A short vendor-style prefix ("sk-", "ghp_"): the body after it is judged on its own, so "sk-" + a mask stays.

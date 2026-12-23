@@ -1176,9 +1176,6 @@ def test_619_the_issues_repetitive_sample_is_redacted(template):
     [
         "mask " + "Ab1" * 8 + " here",  # one unit repeated from the start: a mask
         'cfg "' + "xX1" * 7 + '" end',
-        # 5 distinct, none half the run: left only as a repeated unit
-        "mask " + "Ab1Cd" * 5 + " here",
-        'cfg "' + "xY2zW7" * 4 + '" end',
         # one letter is most of it: zero-heavy base64
         'blob "' + "A" * 12 + "Qb1" + "A" * 6 + "z9" + '" end',
         "filler " + "x" * 12 + "X1" * 4 + " end",
@@ -1189,11 +1186,36 @@ def test_619_masks_and_prose_with_few_distinct_characters_are_kept(plain):
     assert redact(plain) == plain
 
 
+# Review round 1 on #784: a WPA/WPA2 raw PSK is any 64 hex characters, and a person may choose one unit repeated.
+# Repetition is not evidence of a mask: a run of 5+ distinct characters is taken whatever its period (a repeat of
+# a unit of 4 or fewer characters has 4 or fewer distinct ones, which the distinct floor already keeps).
+WPA_REPEAT = ("dead" + "beef") * 8
+
+
+@pytest.mark.parametrize(
+    "value",
+    [WPA_REPEAT, "Ab1Cd" * 5, "xY2zW7" * 4, "sk-" + "Ab1x9" * 6],
+    ids=["wpa-psk-64-hex", "unit-5", "unit-6", "prefix-and-unit-5"],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_repeated_unit_of_five_or_more_distinct_characters_is_redacted(value, template):
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
 def test_619_long_low_distinct_runs_are_judged_in_linear_time(scales_linearly):
     out = redact("a " + "Zx9" + "qW3e" * 5000 + " b")
     assert "qW3eqW3e" not in out
     scales_linearly(lambda n: "Zx9" + "qW3e" * n, redact, n=5_000)  # taken: head, then a unit
-    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)  # kept: a prefix, then a mask
+    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)  # taken: a prefix, then a unit
 
 
 # The vault needle: config names vault item ids; the values are fetched in process, never on disk.
