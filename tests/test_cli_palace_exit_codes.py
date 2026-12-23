@@ -31,6 +31,20 @@ CLI never had (#514). `TestTheContractItself` below pins the real one.
 This file is a TABLE rather than nine hand-written tests on purpose: the
 failure being prevented is divergence, and a table makes adding a command
 without adding it here the visible thing to do.
+
+`sync` joined it in #494. It had been left outside the shared sequence, and
+it returned after printing its refusal, so every cell below exited 0:
+
+    condition                 sync (before #494)
+    missing palace dir          0
+    dir with no database        0
+    backend unresolvable        0
+    unreachable backend         1  ("sync failed", from inside sync_palace)
+
+Its local route now runs the same precheck before anything is printed or
+scanned, and a sync that raised exits 2 like a purge whose delete raised.
+The daemon and job-queue routes are untouched: they never opened the palace
+here, and the daemon answers for its own.
 """
 
 import argparse
@@ -89,7 +103,24 @@ def _mined(palace, **kw):
     return cmd_mined, args
 
 
-COMMANDS = [("purge", _purge), ("prune", _prune), ("mined", _mined)]
+def _sync(palace, **kw):
+    from mempalace.cli import cmd_sync
+
+    args = argparse.Namespace(
+        palace=str(palace),
+        dir=None,
+        root=[],
+        wing=None,
+        dry_run=True,
+        daemon=False,
+        background=False,
+        yes=True,
+        **kw,
+    )
+    return cmd_sync, args
+
+
+COMMANDS = [("purge", _purge), ("prune", _prune), ("mined", _mined), ("sync", _sync)]
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +186,22 @@ class TestPalaceUnavailableIsAlwaysTwo:
             cmd(args)
         assert exc.value.code == PALACE_UNAVAILABLE
 
+    def test_any_other_resolution_error(self, tmp_path, name, build):
+        """Not only the two named errors: sync refused on ANY resolution error
+        before #494, and the shared half keeps that for all four (exit 2, not
+        a traceback's 1)."""
+        palace = _postgres_palace_dir(tmp_path)
+        cmd, args = build(palace)
+        with (
+            patch(
+                "mempalace.palace.resolve_backend_name",
+                side_effect=RuntimeError("config unreadable"),
+            ),
+            pytest.raises(SystemExit) as exc,
+        ):
+            cmd(args)
+        assert exc.value.code == PALACE_UNAVAILABLE
+
     def test_the_refusal_names_the_palace(self, tmp_path, capsys, name, build):
         """One message shape: whatever the command, the path is in it."""
         palace = tmp_path / "palace"
@@ -180,7 +227,7 @@ class TestEachCommandIsStillWiredUp:
     own assertion.
     """
 
-    @pytest.mark.parametrize("name", ["purge", "prune", "mined"])
+    @pytest.mark.parametrize("name", [n for n, _ in COMMANDS])
     def test_the_subcommand_is_registered_with_the_parser(self, name, capsys):
         from mempalace import cli
 
@@ -193,7 +240,7 @@ class TestEachCommandIsStillWiredUp:
         assert exc.value.code == 0, f"{name} is not a registered subcommand"
         assert name in capsys.readouterr().out
 
-    @pytest.mark.parametrize("name", ["purge", "prune", "mined"])
+    @pytest.mark.parametrize("name", [n for n, _ in COMMANDS])
     def test_the_subcommand_has_a_dispatch_entry(self, name):
         """`--help` cannot see this: it exits before `dispatch[...]` is read."""
         from mempalace import cli

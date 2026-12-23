@@ -2875,6 +2875,113 @@ def _emit_local_status_json(palace_path: str) -> None:
     )
 
 
+def _refuse_palace(
+    palace_path: str,
+    hint: str,
+    *,
+    want_json: bool = False,
+    backend_name=None,
+    palace_state: bool = False,
+):
+    """Emit one refusal and exit 2.
+
+    ``palace_state`` picks the renderer and is a separate argument on
+    purpose: an earlier draft inferred it from whether the backend was
+    known, so a connection error — which knows its backend — printed "No
+    palace found at <dir>" and hid the real cause. A refusal naming the
+    wrong reason is this same defect family in miniature.
+    """
+    if want_json:
+        payload = {
+            "error": "palace_unavailable",
+            "hint": hint,
+            "palace_path": palace_path,
+        }
+        if backend_name:
+            payload["backend"] = backend_name
+        _emit_json(payload)
+    elif palace_state and backend_name and os.path.isdir(palace_path):
+        # State B, in the words palace.backend's renderer uses: the directory
+        # is there, its database is not, so "No palace found" would be untrue
+        # and "mempalace init" the wrong next step (sync's #1498 message,
+        # kept when sync joined this sequence in #494).
+        from ..palace import _backend_artifact_label
+
+        print(
+            f"\n  Palace dir at {palace_path} exists but has no "
+            f"{_backend_artifact_label(backend_name)} yet."
+        )
+        print("  Run: mempalace mine <dir>")
+    elif palace_state:
+        _print_retired_local_palace_or_default(palace_path)
+    else:
+        print(f"\n  {hint}")
+    sys.exit(2)
+
+
+def _palace_or_refuse(palace_path: str, *, explicit_backend=None, want_json: bool = False) -> tuple:
+    """Resolve the backend and gate the local precheck, opening nothing.
+
+    Returns ``(backend_name, target_label)``. On any refusal it prints ONE
+    message and exits 2. This is the first half of
+    :func:`_open_drawers_or_refuse`, split out for ``sync`` (#494), whose
+    drawers are opened later by ``sync_palace()`` under the palace lock.
+
+    Resolution precedes the directory test: a service-backed palace has no
+    local database file by design, so that test is not a question about
+    whether the palace exists (#459).
+    """
+    from ..backends import detect_backend_for_path
+    from ..migrate import contains_palace_database
+    from ..palace import (
+        BackendMismatchError,
+        backend_stores_data_locally,
+        resolve_backend_name,
+    )
+
+    try:
+        backend_name = resolve_backend_name(palace_path, explicit=explicit_backend)
+    except BackendMismatchError as exc:
+        _refuse_palace(
+            palace_path, f"Backend mismatch at {palace_path}: {exc}", want_json=want_json
+        )
+    except KeyError as exc:
+        detail = exc.args[0] if exc.args else exc
+        _refuse_palace(
+            palace_path,
+            f"Unknown backend selected for {palace_path}: {detail}",
+            want_json=want_json,
+        )
+    except Exception as exc:  # noqa: BLE001 - user-facing CLI guard
+        # sync caught every resolution error here before #494; a traceback
+        # (exit 1) would have been a regression for it and a non-contract
+        # code for the other three.
+        _refuse_palace(
+            palace_path,
+            f"Could not resolve palace backend for {palace_path}: {exc}",
+            want_json=want_json,
+        )
+
+    if backend_stores_data_locally(backend_name):
+        # ``contains_palace_database`` is chroma-specific (chroma.sqlite3);
+        # the artifact probe covers the other local backends, which these
+        # commands used to reject for not being chroma.
+        has_db = os.path.isdir(palace_path) and (
+            contains_palace_database(palace_path)
+            or detect_backend_for_path(palace_path) is not None
+        )
+        if not has_db:
+            _refuse_palace(
+                palace_path,
+                f"No palace database at {palace_path}",
+                want_json=want_json,
+                backend_name=backend_name,
+                palace_state=True,
+            )
+        return backend_name, f"{palace_path} ({backend_name})"
+    return backend_name, f"{backend_name} backend (palace {palace_path})"
+
+
 def _open_drawers_or_refuse(
     palace_path: str, *, explicit_backend=None, want_json: bool = False
 ) -> tuple:
@@ -2901,77 +3008,17 @@ def _open_drawers_or_refuse(
     and selected nothing. That is ``purge``'s zero-match case and nothing in
     here.
 
-    Resolution precedes the directory test: a service-backed palace has no
-    local database file by design, so that test is not a question about
-    whether the palace exists (#459).
-
-    ``sync`` is deliberately OUTSIDE this sequence and still exits 0 on a
-    missing palace and 1 on a database-less directory, which makes the four
-    commands more divergent than before this helper existed (2/2/2/0). Not
-    an oversight: its open path runs through ``sync_palace()`` behind a
-    daemon route, a job-queue route, an apply-scope rule and a confirmation
-    prompt, so adopting this is a decision about where the precheck sits
-    relative to daemon routing rather than a substitution. Tracked in #494.
+    ``sync`` runs the first half, :func:`_palace_or_refuse`, on its local
+    route only (#494): its daemon and job-queue routes never open the palace
+    in this process, and ``sync_palace()`` opens the drawers itself under the
+    palace lock, so opening them here too would be a second connection for
+    nothing.
     """
-    from ..backends import detect_backend_for_path
-    from ..migrate import contains_palace_database
-    from ..palace import (
-        BackendMismatchError,
-        backend_stores_data_locally,
-        get_collection,
-        resolve_backend_name,
+    from ..palace import get_collection
+
+    backend_name, target = _palace_or_refuse(
+        palace_path, explicit_backend=explicit_backend, want_json=want_json
     )
-
-    def _refuse(hint, *, backend_name=None, palace_state=False):
-        """Emit one refusal and exit 2.
-
-        ``palace_state`` picks the renderer and is a separate argument on
-        purpose: an earlier draft inferred it from whether the backend was
-        known, so a connection error — which knows its backend — printed "No
-        palace found at <dir>" and hid the real cause. A refusal naming the
-        wrong reason is this same defect family in miniature.
-        """
-        if want_json:
-            payload = {
-                "error": "palace_unavailable",
-                "hint": hint,
-                "palace_path": palace_path,
-            }
-            if backend_name:
-                payload["backend"] = backend_name
-            _emit_json(payload)
-        elif palace_state:
-            _print_retired_local_palace_or_default(palace_path)
-        else:
-            print(f"\n  {hint}")
-        sys.exit(2)
-
-    try:
-        backend_name = resolve_backend_name(palace_path, explicit=explicit_backend)
-    except BackendMismatchError as exc:
-        _refuse(f"Backend mismatch at {palace_path}: {exc}")
-    except KeyError as exc:
-        detail = exc.args[0] if exc.args else exc
-        _refuse(f"Unknown backend selected for {palace_path}: {detail}")
-
-    if backend_stores_data_locally(backend_name):
-        # ``contains_palace_database`` is chroma-specific (chroma.sqlite3);
-        # the artifact probe covers the other local backends, which these
-        # commands used to reject for not being chroma.
-        has_db = os.path.isdir(palace_path) and (
-            contains_palace_database(palace_path)
-            or detect_backend_for_path(palace_path) is not None
-        )
-        if not has_db:
-            _refuse(
-                f"No palace database at {palace_path}",
-                backend_name=backend_name,
-                palace_state=True,
-            )
-        target = f"{palace_path} ({backend_name})"
-    else:
-        target = f"{backend_name} backend (palace {palace_path})"
-
     try:
         col = get_collection(
             palace_path,
@@ -2980,7 +3027,12 @@ def _open_drawers_or_refuse(
             backend=backend_name,
         )
     except Exception as e:  # noqa: BLE001 — backend exceptions vary by backend
-        _refuse(f"Error reading palace: {e}", backend_name=backend_name)
+        _refuse_palace(
+            palace_path,
+            f"Error reading palace: {e}",
+            want_json=want_json,
+            backend_name=backend_name,
+        )
     return col, backend_name, target
 
 
