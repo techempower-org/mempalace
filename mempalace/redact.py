@@ -762,7 +762,9 @@ _HASH_TOKENS = tuple(
     for cls in (
         r"[^\s\"'`,;()\[\]{}<>|\\]",
         r"[^\s\"'`,;()\[\]{}<>|\\=:@/]",
-        r"[A-Za-z0-9_-]",
+        # \w, not A-Za-z0-9_: a listed value of fullwidth or Arabic-Indic digits (or any script's letters) glued
+        # to a "." is cut out here too (Flow 0fb15145)
+        r"[\w-]",
     )
 )
 _HASH_TRAIL = ".!?:"

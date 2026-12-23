@@ -547,3 +547,27 @@ def test_the_probe_costs_little_on_a_long_document():
     ratio = probed / base
     print(f"probe timing ratio on a 10k-token document: {ratio:.2f}")
     assert ratio < 3.0
+
+
+# --- cut 3 reads every script's letters and digits, not only ASCII (Flow 0fb15145) ---------------------------
+
+_FULLWIDTH = "".join(chr(0xFF10 + i) for i in range(10))
+_ARABIC_INDIC = "".join(chr(0x0660 + i) for i in range(10))
+
+
+@pytest.mark.parametrize("digits", [_FULLWIDTH, _ARABIC_INDIC], ids=["fullwidth", "arabic-indic"])
+@pytest.mark.parametrize("shape", ["{v}.abc", "abc.{v}", "abc.{v}.abc", "{v}."])
+@pytest.mark.parametrize("prefixes", [False, True], ids=["whole-token", "with-prefix-file"])
+def test_a_listed_non_ascii_digit_value_glued_to_a_dot_is_redacted(digits, shape, prefixes):
+    v = _fake(12, digits)
+    _write([v], prefixes=prefixes, marks="match" if prefixes else "none")
+    text = "x " + shape.format(v=v) + " y"
+    out = R.redact(text)
+    assert v not in out and GONE in out
+
+
+@pytest.mark.parametrize("digits", [_FULLWIDTH, _ARABIC_INDIC], ids=["fullwidth", "arabic-indic"])
+def test_the_same_non_ascii_digits_alone_stay(digits):
+    _write([_fake(12, digits)])
+    text = f"x abc.{_fake(12, digits)} y"
+    assert R.redact(text) == text
