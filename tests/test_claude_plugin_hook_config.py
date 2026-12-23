@@ -130,3 +130,24 @@ def test_session_end_hook_uses_background_wrapper(hook_config: dict) -> None:
 
     assert any("mempal-session-end-hook.sh" in command for command in commands)
     assert not any("mempal-precompact-hook.sh" in command for command in commands)
+
+
+def _reject_duplicate_keys(pairs: list) -> dict:
+    keys = [k for k, _ in pairs]
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    if dupes:
+        raise ValueError(f"duplicate keys: {dupes}")
+    return dict(pairs)
+
+
+def test_plugin_hook_config_has_no_duplicate_keys() -> None:
+    """Every event appears once (#583).
+
+    ``json.loads`` keeps only the last of repeated keys, so the fixture above
+    cannot see a duplicated ``SessionEnd`` block: the file looked valid while
+    carrying three copies of it.
+    """
+    json.loads(
+        HOOK_CONFIG.read_text(encoding="utf-8"),
+        object_pairs_hook=_reject_duplicate_keys,
+    )
