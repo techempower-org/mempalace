@@ -2245,11 +2245,19 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
             raise argparse.ArgumentTypeError(f"--limit must be >= 0 (got {n})")
         return n
 
+    def _positive_int(value: str) -> int:
+        # The palace server refuses --limit 0 (#620), so refuse it here,
+        # at parse time (exit 2), before any call is made.
+        n = _nonneg_int(value)
+        if n == 0:
+            raise argparse.ArgumentTypeError("--limit must be >= 1 (got 0); 0 is not accepted")
+        return n
+
     p_mined.add_argument(
         "--limit",
-        type=_nonneg_int,
+        type=_positive_int,
         default=50,
-        help="Show at most this many sources per wing (default 50; 0 means show all)",
+        help="Show at most this many sources per wing (default 50; must be >= 1)",
     )
 
     # stats — palace analytics dashboard (#191)

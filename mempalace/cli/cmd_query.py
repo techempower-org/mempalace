@@ -3265,6 +3265,15 @@ def cmd_mined(args):
     """
     want_json_early = getattr(args, "json", False)
 
+    if getattr(args, "limit", None) == 0:
+        # The server refuses 0 (#620); refuse here too, before any call.
+        msg = "--limit must be >= 1 (got 0); 0 is not accepted"
+        if want_json_early:
+            _emit_json({"error": msg})
+        else:
+            print(f"\n  ERROR: {msg}", file=sys.stderr)
+        sys.exit(2)
+
     if _daemon_strict() and not args.palace:
         try:
             payload: dict = {}

@@ -1669,6 +1669,39 @@ def test_main_mined_rejects_negative_limit(capsys):
     assert "limit" in err.lower()
 
 
+def test_main_mined_rejects_zero_limit(capsys):
+    """--limit 0 is refused at parse time with exit 2 (#620); no command runs."""
+    with (
+        patch("sys.argv", ["mempalace", "mined", "--limit", "0"]),
+        patch("mempalace.cli.cmd_mined") as mock_cmd,
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+    assert exc_info.value.code == 2
+    assert "--limit must be >= 1" in capsys.readouterr().err
+    mock_cmd.assert_not_called()
+
+
+def test_mined_help_does_not_promise_zero_means_all(capsys):
+    with patch("sys.argv", ["mempalace", "mined", "--help"]):
+        with pytest.raises(SystemExit):
+            main()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "0 means show all" not in out
+    assert "must be >= 1" in out
+
+
+def test_cmd_mined_refuses_zero_limit_before_any_call(capsys):
+    from mempalace.cli import cmd_mined
+
+    with patch("mempalace.cli.cmd_query._call_daemon_tool") as call:
+        with pytest.raises(SystemExit) as exc_info:
+            cmd_mined(_make_mined_args(limit=0))
+    assert exc_info.value.code == 2
+    assert "--limit must be >= 1" in capsys.readouterr().err
+    call.assert_not_called()
+
+
 def test_mcp_command_prints_setup_guidance(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["mempalace", "mcp"])
 
