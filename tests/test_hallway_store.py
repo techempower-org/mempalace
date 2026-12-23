@@ -88,6 +88,8 @@ FULL_RECORD = {
     "last_activated": "2026-09-10T01:00:00+00:00",
     "access_count": 12,
 }
+# replace_wing("kiyo", ...) takes only records of wing "kiyo".
+KIYO_RECORD = dict(FULL_RECORD, wing="kiyo")
 
 
 def test_record_row_round_trip_is_lossless():
@@ -148,6 +150,7 @@ def test_unstorable_bytes_in_entity_names_are_scrubbed():
 class _FakeCursor:
     def __init__(self, conn):
         self.conn = conn
+        self.rowcount = 1  # replace_wing reads it after each upsert: one row written
 
     def execute(self, sql, params=None):
         self.conn.executed.append((" ".join(str(sql).split()), params))
@@ -264,7 +267,7 @@ def test_replace_wing_touches_only_that_wing(pg_store):
     """
     store, conn = pg_store()
 
-    store.replace_wing("kiyo", [FULL_RECORD])
+    store.replace_wing("kiyo", [KIYO_RECORD])
 
     reads = [(s, p) for s, p in conn.executed if s.startswith("SELECT id,")]
     assert len(reads) == 1
@@ -382,7 +385,7 @@ def test_replace_wing_is_one_transaction(tx_store):
     """
     store, conn = tx_store()
 
-    store.replace_wing("kiyo", [FULL_RECORD, dict(FULL_RECORD, id="second")])
+    store.replace_wing("kiyo", [KIYO_RECORD, dict(KIYO_RECORD, id="second")])
 
     assert conn.autocommit is False, "the batch must not run in autocommit"
     assert conn.commits == 1, "exactly one commit for the whole swap"
@@ -395,7 +398,7 @@ def test_replace_wing_rolls_back_when_an_insert_fails(tx_store):
     store, conn = tx_store(fail_on=4)
 
     with pytest.raises(RuntimeError):
-        store.replace_wing("kiyo", [FULL_RECORD, dict(FULL_RECORD, id="second")])
+        store.replace_wing("kiyo", [KIYO_RECORD, dict(KIYO_RECORD, id="second")])
 
     assert conn.rollbacks == 1, "the DELETE must be rolled back with the inserts"
     assert conn.commits == 0
@@ -407,7 +410,7 @@ def test_replace_wing_rolls_back_when_the_delete_fails(tx_store):
     store, conn = tx_store(fail_on=3, rows=[stored])
 
     with pytest.raises(RuntimeError):
-        store.replace_wing("kiyo", [FULL_RECORD])
+        store.replace_wing("kiyo", [KIYO_RECORD])
 
     assert conn.rollbacks == 1
     assert conn.commits == 0
@@ -493,6 +496,7 @@ class _RowStoreConn(_FakeConn):
 class _RowStoreCursor:
     def __init__(self, conn):
         self.conn = conn
+        self.rowcount = 1  # replace_wing reads it after each upsert: one row written
 
     def execute(self, sql, params=None):
         self.conn.executed.append((" ".join(str(sql).split()), params))

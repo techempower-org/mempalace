@@ -20,11 +20,19 @@ body: |
   opens the connection, the stored rows stream through a server-side
   cursor, so the client holds the new records plus the difference, never
   the stored rows; a caller's connection uses a plain cursor, and its rows
-  may be tuples or dicts (dict_row). replace_wing
+  may be tuples or dicts (dict_row). Other wings are not written, and
+  that is checked: a record of another wing, or a caller's connection in
+  autocommit (where the lock would not hold and a failure would leave the
+  wing half-written), raises ValueError before any statement; an id
+  already stored in another wing raises instead of moving that row, and
+  the store's transaction rolls back. Two intended differences from a
+  delete and re-insert: a stored pair keeps its created_at, and a stored
+  NULL in rooms, dynamics or extra stays NULL where the new value is
+  empty. replace_wing
   returns inserted/updated/deleted/unchanged counts. A stopgap: the
   recompute itself still reads every drawer of the wing; an incremental
   update is a separate design.
-tests: 13 (test_hallway_replace_wing_diff.py 13, of them 2 live postgres, one checked by xmin and one on a dict_row connection); test_hallway_store.py 6 updated to the new statement shape
+tests: 17 (test_hallway_replace_wing_diff.py 17, of them 3 live postgres, one checked by xmin, one on a dict_row connection and one for the autocommit refusal and a cross-wing id); test_hallway_store.py 6 updated to the new statement shape and to records of the replaced wing
 files:
 - mempalace/hallway_store.py
 - tests/test_hallway_replace_wing_diff.py
