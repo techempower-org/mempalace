@@ -60,6 +60,10 @@
         "link": "/reference/python-api/compact_recovery"
       },
       {
+        "text": "mempalace.compressed_source",
+        "link": "/reference/python-api/compressed_source"
+      },
+      {
         "text": "mempalace.config",
         "link": "/reference/python-api/config"
       },
