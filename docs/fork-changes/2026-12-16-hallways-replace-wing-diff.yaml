@@ -24,7 +24,7 @@ body: |
   returns inserted/updated/deleted/unchanged counts. A stopgap: the
   recompute itself still reads every drawer of the wing; an incremental
   update is a separate design.
-tests: 13 (test_hallway_replace_wing_diff.py 13, of them 2 live postgres: one checked by xmin, one on a dict_row connection); test_hallway_store.py 6 updated to the new statement shape
+tests: 13 (test_hallway_replace_wing_diff.py 13, of them 2 live postgres, one checked by xmin and one on a dict_row connection); test_hallway_store.py 6 updated to the new statement shape
 files:
 - mempalace/hallway_store.py
 - tests/test_hallway_replace_wing_diff.py
