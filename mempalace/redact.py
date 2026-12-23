@@ -91,6 +91,7 @@ import itertools
 import logging
 import os
 import re
+import string
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -1741,6 +1742,100 @@ def _placeholder(kind: str, value: str) -> str:
     return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
 
 
+# Redaction provenance: the vendor kinds whose pattern anchors at its prefix with no left boundary. A run glued
+# before the prefix ("<head>ghp_…") is part of the same token as far as the text shows, and leaving it put a piece
+# of a longer secret in clear against the placeholder. Such a match is taken from the start of its run instead,
+# by the left boundary the sk-do-/sk- kinds already use (a character outside [A-Za-z0-9_-], a JSON escape
+# "\b" "\f" "\n" "\r" "\t" "\uXXXX", a URL escape "%XX"), and to the end of its run (a run character glued after
+# the match; an escape on that side starts with "\" or "%", which already end a run). A later match that starts
+# inside the take joins it, so one run is one placeholder. When the take is wider than the match its kind says
+# so: "<kind>cut", a lower-case word the placeholder grammar and its readers already accept. The guarded kinds (digitalocean, canvas, litellm, pat, blob) never
+# start mid-run, and the structured ones (otpauth, pem, ppk) do not end a run at their start.
+_WHOLE_RUN_KINDS = frozenset(
+    ("anthropic", "openai", "github", "slack", "aws", "google", "notion", "jwt", "bcrypt")
+)
+_RUN_CHARS = frozenset(string.ascii_letters + string.digits + "_-")
+_HEX_CHARS = frozenset(string.hexdigits)
+
+
+def _run_start(text: str, pos: int, floor: int) -> int:
+    """Where the run that ``text[pos]`` continues starts: walk left over run characters, never below ``floor``
+    (the end of the last match in this pass) and never into a JSON or URL escape: a take that ate an escape's
+    letter or hex left a lone backslash, and the JSON around it no longer parsed."""
+    p = pos
+    while p > floor and text[p - 1] in _RUN_CHARS:
+        if p - 2 >= floor and text[p - 2] == "\\" and text[p - 1] in "bfnrt":
+            break
+        if (
+            p - 6 >= floor
+            and text[p - 6] == "\\"
+            and text[p - 5] == "u"
+            and all(c in _HEX_CHARS for c in text[p - 4 : p])
+        ):
+            break
+        if (
+            p - 3 >= floor
+            and text[p - 3] == "%"
+            and text[p - 2] in _HEX_CHARS
+            and text[p - 1] in _HEX_CHARS
+        ):
+            break
+        p -= 1
+    return p
+
+
+def _run_end(text: str, pos: int) -> int:
+    """Where the run that ``text[pos - 1]`` belongs to ends: walk right over run characters. A JSON or URL
+    escape starts with "\\" or "%", neither a run character, so the walk never enters one."""
+    p = pos
+    while p < len(text) and text[p] in _RUN_CHARS:
+        p += 1
+    return p
+
+
+def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
+    """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
+    run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
+    quacks ``sub``: it keeps that call, unchanged."""
+    if not isinstance(combined, re.Pattern):
+
+        def replace(m: Any) -> str:
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            return _placeholder(kind, m.group(0))
+
+        return combined.sub(replace, text)
+    out = []
+    last = 0
+    matches = list(combined.finditer(text))
+    i = 0
+    while i < len(matches):
+        m = matches[i]
+        i += 1
+        if m.group("_mprkeep") is not None:
+            # Copied with the text around it. A placeholder starts with "[" and ends with "]", neither a run
+            # character, so no take walks into it from either side.
+            continue
+        kind = next(k for j, k in enumerate(kinds) if m.group(f"_mpr{j}") is not None)
+        start, end = m.start(), m.end()
+        if kind in _WHOLE_RUN_KINDS:
+            start = _run_start(text, start, last)
+            end = _run_end(text, end)
+            # A later match starting inside this take joins it (two vendor values glued into one run are one
+            # take); the take then runs to the end of that match's run too, so no part of it is left out.
+            while i < len(matches) and matches[i].start() < end:
+                end = max(end, _run_end(text, matches[i].end()))
+                i += 1
+            if (start, end) != (m.start(), m.end()):
+                kind += "cut"
+        out.append(text[last:start])
+        out.append(_placeholder(kind, text[start:end]))
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def redact(
     text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
 ) -> str:
@@ -1755,14 +1850,7 @@ def redact(
         return text
     clean = text
     for combined, kinds in passes:
-
-        def replace(m: re.Match, kinds=kinds) -> str:
-            if m.group("_mprkeep") is not None:
-                return m.group(0)
-            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-            return _placeholder(kind, m.group(0))
-
-        clean = combined.sub(replace, clean)
+        clean = _sub_pass(combined, kinds, clean)
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
