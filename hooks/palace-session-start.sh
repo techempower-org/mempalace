@@ -83,9 +83,20 @@ if [ -z "$KEY" ] && [ -r ~/.config/palace-daemon/env ]; then
   KEY=$(sed -n 's/^\(export \)\?PALACE_API_KEY=//p' ~/.config/palace-daemon/env | head -1 | tr -d "\"'")
 fi
 URL="${PALACE_DAEMON_URL:-http://familiar:8085}"
+# The key goes to curl on stdin as one config line, never in argv (/proc/<pid>/cmdline is readable host-wide;
+# the dt#601 class). The bash builtin printf writes it, so no process argv carries the key. Backslash and double
+# quote are escaped for curl's config grammar. A key holding CR or LF (it could add config lines) or longer than
+# 4096 bytes prints nothing and returns 1.
+_pd_key_cfg(){
+  local LC_ALL=C k=$1
+  case $k in *$'\n'*|*$'\r'*) return 1 ;; esac
+  [ "${#k}" -le 4096 ] || return 1
+  k=${k//\\/\\\\}; k=${k//\"/\\\"}
+  builtin printf 'header = "X-API-Key: %s"\n' "$k"
+}
 MCP_OK="✓"; command -v mempalace-mcp >/dev/null 2>&1 || MCP_OK="✗ mempalace-mcp not on PATH"
 T0=$(date +%s%N)
-JSON=$(curl -s -m 2 -H "X-API-Key: $KEY" "$URL/status/fast" 2>/dev/null || true)
+JSON=$(_pd_key_cfg "$KEY" | curl -s -m 2 -K - "$URL/status/fast" 2>/dev/null || true)
 MS=$(( ($(date +%s%N) - T0) / 1000000 ))
 if printf '%s' "$JSON" | jq -e '.total_drawers' >/dev/null 2>&1; then
   # total, wing count, this wing's drawers, this wing's rank (0 = absent)
