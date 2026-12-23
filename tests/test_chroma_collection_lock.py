@@ -208,30 +208,39 @@ def test_reentrant_inside_mine_passes_through(tmp_path, monkeypatch):
     assert len(fake.deletes) == 1
 
 
-class _SlowFakeChromaCollection(_FakeChromaCollection):
-    """Fake whose write methods hold the caller for ``hold_seconds``.
+class _GatedFakeChromaCollection(_FakeChromaCollection):
+    """Fake whose ``upsert`` holds the caller until ``release`` is set.
 
-    Used to keep ``mine_palace_lock`` acquired long enough for a sibling
-    process to contend deterministically.
+    If ``entered`` is given it is set as soon as the call reaches the fake,
+    i.e. once the caller owns ``mine_palace_lock``. With neither event the
+    fake never blocks.
     """
 
-    def __init__(self, hold_seconds: float = 0.3):
+    def __init__(self, entered=None, release=None):
         super().__init__()
-        self._hold = hold_seconds
+        self._entered = entered
+        self._release = release
 
     def upsert(self, **kwargs):
-        time.sleep(self._hold)
+        if self._entered is not None:
+            self._entered.set()
+        if self._release is not None:
+            assert self._release.wait(timeout=30), "release event never set"
         super().upsert(**kwargs)
 
 
-def _slow_writer_target(palace_path, tmp_path_str, pid, result_q):
-    """Subprocess target: try a slow upsert, report ok/busy."""
+def _gated_writer_target(palace_path, tmp_path_str, pid, result_q, entered, release):
+    """Subprocess target: try an upsert, report ok/busy.
+
+    ``entered``/``release`` are multiprocessing Events (or None): the writer
+    given them keeps the lock until ``release`` is set.
+    """
     os.environ["HOME"] = tmp_path_str
     # Fresh import inside child so HOME monkeypatch routes the lock dir.
     from mempalace.backends.chroma import ChromaCollection as _CC
     from mempalace.palace import MineAlreadyRunning as _MAR
 
-    fake = _SlowFakeChromaCollection(hold_seconds=0.3)
+    fake = _GatedFakeChromaCollection(entered=entered, release=release)
     col = _CC(fake, palace_path=palace_path)
     try:
         col.upsert(documents=[f"d{pid}"], ids=[f"i{pid}"])
@@ -250,29 +259,41 @@ def test_concurrent_writers_serialize(tmp_path, monkeypatch):
     writer reaches chromadb and the rest fail loudly instead of corrupting
     the index.
 
-    The slow fake holds the lock for 0.3s per writer, large enough for the
-    second process to contend even on slow CI runners.
+    The overlap is guaranteed by events, not timing: the first writer sets
+    ``entered`` once it holds the lock inside the fake and stays there until
+    the second writer has reported, so the second always contends.
     """
     monkeypatch.setenv("HOME", str(tmp_path))
     palace = str(tmp_path / "palace")
 
     ctx = _get_mp_context()
     result_q = ctx.Queue()
+    entered = ctx.Event()
+    release = ctx.Event()
 
-    p1 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 1, result_q))
-    p2 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 2, result_q))
+    p1 = ctx.Process(
+        target=_gated_writer_target,
+        args=(palace, str(tmp_path), 1, result_q, entered, release),
+    )
+    p2 = ctx.Process(
+        target=_gated_writer_target,
+        args=(palace, str(tmp_path), 2, result_q, None, None),
+    )
     p1.start()
-    # Tiny stagger so p1 wins the race deterministically; without it the
-    # OS scheduler can pick either, which is also a valid outcome but
-    # makes the assertion brittle on slow CI.
-    time.sleep(0.05)
-    p2.start()
-    p1.join(timeout=5)
-    p2.join(timeout=5)
+    try:
+        assert entered.wait(timeout=60), "first writer never acquired the lock"
+        p2.start()
+        # p2 never blocks: it can't get the lock, so it reports busy.
+        second = result_q.get(timeout=60)
+    finally:
+        release.set()
+    p1.join(timeout=30)
+    p2.join(timeout=30)
+    first = result_q.get(timeout=30)
 
-    outcomes = [result_q.get(timeout=1) for _ in range(2)]
-    statuses = sorted(o[0] for o in outcomes)
-    assert statuses == ["busy", "ok"], f"expected one ok + one busy, got {outcomes}"
+    outcomes = [first, second]
+    assert second == ("busy", 2), f"second writer should be busy, got {outcomes}"
+    assert first == ("ok", 1), f"first writer should succeed, got {outcomes}"
 
 
 def test_read_path_does_not_acquire_lock(tmp_path, monkeypatch):
