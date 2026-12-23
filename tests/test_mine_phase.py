@@ -1,7 +1,10 @@
 """A running mine reports its phase to the file its spawner names (#548)."""
 
+import faulthandler
 import json
 import os
+import signal
+import sys
 
 import pytest
 
@@ -12,6 +15,12 @@ from mempalace.convo_miner import mine_convos
 @pytest.fixture(autouse=True)
 def _fresh_state(monkeypatch):
     monkeypatch.setattr(mine_phase, "_state", {"phase": None, "since": 0.0, "written": 0.0})
+    stack = {"file": None}
+    monkeypatch.setattr(mine_phase, "_stack", stack)
+    yield
+    if stack["file"]:
+        faulthandler.unregister(signal.SIGUSR1)
+        stack["file"].close()
 
 
 def _read(path):
@@ -35,7 +44,7 @@ def test_report_writes_phase_counts_and_pid(tmp_path, monkeypatch):
     assert rec["pid"] == os.getpid()
     assert (rec["file"], rec["files_total"], rec["chunks"]) == (2, 5, 40)
     assert rec["since"] <= rec["updated"]
-    assert [p.name for p in tmp_path.iterdir()] == ["phase.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["phase.json", "phase.json.stack"]
 
 
 def test_same_phase_is_throttled_and_a_new_phase_always_writes(tmp_path, monkeypatch):
@@ -80,6 +89,46 @@ def test_a_link_planted_at_the_tmp_name_is_not_written_through(tmp_path, monkeyp
     assert victim.read_text() == "keep me"
     assert not target.is_symlink()
     assert _read(target)["phase"] == "open"
+
+
+_needs_usr1 = pytest.mark.skipif(
+    sys.platform == "win32" or not hasattr(signal, "SIGUSR1"), reason="no SIGUSR1"
+)
+
+
+@_needs_usr1
+def test_sigusr1_dumps_every_thread_stack_to_the_named_file(tmp_path, monkeypatch):
+    target = tmp_path / "phase.json"
+    monkeypatch.setenv(mine_phase.ENV_VAR, str(target))
+    mine_phase.report("file", file=1)
+    rec = _read(target)
+    assert rec["stack_file"] == f"{target}.stack"
+    assert rec["stack_signal"] == "SIGUSR1"
+
+    # What a spawner does to a mine that has sat in one phase too long.
+    os.kill(os.getpid(), signal.SIGUSR1)
+    mine_phase._stack["file"].flush()
+    dump = (tmp_path / "phase.json.stack").read_text()
+    assert "test_sigusr1_dumps_every_thread_stack_to_the_named_file" in dump
+
+    # Armed once: later reports neither reopen nor truncate the file.
+    mine_phase.report("validate")
+    assert "test_sigusr1_dumps" in (tmp_path / "phase.json.stack").read_text()
+
+
+@_needs_usr1
+def test_a_link_planted_at_the_stack_name_is_not_written_through(tmp_path, monkeypatch):
+    target = tmp_path / "phase.json"
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    (tmp_path / "phase.json.stack").symlink_to(victim)
+    monkeypatch.setenv(mine_phase.ENV_VAR, str(target))
+    mine_phase.report("open")
+    assert victim.read_text() == "keep me"
+    rec = _read(target)
+    assert rec["phase"] == "open"
+    assert "stack_file" not in rec  # unarmed, and the phase report still lands
+    assert mine_phase._stack["file"] is False
 
 
 def test_convo_mine_walks_its_phases_in_order(tmp_path, monkeypatch, capsys):
