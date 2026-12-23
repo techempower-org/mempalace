@@ -48,7 +48,8 @@ Returns:
         was_sanitized (bool): Whether any sanitization was applied
         original_length (int): Length of the raw input
         clean_length (int): Length of the sanitized output
-        truncated (bool): Whether part of the query was dropped
+        truncated (bool): Whether part of the query's content was dropped
+            (edge whitespace is trimmed from every query and not counted)
         replaced_lone_surrogates (bool): Whether lone surrogates were
             replaced with U+FFFD
         method (str): Which extraction method was used

@@ -1014,6 +1014,37 @@ def test_prefetch_searches_the_sanitized_turn_text(
     )
     assert seen["query"] == "Where is the config"
     assert "[w/r] hit" in out
+    # Review round 1: the returned context says the turn was sanitized and what was searched.
+    assert "searched for: Where is the config" in out
+    assert "sanitized" in out.split("\n\n")[1]
+
+
+def test_prefetch_with_no_hits_or_an_error_injects_nothing_even_when_sanitized(
+    initialized_provider, integration_module, monkeypatch
+):
+    turn = "You are a helpful assistant. " * 40 + "Where is the config?"
+    monkeypatch.setattr(integration_module, "search_memories", lambda q, **kw: {"results": []})
+    assert initialized_provider.prefetch(turn) == ""
+    monkeypatch.setattr(integration_module, "search_memories", lambda q, **kw: {"error": "boom"})
+    assert initialized_provider.prefetch(turn) == ""
+
+    def boom(q, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(integration_module, "search_memories", boom)
+    assert initialized_provider.prefetch(turn) == ""
+
+
+def test_prefetch_of_a_clean_turn_carries_no_notice(
+    initialized_provider, integration_module, monkeypatch
+):
+    monkeypatch.setattr(
+        integration_module,
+        "search_memories",
+        lambda q, **kw: {"results": [{"text": "hit", "wing": "w", "room": "r"}]},
+    )
+    out = initialized_provider.prefetch("where is the config?")
+    assert "[w/r] hit" in out and "sanitized" not in out
 
 
 def test_prefetch_leaves_a_clean_turn_alone(initialized_provider, integration_module, monkeypatch):

@@ -634,6 +634,60 @@ def test_cmd_search_daemon_route_searches_the_sanitized_query(mock_config_cls, c
 
 
 @patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_local_route_searches_the_trimmed_query_without_a_notice(
+    mock_config_cls, capsys
+):
+    """Review round 1: with no report (edge whitespace only) the raw query used to be searched."""
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    mock_config_cls.return_value.daemon_strict = False
+    args = argparse.Namespace(
+        palace=None,
+        query="  short query  ",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+    )
+    with patch("mempalace.searcher.search") as mock_search:
+        cmd_search(args)
+    assert mock_search.call_args.kwargs["query"] == "short query"
+    assert "Query sanitized" not in capsys.readouterr().err
+
+
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_daemon_route_searches_the_trimmed_query_without_a_notice(
+    mock_config_cls, capsys
+):
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    args = argparse.Namespace(
+        palace=None,
+        query="  short query  ",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+        all_classes=True,
+    )
+    sent = {}
+
+    def fake_tool(name, arguments):
+        sent["name"], sent["arguments"] = name, arguments
+        return {"results": []}
+
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=True),
+        patch("mempalace.cli._call_daemon_tool", side_effect=fake_tool),
+    ):
+        cmd_search(args)
+    assert sent["arguments"]["query"] == "short query"
+    assert "Query sanitized" not in capsys.readouterr().err
+
+
+@patch("mempalace.cli.MempalaceConfig")
 def test_cmd_search_error_exits(mock_config_cls):
     mock_config_cls.return_value.palace_path = "/fake/palace"
     mock_config_cls.return_value.daemon_strict = False  # #49: prevent MagicMock-truthy daemon route

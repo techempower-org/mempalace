@@ -825,15 +825,25 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             n = max(1, min(int(self._config.get("n_prefetch", 3)), 20))
             # The turn text can carry a system prompt ahead of the question;
             # prefetch searches what the sanitizer extracts, as the tool does.
+            sanitized = sanitize_query(query)
             result = search_memories(
-                sanitize_query(query)["clean_query"],
+                sanitized["clean_query"],
                 palace_path=self._palace_path,
                 n_results=n,
             )
             hits = result.get("results", []) if isinstance(result, dict) else []
             if not hits:
+                # No context is injected at all, so there is nothing for a notice to qualify.
                 return ""
             lines = ["## MemPalace — relevant context"]
+            report = sanitizer_report(sanitized)
+            if report:
+                # The context says which query found it, as the tool's result does.
+                lines.append(
+                    f"(the turn text was sanitized ({report['method']}, "
+                    f"{report['original_length']} -> {report['clean_length']} chars); "
+                    f"searched for: {report['clean_query']})"
+                )
             for r in hits:
                 wing = r.get("wing", "")
                 room = r.get("room", "")

@@ -8,9 +8,12 @@ def cmd_search(args):
 
     # Every search path sanitizes the same way the MCP tool does: the daemon
     # route and the local route below both search the cleaned query.
-    report = sanitizer_report(sanitize_query(args.query))
+    # The cleaned query is searched whether or not the sanitizer has anything to report (a query
+    # that differs only in edge whitespace has no report, and is still searched trimmed).
+    sanitized = sanitize_query(args.query)
+    args.query = sanitized["clean_query"]
+    report = sanitizer_report(sanitized)
     if report:
-        args.query = report["clean_query"]
         print(
             f"Query sanitized ({report['method']}): {report['original_length']} -> "
             f"{report['clean_length']} chars; searching for: {args.query}",
