@@ -136,8 +136,8 @@ def memory_files(root: Path) -> List[Path]:
     """Every memory file under :func:`memory_folders`, each real file once. One memory kept in
     several projects as symlinks to one file is one memory, not copies of it (Flow b811d413): read
     through every link, it paired with itself at 1.0 and read "detected" every night. A real file
-    wins over a link to it, else the first in folder order; a dangling link is skipped. The order
-    of the files kept is unchanged."""
+    wins over a link to it, else the first in folder order; a dangling link or a link cycle is
+    skipped. The order of the files kept is unchanged."""
     paths = [
         path
         for folder in memory_folders(root)
@@ -148,7 +148,7 @@ def memory_files(root: Path) -> List[Path]:
     for path in sorted(paths, key=lambda p: p.is_symlink()):  # stable: real files first
         try:
             real = path.resolve(strict=True)
-        except OSError:
+        except (OSError, RuntimeError):  # a cycle raises RuntimeError before Python 3.13
             continue
         keep.setdefault(real, path)
     kept = set(keep.values())
