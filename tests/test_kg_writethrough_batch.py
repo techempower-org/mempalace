@@ -136,6 +136,64 @@ def test_commits_do_not_scale_with_batch_size():
     assert kg.commits == 1
 
 
+class _Clock:
+    """A fake monotonic clock that advances ``step`` seconds per reading."""
+
+    def __init__(self, step):
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self):
+        self.now += self.step
+        return self.now
+
+
+def test_a_slow_batch_commits_before_its_transaction_gets_old():
+    """#556: a 1000-drawer batch at a few hundred ms per drawer held one KG
+    transaction open for 3-4 minutes, blocking CREATE UNIQUE INDEX on every new
+    KG connection and timing out kg_stats. The open transaction is now bounded
+    by time: here each reading is 1 s apart and the bound is 5 s."""
+    kg = _RecordingKG()
+    hook = kgw.make_age_batch_writethrough(
+        kg, _extractor, max_transaction_seconds=5.0, clock=_Clock(1.0)
+    )
+
+    hook([{"drawer_id": f"d{i}", "document": "a b c", "metadata": {}} for i in range(100)])
+
+    assert len(kg.mentions) == 300, "every edge still lands"
+    assert kg.pending == []
+    # One reading opens a transaction, then one per drawer after its write: the
+    # fifth drawer's check reads 5 s, so a commit every 5 drawers, 20 in all.
+    assert kg.commits == 20
+
+
+def test_a_fast_batch_still_costs_one_commit():
+    """Control for the bound: the #265 win stays when drawers are quick."""
+    kg = _RecordingKG()
+    hook = kgw.make_age_batch_writethrough(
+        kg, _extractor, max_transaction_seconds=5.0, clock=_Clock(0.001)
+    )
+
+    hook([{"drawer_id": f"d{i}", "document": "a b c", "metadata": {}} for i in range(100)])
+
+    assert len(kg.mentions) == 300
+    assert kg.commits == 1
+
+
+def test_a_db_error_after_a_time_commit_loses_only_the_open_window():
+    """A rollback now costs the open window's edges, not the whole batch's."""
+    kg = _RecordingKG(fail_on_entity="delta")
+    hook = kgw.make_age_batch_writethrough(
+        kg, _extractor, max_transaction_seconds=0.0, clock=_Clock(1.0)
+    )
+
+    hook(DRAWERS)
+
+    names = [name for _, name, _ in kg.mentions]
+    assert {"alpha", "beta", "epsilon"} <= set(names), "d1 committed before d2 failed"
+    assert "delta" not in names
+
+
 # ---------------------------------------------------------------------------
 # Failure handling — enrichment is opportunistic, it must not break ingest
 # ---------------------------------------------------------------------------
