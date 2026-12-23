@@ -211,11 +211,29 @@ are read, compared with ``records`` column by column
 - a pair that no longer appears is deleted;
 - an identical pair is not written at all, so an identical recompute writes 0 rows.
 
-Still one transaction, so a wing is never observed half-written, and other wings are never
-touched. A transaction-scoped advisory lock on the wing serializes two recomputes of the
-same wing. When the caller passes ``conn`` the caller's transaction governs. An empty
-``records`` still clears the wing: a wing whose pairs all fell below ``min_count`` must
-end up with no rows.
+Still one transaction, so a wing is never observed half-written. A transaction-scoped
+advisory lock on the wing serializes two recomputes of the same wing (writers that take
+that lock; this method always does). An empty ``records`` still clears the wing: a wing
+whose pairs all fell below ``min_count`` must end up with no rows.
+
+Other wings are not written, and this is checked rather than assumed: a record whose
+``wing`` is not ``wing`` raises ``ValueError`` before any statement is sent, and an id
+already stored in another wing raises ``ValueError`` instead of moving that row into this
+wing (the store's own transaction is then rolled back). The read is wing-filtered and the
+deletes go by ids from that read.
+
+A caller's ``conn`` must be inside a transaction (autocommit off). In autocommit each
+statement would commit alone, so the lock would end with its own statement and a failure
+part-way would leave the wing half-written; such a connection raises ``ValueError``
+before any statement is sent. The caller's transaction governs: the caller commits, and
+after an exception the caller rolls back; the lock is held until then. Run it at READ
+COMMITTED (postgres's default): at REPEATABLE READ or SERIALIZABLE, a snapshot the caller
+took before this call can read the wing as it was before another recompute committed.
+
+Two differences from a DELETE and re-INSERT of the same records, both intended: a pair
+already stored keeps its stored ``created_at`` (the record's is not written), and a stored
+NULL in ``rooms``, ``dynamics`` or ``extra`` compares equal to an empty list or object, so
+that row stays NULL there instead of being rewritten with the empty value.
 
 Memory: when the store opens the connection, the stored rows stream through a server-side
 cursor ``batch_size`` rows at a time, so the client holds the new records plus the

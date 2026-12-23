@@ -33,6 +33,7 @@ class _Table:
     def __init__(self):
         self.rows = {}  # id -> dict of COLUMNS, as psycopg hands them back (jsonb decoded)
         self.writes = []  # ("insert" | "delete", id) per row written, committed or not
+        self.statements = 0  # every statement sent, on any connection
 
 
 class _Cursor:
@@ -40,9 +41,11 @@ class _Cursor:
         self.conn = conn
         self.result = []
         self.itersize = None
+        self.rowcount = -1
 
     def execute(self, sql, params=None):
         text = " ".join(str(sql).split())
+        self.conn.table.statements += 1
         rows = self.conn.view()
         if text.startswith("SELECT pg_advisory_xact_lock"):
             self.result = [(None,)]
@@ -70,8 +73,17 @@ class _Cursor:
             row = dict(zip(COLUMNS, params))
             for column in ("rooms", "dynamics", "extra"):
                 row[column] = json.loads(row[column])
-            rows[row["id"]] = row
-            self.conn.table.writes.append(("insert", row["id"]))
+            held = rows.get(row["id"])
+            if (
+                held is not None
+                and held["wing"] != row["wing"]
+                and text.endswith(f"WHERE {TABLE}.wing = EXCLUDED.wing")
+            ):
+                self.rowcount = 0  # ON CONFLICT ... DO UPDATE ... WHERE false: nothing written
+            else:
+                rows[row["id"]] = row
+                self.conn.table.writes.append(("insert", row["id"]))
+                self.rowcount = 1
         else:
             raise AssertionError(f"the fake table does not model: {text[:80]}")
         if self.conn.autocommit:
@@ -346,6 +358,7 @@ def test_a_caller_connection_with_dict_rows_reads_the_stored_ids(table):
     del table.store.replace_wing
     assert len(table.rows) == 2
     conn = _Conn(table, dict_rows=True)
+    conn.autocommit = False  # a caller's connection must be inside a transaction
     table.writes.clear()
 
     counts = table.store.replace_wing("kiyo", captured["records"], conn=conn)
@@ -354,9 +367,66 @@ def test_a_caller_connection_with_dict_rows_reads_the_stored_ids(table):
     assert table.writes == [], "an identical replace on the caller's connection writes 0 rows"
 
     counts = table.store.replace_wing("kiyo", [], conn=conn)
+    conn.commit()
 
     assert counts["deleted"] == 2
     assert table.rows == {}, "an empty replace clears the wing by its real ids"
+
+
+def _kiyo_record(**over):
+    record = {
+        "id": "hallway_kiyo_Aya_Lumi_x",
+        "wing": "kiyo",
+        "entity_a": "Aya",
+        "entity_b": "Lumi",
+        "co_occurrence_count": 3,
+        "rooms": ["diary"],
+        "label": "l",
+        "created_at": "t0",
+        "created_by": "auto",
+    }
+    record.update(over)
+    return record
+
+
+def test_a_caller_connection_in_autocommit_is_refused_before_any_statement(table):
+    """In autocommit each statement commits alone: the advisory lock would end with its SELECT and
+    a failure part-way would leave the wing half-written. So such a connection is refused."""
+    table.store.replace_wing("kiyo", [_kiyo_record()])
+    before, sent = _snapshot(table), table.statements
+    conn = _Conn(table)  # autocommit, as psycopg.connect(..., autocommit=True) gives
+    assert conn.autocommit
+
+    with pytest.raises(ValueError, match="autocommit"):
+        table.store.replace_wing("kiyo", [], conn=conn)
+
+    assert table.statements == sent, "nothing is sent"
+    assert _snapshot(table) == before
+
+
+def test_a_record_of_another_wing_is_refused_before_any_statement(table):
+    table.store.replace_wing("other", [_kiyo_record(id="hallway_other_x", wing="other")])
+    before, sent = _snapshot(table), table.statements
+
+    with pytest.raises(ValueError, match="'other'"):
+        table.store.replace_wing("kiyo", [_kiyo_record(), _kiyo_record(id="y", wing="other")])
+
+    assert table.statements == sent, "nothing is sent"
+    assert _snapshot(table) == before
+
+
+def test_an_id_stored_in_another_wing_is_never_moved_into_this_one(table):
+    """The upsert updates a conflicting id only within the same wing. An id held by another wing
+    raises, and the store's own transaction rolls back: that wing's row stays where it was."""
+    table.store.replace_wing("other", [_kiyo_record(wing="other")])
+    before = _snapshot(table)
+    table.writes.clear()
+
+    with pytest.raises(ValueError, match="another wing"):
+        table.store.replace_wing("kiyo", [_kiyo_record(id="hallway_kiyo_new"), _kiyo_record()])
+
+    assert _snapshot(table) == before, "rolled back: nothing of kiyo's committed, other's row kept"
+    assert table.rows["hallway_kiyo_Aya_Lumi_x"]["wing"] == "other"
 
 
 # ---------------------------------------------------------------------------
@@ -464,3 +534,34 @@ def test_live_a_dict_row_caller_connection_diffs_by_the_stored_ids():
         assert left[0] == 0
     finally:
         store._run([(f"DELETE FROM {TABLE} WHERE wing = %s", [wing])])
+
+
+@pgmark
+def test_live_autocommit_is_refused_and_a_cross_wing_id_stays_put():
+    import psycopg
+
+    store = hs.PostgresHallwayStore(dsn=POSTGRES_DSN)
+    store.ensure_schema()
+    tag = secrets.token_hex(4)
+    wing, other = f"test_diff_{tag}", f"test_diff_other_{tag}"
+    held = _kiyo_record(id=f"hallway_live_{tag}", wing=other)
+
+    def wing_of(hallway_id):
+        sql = f"SELECT wing FROM {TABLE} WHERE id = %s"
+        row = store._run([(sql, [hallway_id])], fetch="one")
+        return row and row[0]
+
+    try:
+        assert store.replace_wing(other, [held])["inserted"] == 1
+        with psycopg.connect(POSTGRES_DSN, autocommit=True) as conn:
+            with pytest.raises(ValueError, match="autocommit"):
+                store.replace_wing(wing, [dict(held, wing=wing)], conn=conn)
+        with pytest.raises(ValueError, match="another wing"):
+            store.replace_wing(
+                wing, [_kiyo_record(id=f"new_{tag}", wing=wing), dict(held, wing=wing)]
+            )
+        assert wing_of(held["id"]) == other, "the other wing's row is not moved"
+        assert wing_of(f"new_{tag}") is None, "and the failed replace committed nothing"
+    finally:
+        for w in (wing, other):
+            store._run([(f"DELETE FROM {TABLE} WHERE wing = %s", [w])])
