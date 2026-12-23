@@ -80,7 +80,8 @@ MAX_RATE_PER_MIN = 50  # hard ceiling; config above it is refused
 MAX_CONCURRENCY = 2  # hard ceiling; config above it is refused
 MAX_TOKENS = 1024
 PACER_WINDOW_S = 60.0
-BACKOFF_429_S = 60.0
+BACKOFF_429_S = 60.0  # a 429 with no readable Retry-After
+BACKOFF_429_MIN_S, BACKOFF_429_MAX_S = 1.0, 600.0  # a Retry-After is honoured within these bounds
 BACKOFF_TRANSIENT_S = 30.0
 MAX_CONSECUTIVE_TRANSIENT = 5
 MAX_CONSECUTIVE_REJECTED = 3
@@ -679,7 +680,8 @@ class GatewayClient:
         if close:
             await close()
 
-    async def chat(self, messages: List[dict]) -> Tuple[int, Any]:
+    async def chat(self, messages: List[dict]) -> Tuple[int, Any, Optional[str]]:
+        """(status, parsed body, the Retry-After header or None). The header is the only one read."""
         body: dict = {"model": self.cfg.model, "max_tokens": MAX_TOKENS, "messages": messages}
         if self.cfg.disable_thinking:
             body["thinking"] = {"type": "disabled"}
@@ -692,12 +694,45 @@ class GatewayClient:
                 timeout=self.cfg.timeout_s,
             )
         except Exception as e:  # noqa: BLE001  — transport error or timeout; class name only
-            return -1, {"error": {"type": type(e).__name__}}
+            return -1, {"error": {"type": type(e).__name__}}, None
         try:
             payload = resp.json()
         except Exception:  # noqa: BLE001
             payload = {}
-        return int(getattr(resp, "status_code", 0)), payload
+        retry_after = None
+        headers = getattr(resp, "headers", None)
+        if headers is not None:
+            try:
+                retry_after = headers.get("retry-after")
+            except Exception:  # noqa: BLE001  — an odd headers object is read as "no header"
+                retry_after = None
+        return int(getattr(resp, "status_code", 0)), payload, retry_after
+
+
+def retry_after_s(value: Optional[str], now: float) -> float:
+    """Seconds to wait after a 429: the Retry-After header (delta seconds or an HTTP date, RFC 9110
+    10.2.3) bounded to [BACKOFF_429_MIN_S, BACKOFF_429_MAX_S], else BACKOFF_429_S when the header is
+    absent or unreadable. The bound keeps a huge value from parking the runner; it asks again after."""
+    if not value or not value.strip():
+        return BACKOFF_429_S
+    text = value.strip()
+    try:
+        secs = float(text)
+    except ValueError:
+        from email.utils import parsedate_to_datetime
+
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return BACKOFF_429_S
+        if when is None:
+            return BACKOFF_429_S
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        secs = when.timestamp() - now
+    if secs != secs or secs < 0 or secs in (float("inf"), float("-inf")):
+        return BACKOFF_429_S
+    return min(max(secs, BACKOFF_429_MIN_S), BACKOFF_429_MAX_S)
 
 
 # ── write planning (canonical predicates only) ─────────────────────────
@@ -1015,7 +1050,7 @@ class Runner:
             if why:
                 self.ledger.settle(call_id, 0.0, "excluded_before_send")
                 raise ExcludedBeforeSend(why)
-        status, payload = await self.client.chat(messages)
+        status, payload, retry_after = await self.client.chat(messages)
         if status == 200:
             usage = payload.get("usage") if isinstance(payload, dict) else None
             choices = payload.get("choices") if isinstance(payload, dict) else None
@@ -1036,7 +1071,7 @@ class Runner:
             return Reply(parsed, triples, pin, pout)
         if status == 429:
             self.ledger.settle(call_id, 0.0, "http_429")
-            raise Transient("http_429", BACKOFF_429_S)
+            raise Transient("http_429", retry_after_s(retry_after, self.clock.now()))
         if 400 <= status < 500:
             self.ledger.settle(call_id, 0.0, f"http_{status}")
             if _is_budget_error(payload):
