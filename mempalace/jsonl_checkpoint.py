@@ -690,17 +690,26 @@ def _decompressed_cap(source_size: int) -> int:
     return 4 * source_size + (1 << 20)
 
 
-def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
+def _load(
+    dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float, *, keep: bool = False
+):
     """The stored (fold, pieces, tsfold, offset) if it is authentic and still
     describes this file; otherwise None, and a stale or bad checkpoint is
-    deleted."""
+    deleted. With keep=True (a save's second pass, which re-reads a checkpoint
+    the first pass already accepted) nothing is deleted: an I/O error there
+    leaves the old checkpoint for the next read (CodeRabbit on #779)."""
     name = _ckpt_name(source_file, verbatim)
+
+    def drop() -> None:
+        if not keep:
+            _unlink(dfd, name)
+
     try:
         cfd = _open_private_file(dfd, name)
     except FileNotFoundError:
         return None
     except OSError:
-        _unlink(dfd, name)
+        drop()
         return None
     cap = _decompressed_cap(st.st_size)
     try:
@@ -709,7 +718,7 @@ def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
     except Exception:  # BadGzipFile, EOFError, zlib.error, OSError
         got = None
     if got is None:
-        _unlink(dfd, name)
+        drop()
         return None
     rec, pieces = got
     offset = rec["offset"]
@@ -728,7 +737,7 @@ def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
     except OSError:
         ok = False
     if not ok:
-        _unlink(dfd, name)
+        drop()
         return None
     fold = _normalize._ClaudeCodeFold(
         verbatim=verbatim,
@@ -1016,7 +1025,7 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes):
     if can_save and complete_end > offset:
         cut = _normalize._final_block_start(messages)
         if stored:
-            again = _load(dfd, source_file, verbatim, st, fd, now)
+            again = _load(dfd, source_file, verbatim, st, fd, now, keep=True)
             prefix = again[1] if again is not None and again[3] == offset else None
             again = None
         else:

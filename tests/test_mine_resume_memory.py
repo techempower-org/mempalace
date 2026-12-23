@@ -25,6 +25,7 @@ Fixtures are fake sessions built at run time.
 
 import gc
 import json
+import os
 import sys
 import tracemalloc
 
@@ -304,6 +305,48 @@ def test_no_save_when_the_stored_pieces_cannot_be_read_again(
     assert got == normalize_conversations(str(path))[0]
     assert "could not be read again" in caplog.text
     assert open(ckpt, "rb").read() == before, "a checkpoint was written without the second pass"
+
+
+@pytest.mark.parametrize("where", ["open", "read"])
+def test_an_io_error_inside_the_second_pass_keeps_the_old_checkpoint(
+    grown_user_heavy, fed, monkeypatch, caplog, where
+):
+    """An I/O error inside the second pass's own load (not a stand-in for _load) leaves the old
+    checkpoint in place: the first pass's cleanup of a bad checkpoint does not apply to the second,
+    so the next read still resumes (CodeRabbit on #779, comment 5020350763)."""
+    path, tail_bytes = grown_user_heavy
+    ckpt = jc.checkpoint_path(str(path), False)
+    before = open(ckpt, "rb").read()
+    name = os.path.basename(ckpt)
+    calls = {"n": 0}
+    if where == "open":
+        inner = jc._open_private_file
+
+        def flaky(dfd, n):
+            if n == name:
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError(5, "injected EIO on the second open")
+            return inner(dfd, n)
+
+        monkeypatch.setattr(jc, "_open_private_file", flaky)
+    else:
+        inner = jc._read_record
+
+        def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError(5, "injected EIO on the second read")
+            return inner(*a, **k)
+
+        monkeypatch.setattr(jc, "_read_record", flaky)
+    with caplog.at_level("WARNING", logger=jc.logger.name):
+        got, _ = jc.read_claude_code_jsonl(str(path))
+    assert calls["n"] == 2, "the error was not injected into the second pass"
+    assert got == normalize_conversations(str(path))[0]
+    assert "could not be read again" in caplog.text
+    assert os.path.exists(ckpt), "the second pass deleted the old checkpoint"
+    assert open(ckpt, "rb").read() == before
 
 
 def test_a_bounded_read_whose_stored_pieces_cannot_be_read_again_returns_the_whole_transcript(
