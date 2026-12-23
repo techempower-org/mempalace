@@ -212,3 +212,24 @@ def test_two_real_folders_are_both_read(tmp_path):
     _memory(root / "p" / "memory", "a", "feedback", "x")
     _memory(root / "q" / "memory", "a", "feedback", "x")
     assert len(inventory.read_memories(root)) == 2
+
+
+def test_a_symlinked_memory_file_is_read_once_by_realpath(tmp_path):
+    # Flow b811d413: one memory kept in several projects as symlinks to one file is one memory. Read
+    # through each link, it paired with itself at 1.0 and read "detected" every night.
+    root = tmp_path / "projects"
+    real = _memory(root / "z-real" / "memory", "rule", "feedback", "same text")
+    (root / "a-link" / "memory").mkdir(parents=True)
+    # a-link sorts before z-real: the real file still wins
+    (root / "a-link" / "memory" / "rule.md").symlink_to(real)
+    (root / "b-link" / "memory").mkdir(parents=True)
+    (root / "b-link" / "memory" / "rule-copy.md").symlink_to(real)  # another name, the same file
+    (root / "a-link" / "memory" / "gone.md").symlink_to(root / "nowhere.md")  # dangling: skipped
+    mems = inventory.read_memories(root)
+    assert [m.path for m in mems] == [real]
+    embed, calls = _fake_embed({"rule": [1.0, 0.0]})
+    assert inventory.near_duplicates(mems, embed) == []
+    # A real second copy is still a copy, and still proposed once against the file the links share.
+    copy = _memory(root / "c-copy" / "memory", "rule", "feedback", "same text")
+    props = inventory.near_duplicates(inventory.read_memories(root), embed)
+    assert [sorted(p.sources) for p in props] == [sorted([str(real), str(copy)])]

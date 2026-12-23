@@ -148,7 +148,9 @@ def published_proposals(publish_dir: Path) -> Dict[str, dict]:
 def _same_file(sources: Sequence[str]) -> Optional[str]:
     """For two sources that are one file reached through two names of ONE memory folder (the
     alias :func:`inventory.memory_folders` now reads once), the real path; else None. Two real
-    folders that each hold a link to a shared file are still read twice, so they never count."""
+    folders that each hold a link to a shared file do not count here: :func:`inventory.memory_files`
+    reads that file once, so the pair is not found again and the re-check applies it as no longer
+    detected."""
     if len(sources) != 2:
         return None
     try:

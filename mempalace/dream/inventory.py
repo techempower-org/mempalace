@@ -132,15 +132,35 @@ def memory_folders(root: Path) -> List[Path]:
     return sorted(out)
 
 
+def memory_files(root: Path) -> List[Path]:
+    """Every memory file under :func:`memory_folders`, each real file once. One memory kept in
+    several projects as symlinks to one file is one memory, not copies of it (Flow b811d413): read
+    through every link, it paired with itself at 1.0 and read "detected" every night. A real file
+    wins over a link to it, else the first in folder order; a dangling link is skipped. The order
+    of the files kept is unchanged."""
+    paths = [
+        path
+        for folder in memory_folders(root)
+        for path in sorted(folder.glob("*.md"))
+        if path.name != INDEX_NAME
+    ]
+    keep: Dict[Path, Path] = {}
+    for path in sorted(paths, key=lambda p: p.is_symlink()):  # stable: real files first
+        try:
+            real = path.resolve(strict=True)
+        except OSError:
+            continue
+        keep.setdefault(real, path)
+    kept = set(keep.values())
+    return [p for p in paths if p in kept]
+
+
 def read_memories(root: Path) -> List[Memory]:
     out = []
-    for folder in memory_folders(root):
-        for path in sorted(folder.glob("*.md")):
-            if path.name == INDEX_NAME:
-                continue
-            mem = parse_memory(path)
-            if mem is not None:
-                out.append(mem)
+    for path in memory_files(root):
+        mem = parse_memory(path)
+        if mem is not None:
+            out.append(mem)
     return out
 
 
