@@ -45,7 +45,12 @@ def _sanitized(
     clean_query: str, method: str, original_length: int, replaced: bool, source: str
 ) -> dict:
     """The result dict. ``source`` is the text the method read (stripped, lone surrogates
-    replaced); ``truncated`` says whether the clean query dropped any of it."""
+    replaced); ``truncated`` says whether the clean query dropped any of it.
+
+    Leading and trailing whitespace is trimmed from every query before any method reads it. It
+    carries no search intent, so it is neither counted as truncation nor reported: a query that
+    differs from ``clean_query`` only there has ``was_sanitized`` and ``truncated`` False. Callers
+    search ``clean_query`` in every case, so the trimmed form is always what is searched."""
     if method != "passthrough":
         logger.warning(
             "Query sanitized: %d → %d chars (method=%s)",
@@ -95,7 +100,8 @@ def sanitize_query(raw_query: str) -> dict:
             was_sanitized (bool): Whether any sanitization was applied
             original_length (int): Length of the raw input
             clean_length (int): Length of the sanitized output
-            truncated (bool): Whether part of the query was dropped
+            truncated (bool): Whether part of the query's content was dropped
+                (edge whitespace is trimmed from every query and not counted)
             replaced_lone_surrogates (bool): Whether lone surrogates were
                 replaced with U+FFFD
             method (str): Which extraction method was used

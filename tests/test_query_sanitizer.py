@@ -8,6 +8,8 @@ Tests cover all 4 pipeline stages:
   Step 4: tail truncation (fallback)
 """
 
+import pytest
+
 from mempalace.query_sanitizer import (
     MAX_QUERY_LENGTH,
     MIN_QUERY_LENGTH,
@@ -300,3 +302,22 @@ class TestSanitizerReport:
     def test_an_empty_query_has_every_field(self):
         assert sanitize_query("")["truncated"] is False
         assert sanitize_query("   ")["replaced_lone_surrogates"] is False
+
+
+# Review round 1: the contract for edge whitespace. ``truncated`` says whether CONTENT was dropped;
+# leading and trailing whitespace is trimmed from every query, carries no search intent, and is
+# neither reported nor counted. Every caller searches ``clean_query``, so the trimmed form is what
+# is searched (the CLI tests pin that).
+@pytest.mark.parametrize("raw", ["  short query  ", "\tshort query\n", "short query\r\n"])
+def test_edge_whitespace_is_trimmed_and_not_counted_as_truncation(raw):
+    result = sanitize_query(raw)
+    assert result["clean_query"] == "short query"
+    assert result["truncated"] is False
+    assert result["was_sanitized"] is False
+    assert sanitizer_report(result) is None
+
+
+def test_dropped_content_is_counted_even_with_edge_whitespace():
+    result = sanitize_query("  " + "You are a helpful assistant. " * 40 + "Where is the config?  ")
+    assert result["clean_query"] == "Where is the config"
+    assert result["truncated"] is True and result["was_sanitized"] is True
