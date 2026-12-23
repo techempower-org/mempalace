@@ -603,6 +603,11 @@ def _daemon_search_auto(args, n_results: int, tags):
     that wasn't one — the real cause was a filtered-kNN under-return the
     daemon HAD warned about (2026-09-03).
 
+    A full fast list whose deep fetch found nothing curated also tries
+    hybrid, and returns it only when hybrid found a curated hit: the route
+    choice weighs curation, not only hit count (#537). ``--mode fast`` never
+    reaches this function, so a pinned fast search is unaffected.
+
     Extracted from cmd_search (ruff C901).
     """
     if args.room or tags:
@@ -614,7 +619,13 @@ def _daemon_search_auto(args, n_results: int, tags):
     bm25_hits = data.get("results") or []
     # Hits left out as exhaust count as covered: fast DID find them, so a
     # short list here is not a reason for a second, slower call (#504).
-    if len(bm25_hits) + int(data.get("exhaust_dropped") or 0) >= n_results:
+    covered = len(bm25_hits) + int(data.get("exhaust_dropped") or 0) >= n_results
+    # A full list with nothing curated in fast's deep fetch is not an answer
+    # either: the curated document can be reachable on hybrid only (measured
+    # wing 2g: fast had none within depth 30, hybrid had ranks 14..30). Try
+    # hybrid then, and prefer it only when it found a curated hit (#537).
+    fast_curated = bool(data.get("curated_first_rank"))
+    if covered and fast_curated:
         return data
     try:
         fb = _daemon_search_hybrid(
@@ -629,6 +640,11 @@ def _daemon_search_auto(args, n_results: int, tags):
             f"hybrid fallback unavailable: {getattr(e, 'detail', None) or e}"
         ]
     fb_hits = (fb.get("results") or []) if fb else []
+    if covered:
+        if fb_hits and fb.get("curated_first_rank"):
+            fb["source"] = "hybrid (auto-fallback from bm25-fast)"
+            return fb
+        return data
     if fb_hits and len(fb_hits) > len(bm25_hits):
         fb["source"] = "hybrid (auto-fallback from bm25-fast)"
         return fb
