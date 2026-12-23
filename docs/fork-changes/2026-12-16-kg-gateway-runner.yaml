@@ -19,7 +19,9 @@ body: |
   tokens plus max_tokens out) is reserved in a SQLite ledger before the call
   is sent and settled from the response's usage. A timeout, a 5xx or missing
   usage keeps the reservation, so the caps hold with calls in flight and
-  across restarts. A parse failure is retried once, then the drawer is
+  across restarts. A 429 waits the response's Retry-After (seconds or an
+  HTTP date), bounded to 1-600 s, or 60 s when it is absent or unreadable.
+  A parse failure is retried once, then the drawer is
   skipped and counted, with nothing written. Exclusions:
   skip wings, a secret judgement, private source paths, secret-pattern hits
   and text that redaction changes. These drawers are never sent; the
@@ -34,7 +36,7 @@ body: |
   relations are written (a predicate mapping to other is dropped and
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
-tests: 113 (test_kg_gateway_runner.py 112, test_kg_gateway_runner_live.py 1)
+tests: 129 (test_kg_gateway_runner.py 128, test_kg_gateway_runner_live.py 1)
 files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_triple_worker.py
