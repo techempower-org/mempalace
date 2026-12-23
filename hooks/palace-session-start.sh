@@ -78,6 +78,9 @@ if [ "$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)" = "compact
   fi
   if [ -n "$RECOVERY" ]; then printf '%s\n' "$RECOVERY"; exit 0; fi
 fi
+# KEY and KCFG hold the key: drop any inherited export first, so assigning them
+# never hands the key to curl's (or any child's) environment.
+unset KEY KCFG
 KEY="${PALACE_API_KEY:-}"
 if [ -z "$KEY" ] && [ -r ~/.config/palace-daemon/env ]; then
   KEY=$(sed -n 's/^\(export \)\?PALACE_API_KEY=//p' ~/.config/palace-daemon/env | head -1 | tr -d "\"'")

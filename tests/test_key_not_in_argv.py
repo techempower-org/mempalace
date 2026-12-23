@@ -100,9 +100,11 @@ def _stub_curl(tmp_path: Path, body: str) -> Path:
     b.mkdir(parents=True)
     argv_log = shlex.quote(str(tmp_path / "argv.log"))
     stdin_log = shlex.quote(str(tmp_path / "stdin.log"))
+    env_log = shlex.quote(str(tmp_path / "env.log"))
     (b / "curl").write_text(
         "#!/bin/bash\n"
         f"printf '%s\\n' \"$*\" >> {argv_log}\n"
+        f"env >> {env_log}\n"
         f'case " $* " in *" -K - "*) cat >> {stdin_log};; esac\n'
         f"printf '%s' '{body}'\n"
         "exit 0\n"
@@ -189,8 +191,38 @@ def test_session_start_hook_without_a_rejected_key_says_unreachable_only(tmp_pat
         text=True,
         timeout=60,
     )
+    assert "/status/fast" in _read(tmp_path / "argv.log")
+    assert f"X-API-Key: {SENT}" in _read(tmp_path / "stdin.log")
     assert "daemon unreachable" in r.stdout
     assert "rejected" not in r.stdout
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+@pytest.mark.parametrize(
+    "inherited", [None, "KCFG", "KEY"], ids=["plain", "kcfg-exported", "key-exported"]
+)
+def test_session_start_hook_keeps_the_key_out_of_curls_environment(tmp_path, inherited):
+    """The key comes from the env file (not an exported PALACE_API_KEY): no child env may carry it."""
+    bindir = _stub_curl(tmp_path, '{"total_drawers":1,"wings":{"x":1}}')
+    env = _env(tmp_path, bindir)
+    env.pop("PALACE_API_KEY")
+    cfg = Path(env["HOME"]) / ".config/palace-daemon"
+    cfg.mkdir(parents=True)
+    (cfg / "env").write_text(f"PALACE_API_KEY={SENT}\n")
+    if inherited is not None:
+        env[inherited] = "x"
+    subprocess.run(
+        [BASH, str(ROOT / "hooks/palace-session-start.sh")],
+        input='{"session_id":"s1","cwd":"/nonexistent","source":"startup"}',
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "/status/fast" in _read(tmp_path / "argv.log")
+    assert f"X-API-Key: {SENT}" in _read(tmp_path / "stdin.log")
+    assert _read(tmp_path / "env.log"), "the stub logged no environment: the instrument saw nothing"
+    assert SENT not in _read(tmp_path / "env.log")
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not installed")
