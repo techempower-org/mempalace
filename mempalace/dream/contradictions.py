@@ -59,14 +59,15 @@ def applies(memory: Memory, rule: Rule, global_dirs: Sequence[Path] = ()) -> boo
     """Whether a rule governs a memory's project. A rule in a global CLAUDE.md (in one of
     ``global_dirs``, by default ``~/.claude``) governs every project; one in a project's CLAUDE.md
     governs only the memories saved in that project (its memory folder's project key), so a
-    lesson saved in one repo is never weighed against another repo's rules."""
+    lesson saved in one repo is never weighed against another repo's rules. A memory file shared
+    by symlink (:attr:`Memory.links`) is saved in every project that links to it."""
     if rule.path is None:
         return True
     parent = rule.path.parent.resolve()
     globals_ = [Path(d).expanduser().resolve() for d in (global_dirs or [Path.home() / ".claude"])]
     if parent in globals_:
         return True
-    return memory.path.parent.parent.name == _project_key(parent)
+    return _project_key(parent) in {p.parent.parent.name for p in (memory.path, *memory.links)}
 
 
 def read_rules(paths: Sequence[Path]) -> List[Rule]:
