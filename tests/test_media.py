@@ -14,6 +14,16 @@ from mempalace.sources.media import MediaAdapter
 from mempalace.sources.base import SourceRef
 
 
+def _config_standin(**fields):
+    """A MempalaceConfig stand-in with the fields redaction's pattern load reads (#743).
+
+    Every write redacts first, and redact._load reads _file_config from whatever
+    MempalaceConfig resolves to, so a stand-in without it fails by test order.
+    """
+    fields.setdefault("_file_config", {})
+    return SimpleNamespace(**fields)
+
+
 class _FakeCollection:
     def __init__(self, existing=None):
         self.upserts = []
@@ -188,7 +198,7 @@ def test_store_media_asset_upserts_normalized_768d_vector_with_flat_metadata(tmp
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
+        lambda *args, **kwargs: _config_standin(embedding_model="embeddinggemma2"),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -232,7 +242,7 @@ def test_store_media_asset_fails_before_storage_for_wrong_provider_or_modality(
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="minilm"),
+        lambda *args, **kwargs: _config_standin(embedding_model="minilm"),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: pytest.fail("loaded"))
     monkeypatch.setattr(palace, "get_collection", lambda *args, **kwargs: collection)
@@ -245,7 +255,7 @@ def test_store_media_asset_fails_before_storage_for_wrong_provider_or_modality(
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
+        lambda *args, **kwargs: _config_standin(embedding_model="embeddinggemma2"),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     with pytest.raises(MediaAssetError, match="enable the audio encoder"):
@@ -266,7 +276,7 @@ def test_media_storage_honors_configured_matryoshka_dimension(tmp_path, monkeypa
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
+        lambda *args, **kwargs: _config_standin(embedding_model="embeddinggemma2"),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -293,7 +303,7 @@ def test_media_reingest_preserves_original_filed_at(tmp_path, monkeypatch):
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
+        lambda *args, **kwargs: _config_standin(embedding_model="embeddinggemma2"),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -350,7 +360,7 @@ def test_related_drawer_is_checked_before_media_embedding(tmp_path, monkeypatch)
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
+        lambda *args, **kwargs: _config_standin(embedding_model="embeddinggemma2"),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
@@ -396,7 +406,7 @@ def test_media_adapter_runner_dry_run_counts_assets_without_embedding_or_storage
     monkeypatch.setattr(
         cli,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(palace_path=str(tmp_path / "palace")),
+        lambda *args, **kwargs: _config_standin(palace_path=str(tmp_path / "palace")),
     )
     monkeypatch.setattr(
         embedding,
@@ -429,6 +439,7 @@ def test_cli_reports_global_provider_error_instead_of_zero_success(tmp_path, mon
     class _Config:
         palace_path = str(tmp_path / "palace")
         embedding_model = "minilm"
+        _file_config = {}
 
         def __init__(self, palace_path=None):
             self.palace_path = palace_path or self.__class__.palace_path
@@ -484,7 +495,7 @@ def test_store_media_asset_round_trips_through_sqlite_exact(tmp_path, monkeypatc
     monkeypatch.setattr(
         config,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2", _file_config={}),
+        lambda *args, **kwargs: _config_standin(embedding_model="embeddinggemma2"),
     )
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
