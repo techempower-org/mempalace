@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **sync refuses a missing or database-less palace with exit 2, like purge, prune and mined** (`HEAD` — pending resolution)
+- **sync refuses a missing or database-less palace with exit 2, like purge, prune and mined** ([`7b8d0c0`](https://github.com/techempower-org/mempalace/commit/7b8d0c0))
   `sync` was left out when `purge`, `prune` and `mined` were moved onto one
   open-and-refuse sequence (#485). Its local route printed the refusal and
   returned, so every way of not reaching the palace exited 0, and a sync

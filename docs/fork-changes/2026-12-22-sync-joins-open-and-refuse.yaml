@@ -2,7 +2,7 @@ seq: 247
 id: sync-joins-open-and-refuse
 date: '2026-12-22'
 bucket: Fixed
-commit: HEAD
+commit: 7b8d0c0
 area: CLI
 summary: sync refuses a missing or database-less palace with exit 2, like purge, prune and mined
 body: |
@@ -33,7 +33,7 @@ body: |
   without a database is named as that ("exists but has no ... yet. Run:
   mempalace mine <dir>") instead of "No palace found", the words the
   palace state renderer and sync already used.
-tests: 'exit-code table grows a sync column (6 cells red on the previous code) and a row for any other resolution error (4 cells); 4 superseded sync assertions now expect exit 2'
+tests: exit-code table grows a sync column (6 cells red on the previous code) and a row for any other resolution error (4 cells); 4 superseded sync assertions now expect exit 2
 files:
 - mempalace/cli/cmd_query.py
 - mempalace/cli/cmd_sync.py
