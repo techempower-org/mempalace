@@ -191,6 +191,38 @@ def test_values_above_255_are_not_a_byte_array():
     assert R.redact(text) == text
 
 
+def _sep(b, kind):
+    """Each value spelled with an underscore digit separator where it has two digits or more."""
+    out = []
+    for x in b:
+        if kind == "hex":
+            d = f"{x:02x}"
+            out.append(f"0x{d[0]}_{d[1]}")
+        else:
+            d = str(x)
+            out.append("_".join(d))
+    return ", ".join(out)
+
+
+@pytest.mark.parametrize("kind", ["dec", "hex"])
+def test_digit_separators_in_decimal_and_hex_values_are_redacted(kind):
+    arr = f"[{_sep(_key(), kind)}]"
+    assert (
+        R.redact(f"pub const GROUP_KEY: [u8; 32] = {arr};")
+        == f"pub const GROUP_KEY: [u8; 32] = {P(arr)};"
+    )
+
+
+def test_separators_with_leading_zeros_and_a_suffix_are_redacted():
+    arr = "[0_0_1_u8, 1_0, 0x1_f, 2_5_5, 0x0_a, 9_9, 0_7_7, 1_2_8u8, 0xf_f]"
+    assert R.redact(f"let secret = {arr};") == f"let secret = {P(arr)};"
+
+
+def test_separated_values_above_255_are_not_a_byte_array():
+    text = "seed list: [2_5_6, 3_0_0, 1_0_0_0, 4_0_0, 5_0_0, 6_0_0, 7_0_0, 8_0_0]"
+    assert R.redact(text) == text
+
+
 # --- review round 2: names across a line break, Rust paths, brackets in comments, JSON fields --------------------
 
 
