@@ -763,6 +763,10 @@ _HASH_TOKENS = tuple(
         r"[^\s\"'`,;()\[\]{}<>|\\]",
         r"[^\s\"'`,;()\[\]{}<>|\\=:@/]",
         r"[A-Za-z0-9_-]",
+        # Also \w: a listed value of fullwidth or Arabic-Indic digits (or any script's letters) glued to a "." is
+        # cut out too (Flow 0fb15145). Added, not in place of the ASCII cut: \w also takes CJK letters, so an
+        # ASCII value glued to CJK text ("密码<value>是") is isolated only by the ASCII cut above.
+        r"[\w-]",
     )
 )
 _HASH_TRAIL = ".!?:"
