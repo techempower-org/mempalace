@@ -22,8 +22,9 @@ The guards. Each is checked before every call, retries included:
   2. deadline: exit 0;
   3. total cap: spent + reserved + this call's worst case > the cap, so exit 0;
   4. day cap: the same per calendar day in ``DAY_TZ``, so release and sleep to the next day;
-  5. pacer: at most ``RATE_PER_MIN`` call starts in any trailing 60 s (ceiling 50), at most
-     ``CONCURRENCY`` calls in flight (ceiling 2).
+  5. pacer: at most ``RATE_PER_MIN`` call starts in any trailing 60 s, at most ``CONCURRENCY``
+     calls in flight. Both default to the gateway key's own limits (60 a minute, 2 in flight) and
+     carry no coded ceiling: the gateway enforces its per-key limits, and its 429 is waited out.
 
 The spend ledger (SQLite) reserves each call's worst case before it is sent. The worst case is
 every prompt byte as one input token plus ``max_tokens`` out, at the configured price. When the

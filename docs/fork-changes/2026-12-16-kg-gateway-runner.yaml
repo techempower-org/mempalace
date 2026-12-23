@@ -14,8 +14,9 @@ body: |
   path and carry a new optional edge property, extractor, which is omitted by
   default, so the local worker's Cypher is unchanged. Before every call,
   retries included, the runner checks a kill-switch file, a deadline, a total
-  cap and a day cap, then a pacer (at most 50 starts in any 60 s, at most 2
-  in flight; both are ceilings). Each call's worst case (prompt bytes as
+  cap and a day cap, then a pacer (RATE_PER_MIN starts in any 60 s and
+  CONCURRENCY in flight, defaulting to the gateway key's own limits, 60 and
+  2, with no coded ceiling: the gateway enforces them). Each call's worst case (prompt bytes as
   tokens plus max_tokens out) is reserved in a SQLite ledger before the call
   is sent and settled from the response's usage. A timeout, a 5xx or missing
   usage keeps the reservation, so the caps hold with calls in flight and
@@ -36,7 +37,7 @@ body: |
   relations are written (a predicate mapping to other is dropped and
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
-tests: 129 (test_kg_gateway_runner.py 128, test_kg_gateway_runner_live.py 1)
+tests: 136 (test_kg_gateway_runner.py 135, test_kg_gateway_runner_live.py 1)
 files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_triple_worker.py
