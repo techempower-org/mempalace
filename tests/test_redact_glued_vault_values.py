@@ -582,3 +582,30 @@ def test_an_ascii_listed_value_glued_to_cjk_text_is_still_redacted(prefixes):
     _write([v], prefixes=prefixes, marks="match" if prefixes else "none")
     out = R.redact(f"x 密码{v}是 y")
     assert v not in out and GONE in out
+
+
+# The known limit the Unicode cut leaves (mp#786 review round 1, findings 1-3; on main as well): a listed value
+# of non-ASCII digits glued to CJK letters is one [\w-] token with them, and no other cut isolates it. With a prefix
+# file a value of 10+ characters is found by the prefix probe; a shorter one has no prefix entry. The fix is a cut
+# that stops at a change between CJK and other scripts, in its own change with its own scan-time measure
+# (Flow 7331966f).
+@pytest.mark.xfail(
+    strict=True, reason="non-ASCII value glued to CJK: no cut isolates it (known limit, own fix)"
+)
+@pytest.mark.parametrize(
+    "n, prefixes",
+    [(8, False), (8, True), (12, False)],
+    ids=["8-whole-token", "8-with-prefix-file", "12-whole-token"],
+)
+def test_a_non_ascii_digit_value_glued_to_cjk_is_redacted(n, prefixes):
+    v = _fake(n, _FULLWIDTH)
+    _write([v], prefixes=prefixes, marks="match" if prefixes else "none")
+    out = R.redact(f"x 密码{v}是 y")
+    assert v not in out and GONE in out
+
+
+def test_a_long_non_ascii_digit_value_glued_to_cjk_is_found_by_the_prefix_probe():
+    v = _fake(12, _FULLWIDTH)
+    _write([v])
+    out = R.redact(f"x 密码{v}是 y")
+    assert v not in out and GONE in out
