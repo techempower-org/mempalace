@@ -1946,7 +1946,8 @@ CODE_PLACEHOLDER = "[redacted code]"
 # _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with whitespace and comments (# ..., // ..., /* ... */ up
 # to 256 characters) allowed around each comma, is redacted when the NAME of the array is a key name
 # (_bytes_named_key). A byte value is 0-255 in decimal (leading zeros allowed), 0x hex, C octal (0377), Rust 0o or 0b
-# (with _ separators), with an optional sign (Java bytes, i8), an optional u8, i8 or U suffix and an optional cast
+# (0b with _ separators; a decimal or 0x value takes one _ between digits too: 1_0, 0x1_f), with an optional sign
+# (Java bytes, i8), an optional u8, i8 or U suffix and an optional cast
 # ((byte), (uint8_t) ...); distinct is counted by spelling, so a mix of spellings only counts more.
 # Where text can be read two ways, every reading is tried and the one that redacts more wins.
 # The name is found in the statement before the array: bracket, generic and paren groups and comments dropped (a #
@@ -1989,11 +1990,12 @@ CODE_PLACEHOLDER = "[redacted code]"
 # measured by the scaling tests, family by family).
 _BYTES_CAST = r"(?:\(\s*(?:unsigned\s+char|signed\s+char|u?int8_t|byte|char|u8|i8)\s*\)\s*)?"
 _BYTE_VALUE = (
-    _BYTES_CAST + r"-?(?:0[xX][0-9A-Fa-f]{1,2}|0[oO][0-7]{1,3}|0[bB][01_]{1,9}|0[0-7]{1,3}"
-    r"|0*(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))(?:_?[ui]8|[uU])?(?![0-9A-Za-z])"
+    _BYTES_CAST + r"-?(?:0[xX][0-9A-Fa-f](?:_?[0-9A-Fa-f])?|0[oO][0-7]{1,3}|0[bB][01_]{1,9}|0[0-7]{1,3}"
+    r"|(?:0_?)*(?:2_?5_?[0-5]|2_?[0-4]_?[0-9]|1_?[0-9]_?[0-9]|(?:[1-9]_?)?[0-9]))"
+    r"(?:_?[ui]8|[uU])?(?![0-9A-Za-z])"
 )
 _BYTES_NUMBER = re.compile(
-    r"(?<![A-Za-z0-9_])-?(?:0[xX][0-9A-Fa-f]+|0[oO][0-7]+|0[bB][01_]+|[0-9]+)"
+    r"(?<![A-Za-z0-9_])-?(?:0[xX][0-9A-Fa-f_]+|0[oO][0-7]+|0[bB][01_]+|[0-9][0-9_]*)"
 )
 _BYTES_MIN = 8
 _BYTES_MIN_DISTINCT = 5
