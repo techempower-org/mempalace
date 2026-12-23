@@ -1211,11 +1211,37 @@ def test_784_a_repeated_unit_of_five_or_more_distinct_characters_is_redacted(val
     assert redact(out) == out
 
 
+# Review on #784 (CodeRabbit at f3fc2ba1): a run with a short prefix is judged by the body after it alone. A
+# prefix of the body's most common letter must not make the whole run read as filler, and a prefix before a mask
+# keeps the mask. Neither value has 8 distinct characters, so the prefix check decides both (no vendor prefix).
+PREFIX_HIDES_BODY = "a" * 8 + "-" + "a" * 9 + "B1cd" * 3
+PREFIX_BEFORE_MASK = "ab-" + "Ab1" * 7
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_prefixed_run_is_judged_by_its_body_alone(template):
+    out = redact(template.format(v=PREFIX_HIDES_BODY))
+    assert PREFIX_HIDES_BODY not in out and "[redacted" in out
+    assert redact(out) == out
+    kept = template.format(v=PREFIX_BEFORE_MASK)
+    assert redact(kept) == kept
+
+
 def test_619_long_low_distinct_runs_are_judged_in_linear_time(scales_linearly):
     out = redact("a " + "Zx9" + "qW3e" * 5000 + " b")
     assert "qW3eqW3e" not in out
     scales_linearly(lambda n: "Zx9" + "qW3e" * n, redact, n=5_000)  # taken: head, then a unit
-    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)  # taken: a prefix, then a unit
+    # taken: 8 distinct, the floor decides
+    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)
+    # kept: the prefix check judges the body
+    scales_linearly(lambda n: "ab-" + "Ab1" * n, redact, n=5_000)
 
 
 # The vault needle: config names vault item ids; the values are fetched in process, never on disk.

@@ -314,7 +314,8 @@ def _reads_as_filler(s: str) -> bool:
     return max(s.count(c) for c in set(s)) * 2 >= len(s)
 
 
-# A short vendor-style prefix ("sk-", "ghp_"): the body after it is judged on its own, so "sk-" + a mask stays.
+# A short vendor-style prefix ("sk-", "ghp_"): the body after it is judged alone, so "sk-" + a mask stays, and a
+# prefix of the body's commonest letter cannot make a key-shaped body read as filler (review on #784).
 _SHAPE_PREFIXED_BODY = re.compile(r"[A-Za-z]{1,8}[-_]+")
 
 
@@ -322,10 +323,10 @@ def _shape_kept_for_few_distinct(s: str) -> bool:
     """True when a shape run is left for having too few distinct characters to be a key."""
     if len(set(s)) >= _SHAPE_MIN_DISTINCT:
         return False
-    if _reads_as_filler(s):
-        return True
     m = _SHAPE_PREFIXED_BODY.match(s)
-    return m is not None and m.end() < len(s) and _reads_as_filler(s[m.end() :])
+    if m is not None and m.end() < len(s):
+        return _reads_as_filler(s[m.end() :])
+    return _reads_as_filler(s)
 
 
 # Kinds whose value may be short or guessable: an unkeyed hash of one would let any reader test
