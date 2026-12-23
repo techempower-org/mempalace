@@ -42,9 +42,10 @@ class FakeClock(G.Clock):
 
 
 class FakeResp:
-    def __init__(self, status: int, payload: dict):
+    def __init__(self, status: int, payload: dict, headers: Optional[dict] = None):
         self.status_code = status
         self._p = payload
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
 
     def json(self):
         return self._p
@@ -658,6 +659,48 @@ def test_429_releases_and_backs_off_without_counting_spend(tmp_path):
     assert (
         h.ledger.db.execute("SELECT cost FROM calls WHERE outcome='http_429'").fetchone()[0] == 0.0
     )
+
+
+def _gap_after_429(tmp_path, headers):
+    h = Harness(
+        tmp_path,
+        [drawer(1)],
+        script=[FakeResp(429, {"error": {"type": "rate_limit"}}, headers), ok()],
+        concurrency=1,
+    )
+    assert h.run() == 0
+    assert h.store.done["d0001"] == (1, None)
+    return h.http.calls[1]["t"] - h.http.calls[0]["t"]
+
+
+def test_429_waits_the_retry_after_seconds_the_server_names(tmp_path):
+    """A short Retry-After is honoured, not rounded up to the fixed 60 s."""
+    gap = _gap_after_429(tmp_path, {"Retry-After": "7"})
+    assert 7 <= gap < G.BACKOFF_429_S
+
+
+def test_429_waits_a_retry_after_longer_than_the_default(tmp_path):
+    """A longer Retry-After is waited out, so the next call does not walk into another 429."""
+    gap = _gap_after_429(tmp_path, {"retry-after": "120"})
+    assert gap >= 120
+
+
+def test_429_retry_after_as_an_http_date(tmp_path):
+    when = datetime.fromtimestamp(T0 + 90, tz=timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    gap = _gap_after_429(tmp_path, {"Retry-After": when})
+    assert 89 <= gap < 120
+
+
+def test_429_retry_after_is_bounded(tmp_path):
+    """A huge value cannot park the runner for an hour; it waits the bound and asks again."""
+    gap = _gap_after_429(tmp_path, {"Retry-After": "86400"})
+    assert G.BACKOFF_429_MAX_S <= gap < G.BACKOFF_429_MAX_S + 60
+
+
+@pytest.mark.parametrize("value", ["soon", "-5", "", "nan", "inf"])
+def test_429_unreadable_retry_after_falls_back_to_the_default(tmp_path, value):
+    gap = _gap_after_429(tmp_path, {"Retry-After": value})
+    assert G.BACKOFF_429_S <= gap < G.BACKOFF_429_S + 30
 
 
 def test_401_stops_with_exit_3_and_releases(tmp_path):

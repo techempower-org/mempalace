@@ -44,6 +44,7 @@ changes that path.
 | today's spend (in `DAY_TZ`) + worst case > `DAY_CAP_USD` | rows released, sleeps to the next day |
 | more than `RATE_PER_MIN` call starts in the trailing 60 s (ceiling 50) | waits |
 | in flight | at most `CONCURRENCY` calls (ceiling 2) |
+| a 429 | waits the response's `Retry-After` (seconds or an HTTP date), bounded to 1–600 s; 60 s when it is absent or unreadable |
 | one runner per ledger | a lock beside the ledger; a second runner exits 2 |
 
 **Spend** is metered at the configured gateway price, from each response's `usage`. Before each call
