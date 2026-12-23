@@ -42,34 +42,15 @@ def cmd_sync(args):
 
     from ..palace import MineAlreadyRunning
     from ..wal import _wal_log
-    from ..backends import detect_backend_for_path
-    from ..palace import (
-        _backend_artifact_label,
-        backend_stores_data_locally,
-        resolve_backend_name,
-    )
     from ..sync import sync_palace
 
-    # Resolve the backend BEFORE any palace-directory precheck (#418): a
-    # service-backed palace has no local database file by design, so the
-    # precheck refused every Postgres palace -- including `--dry-run`, which
-    # could not even preview.
-    try:
-        backend_name = resolve_backend_name(palace_path, explicit=_backend_arg(args))
-    except Exception as exc:  # noqa: BLE001 - user-facing CLI guard
-        print(f"\n  Could not resolve palace backend: {exc}", file=sys.stderr)
-        return
-    if backend_stores_data_locally(backend_name):
-        if not os.path.isdir(palace_path):
-            _print_retired_local_palace_or_default(palace_path)
-            return
-        if detect_backend_for_path(palace_path) is None:
-            print(
-                f"\n  Palace dir at {palace_path} exists but has no "
-                f"{_backend_artifact_label(backend_name)} yet."
-            )
-            print("  Run: mempalace mine <dir>")
-            return
+    # The same resolve-then-precheck the drawer commands run (#494), on this
+    # route only: the two above never open the palace in this process. The
+    # backend is resolved BEFORE the directory test (#418), since a
+    # service-backed palace has no local database file by design. Every
+    # refusal exits 2 (cli.py's contract); it used to return, so a missing
+    # palace reported as a success.
+    backend_name, _target = _palace_or_refuse(palace_path, explicit_backend=_backend_arg(args))
 
     project_dirs = []
     if args.dir:
@@ -109,8 +90,11 @@ def cmd_sync(args):
             print(f"mempalace: {exc}", file=sys.stderr)
             sys.exit(2)
         except Exception as exc:
+            # 2, not 1: 1 means the sync ran and selected nothing, and a sync
+            # that raised did not run to the end (#494; purge's failed delete
+            # is 2 for the same reason, #485).
             print(f"mempalace: sync failed: {exc}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(2)
 
     # --apply deletes, so show the blast radius and ask first. The preview
     # costs a second scan, which is why --yes skips both the prompt and the

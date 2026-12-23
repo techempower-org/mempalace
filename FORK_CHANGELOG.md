@@ -18,6 +18,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-22]
+
+
+### Fixed
+
+
+- **sync refuses a missing or database-less palace with exit 2, like purge, prune and mined** (`HEAD` — pending resolution)
+  `sync` was left out when `purge`, `prune` and `mined` were moved onto one
+  open-and-refuse sequence (#485). Its local route printed the refusal and
+  returned, so every way of not reaching the palace exited 0, and a sync
+  that raised exited 1, which the contract keeps for "ran and selected
+  nothing":
+
+      condition                 sync before    after
+      missing palace dir            0            2
+      dir with no database          0            2
+      backend unresolvable          0            2
+      sync raised                   1            2
+
+  The shared helper is split in two: `_palace_or_refuse` resolves the
+  backend and gates the local precheck, and `_open_drawers_or_refuse` runs
+  it and then opens the drawers. `sync` runs only the first half, on its
+  local route, before the header is printed: `sync_palace()` opens the
+  drawers itself under the palace lock, so opening them here too would be a
+  second connection for nothing. The daemon and job-queue routes are
+  unchanged; they never opened the palace in this process. The apply-scope
+  rule still runs before the preview, and the confirmation path is untouched.
+
+  Two behaviours the helper gains from sync, for all four commands: a
+  resolution error other than a backend mismatch or an unknown name is a
+  refusal (exit 2) rather than a traceback, and a directory that exists
+  without a database is named as that ("exists but has no ... yet. Run:
+  mempalace mine <dir>") instead of "No palace found", the words the
+  palace state renderer and sync already used.
+
+  *Tests:* exit-code table grows a sync column (6 cells red on the previous code) and a row for any other resolution error (4 cells); 4 superseded sync assertions now expect exit 2
+  *Files:* `mempalace/cli/cmd_query.py`, `mempalace/cli/cmd_sync.py`, `tests/test_cli_palace_exit_codes.py`, `tests/test_cli_purge_sync_backend.py`, `tests/test_cli.py`
+
+
 ## [2026-12-21]
 
 

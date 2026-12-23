@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| sync refuses a missing or database-less palace with exit 2, like purge, prune and mined | — | `HEAD` — pending resolution |
 | mine --dry-run on a convo .jsonl no longer creates, locks or prunes in the checkpoint store | — | [`f36e0ed`](https://github.com/techempower-org/mempalace/commit/f36e0ed) |
 | kg-backfill-dash.sh reads its DSN from the daemon's env file, not a vault item that never existed | — | [`a041c2e`](https://github.com/techempower-org/mempalace/commit/a041c2e) |
 | Verbatim always gets a mechanism, a property test that every mined drawer is a span of its source | — | [`e0a49a7`](https://github.com/techempower-org/mempalace/commit/e0a49a7) |

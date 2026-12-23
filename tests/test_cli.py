@@ -2454,8 +2454,12 @@ def test_cmd_sync_no_palace_dir(mock_config_cls, tmp_path, capsys):
     args = argparse.Namespace(palace=None, dir=None, root=[], wing=None, dry_run=False)
     # MempalaceConfig is a MagicMock here, so `_daemon_strict()` would read
     # truthy and route to the daemon; pin it off to exercise the local path.
-    with patch("mempalace.cli._daemon_strict", return_value=False):
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=False),
+        pytest.raises(SystemExit) as exc,
+    ):
         cmd_sync(args)
+    assert exc.value.code == 2  # a refusal, not a success (#494)
     captured = capsys.readouterr()
     assert "No palace found" in captured.out + captured.err
 
@@ -2468,8 +2472,12 @@ def test_cmd_sync_palace_dir_no_db(mock_config_cls, tmp_path, capsys):
 
     mock_config_cls.return_value.palace_path = str(tmp_path)
     args = argparse.Namespace(palace=None, dir=None, root=[], wing=None, dry_run=False)
-    with patch("mempalace.cli._daemon_strict", return_value=False):
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=False),
+        pytest.raises(SystemExit) as exc,
+    ):
         cmd_sync(args)
+    assert exc.value.code == 2  # a refusal, not a success (#494)
     captured = capsys.readouterr()
     assert "has no chroma.sqlite3 yet" in captured.out + captured.err
     # Side-effect-free: backend not invoked.
