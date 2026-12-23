@@ -304,3 +304,24 @@ def test_no_save_when_the_stored_pieces_cannot_be_read_again(
     assert got == normalize_conversations(str(path))[0]
     assert "could not be read again" in caplog.text
     assert open(ckpt, "rb").read() == before, "a checkpoint was written without the second pass"
+
+
+def test_a_bounded_read_whose_stored_pieces_cannot_be_read_again_returns_the_whole_transcript(
+    grown_user_heavy, fed, monkeypatch, caplog
+):
+    """The same failure on a bounded read (#781): the piece cut early saved nothing, so read_bounded reads
+    again without the bound and returns the whole transcript, not the cut piece (xreview #779 r1 item 2)."""
+    path, tail_bytes = grown_user_heavy
+    inner = jc._load
+    calls = {"n": 0}
+
+    def first_only(*a, **k):
+        calls["n"] += 1
+        return inner(*a, **k) if calls["n"] == 1 else None
+
+    monkeypatch.setattr(jc, "_load", first_only)
+    with caplog.at_level("WARNING", logger=jc.logger.name):
+        (got, _), partial = jc.read_bounded(str(path), max_new_bytes=max(1, tail_bytes // 3))
+    assert "could not be read again" in caplog.text
+    assert partial is False
+    assert got == normalize_conversations(str(path))[0]

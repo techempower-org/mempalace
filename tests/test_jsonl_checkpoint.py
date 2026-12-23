@@ -1100,6 +1100,18 @@ def test_a_bounded_read_that_cannot_save_reads_the_whole_file(tmp_path, cp_dir):
     )
 
 
+def test_a_bounded_read_whose_save_publishes_nothing_reads_the_whole_file(
+    tmp_path, cp_dir, monkeypatch
+):
+    # _save returns False without raising when the path no longer names the inode read (or the store
+    # moved): no checkpoint, so the cut piece must not come back as a resumable partial (xreview #779 r1).
+    data = b"".join(_session_lines(30))
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(data)
+    monkeypatch.setattr(jc, "_save", lambda *a, **k: False)
+    assert jc.read_bounded(str(path), max_new_bytes=len(data) // 3) == (_full(path), False)
+
+
 def _phase_file(tmp_path, monkeypatch):
     p = tmp_path / "phase.json"
     monkeypatch.setenv("MEMPALACE_MINE_PHASE_FILE", str(p))

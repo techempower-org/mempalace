@@ -1028,7 +1028,9 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes):
         closed = prefix + _normalize._transcript_pieces(messages[:cut], last=False)
         prefix = None
         try:
-            _save(
+            # _save says False, without raising, when it published nothing (the path no longer names the
+            # inode read, or the store moved): a bounded piece is then read again without the bound.
+            saved = _save(
                 dfd,
                 source_file,
                 verbatim,
@@ -1041,7 +1043,6 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes):
                 latest,
                 now,
             )
-            saved = True
         except OSError:
             logger.warning("mine checkpoint: write failed", exc_info=True)
     return (transcript, tsfold.latest), cut_early, saved
