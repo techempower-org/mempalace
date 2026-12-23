@@ -22,6 +22,7 @@ The sentinel is a non-secret test value.
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -96,11 +97,13 @@ def test_the_static_rule_catches_a_header_appended_to_the_helper_line():
 
 def _stub_curl(tmp_path: Path, body: str) -> Path:
     b = tmp_path / "bin"
-    b.mkdir()
+    b.mkdir(parents=True)
+    argv_log = shlex.quote(str(tmp_path / "argv.log"))
+    stdin_log = shlex.quote(str(tmp_path / "stdin.log"))
     (b / "curl").write_text(
         "#!/bin/bash\n"
-        f"printf '%s\\n' \"$*\" >> {tmp_path}/argv.log\n"
-        f'case " $* " in *" -K - "*) cat >> {tmp_path}/stdin.log;; esac\n'
+        f"printf '%s\\n' \"$*\" >> {argv_log}\n"
+        f'case " $* " in *" -K - "*) cat >> {stdin_log};; esac\n'
         f"printf '%s' '{body}'\n"
         "exit 0\n"
     )
@@ -138,6 +141,56 @@ def test_session_start_hook_sends_the_key_on_stdin_only(tmp_path):
     assert "/status/fast" in argv
     assert SENT not in argv
     assert f"X-API-Key: {SENT}" in _read(tmp_path / "stdin.log")
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+def test_the_stub_logs_under_a_path_with_a_space(tmp_path):
+    base = tmp_path / "key tests"
+    bindir = _stub_curl(base, '{"total_drawers":1,"wings":{"x":1}}')
+    subprocess.run(
+        [BASH, str(ROOT / "hooks/palace-session-start.sh")],
+        input='{"session_id":"s1","cwd":"/nonexistent","source":"startup"}',
+        env=_env(base, bindir),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "/status/fast" in _read(base / "argv.log")
+    assert f"X-API-Key: {SENT}" in _read(base / "stdin.log")
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+@pytest.mark.parametrize("bad", [SENT + "\r", "k" * 4097], ids=["cr", "over-4096"])
+def test_session_start_hook_names_a_rejected_key(tmp_path, bad):
+    bindir = _stub_curl(tmp_path, "")
+    env = _env(tmp_path, bindir)
+    env["PALACE_API_KEY"] = bad
+    r = subprocess.run(
+        [BASH, str(ROOT / "hooks/palace-session-start.sh")],
+        input='{"session_id":"s1","cwd":"/nonexistent","source":"startup"}',
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "/status/fast" in _read(tmp_path / "argv.log")
+    assert "X-API-Key" not in _read(tmp_path / "stdin.log")
+    assert "PALACE_API_KEY rejected (CR/LF or over 4096 bytes)" in r.stdout
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+def test_session_start_hook_without_a_rejected_key_says_unreachable_only(tmp_path):
+    bindir = _stub_curl(tmp_path, "")
+    r = subprocess.run(
+        [BASH, str(ROOT / "hooks/palace-session-start.sh")],
+        input='{"session_id":"s1","cwd":"/nonexistent","source":"startup"}',
+        env=_env(tmp_path, bindir),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "daemon unreachable" in r.stdout
+    assert "rejected" not in r.stdout
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not installed")

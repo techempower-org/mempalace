@@ -96,7 +96,10 @@ _pd_key_cfg(){
 }
 MCP_OK="✓"; command -v mempalace-mcp >/dev/null 2>&1 || MCP_OK="✗ mempalace-mcp not on PATH"
 T0=$(date +%s%N)
-JSON=$(_pd_key_cfg "$KEY" | curl -s -m 2 -K - "$URL/status/fast" 2>/dev/null || true)
+# A refused key still probes (an open daemon answers without one), but the failure line says why.
+KEY_REJECTED=0
+KCFG=$(_pd_key_cfg "$KEY") || KEY_REJECTED=1
+JSON=$(builtin printf '%s\n' "$KCFG" | curl -s -m 2 -K - "$URL/status/fast" 2>/dev/null || true)
 MS=$(( ($(date +%s%N) - T0) / 1000000 ))
 if printf '%s' "$JSON" | jq -e '.total_drawers' >/dev/null 2>&1; then
   # total, wing count, this wing's drawers, this wing's rank (0 = absent)
@@ -114,7 +117,11 @@ if printf '%s' "$JSON" | jq -e '.total_drawers' >/dev/null 2>&1; then
   printf '{"systemMessage":%s,"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":%s}}\n' \
     "$(printf '%s' "$LINE" | jq -Rs .)" "$(printf '%s' "$CTX" | jq -Rs .)"
 else
-  LINE="✦ palace ✗ daemon unreachable at $URL (${MS}ms) · mcp $MCP_OK — searches will fail until the palace host is awake (realm wol wake familiar)"
+  if [ "$KEY_REJECTED" = 1 ]; then
+    LINE="✦ palace ✗ PALACE_API_KEY rejected (CR/LF or over 4096 bytes), no key sent; daemon unreachable at $URL (${MS}ms) · mcp $MCP_OK — fix the key, then check the palace host is awake (realm wol wake familiar)"
+  else
+    LINE="✦ palace ✗ daemon unreachable at $URL (${MS}ms) · mcp $MCP_OK — searches will fail until the palace host is awake (realm wol wake familiar)"
+  fi
   printf '{"systemMessage":%s}\n' "$(printf '%s' "$LINE" | jq -Rs .)"
 fi
 exit 0
