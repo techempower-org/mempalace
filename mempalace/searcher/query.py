@@ -3,6 +3,34 @@ if __name__ != "mempalace.searcher":
     raise ImportError(f"{__name__} is an implementation fragment; import mempalace.searcher")
 
 
+# Each search leg is either required (its failure is the search's failure, so it raises) or
+# optional (its failure costs ranking signal only, so the search still returns the drawer hits
+# flagged "degraded" with the leg named in "degraded_legs"). True means required.
+# The drawer vector query is not listed: it has its own sqlite/BM25 fallback and reports
+# through "warnings". A closet collection that does not exist yet is a normal palace, not a
+# degraded leg; only a closet leg that errors while running is.
+_SEARCH_LEGS = {
+    "fusion": True,
+    "closet_boost": False,
+    "closet_enrichment": False,
+    "cross_encoder_rerank": False,
+    "calibration": False,
+}
+
+
+def _run_search_leg(name: str, degraded_legs: list, fn, fallback=None):
+    """Run ``fn`` as the search leg ``name``: a required leg raises, an optional one is recorded."""
+    if _SEARCH_LEGS[name]:
+        return fn()
+    try:
+        return fn()
+    except Exception:
+        logger.warning("Search leg %s failed; continuing without it", name, exc_info=True)
+        if name not in degraded_legs:
+            degraded_legs.append(name)
+        return fallback
+
+
 def _open_search_collection(palace_path: str, collection_name: str):
     try:
         return get_collection(
@@ -349,6 +377,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     )
     pull_size = pool_size  # fork paths reuse upstream's window-aware pool
     warnings: list[str] = []
+    degraded_legs: list[str] = []
     drawer_results: dict = {"documents": [[]], "metadatas": [[]], "distances": [[]]}
     # Over-fetch 3× the requested limit so re-ranking with closet boosts
     # has enough candidates to reorder.
@@ -399,12 +428,16 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     closet_boost_by_source: dict = {}  # source_file -> (rank, closet_dist, preview)
     try:
         closets_col = get_closets_collection(palace_path, create=False, read_only=True)
-        closet_boost_by_source = _closet_boosts(
-            closets_col, query=query, n_results=n_results, where=where
-        )
     except Exception:
         # No closets yet — hybrid degrades to pure drawer search.
         logger.debug("Closet collection unavailable; using drawer-only search", exc_info=True)
+    else:
+        closet_boost_by_source = _run_search_leg(
+            "closet_boost",
+            degraded_legs,
+            lambda: _closet_boosts(closets_col, query=query, n_results=n_results, where=where),
+            fallback={},
+        )
 
     scored: list = []
     drawer_docs = _first_or_empty(drawer_results, "documents")
@@ -509,12 +542,16 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
 
     # Drawer-grep enrichment: retain the wider pool until repeated
     # closet-rendered passages can be replaced by distinct candidates.
-    _enrich_closet_hits(
-        hits,
-        drawers_col,
-        query,
-        stop_words=stop_words,
-        tags=tags,
+    _run_search_leg(
+        "closet_enrichment",
+        degraded_legs,
+        lambda: _enrich_closet_hits(
+            hits,
+            drawers_col,
+            query,
+            stop_words=stop_words,
+            tags=tags,
+        ),
     )
 
     # Candidate strategy hook: optionally widen the rerank pool's *source*
@@ -550,7 +587,9 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # rerank so the rerank gets to see candidates the convex/RRF blend
     # buried — that's the whole point of having a reranker. Trim happens
     # below, after the rerank stage.
-    hits = _FUSION_RANKERS[fusion_mode](hits, query)
+    hits = _run_search_leg(
+        "fusion", degraded_legs, lambda: _FUSION_RANKERS[fusion_mode](hits, query)
+    )
 
     # Optional cross-encoder rerank (techempower-org/mempalace#179).
     # Off by default — only fires when the operator has explicitly
@@ -561,11 +600,17 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     if _cer_cfg is not None:
         from .. import cross_encoder_rerank as _cer
 
-        hits = _cer.rerank(
-            query,
-            hits,
-            model_name=_cer_cfg["model"],
-            top_n=_cer_cfg["top_n"],
+        fused_hits = hits
+        hits = _run_search_leg(
+            "cross_encoder_rerank",
+            degraded_legs,
+            lambda: _cer.rerank(
+                query,
+                fused_hits,
+                model_name=_cer_cfg["model"],
+                top_n=_cer_cfg["top_n"],
+            ),
+            fallback=fused_hits,
         )
 
     # The candidates arrive folded (upstream #2593: _finalize_candidate_hits lists a passage's other copies under
@@ -607,14 +652,18 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # P(relevant) when a calibrator is configured. Absent calibrator → no
     # ``confidence`` key (never faked). Hits with ``similarity=None`` (BM25-only
     # or graph-source) carry no vector signal and so get no confidence.
-    _cal = _load_calibrator()
-    if _cal is not None:
+    def _calibrate():
+        _cal = _load_calibrator()
+        if _cal is None:
+            return
         from ..calibration import apply_calibrator
 
-        for h in hits:
-            conf = apply_calibrator(_cal, h.get("similarity"))
+        confidences = [apply_calibrator(_cal, h.get("similarity")) for h in hits]
+        for h, conf in zip(hits, confidences):
             if conf is not None:
                 h["confidence"] = conf
+
+    _run_search_leg("calibration", degraded_legs, _calibrate)
 
     # Track whether the VECTOR path was the degraded layer, separate from
     # the final hit count. This lets the "more in scope than we could rank"
@@ -676,6 +725,9 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # Fork-only response fields upstream's envelope doesn't carry.
     result["available_in_scope"] = available_in_scope
     result["warnings"] = warnings
+    if degraded_legs:
+        result["degraded"] = True
+        result["degraded_legs"] = degraded_legs
     if copies_left_short:  # could not widen any further
         result["distinct_results_truncated"] = True
     return result
