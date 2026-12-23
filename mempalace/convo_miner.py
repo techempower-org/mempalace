@@ -549,10 +549,25 @@ def _split_bounded(content: str, chunk_size: int) -> list:
     return pieces
 
 
+_PARAGRAPH_BREAK = re.compile(r"\n(?:[ \t]*\n)+")
+
+
 def _chunk_by_paragraph(content: str, chunk_size: int, min_chunk_size: int) -> list:
-    """Fallback: chunk by paragraph breaks."""
+    """Fallback: chunk by paragraph breaks.
+
+    A paragraph break is a line break followed by one or more blank lines.
+    Each break is kept exactly as written: a small paragraph joined to the
+    drawer before it brings the break that stood between them, and every
+    paragraph keeps its own indentation and trailing spaces.
+    """
     chunks = []
-    paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
+    text = content.strip()
+    parts = _PARAGRAPH_BREAK.split(text)
+    breaks = _PARAGRAPH_BREAK.findall(text)
+    # (break that stood before the paragraph, paragraph); the first has none
+    paragraphs = [
+        (breaks[i - 1] if i else "", part) for i, part in enumerate(parts) if part.strip()
+    ]
 
     # If no paragraph breaks and long content, chunk by line groups
     if len(paragraphs) <= 1 and content.count("\n") > _LINE_FALLBACK_MIN_NEWLINES:
@@ -562,8 +577,8 @@ def _chunk_by_paragraph(content: str, chunk_size: int, min_chunk_size: int) -> l
             _emit_bounded(chunks, group, chunk_size, min_chunk_size)
         return chunks
 
-    for para in paragraphs:
-        _emit_bounded(chunks, para, chunk_size, min_chunk_size, joiner="\n\n")
+    for brk, para in paragraphs:
+        _emit_bounded(chunks, para, chunk_size, min_chunk_size, joiner=brk)
 
     return chunks
 

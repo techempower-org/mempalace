@@ -8,11 +8,10 @@ miner and is the only change allowed:
   NUL; mempalace.convo_miner._chunk_matches_stored names the same rule);
 - conversations: ``mempalace.normalize.normalize(path)`` (the transcript rendered as ``> user`` / reply text), NUL
   characters removed, and on both sides every paragraph break (a run of line breaks with at least one blank line,
-  with the spaces and tabs around it) read as one blank line (``_paragraph_breaks``). That last one is a stated
-  bound, not the promise: the paragraph chunker (convo_miner._chunk_by_paragraph) splits on blank lines, strips each
-  paragraph and rejoins with one blank line, so a longer run of blank lines, or indentation at a paragraph's start,
-  is not stored as written. ``test_paragraph_breaks_are_kept_exactly`` pins the exact form as a strict xfail, so it
-  turns red (XPASS) the day the chunker keeps them and the bound can go.
+  with the spaces and tabs around it) read as one blank line (``_paragraph_breaks``). That last one is a looser
+  reading kept by the generated property; the exact form is pinned by ``test_paragraph_breaks_are_kept_exactly``:
+  the paragraph chunker (convo_miner._chunk_by_paragraph) keeps each break as written, including a longer run of
+  blank lines and the indentation after it.
 
 This is a membership check: a drawer that summarizes, reorders, joins non-adjacent text or adds words of its own fails
 unless the result happens to equal another span of the source; it does not prove a drawer came from the place the
@@ -323,15 +322,6 @@ def test_paragraph_breaks_bound_is_only_whitespace():
     )
 
 
-class _ParagraphBreakLost(AssertionError):
-    """Raised only by the final check of the bound test, so its xfail cannot hide a setup failure (CodeRabbit)."""
-
-
-@pytest.mark.xfail(
-    raises=_ParagraphBreakLost,
-    strict=True,
-    reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line",
-)
 def test_paragraph_breaks_are_kept_exactly(tmp_path):
     convos = tmp_path / "convos"
     convos.mkdir()
@@ -349,5 +339,4 @@ def test_paragraph_breaks_are_kept_exactly(tmp_path):
         "every drawer is verbatim apart from paragraph breaks"
     )
     lost = [d for d, _m in drawers if not _verbatim(d, source)]
-    if lost:
-        raise _ParagraphBreakLost(lost[0][:120])
+    assert not lost, f"a paragraph break was rewritten: {lost[0][:120]!r}"
