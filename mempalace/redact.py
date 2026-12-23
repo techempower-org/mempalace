@@ -1746,8 +1746,10 @@ def _placeholder(kind: str, value: str) -> str:
 # before the prefix ("<head>ghp_…") is part of the same token as far as the text shows, and leaving it put a piece
 # of a longer secret in clear against the placeholder. Such a match is taken from the start of its run instead,
 # by the left boundary the sk-do-/sk- kinds already use (a character outside [A-Za-z0-9_-], a JSON escape
-# "\b" "\f" "\n" "\r" "\t" "\uXXXX", a URL escape "%XX"), and its kind says so: "<kind>cut", a lower-case word the placeholder
-# grammar and its readers already accept. The guarded kinds (digitalocean, canvas, litellm, pat, blob) never
+# "\b" "\f" "\n" "\r" "\t" "\uXXXX", a URL escape "%XX"), and to the end of its run (a run character glued after
+# the match; an escape on that side starts with "\" or "%", which already end a run). A later match that starts
+# inside the take joins it, so one run is one placeholder. When the take is wider than the match its kind says
+# so: "<kind>cut", a lower-case word the placeholder grammar and its readers already accept. The guarded kinds (digitalocean, canvas, litellm, pat, blob) never
 # start mid-run, and the structured ones (otpauth, pem, ppk) do not end a run at their start.
 _WHOLE_RUN_KINDS = frozenset(
     ("anthropic", "openai", "github", "slack", "aws", "google", "notion", "jwt", "bcrypt")
@@ -1782,6 +1784,15 @@ def _run_start(text: str, pos: int, floor: int) -> int:
     return p
 
 
+def _run_end(text: str, pos: int) -> int:
+    """Where the run that ``text[pos - 1]`` belongs to ends: walk right over run characters. A JSON or URL
+    escape starts with "\\" or "%", neither a run character, so the walk never enters one."""
+    p = pos
+    while p < len(text) and text[p] in _RUN_CHARS:
+        p += 1
+    return p
+
+
 def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
     """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
     run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
@@ -1797,18 +1808,30 @@ def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
         return combined.sub(replace, text)
     out = []
     last = 0
-    for m in combined.finditer(text):
+    matches = list(combined.finditer(text))
+    i = 0
+    while i < len(matches):
+        m = matches[i]
+        i += 1
         if m.group("_mprkeep") is not None:
-            continue  # copied with the text around it; ``last`` stays, so no take reaches back into it
-        kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-        start = m.start()
+            # Copied with the text around it. A placeholder starts with "[" and ends with "]", neither a run
+            # character, so no take walks into it from either side.
+            continue
+        kind = next(k for j, k in enumerate(kinds) if m.group(f"_mpr{j}") is not None)
+        start, end = m.start(), m.end()
         if kind in _WHOLE_RUN_KINDS:
-            run = _run_start(text, start, last)
-            if run < start:
-                start, kind = run, kind + "cut"
+            start = _run_start(text, start, last)
+            end = _run_end(text, end)
+            # A later match starting inside this take joins it (two vendor values glued into one run are one
+            # take); the take then runs to the end of that match's run too, so no part of it is left out.
+            while i < len(matches) and matches[i].start() < end:
+                end = max(end, _run_end(text, matches[i].end()))
+                i += 1
+            if (start, end) != (m.start(), m.end()):
+                kind += "cut"
         out.append(text[last:start])
-        out.append(_placeholder(kind, text[start : m.end()]))
-        last = m.end()
+        out.append(_placeholder(kind, text[start:end]))
+        last = end
     out.append(text[last:])
     return "".join(out)
 

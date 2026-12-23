@@ -3702,6 +3702,73 @@ def test_a_vendor_value_with_a_glued_head_is_taken_whole(kind, head, frame):
     assert redact(out) == out
 
 
+# The run's other end (xreview r1 on this change): a run glued AFTER the vendor match was left in clear.
+_JWT_FAKE = "eyJ" + "hb4Gc1Oi" * 2 + ".e" + "yJzdWIi" * 3 + "." + "S1gN4tUr" * 3
+_TAIL_FAKE = {**{k: FAKE[k] for k in _WHOLE_RUN_FAKE}, "jwt": _JWT_FAKE}
+_GLUED_TAILS = {"dash_z": "-z", "alnum6": "Q7zK9w", "us_dash": "_x-9"}
+
+
+@pytest.mark.parametrize("frame", sorted(_GLUED_FRAMES))
+@pytest.mark.parametrize("tail", sorted(_GLUED_TAILS))
+@pytest.mark.parametrize("kind", sorted(_TAIL_FAKE))
+def test_a_vendor_value_with_a_glued_tail_is_taken_whole(kind, tail, frame):
+    tl, v = _GLUED_TAILS[tail], _TAIL_FAKE[kind]
+    if kind == "bcrypt" and tl[0].isalnum():
+        # The bcrypt pattern (unchanged here, the same on main) refuses a hash followed by a letter or digit, so
+        # there is no match to extend: a pattern boundary, not the take's end. Tracked apart from this change.
+        pytest.xfail("bcrypt's own pattern refuses an alphanumeric glued tail")
+    text = _GLUED_FRAMES[frame].format(h="", v=v + tl)
+    out = redact(text, skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert v not in out and tl not in out, out
+    # The kinds whose pattern ends in an open run class (anthropic, jwt, ...) already match the tail, so the
+    # take is the match and keeps its kind; the others are widened and say so.
+    assert _placeholder(kind + "cut", v + tl) in out or _placeholder(kind, v + tl) in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("kind", sorted(_TAIL_FAKE))
+def test_a_vendor_value_with_a_glued_head_and_tail_is_one_take(kind):
+    h, v, tl = "q7Zk9w", _TAIL_FAKE[kind], "-z9"  # the head moves the start, so every kind says cut
+    out = redact(f"see {h}{v}{tl} end", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"see {_placeholder(kind + 'cut', h + v + tl)} end", out
+    assert redact(out) == out
+
+
+def test_the_reviewers_case_leaves_no_tail():
+    v = FAKE["aws"]
+    out = redact(f"x {v}-z y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('awscut', v + '-z')} y", out
+    out = redact(f"x q7Zk9w{v}-z y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('awscut', 'q7Zk9w' + v + '-z')} y", out
+
+
+@pytest.mark.parametrize(
+    "stop", ["\\n", "\\u00e9", "%2F", " ", ".", "[redacted token sha256:12345678]"]
+)
+def test_a_glued_tail_stops_at_an_escape_a_separator_or_a_placeholder(stop):
+    v = FAKE["github"]
+    out = redact(f"x {v}-z{stop}q y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('githubcut', v + '-z')}{stop}q y", out
+    assert redact(out) == out
+
+
+def test_a_joined_match_that_runs_past_the_run_is_taken_to_its_own_end():
+    """A JWT has dots, which end a run: glued after an AWS key it starts inside the AWS take and ends past it.
+    The take runs to the JWT's end, so none of the JWT is left in clear."""
+    a = FAKE["aws"]
+    out = redact(f"k {a}-{_JWT_FAKE} y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"k {_placeholder('awscut', a + '-' + _JWT_FAKE)} y", out
+    assert redact(out) == out
+
+
+def test_a_run_holding_two_vendor_values_and_glued_text_is_one_take():
+    a, g = FAKE["aws"], FAKE["github"]
+    text = f"k {a}-mid-{g}-end."
+    out = redact(text, skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"k {_placeholder('awscut', a + '-mid-' + g + '-end')}.", out
+    assert redact(out) == out
+
+
 @pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
 def test_a_vendor_value_at_a_run_start_keeps_its_kind(kind):
     v = FAKE[kind]
@@ -3742,8 +3809,9 @@ def test_a_json_document_with_an_escape_before_a_vendor_value_still_parses(esc):
 def test_a_glued_head_never_reaches_into_an_earlier_placeholder():
     """A take starts no earlier than the end of the match before it, in the same pass or an earlier one."""
     v, a = FAKE["github"], FAKE["aws"]
+    # two vendor matches glued into one run are one take: the run's first kind, flagged cut
     once = redact(f"a {a}{v} b")
-    assert once == f"a {_placeholder('aws', a)}{_placeholder('github', v)} b", once
+    assert once == f"a {_placeholder('awscut', a + v)} b", once
     assert redact(once) == once
     assert (
         redact(f"a [redacted token sha256:12345678]{v} b")
