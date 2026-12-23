@@ -1150,6 +1150,52 @@ def test_619_idempotent_on_new_kinds():
     assert redact(once) == once
 
 
+# #619's own repetitive sample (Flow 5d700cc1), built at run time: a head and a repeated unit, 7 distinct
+# characters. A person types a key like this; it is not a mask.
+REPETITIVE = "Zx9" + "qW3e" * 8
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "why: the key {t} looks live",
+        "bare on a line\n{t}\nnext",
+        'cfg "{t}" end',
+        '{{"type":"text","text":"x\\n{t}"}}',
+    ],
+)
+def test_619_the_issues_repetitive_sample_is_redacted(template):
+    out = redact(template.format(t=REPETITIVE))
+    assert REPETITIVE not in out and "qW3eqW3e" not in out
+    assert "[redacted" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "mask " + "Ab1" * 8 + " here",  # one unit repeated from the start: a mask
+        'cfg "' + "xX1" * 7 + '" end',
+        # 5 distinct, none half the run: left only as a repeated unit
+        "mask " + "Ab1Cd" * 5 + " here",
+        'cfg "' + "xY2zW7" * 4 + '" end',
+        # one letter is most of it: zero-heavy base64
+        'blob "' + "A" * 12 + "Qb1" + "A" * 6 + "z9" + '" end',
+        "filler " + "x" * 12 + "X1" * 4 + " end",
+        "Ordinary prose with Version2 and HTTPServer3 and a 2026-12-22 date stays as written.",
+    ],
+)
+def test_619_masks_and_prose_with_few_distinct_characters_are_kept(plain):
+    assert redact(plain) == plain
+
+
+def test_619_long_low_distinct_runs_are_judged_in_linear_time(scales_linearly):
+    out = redact("a " + "Zx9" + "qW3e" * 5000 + " b")
+    assert "qW3eqW3e" not in out
+    scales_linearly(lambda n: "Zx9" + "qW3e" * n, redact, n=5_000)  # taken: head, then a unit
+    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)  # kept: a prefix, then a mask
+
+
 # The vault needle: config names vault item ids; the values are fetched in process, never on disk.
 VAULT_VALUE = "hunt" + "erpass"  # lower case only: no shape rule can catch it
 

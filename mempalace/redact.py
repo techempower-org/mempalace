@@ -264,8 +264,8 @@ DEFAULT_PATTERNS: Dict[str, str] = {
 
 # #619 prefix-free shapes. They run as their OWN pass after the assignment rule, so a value beside a
 # secret-ish name keeps "[redacted assignment]" and only a bare one reaches these kinds; and a value
-# with fewer than 8 distinct characters (a mask like "Ab1Ab1Ab1...", a repeated filler) is left,
-# since a random 20+ token or a 32-hex key has far more.
+# with fewer than 8 distinct characters that reads as a mask or filler ("Ab1Ab1Ab1...", a repeated
+# filler; see _shape_kept_for_few_distinct) is left, since a random 20+ token or a 32-hex key has far more.
 SHAPE_PATTERNS: Dict[str, str] = {
     # #619 (2026-11-15: a judge's free-text "why" quoted a bare 32-character key; no vendor prefix).
     # A token of 20+ from [A-Za-z0-9_-] holding upper case AND lower case AND a digit. It must be a
@@ -296,6 +296,49 @@ SHAPE_PATTERNS: Dict[str, str] = {
     r"[A-Za-z0-9+/=_-]{17,}(?=[\"'`])",
 }
 _SHAPE_MIN_DISTINCT = 8
+# Under _SHAPE_MIN_DISTINCT, a shape run is still taken when it holds _SHAPE_LOW_DISTINCT or more distinct
+# characters and reads as neither a mask nor a filler: it is not one unit repeated from its start ("Ab1Ab1...")
+# and no one character makes half of it ("AAAAQAAAB..." base64 of zero bytes). That is a key a person typed as a
+# head and a repeated unit, #619's own sample (Flow 5d700cc1). Measured 2026-12-22 over five repos' source
+# (2182 distinct token-shape runs): 10 had fewer than 8 distinct characters; 8 were base64 font data dominated
+# by one letter and 1 a mask repeated from its start, all still kept; the rule takes none of them.
+_SHAPE_LOW_DISTINCT = 5
+
+
+def _smallest_period(s: str) -> int:
+    """The smallest p such that s is a prefix of s[:p] repeated (the prefix function, linear time)."""
+    pi = [0] * len(s)
+    k = 0
+    for i in range(1, len(s)):
+        while k and s[i] != s[k]:
+            k = pi[k - 1]
+        if s[i] == s[k]:
+            k += 1
+        pi[i] = k
+    return len(s) - (pi[-1] if s else 0)
+
+
+def _reads_as_filler(s: str) -> bool:
+    if len(set(s)) < _SHAPE_LOW_DISTINCT:
+        return True
+    if max(s.count(c) for c in set(s)) * 2 >= len(s):
+        return True  # one character makes half the run: a filler or zero-heavy base64
+    return _smallest_period(s) * 2 <= len(s)  # one unit repeated from the start: a mask
+
+
+# A short vendor-style prefix ("sk-", "ghp_"): the body after it is judged on its own, so "sk-" + a mask stays.
+_SHAPE_PREFIXED_BODY = re.compile(r"[A-Za-z]{1,8}[-_]+")
+
+
+def _shape_kept_for_few_distinct(s: str) -> bool:
+    """True when a shape run is left for having too few distinct characters to be a key."""
+    if len(set(s)) >= _SHAPE_MIN_DISTINCT:
+        return False
+    if _reads_as_filler(s):
+        return True
+    m = _SHAPE_PREFIXED_BODY.match(s)
+    return m is not None and m.end() < len(s) and _reads_as_filler(s[m.end() :])
+
 
 # Kinds whose value may be short or guessable: an unkeyed hash of one would let any reader test
 # guesses, so the placeholder carries none.
@@ -621,7 +664,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         if m.group("_mprkeep") is not None:
             return m.group(0)
-        if len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        if _shape_kept_for_few_distinct(m.group(0)):
             return m.group(0)
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if skip_hex and kind == "hex":
