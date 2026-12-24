@@ -1364,3 +1364,119 @@ def test_the_shared_writer_safe_mode_with_the_real_driver(caplog, name):
 def test_the_runner_writes_through_the_log_safe_writer(tmp_path):
     store = G.PgStore("postgresql://u@127.0.0.1:1/none", make_cfg(tmp_path), "gw:t", pool=object())
     assert store.kg.log_safe is True
+
+
+# ── xreview r2 on #722 ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "total_tokens": 510,
+            "completion_tokens_details": {"reasoning_tokens": None},
+        },
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "total_tokens": 510,
+            "prompt_tokens_details": {"cached_tokens": None},
+        },
+    ],
+)
+def test_a_null_token_detail_keeps_the_reservation(tmp_path, usage):
+    """r2 #1: a detail present but null is not a count, so the hold stays."""
+    p = {"choices": [{"message": {"content": GOOD}}], "usage": usage}
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, p)])
+    assert h.run() == 0
+    reserved, cost = h.ledger.db.execute("SELECT reserved, cost FROM calls").fetchone()
+    assert cost == reserved > 0
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "total_tokens": 510,
+            "cache_creation_input_tokens": 400,
+        },
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "total_tokens": 510,
+            "prompt_tokens_details": {"cached_tokens": 0, "cache_creation_tokens": 400},
+        },
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "total_tokens": 510,
+            "cache_creation_input_tokens": "400",
+        },
+    ],
+)
+def test_usage_with_cache_writes_keeps_the_reservation(tmp_path, usage):
+    """r2 #2: cache writes are billed above the input price, so the two counts at that price undercount."""
+    p = {"choices": [{"message": {"content": GOOD}}], "usage": usage}
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, p)])
+    assert h.run() == 0
+    reserved, cost = h.ledger.db.execute("SELECT reserved, cost FROM calls").fetchone()
+    assert cost == reserved > 0
+
+
+def test_zero_cache_writes_settle_on_the_counts(tmp_path):
+    usage = {
+        "prompt_tokens": 500,
+        "completion_tokens": 10,
+        "total_tokens": 510,
+        "cache_creation_input_tokens": 0,
+        "prompt_tokens_details": {"cache_creation_tokens": 0},
+    }
+    p = {"choices": [{"message": {"content": GOOD}}], "usage": usage}
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, p)])
+    assert h.run() == 0
+    reserved, cost = h.ledger.db.execute("SELECT reserved, cost FROM calls").fetchone()
+    assert 0 < cost < reserved
+
+
+def _slow_recheck(h, drawer_id, on_recheck):
+    """The second fetch of ``drawer_id`` (the recheck right before the send) runs ``on_recheck`` first."""
+    real = h.store.fetch
+    seen = {"n": 0}
+
+    async def fetch(d):
+        if d == drawer_id:
+            seen["n"] += 1
+            if seen["n"] == 2:
+                await on_recheck()
+        return await real(d)
+
+    h.store.fetch = fetch
+
+
+def test_two_sends_never_share_a_pacer_window_when_a_recheck_is_slow(tmp_path):
+    """r2 #3: the pacer counted admissions, not sends; a recheck that outlasts the window let a later
+    admission and this send land in one window."""
+    h = Harness(tmp_path, [drawer(1), drawer(2)], rate_per_min=1, concurrency=2)
+    _slow_recheck(h, "d0001", lambda: h.clock.sleep(61))
+    assert h.run() == 0
+    starts = sorted(c["t"] for c in h.http.calls)
+    assert len(starts) == 2
+    assert starts[1] - starts[0] >= 60, starts
+
+
+def test_a_stop_set_during_the_recheck_sends_nothing(tmp_path):
+    """r2 #3: the kill switch is checked again after the recheck, right before the send."""
+    h = Harness(tmp_path, [drawer(1)], concurrency=1)
+
+    async def stop():
+        h.cfg.stop_file.parent.mkdir(parents=True, exist_ok=True)
+        h.cfg.stop_file.touch()
+
+    _slow_recheck(h, "d0001", stop)
+    assert h.run() == 0
+    assert h.http.calls == []
+    assert h.ledger.spent_total() == 0.0
