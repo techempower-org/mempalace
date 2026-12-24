@@ -4003,14 +4003,6 @@ def test_the_pin_window_crosses_one_paragraph_break_not_two():
     )
 
 
-def test_comma_separated_thousands_are_not_a_spelled_pin():
-    """The comma form takes single digits only: an amount with thousands separators keeps its digits
-    apart from the 4+ digit rule (1,500 holds no 4-digit run)."""
-    assert redact("Your PIN is 4821. Rent is 1,500 or 12,500.") == (
-        "Your PIN is [redacted code]. Rent is 1,500 or 12,500."
-    )
-
-
 # The PIN word takes runs on BOTH sides (follow-up to #809, xreview r6): before it within its paragraph,
 # after it through its paragraph and the next, each side within _PIN_GAP characters of content. This
 # replaces the reverse-form pattern and the "cross a break only when empty" rule.
@@ -4067,3 +4059,39 @@ def test_the_two_sided_pin_window_is_linear(text):
     t0 = time.monotonic()
     redact(text)
     assert time.monotonic() - t0 < 10
+
+
+# xreview r1 on #811: one separator class for every run (spaces incl. no-break, narrow and thin spaces;
+# hyphens and dashes; "." "/" ","), 4+ digits in all. "1,500" is a run like "1500" (in a window both go).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for online access is 4\u00a08\u00a02\u00a01.",
+            "Your PIN for online access is [redacted code].",
+        ),
+        ("Your PIN is 48\u202f21.", "Your PIN is [redacted code]."),
+        ("Your PIN is 48\u200921.", "Your PIN is [redacted code]."),
+        ("Your PIN is 48\u201321.", "Your PIN is [redacted code]."),
+        (
+            "Your account number is 123/456/789; your PIN is 4821.",
+            "Your account number is [redacted code]; your PIN is [redacted code].",
+        ),
+        (
+            "Account no. 123\u00a0456\u00a0789, PIN 4821",
+            "Account no. [redacted code], PIN [redacted code]",
+        ),
+        ("PIN 48.21", "PIN [redacted code]"),
+    ],
+)
+def test_pin_prose_811_r1_separators_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_a_grouped_amount_in_a_pin_window_goes_like_a_plain_one():
+    """The bound: inside a PIN word's window "1,500" is taken as "1500" is; outside one it stays."""
+    assert redact("Your PIN is 4821. Rent is 1,500 or 1500.") == (
+        "Your PIN is [redacted code]. Rent is [redacted code] or [redacted code]."
+    )
+    assert redact("Rent is 1,500 or 12/24/2026.") == "Rent is 1,500 or 12/24/2026."
