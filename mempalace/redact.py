@@ -2209,22 +2209,25 @@ def _redact_codes(text: str) -> str:
 
 # A PIN in prose (2026-12-24, row f295c831: a renewal notice read in a session printed a city account
 # number and its PIN as sentences, which the PIN-name rule, "PIN: 4821" / "pin=4821", does not take).
-# The word is "PIN" or "Pin", "PIN number"/"PIN code" or "passcode" in any case; a lower-case "pin"
+# The word is "PIN" or "Pin" (also "PIN No."/"PIN #"), "PIN number"/"PIN code" or "passcode" in any case; a lower-case "pin"
 # alone is left (a header pin). Its value is the first 4+ digit run after it within _PIN_GAP characters
 # that hold no digit, full stop or "[" (line breaks are crossed: "Your PIN is\n4821", a table's
 # "| PIN |\n| --- |\n| 4821 |"; "[" stops the gap at a placeholder already written), or a run before
-# "is your PIN" ("4821 is your PIN"). An account number is taken only beside a PIN word (within
-# _PIN_PAIR_REACH characters either side): alone it is an order or bill number and stays. Only the digits
+# "is your PIN" ("4821 is your PIN", "4821\nis your PIN"). An account number, after its label or before
+# "is your account number", is taken only beside a PIN word (within _PIN_PAIR_REACH characters either
+# side): alone it is an order or bill number and stays. Only the digits
 # are replaced, with no hash, as for a one-time code: a PIN is guessable. Bound in the safe direction:
 # any 4+ digit run that close after a PIN word is replaced ("PIN changed 2024", "Connect PIN 1000 to
-# ground" in electronics notes). Linear: every gap is bounded, the reverse form starts only at the first
-# digit of a run, and the pair check is a bisect over the sorted cues.
+# ground" in electronics notes). No quadratic scan: every gap is bounded, each reverse form starts only at
+# the first digit of a run, and the pair check is a bisect over the sorted cues (O(n log n) at worst).
 _PIN_GAP = 48
 _ACCOUNT_GAP = 24
 _PIN_PAIR_REACH = 200
 # a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821")
 _PIN_LEFT = r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))"
-_PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]+(?i:number|code))?|(?i:pin[ \t]+(?:number|code)|passcode))"
+_PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
+# between the words of a reverse form: spaces, real line breaks, or escaped ones in a raw JSONL line
+_PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
 _PIN_VALUE = r"(?<![0-9])[0-9](?:[ \-]?[0-9]){3,}(?![0-9A-Za-z])"
 _PIN_PROSE = re.compile(
     _PIN_LEFT
@@ -2233,8 +2236,15 @@ _PIN_PROSE = re.compile(
     # the run's first digit only (not one preceded by a digit and a separator), so a long run of
     # spaced digits is scanned once, not once per digit
     + r"|(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))(?<![0-9][ \-])"
-    + r"(?P<b>[0-9](?:[ \-]?[0-9]){3,})[ \t]+(?i:is|was)[ \t]+(?i:your|the|my)[ \t]+"
-    + r"(?:[A-Za-z]+[ \t]+){0,2}"
+    + r"(?P<b>[0-9](?:[ \-]?[0-9]){3,})"
+    + _PIN_WS
+    + r"(?i:is|was)"
+    + _PIN_WS
+    + r"(?i:your|the|my)"
+    + _PIN_WS
+    + r"(?:[A-Za-z]+"
+    + _PIN_WS
+    + r"){0,2}"
     + _PIN_WORD
     + r"(?![A-Za-z0-9_])"
 )
@@ -2244,6 +2254,16 @@ _ACCOUNT_NUMBER = re.compile(
     + r"(?i:account|acct)(?![A-Za-z0-9_])(?:[ \t]*(?i:number|num|no\.?|#|id)(?![A-Za-z0-9_]))?"
     + r"[^0-9.\[]{0,%d}?" % _ACCOUNT_GAP
     + r"(?P<d>(?<![0-9])[0-9](?:[ \-.]?[0-9]){4,}(?![0-9A-Za-z]))"
+    # or before its label: "123456 is your account number" (first digit of a run only)
+    + r"|(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))(?<![0-9][ \-.])(?P<e>[0-9](?:[ \-.]?[0-9]){4,})"
+    + _PIN_WS
+    + r"(?i:is|was)"
+    + _PIN_WS
+    + r"(?i:your|the|my)"
+    + _PIN_WS
+    + r"(?:[A-Za-z]+"
+    + _PIN_WS
+    + r"){0,2}(?i:account|acct)(?![A-Za-z0-9_])"
 )
 
 
@@ -2257,7 +2277,7 @@ def _redact_pin_prose(text: str) -> str:
     for m in _ACCOUNT_NUMBER.finditer(text):
         i = bisect.bisect_left(cues, m.start() - _PIN_PAIR_REACH)
         if i < len(cues) and cues[i] <= m.end() + _PIN_PAIR_REACH:
-            spans.append(m.span("d"))
+            spans.append(m.span("d") if m.group("d") is not None else m.span("e"))
     if not spans:
         return text
     out, pos = [], 0
