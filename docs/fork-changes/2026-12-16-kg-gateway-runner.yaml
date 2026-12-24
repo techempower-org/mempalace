@@ -18,7 +18,11 @@ body: |
   in flight; both are ceilings). Right before the send the kill switch, the
   deadline, the pacer (confirmed sends only) and the day are checked again: a
   call admitted before local midnight and confirmed after it is admitted
-  again, against the new day's cap. Each call's worst case (prompt bytes as
+  again, against the new day's cap. A call counts on the day it is
+  confirmed: its request's connection setup may cross midnight, so at most
+  CONCURRENCY calls can land on the gateway's next day booked on the day
+  before (the day cap paces; the total cap and the key budget are the money
+  limits). Each call's worst case (prompt bytes as
   tokens plus max_tokens out) is reserved in a SQLite ledger before the call
   is sent and settled from the response's usage. A timeout, a 5xx, or missing or
   incomplete usage keeps the reservation, so the caps hold with calls in flight and

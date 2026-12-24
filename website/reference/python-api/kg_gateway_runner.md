@@ -21,7 +21,12 @@ The guards. Each is checked before every call, retries included:
   1. kill switch: the stop file exists, so release the claimed rows and exit 0;
   2. deadline: exit 0;
   3. total cap: spent + reserved + this call's worst case > the cap, so exit 0;
-  4. day cap: the same per calendar day in ``DAY_TZ``, so release and sleep to the next day;
+  4. day cap: the same per calendar day in ``DAY_TZ``, so release and sleep to the next day. A
+     call counts on the day it is confirmed, right before its HTTP request starts; the request
+     may reach the gateway after a local midnight that falls during connection setup. So at most
+     ``CONCURRENCY`` calls, each at most its worst case, can land on the gateway's next day while
+     booked on the day before. The day cap paces spend; the total cap and the gateway's own key
+     budget are the money limits, and neither depends on the day;
   5. pacer: at most ``RATE_PER_MIN`` call starts in any trailing 60 s (ceiling 50), at most
      ``CONCURRENCY`` calls in flight (ceiling 2).
 
@@ -295,7 +300,8 @@ async def admit(self, prompt: str, drawer_fp: str) -> Tuple[int, float]
 def confirm_start(self, call_id: int) -> bool
 ```
 
-Right before the send, with no await between this and it (r2 #3): the kill switch and the
+Right before the send, with no await between this and the request's start (r2 #3; the
+request's own connection setup may still cross a local midnight, see guard 4): the kill switch and the
 deadline again, and the pacer counted on confirmed sends only (r3 #1: counting other calls'
 unsent reservations let two slow rechecks drop each other forever), and the day: a call admitted
 before local midnight and confirmed after it is booked on the old day, which today's cap would
