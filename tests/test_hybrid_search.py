@@ -348,3 +348,165 @@ def test_no_closet_preview_under_a_tag_filter(tmp_path, monkeypatch):
     )
     tagged = _search("JWT auth tokens expiry", palace, n_results=2, tags=["auth"])["results"][0]
     assert tagged["matched_via"] == "drawer+closet" and "closet_preview" not in tagged
+
+
+# ── per-stage timing in the include_trace trace ───────────────────────────
+# search_memories(include_trace=True) reports exclusive wall-clock ms per stage
+# (embed, vector, bm25, graph, rrf, filters). The stages must add up to the call
+# within trace["tolerance_ms"], and a slow stand-in stage must dominate.
+
+import time  # noqa: E402
+
+import pytest  # noqa: E402
+
+from mempalace.stage_trace import STAGES, stage, tracing  # noqa: E402
+
+_SLOW_S = 0.25
+
+
+def _traced(palace, **kwargs):
+    result = _search("JWT auth tokens", palace, n_results=3, include_trace=True, **kwargs)
+    return result["trace"]
+
+
+def _assert_sums_to_call(trace):
+    assert set(trace["stages_ms"]) == set(STAGES)
+    stages_total = sum(trace["stages_ms"].values())
+    assert abs(trace["total_ms"] - stages_total) <= trace["tolerance_ms"]
+    assert trace["unattributed_ms"] == pytest.approx(trace["total_ms"] - stages_total, abs=0.01)
+
+
+class TestStageTiming:
+    def test_trace_lists_every_stage_and_sums_to_the_call(self, tmp_path):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        assert trace["stages_ms"]["vector"] > 0
+        assert trace["stages_ms"]["filters"] > 0
+
+    def test_no_trace_unless_asked(self, tmp_path):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        assert "trace" not in _search("JWT auth tokens", palace, n_results=3)
+
+    @pytest.mark.parametrize(
+        ("stage_name", "patch_target"),
+        [
+            ("vector", "_query_drawers_with_filter_fallback"),
+            ("bm25", "_hybrid_rank"),
+        ],
+    )
+    def test_slow_stand_in_stage_dominates(self, tmp_path, monkeypatch, stage_name, patch_target):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = getattr(searcher_mod, patch_target)
+
+        def slow(*args, **kwargs):
+            time.sleep(_SLOW_S)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(searcher_mod, patch_target, slow)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        slowest = max(trace["stages_ms"], key=trace["stages_ms"].get)
+        assert slowest == stage_name
+        assert trace["stages_ms"][stage_name] >= _SLOW_S * 1000 * 0.9
+        # no other stage came near it: the slow stage dominates the call
+        assert trace["stages_ms"][stage_name] > 0.5 * trace["total_ms"]
+
+    def test_slow_embed_stage_dominates_and_is_not_counted_as_vector(self, tmp_path, monkeypatch):
+        from mempalace.backends import embedding_wrapper
+
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = embedding_wrapper._embed_texts
+
+        def slow(*args, **kwargs):
+            time.sleep(_SLOW_S)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(embedding_wrapper, "_embed_texts", slow)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "embed"
+        assert trace["stages_ms"]["embed"] > 0.5 * trace["total_ms"]
+        # embed runs inside the vector query; exclusive time keeps it out of vector
+        assert trace["stages_ms"]["vector"] < _SLOW_S * 1000 * 0.5
+
+    def test_slow_graph_stage_dominates(self, tmp_path, monkeypatch):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+
+        def slow_hybrid_merger(*args, **kwargs):
+            time.sleep(_SLOW_S)  # graph expansion's stand-in; adds no candidates
+
+        monkeypatch.setitem(searcher_mod._CANDIDATE_MERGERS, "hybrid", slow_hybrid_merger)
+        trace = _traced(palace, candidate_strategy="hybrid")
+        _assert_sums_to_call(trace)
+        assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "graph"
+        assert trace["stages_ms"]["graph"] > 0.5 * trace["total_ms"]
+
+    def test_slow_fusion_stage_dominates(self, tmp_path, monkeypatch):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = searcher_mod._FUSION_RANKERS["rrf"]
+
+        def slow(*args, **kwargs):
+            time.sleep(_SLOW_S)
+            return real(*args, **kwargs)
+
+        monkeypatch.setitem(searcher_mod._FUSION_RANKERS, "rrf", slow)
+        trace = _traced(palace, fusion_mode="rrf")
+        _assert_sums_to_call(trace)
+        assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "rrf"
+        assert trace["stages_ms"]["rrf"] > 0.5 * trace["total_ms"]
+
+
+class TestStageTraceUnit:
+    def test_nested_stage_time_is_exclusive(self):
+        with tracing() as trace:
+            with stage("vector"):
+                time.sleep(0.02)
+                with stage("embed"):
+                    time.sleep(0.1)
+        report = trace.report()
+        assert report["stages_ms"]["embed"] >= 95
+        assert report["stages_ms"]["vector"] < 80  # the embed time is not counted twice
+        _assert_sums_to_call(report)
+
+    def test_stage_is_a_no_op_without_a_trace(self):
+        with stage("rrf"):
+            pass
+
+    def test_unknown_stage_is_refused(self):
+        with pytest.raises(ValueError):
+            stage("nope")
+
+
+def test_mcp_tool_search_asks_for_stage_times_and_keeps_them(monkeypatch):
+    """tool_search(include_trace=True) passes include_trace down and merges the stage
+    times under its own trace keys; without it search_memories is not asked to trace."""
+    from mempalace import mcp_server
+
+    captured = []
+    stage_trace = {"stages_ms": {name: 1.0 for name in STAGES}, "total_ms": 6.5}
+
+    def fake_search(*args, **kwargs):
+        captured.append(kwargs)
+        result = {"results": [{"matched_via": "drawer"}]}
+        if kwargs.get("include_trace"):
+            result["trace"] = dict(stage_trace)
+        return result
+
+    monkeypatch.setattr(mcp_server, "search_memories", fake_search)
+    traced = mcp_server.tool_search(query="anything", include_trace=True)
+    assert captured[-1].get("include_trace") is True
+    assert traced["trace"]["stages_ms"] == stage_trace["stages_ms"]
+    assert traced["trace"]["total_ms"] == 6.5
+    assert traced["trace"]["sources"] == {"drawer": 1}
+    assert "candidate_strategy" in traced["trace"] and "fusion_mode" in traced["trace"]
+
+    plain = mcp_server.tool_search(query="anything")
+    assert not captured[-1].get("include_trace")
+    assert "trace" not in plain

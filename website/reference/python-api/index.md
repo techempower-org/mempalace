@@ -114,6 +114,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.sources`](./sources) — Source adapter subsystem (RFC 002).
 - [`mempalace.spellcheck`](./spellcheck) — spellcheck.py — Spell-correct user messages before palace filing.
 - [`mempalace.split_mega_files`](./split_mega_files) — split_mega_files.py — Split concatenated transcript files into per-session files
+- [`mempalace.stage_trace`](./stage_trace) — Per-stage wall-clock timing for one hybrid search call (``include_trace``).
 - [`mempalace.sweeper`](./sweeper) — sweeper.py — Message-granular miner that catches what the file-level
 - [`mempalace.sync`](./sync) — sync.py — Gitignore-aware drawer prune (#1252).
 - [`mempalace.tag_extraction`](./tag_extraction) — TF-IDF auto-tag extraction for drawer write time (#201).

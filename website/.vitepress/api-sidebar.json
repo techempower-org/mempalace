@@ -424,6 +424,10 @@
         "link": "/reference/python-api/split_mega_files"
       },
       {
+        "text": "mempalace.stage_trace",
+        "link": "/reference/python-api/stage_trace"
+      },
+      {
         "text": "mempalace.sweeper",
         "link": "/reference/python-api/sweeper"
       },

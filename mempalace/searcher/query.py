@@ -329,40 +329,48 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # candidate gather) tokenizes against the same locale.
     stop_words = _resolve_stop_words(lang)
 
-    since_dt, before_dt, date_window_active, short_circuit = _window_and_fallback_gate(
-        since,
-        before,
-        vector_disabled,
-        query=query,
-        palace_path=palace_path,
-        wing=wing,
-        room=room,
-        n_results=n_results,
-        collection_name=collection_name,
-        source_file=source_file,
-        tags=tags,
-        stop_words=stop_words,
-    )
+    # With the vector index disabled this gate runs the BM25-only search; otherwise it only
+    # parses the date window.
+    with _stage("bm25" if vector_disabled else "filters"):
+        since_dt, before_dt, date_window_active, short_circuit = _window_and_fallback_gate(
+            since,
+            before,
+            vector_disabled,
+            query=query,
+            palace_path=palace_path,
+            wing=wing,
+            room=room,
+            n_results=n_results,
+            collection_name=collection_name,
+            source_file=source_file,
+            tags=tags,
+            stop_words=stop_words,
+        )
     if short_circuit is not None:
         # The vector-disabled BM25 fallback is a public ``search_memories``
         # return too, so it gets the same curated-first ordering.
         _prefer_curated(short_circuit.get("results") if isinstance(short_circuit, dict) else None)
         return short_circuit
 
-    drawers_col, open_error = _open_search_collection(palace_path, collection_name)
+    # Opening the drawer index is vector-index work, as the closet open below is: on a
+    # cold palace it is most of the call, and left out it showed as unattributed time.
+    with _stage("vector"):
+        drawers_col, open_error = _open_search_collection(palace_path, collection_name)
     if open_error:
         return open_error
 
-    metric = _metric_for_collection(drawers_col)
-    # Alert if this palace predates hnsw:space=cosine being set on creation —
-    # similarity scores will be junk until `mempalace repair` rebuilds the
-    # index. Centralized here so both CLI search() and MCP mempalace_search
-    # benefit from the warning via the delegate path. (Upstream #1179 added
-    # the warning inline in CLI search(); the fork's delegation pattern needs
-    # it one layer up so the same warning surface stays live.)
-    _warn_if_legacy_metric(drawers_col)
+    with _stage("vector"):
+        metric = _metric_for_collection(drawers_col)
+        # Alert if this palace predates hnsw:space=cosine being set on creation —
+        # similarity scores will be junk until `mempalace repair` rebuilds the
+        # index. Centralized here so both CLI search() and MCP mempalace_search
+        # benefit from the warning via the delegate path. (Upstream #1179 added
+        # the warning inline in CLI search(); the fork's delegation pattern needs
+        # it one layer up so the same warning surface stays live.)
+        _warn_if_legacy_metric(drawers_col)
 
-    where = build_where_filter(wing, room, tags=tags, source_file=source_file)
+    with _stage("filters"):
+        where = build_where_filter(wing, room, tags=tags, source_file=source_file)
 
     # Hybrid retrieval: always query drawers directly (the floor), then use
     # closet hits to boost rankings. Closets are a ranking SIGNAL, never a
@@ -393,24 +401,27 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     use_multi_encoder = _mc.is_enabled()
 
     try:
-        if use_multi_encoder:
-            drawer_results = _mc.fused_query(
-                query=query,
-                palace_path=palace_path,
-                n_results=pull_size,
-                where=where or None,
-            )
-        else:
-            dkwargs = {
-                "query_texts": [query],
-                "n_results": pull_size,
-                "include": ["documents", "metadatas", "distances"],
-            }
-            if where:
-                dkwargs["where"] = where
-            drawer_results = _query_drawers_with_filter_fallback(
-                drawers_col, dkwargs, query, n_results, wing, room, source_file
-            )
+        # embedding the query runs inside this call and is timed as embed (see
+        # backends/embedding_wrapper.py), so vector is the index lookup alone
+        with _stage("vector"):
+            if use_multi_encoder:
+                drawer_results = _mc.fused_query(
+                    query=query,
+                    palace_path=palace_path,
+                    n_results=pull_size,
+                    where=where or None,
+                )
+            else:
+                dkwargs = {
+                    "query_texts": [query],
+                    "n_results": pull_size,
+                    "include": ["documents", "metadatas", "distances"],
+                }
+                if where:
+                    dkwargs["where"] = where
+                drawer_results = _query_drawers_with_filter_fallback(
+                    drawers_col, dkwargs, query, n_results, wing, room, source_file
+                )
     except Exception as e:
         # The configured embedding function could not be built: the
         # read-only open succeeded, but embedding the query refused (C).
@@ -427,19 +438,22 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # Gather closet hits (best-per-source) to build a boost lookup.
     closet_boost_by_source: dict = {}  # source_file -> (rank, closet_dist, preview)
     try:
-        closets_col = get_closets_collection(palace_path, create=False, read_only=True)
+        with _stage("vector"):
+            closets_col = get_closets_collection(palace_path, create=False, read_only=True)
     except Exception:
         # No closets yet — hybrid degrades to pure drawer search.
         logger.debug("Closet collection unavailable; using drawer-only search", exc_info=True)
     else:
-        closet_boost_by_source = _run_search_leg(
-            "closet_boost",
-            degraded_legs,
-            lambda: _closet_boosts(closets_col, query=query, n_results=n_results, where=where),
-            fallback={},
-        )
+        with _stage("vector"):  # the closet-index query behind the boost
+            closet_boost_by_source = _run_search_leg(
+                "closet_boost",
+                degraded_legs,
+                lambda: _closet_boosts(closets_col, query=query, n_results=n_results, where=where),
+                fallback={},
+            )
 
     scored: list = []
+    _scope_stage = _stage("filters").start()  # distance / date / tag scope checks and scoring
     drawer_docs = _first_or_empty(drawer_results, "documents")
     stored_drawer_ids = _aligned_query_ids(drawer_results, len(drawer_docs))
     from ..tags import metadata_matches_all_tags, normalise_tags
@@ -539,20 +553,22 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # Outside a window, upstream v3.9 keeps the wider pre-enrichment pool
     # (strategy-aware via _candidate_pool_limits) through closet enrichment.
     hits = scored if date_window_active else scored[:pre_enrichment_limit]
+    _scope_stage.stop()
 
     # Drawer-grep enrichment: retain the wider pool until repeated
     # closet-rendered passages can be replaced by distinct candidates.
-    _run_search_leg(
-        "closet_enrichment",
-        degraded_legs,
-        lambda: _enrich_closet_hits(
-            hits,
-            drawers_col,
-            query,
-            stop_words=stop_words,
-            tags=tags,
-        ),
-    )
+    with _stage("bm25"):  # lexical grep of the drawers behind closet hits
+        _run_search_leg(
+            "closet_enrichment",
+            degraded_legs,
+            lambda: _enrich_closet_hits(
+                hits,
+                drawers_col,
+                query,
+                stop_words=stop_words,
+                tags=tags,
+            ),
+        )
 
     # Candidate strategy hook: optionally widen the rerank pool's *source*
     # before ranking. Default ("vector") is a no-op; "union" merges top-K
@@ -587,9 +603,10 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # rerank so the rerank gets to see candidates the convex/RRF blend
     # buried — that's the whole point of having a reranker. Trim happens
     # below, after the rerank stage.
-    hits = _run_search_leg(
-        "fusion", degraded_legs, lambda: _FUSION_RANKERS[fusion_mode](hits, query)
-    )
+    with _stage("rrf"):  # the fusion stage, whichever fusion_mode picked the ranker
+        hits = _run_search_leg(
+            "fusion", degraded_legs, lambda: _FUSION_RANKERS[fusion_mode](hits, query)
+        )
 
     # Optional cross-encoder rerank (techempower-org/mempalace#179).
     # Off by default — only fires when the operator has explicitly
@@ -690,17 +707,18 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # when a strict distance filter legitimately eliminates all results on
     # a working HNSW index.
     allow_fallback = (max_distance <= 0.0) or bool(warnings)
-    available_in_scope, fallback_warnings = _sqlite_fallback_and_scope(
-        drawers_col,
-        query,
-        where,
-        hits,
-        n_results=n_results,
-        vector_underdelivered=vector_underdelivered,
-        allow_fallback=allow_fallback,
-        since_dt=since_dt,
-        before_dt=before_dt,
-    )
+    with _stage("bm25"):  # the keyword top-up and scope count
+        available_in_scope, fallback_warnings = _sqlite_fallback_and_scope(
+            drawers_col,
+            query,
+            where,
+            hits,
+            n_results=n_results,
+            vector_underdelivered=vector_underdelivered,
+            allow_fallback=allow_fallback,
+            since_dt=since_dt,
+            before_dt=before_dt,
+        )
     warnings.extend(fallback_warnings)
 
     # Surface unreachable data: the scope in sqlite has more drawers than
@@ -852,6 +870,7 @@ def search_memories(
     include_media: bool = False,
     query_task: str = "search",
     all_classes: bool = False,
+    include_trace: bool = False,
 ) -> dict:
     """Programmatic search — returns a dict instead of printing.
 
@@ -931,9 +950,43 @@ def search_memories(
             ``_JUDGED_WIDEN_MAX_FACTOR`` x ``n_results``, and not at all when the first search
             took longer than ``_JUDGED_WIDEN_SLOW_S``. True returns every drawer.
             Media assets carry no drawer row, so they are never hidden.
+        include_trace: when True the result carries ``trace`` with the wall-clock time of
+            each stage of this call: ``stages_ms`` (``embed``, ``vector``, ``bm25``,
+            ``graph``, ``rrf``, ``filters``), ``total_ms`` for the whole call (widening
+            repeats included), ``unattributed_ms`` (``total_ms`` less the stages) and
+            ``tolerance_ms``, the bound on ``unattributed_ms``: ``max(5 ms, 10% of
+            total_ms)``. Stage times are exclusive, so they add up. See
+            ``mempalace.stage_trace``.
     """
 
     import time
+
+    if include_trace:
+        with _tracing() as _trace:
+            result = search_memories(
+                query,
+                palace_path,
+                wing=wing,
+                room=room,
+                tags=tags,
+                source_file=source_file,
+                since=since,
+                before=before,
+                n_results=n_results,
+                max_distance=max_distance,
+                vector_disabled=vector_disabled,
+                candidate_strategy=candidate_strategy,
+                fusion_mode=fusion_mode,
+                collection_name=collection_name,
+                lang=lang,
+                _pool_scale=_pool_scale,
+                include_media=include_media,
+                query_task=query_task,
+                all_classes=all_classes,
+            )
+        if isinstance(result, dict):
+            result["trace"] = _trace.report()
+        return result
 
     def run(n):
         return _search_memories_impl(
@@ -967,10 +1020,11 @@ def search_memories(
     rounds = 0
     while True:
         hits = result.get("results") or []
-        hidden = _judged_hidden_ids(
-            palace_path, collection_name, [i for h in hits for i in _hit_ids(h)]
-        )
-        kept = _drop_judged_hits(hits, hidden)
+        with _stage("filters"):
+            hidden = _judged_hidden_ids(
+                palace_path, collection_name, [i for h in hits for i in _hit_ids(h)]
+            )
+            kept = _drop_judged_hits(hits, hidden)
         # Stop when the page is full, nothing was hidden, the search already returned all it
         # had, the widening budget is spent, or the first search was too slow to repeat.
         if (

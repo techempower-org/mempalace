@@ -7,7 +7,7 @@ Source: [`mempalace/searcher/query.py`](https://github.com/techempower-org/mempa
 ### `search_memories`
 
 ```python
-def search_memories(query: str, palace_path: str, wing: str = None, room: str = None, tags: list = None, source_file: str = None, since: str = None, before: str = None, n_results: int = 5, max_distance: float = 0.0, vector_disabled: bool = False, candidate_strategy: str = 'vector', fusion_mode: str = 'convex', collection_name: str = None, lang: Optional[str] = None, _pool_scale: int = 1, include_media: bool = False, query_task: str = 'search', all_classes: bool = False) -> dict
+def search_memories(query: str, palace_path: str, wing: str = None, room: str = None, tags: list = None, source_file: str = None, since: str = None, before: str = None, n_results: int = 5, max_distance: float = 0.0, vector_disabled: bool = False, candidate_strategy: str = 'vector', fusion_mode: str = 'convex', collection_name: str = None, lang: Optional[str] = None, _pool_scale: int = 1, include_media: bool = False, query_task: str = 'search', all_classes: bool = False, include_trace: bool = False) -> dict
 ```
 
 Programmatic search — returns a dict instead of printing.
@@ -88,3 +88,10 @@ Args:
         ``_JUDGED_WIDEN_MAX_FACTOR`` x ``n_results``, and not at all when the first search
         took longer than ``_JUDGED_WIDEN_SLOW_S``. True returns every drawer.
         Media assets carry no drawer row, so they are never hidden.
+    include_trace: when True the result carries ``trace`` with the wall-clock time of
+        each stage of this call: ``stages_ms`` (``embed``, ``vector``, ``bm25``,
+        ``graph``, ``rrf``, ``filters``), ``total_ms`` for the whole call (widening
+        repeats included), ``unattributed_ms`` (``total_ms`` less the stages) and
+        ``tolerance_ms``, the bound on ``unattributed_ms``: ``max(5 ms, 10% of
+        total_ms)``. Stage times are exclusive, so they add up. See
+        ``mempalace.stage_trace``.

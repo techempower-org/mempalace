@@ -247,7 +247,10 @@ class EmbeddingCollection(BaseCollection):
         include: Optional[list[str]] = None,
     ):
         if query_texts is not None and query_embeddings is None:
-            query_embeddings = _embed_texts(_as_list(query_texts), query=True)
+            from ..stage_trace import stage
+
+            with stage("embed"):  # exclusive of the vector stage this runs inside
+                query_embeddings = _embed_texts(_as_list(query_texts), query=True)
             query_texts = None
         return self._inner.query(
             query_texts=query_texts,
