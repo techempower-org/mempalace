@@ -4476,3 +4476,9 @@ def test_json_escapes_cost_the_window_nothing():
     # 30 escapes (180 characters) between the word and the run: free, so the run is still in reach
     text = '{"text":"PIN ' + "\\u2014" * 30 + ' 4821"}'
     assert redact(text) == '{"text":"PIN ' + "\\u2014" * 30 + ' [redacted code]"}'
+
+
+def test_an_account_label_reaches_its_number_across_a_json_escape():
+    text = '{"text":"Account number:\\u00a0123456\\n\\nYour PIN is 4821."}'
+    want = '{"text":"Account number:\\u00a0[redacted code]\\n\\nYour PIN is [redacted code]."}'
+    assert redact(text) == want
