@@ -288,6 +288,10 @@ def test_parent_rows_past_the_limit_keep_the_parent_visible(
     import mempalace.searcher as S
 
     _add_chunks(seeded_collection, "logical_big", ["chatter"] * 5)
+    # The row limit is what this test is about, not the time budget: under load the
+    # lookups can outlast _JUDGED_LOOKUP_BUDGET_S (0.5 s), the budget returns first and
+    # the second assert sees set() (mp#781 gpu1 suite). Pin it out of the way.
+    monkeypatch.setitem(S.__dict__, "_JUDGED_LOOKUP_BUDGET_S", 3600.0)
     monkeypatch.setitem(S.__dict__, "_JUDGED_PARENT_ROW_LIMIT", 3)
     assert _judged_hidden_ids(palace_path, None, ["logical_big"]) == set()
     monkeypatch.setitem(S.__dict__, "_JUDGED_PARENT_ROW_LIMIT", 256)
