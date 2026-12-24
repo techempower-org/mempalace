@@ -1922,6 +1922,7 @@ def _normalize_convo_conversations(
     verbatim: bool = False,
     incremental: Optional[str] = None,
     read_mtime: Optional[float] = None,
+    partial: bool = False,
 ) -> Optional[list]:
     """Normalize a transcript file into its individual conversations,
     registering it as filed when there's nothing worth mining. Returns None
@@ -1939,6 +1940,12 @@ def _normalize_convo_conversations(
     produced for this file (the same string ``normalize_conversations``
     returns); given, the file is not read again. ``read_mtime`` is the
     mtime taken before the read, stamped on any sentinel written here.
+
+    ``partial``: the read stopped at a bounded cut (``mine --max-new-bytes``),
+    so "nothing worth mining" holds only up to the cut. No sentinel is
+    written, as for the zero-chunk and duplicate paths of the mine loop: one
+    stamped with the file's mtime would make every later mine skip the
+    file, and the text past the cut would never be mined.
     """
     try:
         if incremental is not None:
@@ -1951,14 +1958,14 @@ def _normalize_convo_conversations(
         logger.warning("Skipping %s: %s; source remains eligible for retry", filepath, exc)
         return None
     except (OSError, ValueError):
-        if not dry_run:
+        if not dry_run and not partial:
             _register_file(
                 collection, source_file, wing, agent, extract_mode, read_mtime=read_mtime
             )
         return None
 
     if not any(c.strip() for c in conversations):
-        if not dry_run:
+        if not dry_run and not partial:
             _register_file(
                 collection, source_file, wing, agent, extract_mode, read_mtime=read_mtime
             )
@@ -2160,6 +2167,7 @@ def _mine_convos_impl(
             verbatim=cfg_verbatim,
             incremental=incremental[0] if incremental is not None else None,
             read_mtime=read_mtime,
+            partial=partial,
         )
         if conversations is None:
             continue

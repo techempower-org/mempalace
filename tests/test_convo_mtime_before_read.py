@@ -340,3 +340,183 @@ def test_a_path_replaced_before_the_open_is_stamped_from_the_file_read(tmp_path,
     assert any("SWAPPED" in d for d in _docs(palace, str(path)))
     metas = _metas(palace, str(path))
     assert metas and _stamped(metas, seen[0] + 7)  # the inode read, not the one stat'ed first
+
+
+def test_a_partial_read_that_is_whitespace_so_far_registers_no_sentinel(tmp_path, monkeypatch):
+    """xreview r1 on #805: the whitespace-only sentinel in ``_normalize_convo_conversations`` was the one filing path
+    without the ``partial`` guard the zero-chunk and duplicate sentinels have. A bounded piece that is whitespace so
+    far would be registered with the file's own mtime, and every later mine would skip the file. The reader is
+    stubbed for the first call: no real transcript was found that reads non-None yet blank, so the contract ("a
+    partial pass registers nothing") is pinned directly."""
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("OMEGA"), encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    real = convo_miner.read_bounded
+    calls = []
+
+    def blank_piece(source_file, max_new_bytes, *args, **kwargs):
+        calls.append(source_file)
+        if len(calls) == 1:
+            return (" \n", None), True
+        return real(source_file, max_new_bytes, *args, **kwargs)
+
+    monkeypatch.setattr(convo_miner, "read_bounded", blank_piece)
+    mine_convos(str(convos), palace, wing="w", max_new_bytes=2000)
+    assert calls, "the bounded reader ran"
+    assert _metas(palace, str(path)) == [], "a partial read that is blank so far registers nothing"
+
+    mine_convos(str(convos), palace, wing="w")
+    assert any("OMEGA" in d for d in _docs(palace, str(path))), "the next mine files the transcript"
+
+
+def test_a_partial_read_whose_fallback_read_fails_registers_no_sentinel(tmp_path, monkeypatch):
+    """The other sentinel there: the bounded reader gave no transcript yet (None) and the read by path that
+    follows fails. On a partial pass that registers nothing either."""
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("SIGMA"), encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    real_read, real_norm = convo_miner.read_bounded, convo_miner.normalize_conversations
+    monkeypatch.setattr(convo_miner, "read_bounded", lambda *a, **k: (None, True))
+
+    def failing(*a, **k):
+        raise OSError("the read by path failed")
+
+    monkeypatch.setattr(convo_miner, "normalize_conversations", failing)
+    mine_convos(str(convos), palace, wing="w", max_new_bytes=2000)
+    assert _metas(palace, str(path)) == [], "a partial pass whose read failed registers nothing"
+
+    monkeypatch.setattr(convo_miner, "read_bounded", real_read)
+    monkeypatch.setattr(convo_miner, "normalize_conversations", real_norm)
+    mine_convos(str(convos), palace, wing="w")
+    assert any("SIGMA" in d for d in _docs(palace, str(path))), "the next mine files the transcript"
+
+
+class _OsWithFstatHook:
+    """``jsonl_checkpoint``'s ``os`` with ``fstat`` wrapped; everything else is the real module."""
+
+    def __init__(self, hook):
+        self._hook = hook
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def fstat(self, fd):
+        st = os.fstat(fd)
+        self._hook(fd, st)
+        return st
+
+
+def _checkpointed(tmp_path, monkeypatch):
+    import mempalace.jsonl_checkpoint as jc
+
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
+    monkeypatch.setattr(jc, "CHECKPOINT_MIN_BYTES", 0)
+    return jc
+
+
+def test_an_append_after_the_readers_fstat_is_left_for_the_next_mine(tmp_path, monkeypatch):
+    """xreview r1 on #805 #2: the read is bounded at the fstat's st_size, so an append right after that fstat is not
+    read now; the stamp is the fstat's mtime, older than the file, and the next mine reads the tail."""
+    jc = _checkpointed(tmp_path, monkeypatch)
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("ALPHA"), encoding="utf-8")
+    ino = os.stat(path).st_ino
+    palace = str(tmp_path / "palace")
+    seen = []
+
+    def append_after(fd, st):
+        if not seen and st.st_ino == ino:
+            seen.append(st.st_mtime)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(_session_lines("LATETAIL", 2, start=4))
+            os.utime(path, (st.st_mtime + 5, st.st_mtime + 5))
+
+    monkeypatch.setattr(jc, "os", _OsWithFstatHook(append_after))
+    mine_convos(str(convos), palace, wing="w")
+    assert seen, "the reader's fstat ran"
+    metas = _metas(palace, str(path))
+    assert metas and _stamped(metas, seen[0]), "stamped with the reader's fstat mtime"
+    assert not any("LATETAIL" in d for d in _docs(palace, str(path))), (
+        "the append past st_size was not read"
+    )
+
+    monkeypatch.setattr(jc, "os", os)
+    mine_convos(str(convos), palace, wing="w")
+    assert any("LATETAIL" in d for d in _docs(palace, str(path))), "the next mine reads the tail"
+
+
+def test_a_partial_checkpointed_read_stamps_nothing_and_the_next_mines_finish_it(
+    tmp_path, monkeypatch
+):
+    """xreview r1 on #805 #1/#2: a bounded read reads a prefix while its fstat describes the whole file. The partial
+    pass stamps no source_mtime, so its stamp never says the file is done; later mines resume and file the rest."""
+    _checkpointed(tmp_path, monkeypatch)
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(
+        _session_lines("HEAD", 6) + _session_lines("ENDMARK", 2, start=6), encoding="utf-8"
+    )
+    palace = str(tmp_path / "palace")
+
+    mine_convos(str(convos), palace, wing="w", max_new_bytes=600)
+    metas = _metas(palace, str(path))
+    assert metas, "the first piece was filed"
+    assert all(m.get("source_mtime") is None for m in metas), (
+        "a partial pass stamps no source_mtime"
+    )
+    assert not any("ENDMARK" in d for d in _docs(palace, str(path))), (
+        "the piece stopped before the end"
+    )
+
+    for _ in range(40):  # an unchanged file: bounded passes resume until the read is whole
+        mine_convos(str(convos), palace, wing="w", max_new_bytes=600)
+        if any("ENDMARK" in d for d in _docs(palace, str(path))):
+            break
+    assert any("ENDMARK" in d for d in _docs(palace, str(path))), "the resumed reads reach the end"
+    mine_convos(str(convos), palace, wing="w")
+    metas = _metas(palace, str(path))
+    assert metas and _stamped(metas, os.path.getmtime(path)), (
+        "the whole read stamps the file's mtime"
+    )
+
+
+def test_a_failed_checkpoint_save_reads_again_and_stamps_the_second_reads_fstat(
+    tmp_path, monkeypatch
+):
+    """xreview r1 on #805 #2/#4: a bounded piece that left no checkpoint is read again whole. The file grows between
+    the two reads: the stamp and the content are both the second read's."""
+    jc = _checkpointed(tmp_path, monkeypatch)
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("FIRST", 6), encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    real = jc._read
+    calls = []
+
+    def unsaved_then_grow(source_file, verbatim, save, max_new_bytes, stat_out=None):
+        calls.append(max_new_bytes)
+        result, partial, saved = real(source_file, verbatim, save, max_new_bytes, stat_out)
+        if len(calls) == 1:
+            first = stat_out["mtime"]
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(_session_lines("GROWN", 2, start=6))
+            os.utime(path, (first + 5, first + 5))
+            return result, True, False  # a piece whose checkpoint was not saved
+        return result, partial, saved
+
+    monkeypatch.setattr(jc, "_read", unsaved_then_grow)
+    mine_convos(str(convos), palace, wing="w", max_new_bytes=600)
+    assert calls == [600, 0], "read again without the bound"
+    metas = _metas(palace, str(path))
+    assert any("GROWN" in d for d in _docs(palace, str(path))), "the second read's content is filed"
+    assert metas and _stamped(metas, os.path.getmtime(path)), (
+        "stamped with the second read's fstat mtime"
+    )

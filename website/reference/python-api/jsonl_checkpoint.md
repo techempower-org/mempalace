@@ -220,6 +220,9 @@ use, a failed write) has nowhere to resume, so it reads the whole file and
 
 ``stat_out``: when given, the read sets ``stat_out["mtime"]`` to the
 ``st_mtime`` of the open file it read, from the same ``fstat`` that bounds
-the read at ``st_size``. The bytes read are exactly the bytes that stat
-saw, so it is the mtime to stamp them with: an append after it leaves the
-file newer than the stamp. Not set when the file was not opened.
+the read at ``st_size``. The read stops at that size, so an append after
+the stat is not read and leaves the file newer than the stamp: the next
+mine reads it. It is not a snapshot: an overwrite or truncation in place
+during the read is not covered, nor an mtime that does not advance. A read
+again after a failed checkpoint save sets it again from its own stat. Not
+set when the file was not opened.
