@@ -4304,3 +4304,23 @@ def test_an_account_number_has_five_digits_or_more():
     gap = " " + "x" * 170 + " PIN"
     assert redact("Account 1234" + gap) == "Account 1234" + gap
     assert redact("Account 12345" + gap) == "Account [redacted code]" + gap
+
+
+# xreview r4 on #811: a tab (real, or escaped in a raw JSONL line) groups digits as a space does; and a
+# placeholder's body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted".
+@pytest.mark.parametrize(
+    "text",
+    ["Your PIN is 48\t21.", "Your PIN is 4\t8\t2\t1.", "Your PIN is 48\\t21."],
+    ids=["tab", "tabs", "escaped-tab"],
+)
+def test_a_tab_groups_digits_like_a_space(text):
+    assert redact(text) == "Your PIN is [redacted code]."
+
+
+def test_a_replacement_never_completes_a_larger_placeholder():
+    from mempalace.redact import _redact_pin_prose
+
+    text = "Account 123456\n\n" + "x" * 188 + " [redacted PIN 4821 PIN"
+    once = _redact_pin_prose(text)
+    assert once == "Account 123456\n\n" + "x" * 188 + " [redacted PIN [redacted code] PIN"
+    assert _redact_pin_prose(once) == once
