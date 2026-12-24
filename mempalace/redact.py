@@ -2216,74 +2216,79 @@ def _redact_codes(text: str) -> str:
 # one ("Your PIN is shown below.", a blank line, "**4821**"). Each side reads at most _PIN_GAP characters
 # of content; whitespace (real or escaped in a raw JSONL line), table punctuation, digits and
 # placeholders already written ("[redacted code]") cost nothing, so a second pass sees the same windows.
-# A run is 4+ digits with single spaces or hyphens between them, or 4+ single digits read out with
-# commas ("4, 8, 2, 1"; "1,500" is no run). An account number, after its label or before "is your
-# account number", is taken only beside a PIN word (within _PIN_PAIR_REACH characters either side):
-# alone it is an order or bill number and stays. Only the digits are replaced, with no hash, as for a
-# one-time code: a PIN is guessable. Bound in the safe direction: any run in those windows is replaced,
-# years and amounts included ("In 2024 I changed my PIN", "Your PIN is 4821.", a blank line, "Rent is
-# 1500.", "Connect PIN 1000 to ground"). Linear: the forward windows are one left-to-right walk; each
-# backward window stops at the previous PIN word, so no character is walked back twice; the pair check
-# is a bisect over the sorted words (O(n log n) at worst).
+# A run is 4+ digits in all, one separator between groups (see _PIN_SEP). An account number, after its
+# label or before "is your account number", is taken only beside a PIN word (within _PIN_PAIR_REACH
+# characters of content either side): alone it is an order or bill number and stays. Only the digits are
+# replaced, with no hash, as for a one-time code: a PIN is guessable. Bound in the safe direction: any run
+# in those windows is replaced, years and amounts included ("In 2024 I changed my PIN", "Your PIN is
+# 4821.", a blank line, "Rent is 1500.", "Connect PIN 1000 to ground"). The pass is its own fixed point
+# (xreview r3 on #811): every check reads the same before and after a run becomes a placeholder, so runs
+# and placeholders cost nothing in every distance, and a digit or a placeholder beside a word count alike.
+# Cost: the forward windows are one left-to-right walk; each backward window stops at the previous PIN
+# word, so no character is walked back twice; runs and placeholders are found in one scan each; the pair
+# check is a bisect over the sorted words (O(n log n) at worst).
 _PIN_GAP = 160
 # table punctuation, free in a PIN word's window (a markdown separator row of any width)
 _PIN_FREE = frozenset("|-:+=")
 _ACCOUNT_GAP = 24
 _PIN_PAIR_REACH = 200
-# a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821")
-_PIN_LEFT = r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))"
+# a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821");
+# a digit may touch the word, as a placeholder may ("4821PIN"), so replacing a run never makes a new word
+_PIN_LEFT = r"(?:(?<![A-Za-z_])|(?<=\\[nrt]))"
+_PIN_END = r"(?![A-Za-z_])"
 _PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
 # between the words of the account reverse form: spaces, real line breaks, or escaped ones
 _PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
-# between the digit groups of a run (xreview r1, r2 on #811): up to three spaces (also no-break, narrow
-# no-break, figure or thin), or one hyphen, dash, dot, slash or comma with up to two spaces each side
-_PIN_SPACE = "[ \u00a0\u2007\u2009\u202f]"
+# horizontal spaces: ASCII, no-break, ogham, en to hair, narrow no-break, math, ideographic (CodeRabbit on
+# #809, xreview r3 on #811). One class everywhere: between digit groups, and free in both walks
+_PIN_SPACE_CHARS = " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+_PIN_MARK_CHARS = ",./-\u2010\u2011\u2012\u2013"
+_PIN_SPACE = "[" + _PIN_SPACE_CHARS + "]"
 _PIN_MARK = "[,./\\-\u2010\u2011\u2012\u2013]"
+# between the digit groups of a run (xreview r1-r3 on #811): up to three spaces, or one hyphen, dash, dot,
+# slash or comma with up to two spaces each side
 _PIN_SEP = "(?:" + _PIN_SPACE + "{1,3}|" + _PIN_SPACE + "{0,2}" + _PIN_MARK + _PIN_SPACE + "{0,2})"
 # the characters a separator is made of: free in the backward walk, so a run costs the same before and
-# after it is replaced (xreview r2 on #811: the pass's own fixed point)
-_PIN_SEP_CLASS = "[ \u00a0\u2007\u2009\u202f,./\\-\u2010\u2011\u2012\u2013]"
-_PIN_SEP_CHARS = frozenset(" \u00a0\u2007\u2009\u202f,./-\u2010\u2011\u2012\u2013")
+# after it is replaced (xreview r2 on #811)
+_PIN_SEP_CHARS = frozenset(_PIN_SPACE_CHARS + _PIN_MARK_CHARS)
+# whitespace in both walks; a line of only these is blank
+_PIN_HSPACE = frozenset(_PIN_SPACE_CHARS + "\t\r")
 # a run: 4+ digits in all, one separator between groups ("4821", "48 21", "4, 8, 2, 1", "123 / 456 / 789";
-# "1,500" is a run as "1500" is)
-# letters after it do not matter, as letters before it do not ("PIN 4821abc", CodeRabbit on #809)
+# "1,500" is a run as "1500" is); letters after it do not matter, as letters before it do not
+# ("PIN 4821abc", CodeRabbit on #809)
 _PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
 # the same, only at a run's first digit (so a scan never restarts inside a run)
 _PIN_RUN_AT = re.compile(r"(?<![0-9])" + _PIN_RUN.pattern)
 # a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]"), up to the longest
-# ("[redacted vault " and a 63-character label, CodeRabbit on #809): free in both walks, never cut into
+# ("[redacted vault " and a 63-character label, CodeRabbit on #809): free everywhere, never cut into
 _PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\]\n]{0,80}\]")
-# horizontal whitespace, free in both walks; a line of only these is blank (CodeRabbit on #809)
-_PIN_HSPACE = frozenset(
-    " \t\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
-)
-_PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + r"(?![A-Za-z0-9_])")
-_ACCOUNT_NUMBER = re.compile(
+_PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
+# an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) "
+_ACCOUNT_LABEL = re.compile(
     _PIN_LEFT
-    + r"(?i:account|acct)(?![A-Za-z0-9_])(?:[ \t]*(?i:number|num|no\.?|#|id)(?![A-Za-z0-9_]))?"
+    + r"(?i:account|acct)"
+    + _PIN_END
+    + r"(?:[ \t]*(?i:number|num|no\.?|#|id)"
+    + _PIN_END
+    + ")?"
     # a period only after an abbreviation ("(Customer No.)", "Acct. No.", xreview r5): a sentence end stays
-    + r"(?:[^0-9.\[]|(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt]))\.){0,%d}?"
+    + r"(?:[^0-9.\[]|(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt]))\.){0,%d}?(?=[0-9])"
     % _ACCOUNT_GAP
-    + "(?P<d>(?<![0-9])[0-9](?:"
-    + _PIN_SEP
-    + "?[0-9]){4,}(?![0-9A-Za-z]))"
-    # or before its label: "123456 is your account number" (first digit of a run only)
-    + r"|(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))"
-    # not a start right after a digit and a separator (up to five characters), so a long grouped sequence
-    # with no label after it is scanned once
-    + "".join("(?<![0-9]" + _PIN_SEP_CLASS * k + ")" for k in range(1, 6))
-    + "(?P<e>[0-9](?:"
-    + _PIN_SEP
-    + "?[0-9]){4,})"
-    + _PIN_WS
+)
+# the reverse form, read at a run's end: "123456 is your account number"
+_ACCOUNT_AFTER = re.compile(
+    _PIN_WS
     + r"(?i:is|was)"
     + _PIN_WS
     + r"(?i:your|the|my)"
     + _PIN_WS
     + r"(?:[A-Za-z]+"
     + _PIN_WS
-    + r"){0,2}(?i:account|acct)(?![A-Za-z0-9_])"
+    + r"){0,2}(?i:account|acct)"
+    + _PIN_END
 )
+# an account number has 5+ digits
+_ACCOUNT_DIGITS = 5
 
 
 def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
@@ -2393,21 +2398,73 @@ def _pin_before_runs(text: str, cue_starts: List[int]) -> List[Tuple[int, int]]:
     return spans
 
 
+def _pin_free_spans(text: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
+    """The placeholders, and the runs outside them, each in one left-to-right scan: what costs nothing
+    anywhere in the pass."""
+    held = [m.span() for m in _PIN_PLACEHOLDER.finditer(text)]
+    runs: List[Tuple[int, int]] = []
+    h = 0
+    for m in _PIN_RUN_AT.finditer(text):
+        while h < len(held) and held[h][1] <= m.start():
+            h += 1
+        if h < len(held) and held[h][0] <= m.start():
+            continue
+        runs.append(m.span())
+    return held, runs
+
+
 def _redact_pin_prose(text: str) -> str:
-    cue_matches = list(_PIN_CUE.finditer(text))
+    held, runs = _pin_free_spans(text)
+    # a PIN word inside a placeholder ("[redacted vault my-passcode]") is part of it
+    hstarts = [a for a, _ in held]
+
+    def inside_held(x: int) -> bool:
+        k = bisect.bisect_right(hstarts, x) - 1
+        return k >= 0 and x < held[k][1]
+
+    cue_matches = [m for m in _PIN_CUE.finditer(text) if not inside_held(m.start())]
     if not cue_matches:
         return text
     cues = [m.start() for m in cue_matches]
     spans = _pin_after_runs(text, [m.end() for m in cue_matches])
     spans += _pin_before_runs(text, cues)
-    for m in _ACCOUNT_NUMBER.finditer(text):
-        i = bisect.bisect_left(cues, m.start() - _PIN_PAIR_REACH)
-        if i < len(cues) and cues[i] <= m.end() + _PIN_PAIR_REACH:
-            spans.append(m.span("d") if m.group("d") is not None else m.span("e"))
+    # distances in content: a run or a placeholder is one point, so replacing a run moves nothing
+    free = sorted(held + runs)
+    fstarts = [a for a, _ in free]
+    pre = [0]
+    for a, b in free:
+        pre.append(pre[-1] + b - a)
+
+    def content(x: int) -> int:
+        k = bisect.bisect_right(fstarts, x) - 1
+        if k < 0:
+            return x
+        if x < free[k][1]:
+            return free[k][0] - pre[k]
+        return x - pre[k + 1]
+
+    def digits(a: int, b: int) -> int:
+        return sum(1 for c in text[a:b] if "0" <= c <= "9")
+
+    run_end = dict(runs)
+    accounts: List[Tuple[int, int, int, int]] = []  # (match start, run start, run end, match end)
+    for m in _ACCOUNT_LABEL.finditer(text):
+        e = run_end.get(m.end())
+        if e is not None and digits(m.end(), e) >= _ACCOUNT_DIGITS:
+            accounts.append((m.start(), m.end(), e, e))
+    for a, e in runs:
+        if digits(a, e) >= _ACCOUNT_DIGITS:
+            m = _ACCOUNT_AFTER.match(text, e)
+            if m:
+                accounts.append((a, a, e, m.end()))
+    ccues = [content(c) for c in cues]
+    for ms, a, e, me in accounts:
+        i = bisect.bisect_left(ccues, content(ms) - _PIN_PAIR_REACH)
+        if i < len(ccues) and ccues[i] <= content(me) + _PIN_PAIR_REACH:
+            spans.append((a, e))
     if not spans:
         return text
-    # overlapping spans are one, to the furthest end (a PIN run and a wider account number at the same
-    # digit: every digit of either goes, CodeRabbit on #809)
+    # overlapping spans are one, to the furthest end (CodeRabbit on #809)
     merged: List[List[int]] = []
     for start, end in sorted(spans):
         if merged and start < merged[-1][1]:

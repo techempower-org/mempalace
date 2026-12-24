@@ -4292,3 +4292,15 @@ def test_the_pin_pass_is_its_own_fixed_point(text, expected):
 def test_an_account_label_inside_a_placeholder_is_not_cut_into():
     text = "[redacted vault bank-account-12345] PIN"
     assert redact(text) == text
+
+
+def test_a_pin_word_inside_a_placeholder_is_part_of_it():
+    text = "[redacted vault my-passcode-12345] and 4821"
+    assert redact(text) == text
+
+
+def test_an_account_number_has_five_digits_or_more():
+    """Beyond the PIN's own window but within pairing reach: five digits are an account number, four are not."""
+    gap = " " + "x" * 170 + " PIN"
+    assert redact("Account 1234" + gap) == "Account 1234" + gap
+    assert redact("Account 12345" + gap) == "Account [redacted code]" + gap
