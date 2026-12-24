@@ -1480,3 +1480,15 @@ def test_a_stop_set_during_the_recheck_sends_nothing(tmp_path):
     assert h.run() == 0
     assert h.http.calls == []
     assert h.ledger.spent_total() == 0.0
+
+
+def test_the_pacer_counts_a_slow_recheck_from_the_send(tmp_path):
+    """r2 #3: one call at a time; a recheck of 30 s moves the send, and the next admission is counted from
+    the send, not from the earlier admission."""
+    h = Harness(tmp_path, [drawer(1), drawer(2)], rate_per_min=1, concurrency=1)
+    h.store.queue = ["d0001", "d0002"]
+    _slow_recheck(h, "d0001", lambda: h.clock.sleep(30))
+    assert h.run() == 0
+    starts = sorted(c["t"] for c in h.http.calls)
+    assert len(starts) == 2
+    assert starts[1] - starts[0] >= 60, starts
