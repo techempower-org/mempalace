@@ -451,9 +451,16 @@ class Ledger:
         self.db = sqlite3.connect(str(path), isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(_LEDGER_SCHEMA)
-        # a ledger from before ``sent`` (r3 #1): its rows were all sent or settled, so they count as sends
+        # a ledger from before ``sent`` (r3 #1): its rows count as sends. A row the earlier runner left
+        # neither sent nor settled (killed mid-call) counts too, the safe direction: it only slows the pacer
+        # for one window. Stop every earlier runner on this ledger before upgrading (r4): a running one
+        # keeps its own code. Two first opens may race to add the column (r4); the loser finds it there.
         if "sent" not in {r[1] for r in self.db.execute("PRAGMA table_info(calls)")}:
-            self.db.execute("ALTER TABLE calls ADD COLUMN sent INTEGER NOT NULL DEFAULT 1")
+            try:
+                self.db.execute("ALTER TABLE calls ADD COLUMN sent INTEGER NOT NULL DEFAULT 1")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
 
     def day_of(self, ts: float) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime("%Y-%m-%d")
@@ -488,6 +495,11 @@ class Ledger:
         """The call's start is when it is sent, not when it was admitted (r2 #3), and it now counts as a
         send at other calls' confirmation (r3 #1)."""
         self.db.execute("UPDATE calls SET started_at = ?, sent = 1 WHERE id = ?", (ts, call_id))
+
+    def call_day(self, call_id: int) -> Optional[str]:
+        """The day a call's reservation is booked on (None when the row is gone)."""
+        row = self.db.execute("SELECT day FROM calls WHERE id = ?", (call_id,)).fetchone()
+        return row[0] if row else None
 
     def drop_unsent(self, call_id: int) -> None:
         """A call that lost its pacer slot before the send: nothing went out, so no row (and no start) stays.
@@ -630,11 +642,13 @@ class Gate:
     def confirm_start(self, call_id: int) -> bool:
         """Right before the send, with no await between this and it (r2 #3): the kill switch and the
         deadline again, and the pacer counted on confirmed sends only (r3 #1: counting other calls'
-        unsent reservations let two slow rechecks drop each other forever). True marks the call sent
-        at now; False removes the unsent call so it is admitted again."""
+        unsent reservations let two slow rechecks drop each other forever), and the day: a call admitted
+        before local midnight and confirmed after it is booked on the old day, which today's cap would
+        never count (r4 #1). True marks the call sent at now; False removes the unsent call so it is
+        admitted again (against today's cap)."""
         self.check_stop()
         now = self.clock.now()
-        if (
+        if self.ledger.call_day(call_id) != self.ledger.day_of(now) or (
             len(self.ledger.starts_since(now - PACER_WINDOW_S, sent_only=True))
             >= self.cfg.rate_per_min
         ):

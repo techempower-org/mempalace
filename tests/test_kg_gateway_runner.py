@@ -1610,3 +1610,32 @@ def test_a_send_confirmed_the_same_day_is_sent(tmp_path):
     clock.t += 5
     assert gate.confirm_start(call_id) is True
     assert led.starts_since(T0, sent_only=True) == [T0 + 5]
+
+
+def test_a_second_first_open_that_loses_the_migration_race_opens(tmp_path, monkeypatch):
+    """r4: two first opens of an old ledger can both see no ``sent`` column; the second ALTER then fails
+    with a duplicate column, and the open goes on with the column the first one added."""
+    import sqlite3
+
+    path = tmp_path / "ledger.sqlite3"
+    G.Ledger(path, "UTC")  # the winner: the column is there now
+    real_connect = sqlite3.connect
+
+    class Stale:
+        def __init__(self, conn):
+            self._c = conn
+
+        def execute(self, q, *a):
+            if q.startswith("PRAGMA table_info(calls)"):
+                return [r for r in self._c.execute(q, *a) if r[1] != "sent"]
+            return self._c.execute(q, *a)
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+    monkeypatch.setattr(G.sqlite3, "connect", lambda *a, **k: Stale(real_connect(*a, **k)))
+    led = G.Ledger(path, "UTC")
+    monkeypatch.setattr(G.sqlite3, "connect", real_connect)
+    cid = led.reserve(T0, 0.01, "fp")
+    led.mark_sent(cid, T0)
+    assert led.starts_since(T0 - 1, sent_only=True) == [T0]
