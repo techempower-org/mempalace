@@ -3737,3 +3737,9 @@ def test_an_account_number_beside_a_pin_is_redacted_with_it(text, expected):
 )
 def test_pin_prose_rule_leaves_what_is_not_a_pin(text):
     assert redact(text) is text
+
+
+def test_an_account_number_far_from_a_pin_word_stays():
+    """Only a PIN word within reach (200 characters either side) makes an account number part of a pair."""
+    text = "account number 000111222 is on the invoice. " + "Filler words here. " * 12 + "Your PIN is 9876."
+    assert redact(text) == text.replace("9876", "[redacted code]")

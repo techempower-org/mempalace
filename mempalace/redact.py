@@ -48,7 +48,9 @@ name and writes ``[redacted assignment]``; one printed alone passes through.
 A quoted value, or one after a tight ``=``, is replaced whatever it looks
 like; a bare value after ``: `` or `` = `` (YAML, prose, code) only when it is
 8+ characters of two or more kinds, so ``password: hunter2`` stays readable.
-A PIN name takes only a run of 4+ digits (grouped or spelled out). A Bitwarden
+A PIN name takes only a run of 4+ digits (grouped or spelled out). A PIN in
+prose ("Your PIN is 4821") is caught after "PIN", "PIN number" or "passcode",
+and an account number only beside such a word; a lower-case "pin" alone is left. A Bitwarden
 custom field is redacted by a secret-ish sibling ``name`` or a hidden
 ``"type": 1`` in its own object, in any key order, and an item's ``notes``
 only near ``"object": "item"`` (proximity: an adjacent ``notes`` may be
@@ -1795,6 +1797,7 @@ def redact(
         settled = clean
         clean = _redact_bare_key_values(clean)
         clean = _redact_webhook_ids(clean)
+        clean = _redact_pin_prose(clean)
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex)
         if not skip_bytes:
@@ -2200,6 +2203,61 @@ def _redact_codes(text: str) -> str:
         pos = end
     if not out:
         return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# A PIN in prose (2026-12-24, row f295c831: a renewal notice read in a session printed a city account
+# number and its PIN as sentences, which the PIN-name rule, "PIN: 4821" / "pin=4821", does not take).
+# The word is "PIN" in capitals, "PIN number"/"PIN code" or "passcode" in any case; a lower-case "pin"
+# alone is left (a header pin). Its value is the first 4+ digit run after it within _PIN_GAP characters
+# that hold no digit, full stop or line break ("Your PIN is 4821", "PIN for it: 4821", "| PIN | 4821 |"),
+# or a run before "is your PIN" ("4821 is your PIN"). An account number is taken only beside a PIN word
+# (within _PIN_PAIR_REACH characters either side): alone it is an order or bill number and stays. Only the
+# digits are replaced, with no hash, as for a one-time code: a PIN is guessable. Bound in the safe
+# direction: any 4+ digit run that close after a PIN word is replaced ("PIN changed 2024").
+_PIN_GAP = 24
+_PIN_PAIR_REACH = 200
+# a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821")
+_PIN_LEFT = r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))"
+_PIN_WORD = r"(?:PIN(?:[ \t]+(?i:number|code))?|(?i:pin[ \t]+(?:number|code)|passcode))"
+_PIN_VALUE = r"(?<![0-9])[0-9](?:[ \-]?[0-9]){3,}(?![0-9A-Za-z])"
+_PIN_PROSE = re.compile(
+    _PIN_LEFT
+    + _PIN_WORD
+    + r"(?![A-Za-z0-9_])[^0-9.\n]{0,%d}?(?P<a>%s)" % (_PIN_GAP, _PIN_VALUE)
+    + r"|(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))(?P<b>[0-9](?:[ \-]?[0-9]){3,})[ \t]+(?i:is|was)[ \t]+(?i:your|the|my)[ \t]+"
+    + r"(?:[A-Za-z]+[ \t]+){0,2}"
+    + _PIN_WORD
+    + r"(?![A-Za-z0-9_])"
+)
+_PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + r"(?![A-Za-z0-9_])")
+_ACCOUNT_NUMBER = re.compile(
+    _PIN_LEFT
+    + r"(?i:account|acct)(?![A-Za-z0-9_])(?:[ \t]*(?i:number|num|no\.?|#|id)(?![A-Za-z0-9_]))?"
+    r"[^0-9.\n]{0,12}?(?P<d>(?<![0-9])[0-9](?:[ \-.]?[0-9]){4,}(?![0-9A-Za-z]))"
+)
+
+
+def _redact_pin_prose(text: str) -> str:
+    cues = [m.start() for m in _PIN_CUE.finditer(text)]
+    if not cues:
+        return text
+    spans = [
+        m.span("a") if m.group("a") is not None else m.span("b") for m in _PIN_PROSE.finditer(text)
+    ]
+    for m in _ACCOUNT_NUMBER.finditer(text):
+        if any(m.start() - _PIN_PAIR_REACH <= c <= m.end() + _PIN_PAIR_REACH for c in cues):
+            spans.append(m.span("d"))
+    if not spans:
+        return text
+    out, pos = [], 0
+    for start, end in sorted(spans):
+        if start < pos:
+            continue
+        out.append(text[pos:start])
+        out.append(CODE_PLACEHOLDER)
+        pos = end
     out.append(text[pos:])
     return "".join(out)
 
