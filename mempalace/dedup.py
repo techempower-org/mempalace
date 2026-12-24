@@ -38,6 +38,9 @@ COLLECTION_NAME = "mempalace_drawers"
 # For looser dedup of paraphrased content, try 0.3–0.4.
 DEFAULT_THRESHOLD = 0.15
 MIN_DRAWERS_TO_CHECK = 5
+# ids per col.get() when reading one source group: postgres caps one query at
+# 65535 bind parameters, and a transcript-sized source can hold more drawers.
+GET_BATCH_SIZE = 5000
 
 
 def _get_palace_path():
@@ -98,12 +101,18 @@ def get_source_groups(
 def dedup_source_group(col, drawer_ids, threshold=DEFAULT_THRESHOLD, dry_run=True):
     """Dedup drawers within one source_file group.
 
-    Greedy: sort by doc length (longest first), keep if not too similar
-    to any already-kept drawer. Returns (kept_ids, deleted_ids).
+    Greedy: sort by doc length (longest first, ties by drawer id), keep if
+    not too similar to any already-kept drawer. Returns (kept_ids, deleted_ids).
     """
-    data = col.get(ids=drawer_ids, include=["documents", "metadatas"])
-    items = list(zip(data["ids"], data["documents"], data["metadatas"]))
-    items.sort(key=lambda x: len(x[1] or ""), reverse=True)
+    items = []
+    for i in range(0, len(drawer_ids), GET_BATCH_SIZE):
+        data = col.get(ids=drawer_ids[i : i + GET_BATCH_SIZE], include=["documents", "metadatas"])
+        items.extend(zip(data["ids"], data["documents"], data["metadatas"]))
+    # Longest first, ties by id: a backend returns get(ids=...) rows in its own order
+    # (postgres: an unpaged ``id IN (...)`` has no ORDER BY) and the reads above are
+    # batched, so without the id tie-break which of two equal-length duplicates is kept
+    # would vary between runs, and a dry run could name other drawers than a live run.
+    items.sort(key=lambda x: (-len(x[1] or ""), x[0]))
 
     kept = []
     to_delete = []
