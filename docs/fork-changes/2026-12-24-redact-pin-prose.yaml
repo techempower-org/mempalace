@@ -16,12 +16,17 @@ body: |
     with whitespace, table punctuation, digit runs and placeholders already
     written free ("Your PIN for account 123456 is 4821", a table's
     "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |" with
-    separators of any width). A placeholder hides nothing after it, and a
-    second pass sees the same window; each window spends its budget from its
-    own PIN word;
+    separators of any width). A window that has taken no run since its word
+    crosses one paragraph break ("Your PIN is shown below.", a blank line,
+    "**4821**"). A run is 4+ digits with single spaces or hyphens, or 4+ single
+    digits read out with commas ("4, 8, 2, 1"; "1,500" is no run). A
+    placeholder hides nothing after it and counts as a run taken, so a second
+    pass sees the same window; each window spends its budget from its own PIN
+    word;
   - a run before "is your PIN" (also across a real or escaped line break);
   - an account number ("account", "acct", with number/no./#/id) of 5+ digits
-    within 24 characters, or before "is your account number", only when a PIN
+    within 24 characters (a period only after No, Nr, Num or Acct: "(Customer
+    No.)"), or before "is your account number", only when a PIN
     word is within 200 characters either side (a bisect over the sorted PIN
     words); alone it is an order or bill number and stays.
   Only the digits are replaced, with "[redacted code]" and no hash. A lower-case
@@ -31,7 +36,7 @@ body: |
   changed in 2024. Your rent is 1500 per month."). No quadratic scan: the
   windows are one left-to-right walk and each reverse form starts only at a
   digit run's first digit.
-tests: test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; xreview r3's — an account-qualified PIN, a two-column table, a PIN after a placeholder; xreview r4's — a 53-character gap, 20-dash and 100-dash table separators, a padded table, a blank line ends the window; dense PIN words do not stretch the window; six adversarial inputs under 10 s)
+tests: test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; xreview r3's — an account-qualified PIN, a two-column table, a PIN after a placeholder; xreview r4's — a 53-character gap, 20-dash and 100-dash table separators, a padded table, a blank line ends the window; xreview r5's — a PIN below its notice after one or two blank lines (also escaped, also after an earlier PIN in the paragraph), Customer No. and Acct. No. labels, comma-spoken digits; an empty window crosses one break, not two; thousands separators are no run; dense PIN words do not stretch the window; six adversarial inputs under 10 s)
 files:
 - mempalace/redact.py
 - tests/test_redact.py
