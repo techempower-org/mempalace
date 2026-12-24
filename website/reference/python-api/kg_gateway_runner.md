@@ -149,8 +149,24 @@ def spent_day(self, day: str) -> float
 #### `starts_since`
 
 ```python
-def starts_since(self, ts: float) -> List[float]
+def starts_since(self, ts: float, exclude: Optional[int] = None) -> List[float]
 ```
+
+#### `restamp`
+
+```python
+def restamp(self, call_id: int, ts: float) -> None
+```
+
+The call's start is when it is sent, not when it was admitted (r2 #3).
+
+#### `drop_unsent`
+
+```python
+def drop_unsent(self, call_id: int) -> None
+```
+
+A call that lost its pacer slot before the send: nothing went out, so no row (and no start) stays.
 
 #### `reserve`
 
@@ -260,6 +276,16 @@ def try_admit(self, prompt: str, drawer_fp: str) -> Tuple[Optional[int], float, 
 ```python
 async def admit(self, prompt: str, drawer_fp: str) -> Tuple[int, float]
 ```
+
+#### `confirm_start`
+
+```python
+def confirm_start(self, call_id: int) -> bool
+```
+
+Right before the send, with no await between this and it (r2 #3): the kill switch and the
+deadline again, and the pacer counted on starts as they are now, this call left out. True
+re-stamps the call's start to now; False removes the unsent call so it is admitted again.
 
 ### `class Reply`
 

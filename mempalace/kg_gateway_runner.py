@@ -473,11 +473,21 @@ class Ledger:
             ).fetchone()[0]
         )
 
-    def starts_since(self, ts: float) -> List[float]:
+    def starts_since(self, ts: float, exclude: Optional[int] = None) -> List[float]:
         return [
             r[0]
-            for r in self.db.execute("SELECT started_at FROM calls WHERE started_at > ?", (ts,))
+            for r in self.db.execute(
+                "SELECT started_at FROM calls WHERE started_at > ? AND id IS NOT ?", (ts, exclude)
+            )
         ]
+
+    def restamp(self, call_id: int, ts: float) -> None:
+        """The call's start is when it is sent, not when it was admitted (r2 #3)."""
+        self.db.execute("UPDATE calls SET started_at = ? WHERE id = ?", (ts, call_id))
+
+    def drop_unsent(self, call_id: int) -> None:
+        """A call that lost its pacer slot before the send: nothing went out, so no row (and no start) stays."""
+        self.db.execute("DELETE FROM calls WHERE id = ? AND cost IS NULL", (call_id,))
 
     def reserve(self, ts: float, amount: float, drawer_fp: str) -> int:
         cur = self.db.execute(
@@ -611,6 +621,21 @@ class Gate:
             if call_id is not None:
                 return call_id, worst
             await self.clock.sleep(wait_s)
+
+    def confirm_start(self, call_id: int) -> bool:
+        """Right before the send, with no await between this and it (r2 #3): the kill switch and the
+        deadline again, and the pacer counted on starts as they are now, this call left out. True
+        re-stamps the call's start to now; False removes the unsent call so it is admitted again."""
+        self.check_stop()
+        now = self.clock.now()
+        if (
+            len(self.ledger.starts_since(now - PACER_WINDOW_S, exclude=call_id))
+            >= self.cfg.rate_per_min
+        ):
+            self.ledger.drop_unsent(call_id)
+            return False
+        self.ledger.restamp(call_id, now)
+        return True
 
 
 # ── gateway client ────────────────────────────────────────────────────
@@ -946,7 +971,7 @@ def _usage_tokens(usage: Any) -> Optional[Tuple[int, int]]:
     The two counts are priced as the whole bill, so anything showing billed tokens outside them
     keeps the hold (xreview r1 #1): a ``total_tokens`` other than their sum, reasoning tokens over
     the completion count that includes them, cached tokens over the prompt count that includes
-    them, or any of those present but not a count."""
+    them, any of those present but not a count (null included), or any cache write."""
     if not isinstance(usage, dict):
         return None
     pin, pout = usage.get("prompt_tokens"), usage.get("completion_tokens")
@@ -965,9 +990,15 @@ def _usage_tokens(usage: Any) -> Optional[Tuple[int, int]]:
             continue
         if not isinstance(details, dict):
             return None
-        if part in details and details[part] is not None:
-            if not _count(details[part]) or details[part] > bound:
-                return None
+        if part in details and (not _count(details[part]) or details[part] > bound):
+            return None
+    # Cache writes are billed above the input price (r2 #2): any shown, or shown but not a count, keeps
+    # the hold. Palace requests carry no cache_control, so a live call shows none.
+    writes = [usage.get("cache_creation_input_tokens", 0)]
+    if isinstance(usage.get("prompt_tokens_details"), dict):
+        writes.append(usage["prompt_tokens_details"].get("cache_creation_tokens", 0))
+    if any(not _count(w) or w > 0 for w in writes):
+        return None
     return pin, pout
 
 
@@ -1030,16 +1061,24 @@ class Runner:
         from the text fetched earlier. It returns a reason or None; a reason, or a failure, releases the
         reservation (nothing went out)."""
         prompt = messages[0]["content"]
-        call_id, _worst = await self.gate.admit(prompt, fp)
-        if recheck is not None:
+        while True:
+            call_id, _worst = await self.gate.admit(prompt, fp)
+            if recheck is not None:
+                try:
+                    why = await recheck()
+                except BaseException:
+                    self.ledger.settle(call_id, 0.0, "not_sent")
+                    raise
+                if why:
+                    self.ledger.settle(call_id, 0.0, "excluded_before_send")
+                    raise ExcludedBeforeSend(why)
+            # no await from here to the send: the stop, the deadline and the pacer hold for the send itself
             try:
-                why = await recheck()
-            except BaseException:
+                if self.gate.confirm_start(call_id):
+                    break
+            except StopRun:
                 self.ledger.settle(call_id, 0.0, "not_sent")
                 raise
-            if why:
-                self.ledger.settle(call_id, 0.0, "excluded_before_send")
-                raise ExcludedBeforeSend(why)
         status, payload = await self.client.chat(messages)
         if status == 200:
             usage = payload.get("usage") if isinstance(payload, dict) else None
