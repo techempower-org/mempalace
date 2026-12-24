@@ -3741,5 +3741,63 @@ def test_pin_prose_rule_leaves_what_is_not_a_pin(text):
 
 def test_an_account_number_far_from_a_pin_word_stays():
     """Only a PIN word within reach (200 characters either side) makes an account number part of a pair."""
-    text = "account number 000111222 is on the invoice. " + "Filler words here. " * 12 + "Your PIN is 9876."
+    text = (
+        "account number 000111222 is on the invoice. "
+        + "Filler words here. " * 12
+        + "Your PIN is 9876."
+    )
     assert redact(text) == text.replace("9876", "[redacted code]")
+
+
+# xreview r1 on #809: the reviewer's own inputs (numbers made up).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your account number is 123456 and your Pin is 4821.",
+            "Your account number is [redacted code] and your Pin is [redacted code].",
+        ),
+        (
+            '{"text":"Your account number is 123456 and your Pin is 4821.\\n"}',
+            '{"text":"Your account number is [redacted code] and your Pin is [redacted code].\\n"}',
+        ),
+        (
+            "Your account number is\n123456 and your PIN is\n4821.",
+            "Your account number is\n[redacted code] and your PIN is\n[redacted code].",
+        ),
+        ("| PIN |\n| --- |\n| 4821 |", "| PIN |\n| --- |\n| [redacted code] |"),
+        (
+            "Your PIN for the city utility account is 4821.",
+            "Your PIN for the city utility account is [redacted code].",
+        ),
+        (
+            '{"text":"Your PIN for the city utility account is \\"4821\\".\\n"}',
+            '{"text":"Your PIN for the city utility account is \\"[redacted code]\\".\\n"}',
+        ),
+    ],
+)
+def test_pin_prose_r1_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_pin_prose_does_not_reach_through_a_placeholder():
+    text = "PIN [redacted code], year 2024"
+    assert redact(text) is text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN.\n" + ("7 " * 200_000) + "X",
+        "PIN.\n" * 40_000 + "." * 201 + "account number 12345.\n" * 25_000,
+    ],
+    ids=["spaced-digits", "many-cues-many-accounts"],
+)
+def test_pin_prose_is_linear_on_hostile_input(text):
+    import time
+
+    t = time.perf_counter()
+    out = redact(text)
+    assert time.perf_counter() - t < 10.0
+    assert out == text
