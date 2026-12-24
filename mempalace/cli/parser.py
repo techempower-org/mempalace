@@ -2261,7 +2261,8 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         "--limit",
         type=_nonneg_int,
         default=50,
-        help="Show at most this many sources per wing (default 50; 0 means show all)",
+        help="Show at most this many sources per wing (default 50); 0 shows all, but only with --palace: "
+        "the daemon needs 1 or more (#620)",
     )
 
     # stats — palace analytics dashboard (#191)

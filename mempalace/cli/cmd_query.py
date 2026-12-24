@@ -3266,6 +3266,17 @@ def cmd_mined(args):
     want_json_early = getattr(args, "json", False)
 
     if _daemon_strict() and not args.palace:
+        if getattr(args, "limit", None) == 0:
+            # The daemon refuses 0 ("limit must be positive", #620): say so here, before any call. With
+            # --palace the CLI reads the palace itself, where 0 still means show all.
+            msg = (
+                "--limit 0 (show all) works only with --palace; the daemon needs --limit 1 or more"
+            )
+            if want_json_early:
+                _emit_json({"error": msg, "source": "cli"})
+            else:
+                print(f"\n  ERROR: {msg}", file=sys.stderr)
+            sys.exit(2)
         try:
             payload: dict = {}
             if getattr(args, "wing", None):
