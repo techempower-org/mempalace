@@ -1,0 +1,22 @@
+seq: 248
+id: add-drawer-already-exists-checks-text
+date: '2026-12-24'
+bucket: Fixed
+commit: HEAD
+area: MCP
+summary: add_drawer no longer answers already_exists when update_drawer has replaced that id's text
+body: |
+  A drawer id is a hash of the text it was filed with, but update_drawer
+  rewrites the text in place under the old id. Re-adding the original text
+  then found the id and answered success with reason already_exists, so the
+  caller was told its words were stored when they were stored nowhere
+  (#764). The idempotency probe now reads the stored text and compares it
+  with the text this call would store (as given, and as the backend redacts
+  it, for one row, the current split and the pre-#667 fixed-offset split).
+  If it differs, or cannot be read, the call fails with reason
+  id_holds_different_text, says the content was NOT stored, and writes
+  nothing: the updated drawer is left as it is.
+tests: 5 cases (tests/mcp/test_write_tools.py), plain and chunked add after update, same-text update, unreadable hit, plus the dict-like hit case updated to carry its text
+files:
+- mempalace/mcp_server/tools_write.py
+- tests/mcp/test_write_tools.py

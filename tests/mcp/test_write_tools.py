@@ -200,7 +200,7 @@ class TestWriteTools:
         from mempalace import mcp_server
 
         mock_col = MagicMock()
-        mock_col.get.return_value = {"ids": ["existing-drawer"]}
+        mock_col.get.return_value = {"ids": ["existing-drawer"], "documents": ["content"]}
         monkeypatch.setattr(mcp_server, "_get_collection", lambda create=False: mock_col)
 
         result = mcp_server.tool_add_drawer("w", "r", "content")
@@ -208,6 +208,88 @@ class TestWriteTools:
         assert result["success"] is True
         assert result["reason"] == "already_exists"
         mock_col.upsert.assert_not_called()
+
+    def test_add_drawer_precheck_hit_without_readable_text_is_not_success(
+        self, monkeypatch, config, kg
+    ):
+        """#764: a hit whose text cannot be read back is not proof the text is stored."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace import mcp_server
+
+        mock_col = MagicMock()
+        mock_col.get.return_value = {"ids": ["existing-drawer"]}
+        monkeypatch.setattr(mcp_server, "_get_collection", lambda create=False: mock_col)
+
+        result = mcp_server.tool_add_drawer("w", "r", "content")
+
+        assert result["success"] is False
+        assert result["reason"] == "id_holds_different_text"
+        mock_col.upsert.assert_not_called()
+
+    def test_add_drawer_after_update_does_not_claim_already_exists(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """#764: update_drawer rewrites the text under the old id. Re-adding the
+        original text must not answer already_exists: those words are stored nowhere."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer, tool_get_drawer, tool_update_drawer
+
+        original = "The original note about the garden shed roof repair."
+        first = tool_add_drawer(wing="w", room="r", content=original)
+        assert first["success"] is True
+        drawer_id = first["drawer_id"]
+
+        updated = tool_update_drawer(drawer_id, content="A replacement note about the fence.")
+        assert updated["success"] is True
+
+        again = tool_add_drawer(wing="w", room="r", content=original)
+        assert again["success"] is False
+        assert again["reason"] == "id_holds_different_text"
+        assert again["drawer_id"] == drawer_id
+        assert "NOT stored" in again["error"]
+        # The update's text is left as it was.
+        assert tool_get_drawer(drawer_id)["content"] == "A replacement note about the fence."
+
+    def test_add_drawer_after_same_text_update_is_already_exists(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """An update that kept the text leaves the original words stored: still a replay."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer, tool_update_drawer
+
+        original = "A note whose tags change but whose words do not."
+        first = tool_add_drawer(wing="w", room="r", content=original)
+        assert tool_update_drawer(first["drawer_id"], tags=["kept"])["success"] is True
+
+        again = tool_add_drawer(wing="w", room="r", content=original)
+        assert again["success"] is True
+        assert again["reason"] == "already_exists"
+
+    def test_add_drawer_oversized_after_update_does_not_claim_already_exists(
+        self, monkeypatch, config, palace_path, kg
+    ):
+        """#764 on the chunked path: every chunk id is present after a same-size
+        rewrite, so the ids alone would read as a whole prior write."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace.mcp_server import tool_add_drawer, tool_get_drawer, tool_update_drawer
+
+        original = "Y" * 5000
+        first = tool_add_drawer(wing="w", room="r", content=original)
+        assert first["success"] is True and first["chunks"] > 1
+        drawer_id = first["drawer_id"]
+
+        assert tool_update_drawer(drawer_id, content="Z" * 5000)["success"] is True
+
+        again = tool_add_drawer(wing="w", room="r", content=original)
+        assert again["success"] is False
+        assert again["reason"] == "id_holds_different_text"
+        assert tool_get_drawer(drawer_id)["content"] == "Z" * 5000
 
     def test_get_result_ids_normalizes_none_to_empty_list(self):
         from mempalace import mcp_server
