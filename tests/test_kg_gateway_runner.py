@@ -1551,3 +1551,28 @@ def test_the_pacer_counts_a_slow_recheck_from_the_send(tmp_path):
     assert len(starts) == 2
     assert starts[1] - starts[0] >= 60, starts
 
+
+def test_a_ledger_from_before_the_sent_flag_counts_its_rows_as_sends(tmp_path):
+    """r3 #1 migration: a ledger written by the earlier runner has no ``sent`` column. Its rows were sent
+    or settled, so they count at confirmation, and a new reservation is not counted until it is sent."""
+    import sqlite3
+
+    path = tmp_path / "ledger.sqlite3"
+    old = sqlite3.connect(str(path))
+    old.executescript(
+        "CREATE TABLE calls (id INTEGER PRIMARY KEY, started_at REAL NOT NULL, day TEXT NOT NULL,"
+        " reserved REAL NOT NULL, cost REAL, outcome TEXT, prompt_tokens INTEGER,"
+        " completion_tokens INTEGER, drawer_fp TEXT);"
+    )
+    old.execute(
+        "INSERT INTO calls (started_at, day, reserved) VALUES (?, '2026-12-24', 0.01)", (T0,)
+    )
+    old.commit()
+    old.close()
+    led = G.Ledger(path, "UTC")
+    assert led.starts_since(T0 - 1, sent_only=True) == [T0]
+    cid = led.reserve(T0 + 1, 0.01, "fp")
+    assert led.starts_since(T0 - 1, sent_only=True) == [T0]
+    assert sorted(led.starts_since(T0 - 1)) == [T0, T0 + 1]
+    led.mark_sent(cid, T0 + 2)
+    assert sorted(led.starts_since(T0 - 1, sent_only=True)) == [T0, T0 + 2]

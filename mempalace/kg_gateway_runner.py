@@ -412,7 +412,8 @@ CREATE TABLE IF NOT EXISTS calls (
     outcome TEXT,
     prompt_tokens INTEGER,
     completion_tokens INTEGER,
-    drawer_fp TEXT
+    drawer_fp TEXT,
+    sent INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS calls_day ON calls(day);
 CREATE INDEX IF NOT EXISTS calls_started ON calls(started_at);
@@ -450,6 +451,9 @@ class Ledger:
         self.db = sqlite3.connect(str(path), isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(_LEDGER_SCHEMA)
+        # a ledger from before ``sent`` (r3 #1): its rows were all sent or settled, so they count as sends
+        if "sent" not in {r[1] for r in self.db.execute("PRAGMA table_info(calls)")}:
+            self.db.execute("ALTER TABLE calls ADD COLUMN sent INTEGER NOT NULL DEFAULT 1")
 
     def day_of(self, ts: float) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime("%Y-%m-%d")
@@ -473,25 +477,26 @@ class Ledger:
             ).fetchone()[0]
         )
 
-    def starts_since(self, ts: float, exclude: Optional[int] = None) -> List[float]:
-        return [
-            r[0]
-            for r in self.db.execute(
-                "SELECT started_at FROM calls WHERE started_at > ? AND id IS NOT ?", (ts, exclude)
-            )
-        ]
+    def starts_since(self, ts: float, sent_only: bool = False) -> List[float]:
+        """Starts in the window: every reservation (admission, conservative), or only confirmed sends."""
+        q = "SELECT started_at FROM calls WHERE started_at > ?" + (
+            " AND sent = 1" if sent_only else ""
+        )
+        return [r[0] for r in self.db.execute(q, (ts,))]
 
-    def restamp(self, call_id: int, ts: float) -> None:
-        """The call's start is when it is sent, not when it was admitted (r2 #3)."""
-        self.db.execute("UPDATE calls SET started_at = ? WHERE id = ?", (ts, call_id))
+    def mark_sent(self, call_id: int, ts: float) -> None:
+        """The call's start is when it is sent, not when it was admitted (r2 #3), and it now counts as a
+        send at other calls' confirmation (r3 #1)."""
+        self.db.execute("UPDATE calls SET started_at = ?, sent = 1 WHERE id = ?", (ts, call_id))
 
     def drop_unsent(self, call_id: int) -> None:
-        """A call that lost its pacer slot before the send: nothing went out, so no row (and no start) stays."""
-        self.db.execute("DELETE FROM calls WHERE id = ? AND cost IS NULL", (call_id,))
+        """A call that lost its pacer slot before the send: nothing went out, so no row (and no start) stays.
+        Only a reservation never marked sent and never settled is removed (r3 #2)."""
+        self.db.execute("DELETE FROM calls WHERE id = ? AND cost IS NULL AND sent = 0", (call_id,))
 
     def reserve(self, ts: float, amount: float, drawer_fp: str) -> int:
         cur = self.db.execute(
-            "INSERT INTO calls (started_at, day, reserved, drawer_fp) VALUES (?, ?, ?, ?)",
+            "INSERT INTO calls (started_at, day, reserved, drawer_fp, sent) VALUES (?, ?, ?, ?, 0)",
             (ts, self.day_of(ts), amount, drawer_fp),
         )
         return int(cur.lastrowid)
@@ -624,17 +629,18 @@ class Gate:
 
     def confirm_start(self, call_id: int) -> bool:
         """Right before the send, with no await between this and it (r2 #3): the kill switch and the
-        deadline again, and the pacer counted on starts as they are now, this call left out. True
-        re-stamps the call's start to now; False removes the unsent call so it is admitted again."""
+        deadline again, and the pacer counted on confirmed sends only (r3 #1: counting other calls'
+        unsent reservations let two slow rechecks drop each other forever). True marks the call sent
+        at now; False removes the unsent call so it is admitted again."""
         self.check_stop()
         now = self.clock.now()
         if (
-            len(self.ledger.starts_since(now - PACER_WINDOW_S, exclude=call_id))
+            len(self.ledger.starts_since(now - PACER_WINDOW_S, sent_only=True))
             >= self.cfg.rate_per_min
         ):
             self.ledger.drop_unsent(call_id)
             return False
-        self.ledger.restamp(call_id, now)
+        self.ledger.mark_sent(call_id, now)
         return True
 
 

@@ -56,10 +56,12 @@ billed tokens outside those two counts: a `total_tokens` other than their sum, `
 included), or any cache write (`cache_creation_input_tokens`, `prompt_tokens_details.cache_creation_tokens`),
 which is billed above the input price. Palace requests carry no `cache_control`, so a live call shows none.
 
-**Pacing counts sends.** The pacer reserves a slot at admission, then the drawer is checked again; right
-before the send, with no await in between, the kill switch, the deadline and the pacer are checked once more
-and the call's start is re-stamped to that moment. A call whose slot was taken meanwhile is removed unsent
-and admitted again, so no `RATE_PER_MIN` + 1 sends ever share a 60 s window. Prices and caps must be
+**Pacing counts sends.** The pacer reserves a slot at admission (counting every reservation), then the
+drawer is checked again; right before the send, with no await in between, the kill switch, the deadline and
+the pacer are checked once more, counting only calls already marked sent, and the call is marked sent at that
+moment. A call whose slot was taken meanwhile is removed unsent and admitted again, so no `RATE_PER_MIN` + 1
+calls are started by the runner in one 60 s window. That bounds when the runner starts a request, not when its
+bytes reach the gateway: the HTTP client may still wait for a connection after the start. Prices and caps must be
 finite and above 0. A 429 or another 4xx settles at 0. Because of the reservation, the caps
 hold with calls in flight and across restarts.
 
