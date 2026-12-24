@@ -1026,6 +1026,70 @@ def test_invalid_usage_keeps_the_reservation(tmp_path, usage):
     assert cost == reserved > 0
 
 
+@pytest.mark.parametrize(
+    "usage",
+    [
+        # a total the two counts do not add up to: some billed tokens are not in them
+        {"prompt_tokens": 500, "completion_tokens": 10, "total_tokens": 900},
+        # reasoning tokens larger than the completion count that should include them
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "completion_tokens_details": {"reasoning_tokens": 300},
+        },
+        # prompt details larger than the prompt count (cache tokens left out of it)
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 800},
+        },
+        # a total or a detail that is not a count at all
+        {"prompt_tokens": 500, "completion_tokens": 10, "total_tokens": "510"},
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "completion_tokens_details": {"reasoning_tokens": -1},
+        },
+    ],
+)
+def test_incomplete_usage_keeps_the_reservation(tmp_path, usage):
+    """xreview r1 #1: valid counts that leave billed tokens out must not release the hold."""
+    p = {"choices": [{"message": {"content": GOOD}}], "usage": usage}
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, p)])
+    assert h.run() == 0
+    reserved, cost = h.ledger.db.execute("SELECT reserved, cost FROM calls").fetchone()
+    assert cost == reserved > 0
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"prompt_tokens": 500, "completion_tokens": 10, "total_tokens": 510},
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "total_tokens": 510,
+            "completion_tokens_details": {"reasoning_tokens": 0},
+            "prompt_tokens_details": {"cached_tokens": 0},
+        },
+        {
+            "prompt_tokens": 500,
+            "completion_tokens": 10,
+            "completion_tokens_details": {"reasoning_tokens": 10},
+            "prompt_tokens_details": {"cached_tokens": 500},
+        },
+        {"prompt_tokens": 500, "completion_tokens": 10, "completion_tokens_details": None},
+    ],
+)
+def test_consistent_usage_settles_on_the_counts(tmp_path, usage):
+    p = {"choices": [{"message": {"content": GOOD}}], "usage": usage}
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, p)])
+    assert h.run() == 0
+    reserved, cost = h.ledger.db.execute("SELECT reserved, cost FROM calls").fetchone()
+    assert cost == pytest.approx((500 * h.cfg.price_in_per_mtok + 10 * h.cfg.price_out_per_mtok) / 1e6)
+    assert cost < reserved
+
+
 def test_zero_usage_is_valid(tmp_path):
     h = Harness(tmp_path, [drawer(1)], script=[ok(pin=0, pout=0)])
     assert h.run() == 0
