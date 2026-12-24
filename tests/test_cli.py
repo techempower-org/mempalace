@@ -2,6 +2,7 @@
 
 import argparse
 import errno
+import json
 import os
 import shlex
 import socket
@@ -548,6 +549,83 @@ def test_cmd_mined_filter_by_wing(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "/k.md" in out
     assert "/s.md" not in out
+
+
+@pytest.mark.parametrize("want_json", [False, True])
+def test_cmd_mined_refuses_limit_zero_on_the_daemon_route_before_any_call(want_json, capsys):
+    """#620: the daemon refuses --limit 0 ("limit must be positive"); the CLI says so itself, exit 2, and never
+    calls it."""
+    from mempalace.cli import cmd_mined
+
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=True),
+        patch("mempalace.cli._call_daemon_tool") as daemon_call,
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        cmd_mined(_make_mined_args(limit=0, json=want_json))
+    assert exc_info.value.code == 2
+    daemon_call.assert_not_called()
+    out, err = capsys.readouterr()
+    text = out if want_json else err
+    assert "--limit 0" in text and "--palace" in text
+    if want_json:
+        assert "error" in json.loads(out)
+
+
+def test_cmd_mined_limit_zero_still_shows_every_source_on_the_local_path(tmp_path, capsys):
+    """#620 guard: with --palace the CLI reads the palace itself, where 0 means show all; only the daemon route
+    refuses it."""
+    from mempalace.backends.chroma import ChromaBackend
+    from mempalace.cli import cmd_mined
+
+    palace = tmp_path / "palace"
+    palace.mkdir()
+    col = ChromaBackend().get_collection(str(palace), "mempalace_drawers", create=True)
+    col.add(
+        ids=["a", "b", "c"],
+        documents=["a", "b", "c"],
+        metadatas=[{"wing": "w", "source_file": f"/{n}.md"} for n in "abc"],
+    )
+    with patch("mempalace.cli.MempalaceConfig") as mock_config_cls:
+        mock_config_cls.return_value.palace_path = str(palace)
+        cmd_mined(_make_mined_args(palace=str(palace), limit=0))
+    out = capsys.readouterr().out
+    assert all(f"/{n}.md" in out for n in "abc")
+    assert "more (use" not in out
+
+
+def test_daemon_mined_truncation_hint_does_not_offer_limit_zero(capsys):
+    """#620: the daemon route's "... N more" line must not tell the user to pass the 0 the daemon refuses."""
+    from mempalace.cli import _print_daemon_mined
+
+    data = {
+        "sources_by_wing": {
+            "w": {
+                "sources": [{"source_file": "/a.md", "drawer_count": 1}],
+                "total_sources": 3,
+                "truncated": True,
+            }
+        }
+    }
+    with patch("mempalace.cli._daemon_url", return_value="http://d"):
+        _print_daemon_mined(data, want_json=False, limit=1)
+    out = capsys.readouterr().out
+    assert "2 more" in out
+    assert "--limit 0" not in out
+
+
+def test_mined_help_says_where_limit_zero_works(capsys):
+    """#620: the help no longer promises "0 means show all" unqualified; it names every local route (--palace, no
+    daemon configured, daemon-strict off: CodeRabbit on #799) and says the daemon route needs 1 or more."""
+    with patch("sys.argv", ["mempalace", "mined", "--help"]), pytest.raises(SystemExit):
+        main()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "0 means show all)" not in out
+    assert "0 shows all on the local route" in out
+    assert "--palace" in out
+    assert "no daemon is configured" in out
+    assert "daemon-strict is off" in out
+    assert "the daemon route needs 1 or more" in out
 
 
 # ── cmd_search ─────────────────────────────────────────────────────────
