@@ -615,12 +615,17 @@ def test_daemon_mined_truncation_hint_does_not_offer_limit_zero(capsys):
 
 
 def test_mined_help_says_where_limit_zero_works(capsys):
-    """#620: the help no longer promises "0 means show all" unqualified; it names the local path."""
+    """#620: the help no longer promises "0 means show all" unqualified; it names every local route (--palace, no
+    daemon configured, daemon-strict off: CodeRabbit on #799) and says the daemon route needs 1 or more."""
     with patch("sys.argv", ["mempalace", "mined", "--help"]), pytest.raises(SystemExit):
         main()
     out = " ".join(capsys.readouterr().out.split())
     assert "0 means show all)" not in out
-    assert "with --palace" in out
+    assert "0 shows all on the local route" in out
+    assert "--palace" in out
+    assert "no daemon is configured" in out
+    assert "daemon-strict is off" in out
+    assert "the daemon route needs 1 or more" in out
 
 
 # ── cmd_search ─────────────────────────────────────────────────────────
