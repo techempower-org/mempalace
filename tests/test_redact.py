@@ -3886,7 +3886,69 @@ def test_pin_window_is_not_quadratic(text):
 def test_dense_pin_words_do_not_stretch_the_window():
     """Each window spends its own budget from its own PIN word: a hundred PIN words in a row reach no
     further than the last one's window (a fresh budget per word let them reach 100 x 48 characters)."""
-    text = "PIN " * 100 + "x" * 60 + " 12345 is the order."
+    text = "PIN " * 100 + "x" * 200 + " 12345 is the order."
     assert redact(text) is text
-    near = "PIN " * 100 + "x" * 30 + " 12345 is the order."
+    near = "PIN " * 100 + "x" * 100 + " 12345 is the order."
     assert redact(near) == near.replace("12345", "[redacted code]")
+
+
+# xreview r4 on #809: the window is the rest of the paragraph after a PIN word (to a blank line, at most
+# _PIN_GAP characters of content); whitespace and table punctuation are free.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for the City of Springfield water utility account is 4821.",
+            "Your PIN for the City of Springfield water utility account is [redacted code].",
+        ),
+        (
+            "| Account number | PIN |\n| -------------------- | -------------------- |\n| 123456 | 4821 |",
+            "| Account number | PIN |\n| -------------------- | -------------------- |\n"
+            "| [redacted code] | [redacted code] |",
+        ),
+        (
+            '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n| 123456 | 4821 |"}',
+            '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n'
+            '| [redacted code] | [redacted code] |"}',
+        ),
+        (
+            "Your PIN for your account with the City of Springfield Department of Water and Power,"
+            " which you opened in the spring, is 4821.",
+            "Your PIN for your account with the City of Springfield Department of Water and Power,"
+            " which you opened in the spring, is [redacted code].",
+        ),
+    ],
+)
+def test_pin_prose_r4_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_the_pin_window_ends_at_a_blank_line():
+    """A paragraph break (real, or escaped in a raw JSONL line) ends the window: the next paragraph's
+    numbers stay."""
+    assert (
+        redact("Your PIN is 4821.\n\nRent is 1500.")
+        == "Your PIN is [redacted code].\n\nRent is 1500."
+    )
+    raw = '{"text":"Your PIN is 4821.\\n\\nRent is 1500."}'
+    assert redact(raw) == '{"text":"Your PIN is [redacted code].\\n\\nRent is 1500."}'
+
+
+def test_the_pin_window_takes_other_numbers_in_its_paragraph():
+    """The documented bound (xreview r4 #5): numbers after a PIN word in the same paragraph are taken."""
+    text = "Your PIN was changed in 2024. Your rent is 1500 per month."
+    assert (
+        redact(text)
+        == "Your PIN was changed in [redacted code]. Your rent is [redacted code] per month."
+    )
+
+
+def test_the_pin_window_does_not_spend_on_table_punctuation_or_padding():
+    """A separator row of any width and a space-padded column cost the window nothing."""
+    dashes = (
+        "| Account number | PIN |\n| " + "-" * 100 + " | " + "-" * 100 + " |\n| 123456 | 4821 |"
+    )
+    assert redact(dashes).endswith("| [redacted code] | [redacted code] |")
+    padded = "Account number" + " " * 90 + "PIN\n" + "123456" + " " * 200 + "4821"
+    assert redact(padded).endswith("[redacted code]" + " " * 200 + "[redacted code]")
