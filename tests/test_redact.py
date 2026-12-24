@@ -3791,8 +3791,9 @@ def test_pin_prose_does_not_reach_through_a_placeholder():
     [
         "PIN.\n" + ("7 " * 200_000) + "X",
         "PIN.\n" * 40_000 + "." * 201 + "account number 12345.\n" * 25_000,
+        "PIN.\n" + ("7." * 200_000) + "X",
     ],
-    ids=["spaced-digits", "many-cues-many-accounts"],
+    ids=["spaced-digits", "many-cues-many-accounts", "dotted-digits"],
 )
 def test_pin_prose_is_linear_on_hostile_input(text):
     import time
@@ -3801,3 +3802,31 @@ def test_pin_prose_is_linear_on_hostile_input(text):
     out = redact(text)
     assert time.perf_counter() - t < 10.0
     assert out == text
+
+
+# xreview r2 on #809: the reviewer's own inputs (numbers made up).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Your PIN No. is 4821.", "Your PIN No. is [redacted code]."),
+        ("Your PIN # is 4821.", "Your PIN # is [redacted code]."),
+        ("4821\nis your PIN.", "[redacted code]\nis your PIN."),
+        ('{"text":"4821\\nis your PIN."}', '{"text":"[redacted code]\\nis your PIN."}'),
+        (
+            "123456 is your account number; your PIN is 4821.",
+            "[redacted code] is your account number; your PIN is [redacted code].",
+        ),
+        (
+            '{"text":"123456\\nis your account number and 4821 is your PIN.\\n"}',
+            '{"text":"[redacted code]\\nis your account number and [redacted code] is your PIN.\\n"}',
+        ),
+    ],
+)
+def test_pin_prose_r2_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_an_account_number_before_its_label_stays_without_a_pin_word():
+    text = "123456 is your account number for the order."
+    assert redact(text) is text
