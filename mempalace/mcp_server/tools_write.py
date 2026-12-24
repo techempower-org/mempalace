@@ -485,6 +485,32 @@ def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int)
     return chunk_ids, chunk_docs, chunk_metas
 
 
+def _stored_text_matches(stored_docs: list, content: str, chunk_size: int) -> bool:
+    """Whether rows found under an add's id hold the text this add would store (#764).
+
+    ``stored_docs`` are the rows' documents in chunk order. A row whose document cannot
+    be read counts as a mismatch: success is claimed only for text seen to be stored.
+    The backend redacts what it stores, so the text is compared both as given and as
+    redacted: whole (one row, or the current split, which redacts before cutting), and
+    piece by piece (the fixed-offset split before #667, redacted per document).
+    """
+    if not stored_docs or not all(isinstance(doc, str) for doc in stored_docs):
+        return False
+    stored = "".join(stored_docs)
+    if stored == content:
+        return True
+    from ..redact import redact_documents
+
+    if stored == redact_documents(content):
+        return True
+    if len(stored_docs) > 1:
+        size = max(1, int(chunk_size or 1))
+        pieces = [content[i : i + size] for i in range(0, len(content), size)]
+        if stored == "".join(redact_documents(pieces)):
+            return True
+    return False
+
+
 def tool_add_drawer(
     wing: str,
     room: str,
@@ -648,9 +674,16 @@ def tool_add_drawer(
             layouts.append({f"{drawer_id}_chunk_{i:06d}" for i in range(count)})
         idempotency_probe_ids = [drawer_id] + sorted(set().union(*layouts))
     try:
-        existing = col.get(ids=idempotency_probe_ids, include=["metadatas"] if layouts else [])
+        existing = col.get(
+            ids=idempotency_probe_ids,
+            include=["documents", "metadatas"] if layouts else ["documents"],
+        )
         found_ids = list(_get_result_ids(existing))
         found = set(found_ids)
+        found_docs = _get_result_documents(existing)
+        stored_docs = {
+            rid: (found_docs[i] if i < len(found_docs) else None) for i, rid in enumerate(found_ids)
+        }
         totals = {}
         if layouts:
             metas = _get_result_metadatas(existing)
@@ -659,8 +692,39 @@ def tool_add_drawer(
         def _whole(ids: set) -> bool:
             return ids <= found and all(totals.get(rid) in (None, len(ids)) for rid in ids)
 
+        # The rows that make a prior write of this id, one candidate per layout found.
         # On the single-row path drawer_id is the only id probed, so any hit is it.
-        if (found and not layouts) or drawer_id in found or any(_whole(ids) for ids in layouts):
+        if not layouts:
+            prior_rows = [found_ids[:1]] if found_ids else []
+        elif drawer_id in found:
+            prior_rows = [[drawer_id]]
+        else:
+            prior_rows = [sorted(ids) for ids in layouts if _whole(ids)]
+
+        if prior_rows:
+            # #764: the id is a hash of the text this call files, but ``update_drawer``
+            # rewrites a drawer's text in place under its old id. A hit is only this
+            # write already done when the stored text is this text; otherwise answering
+            # ``already_exists`` would report success for words stored nowhere.
+            if not any(
+                _stored_text_matches([stored_docs.get(rid) for rid in rows], content, chunk_size)
+                for rows in prior_rows
+            ):
+                outcome = {
+                    "success": False,
+                    "reason": "id_holds_different_text",
+                    "error": (
+                        f"Drawer {drawer_id} already exists but holds different text (it was "
+                        "changed after it was filed, e.g. by update_drawer). This content was "
+                        "NOT stored. Use update_drawer to replace that drawer's text, or file "
+                        "it under another wing or room."
+                    ),
+                    "drawer_id": drawer_id,
+                    "warnings": warnings,
+                    "sanitize_flags": sanitize_flags,
+                }
+                _wal_result("add_drawer", outcome)
+                return outcome
             outcome = {
                 "success": True,
                 "reason": "already_exists",
