@@ -162,6 +162,27 @@ def _tool_status_via_postgres_uncached() -> Optional[dict]:
         "rooms": rooms,
         "protocol": PALACE_PROTOCOL,
         "aaak_dialect": AAAK_SPEC,
+        "embedder_identity": _recorded_embedder_identity(_config.palace_path, table),
+    }
+
+
+def _recorded_embedder_identity(palace_path, collection_name) -> dict:
+    """The collection's recorded embedder identity for status (RFC 001, #468).
+
+    ``{"state": "recorded", "model_name": ..., "dimension": ...}`` when the palace's sidecar
+    records one, else ``{"state": "unknown"}`` (a legacy collection: the next write warns and
+    the identity can be set with ``mempalace palace set-embedder``). Reads the sidecar only.
+    """
+    from ..backends._sidecar import EMBEDDER_SIDECAR_FILENAME, read_embedder_sidecar
+
+    path = os.path.join(palace_path, EMBEDDER_SIDECAR_FILENAME) if palace_path else None
+    identity = read_embedder_sidecar(path, collection_name)
+    if identity is None:
+        return {"state": "unknown"}
+    return {
+        "state": "recorded",
+        "model_name": identity.model_name,
+        "dimension": identity.dimension,
     }
 
 

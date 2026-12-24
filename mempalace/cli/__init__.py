@@ -796,6 +796,16 @@ def _post_daemon_mine_cli(
         return False
 
 
+def _embedder_identity_line(identity) -> str:
+    """One status line for the payload's ``embedder_identity`` (#468); "" when it has none."""
+    if not isinstance(identity, dict):
+        return ""
+    if identity.get("state") == "recorded" and identity.get("model_name"):
+        dim = identity.get("dimension") or "?"
+        return f"embedder: {identity['model_name']} (dim {dim})"
+    return "embedder: not recorded (mempalace palace set-embedder --model <name> records it)"
+
+
 def _print_daemon_status(data: dict) -> None:
     """Format ``mempalace_status`` JSON for human reading.
 
@@ -813,6 +823,9 @@ def _print_daemon_status(data: dict) -> None:
     print(f"\n{'=' * 55}")
     print(f"  MemPalace Status — {total} drawers")
     print(f"  via palace-daemon @ {_daemon_url()}")
+    identity_line = _embedder_identity_line(data.get("embedder_identity"))
+    if identity_line:
+        print(f"  {identity_line}")
     print(f"{'=' * 55}\n")
     if isinstance(wings, dict) and wings:
         for wing, count in sorted(wings.items(), key=lambda kv: kv[1], reverse=True):
