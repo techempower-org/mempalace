@@ -24,6 +24,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **a PIN word takes the digit runs on both sides of it, through the next paragraph** ([`5549c93f`](https://github.com/techempower-org/mempalace/commit/5549c93f))
+  The prose PIN pass (redact-pin-prose) is changed to a single model. A
+  cross-model review kept finding the same secret in new layouts: an account
+  number before a paragraph break took the window, so the PIN below it
+  stayed ("Your PIN for account 123456 is shown below.", a blank line,
+  "4821"), and a PIN spoken digit by digit before its label stayed ("4, 8,
+  2, 1 is your PIN"). A PIN word now takes every run before it, back to the
+  start of its paragraph, and every run after it, through its paragraph and
+  the next. Each side reads at most 160 characters of content (whitespace,
+  table punctuation, digits and placeholders cost nothing). The reverse-form
+  pattern and the rule to cross a break only when nothing was taken are
+  gone. Bound in the safe direction: numbers in the paragraph after the
+  PIN's are now replaced too ("Your PIN is 4821.", a blank line, "Rent is
+  1500."), and the paragraph after that keeps its numbers. Linear: the
+  forward windows are one walk, and each backward window stops at the
+  previous PIN word.
+
+  *Tests:* test_redact.py (the two forms above, raw JSONL and dash variants; the next paragraph is reached and the one after is not; the backward reach is bounded by content; four adversarial inputs under 10 s; the earlier blank-line tests updated to the new bound)
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 - **a PIN written in prose, and an account number beside it, are redacted** ([`809c4247`](https://github.com/techempower-org/mempalace/commit/809c4247))
   A renewal notice read in a session printed a city account number and its PIN
   as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
