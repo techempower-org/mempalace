@@ -1329,3 +1329,24 @@ def test_a_partial_piece_that_duplicates_another_file_is_not_taken_as_mined(
     full = _source_drawers(ref, str(ref_dir / "b.jsonl"))
     assert len(full) >= 10
     assert inc == full, "b.jsonl was taken as mined at its first piece"
+
+
+def test_read_bounded_reports_the_mtime_of_the_file_it_read(cp_dir, tmp_path):
+    """stat_out carries st_mtime from the fstat that bounds the read (row 500f0d7a)."""
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"".join(_session_lines(6)))
+    os.utime(path, (1_798_000_000.25, 1_798_000_000.25))
+    out = {}
+    result, partial = jc.read_bounded(str(path), 0, stat_out=out)
+    assert result is not None and not partial
+    assert out == {"mtime": os.stat(path).st_mtime}
+
+    out = {}
+    jc.read_bounded(str(path), 0, save=False, stat_out=out)  # a preview reads it too
+    assert out == {"mtime": os.stat(path).st_mtime}
+
+    notes = tmp_path / "notes.txt"  # not a .jsonl: never opened, nothing reported
+    notes.write_text("> a question\nan answer\n", encoding="utf-8")
+    out = {}
+    assert jc.read_bounded(str(notes), 0, stat_out=out) == (None, False)
+    assert out == {}

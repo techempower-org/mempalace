@@ -201,7 +201,7 @@ directory, no lock file, no prune; the file is read in full.
 ### `read_bounded`
 
 ```python
-def read_bounded(source_file: str, max_new_bytes: int, verbatim: bool = False, save: bool = True) -> Tuple[Optional[Tuple[str, Optional[str]]], bool]
+def read_bounded(source_file: str, max_new_bytes: int, verbatim: bool = False, save: bool = True, stat_out: Optional[dict] = None) -> Tuple[Optional[Tuple[str, Optional[str]]], bool]
 ```
 
 ``(result, partial)``: :func:`read_claude_code_jsonl`, parsing at most
@@ -217,3 +217,9 @@ The bound applies only when the checkpoint is saved: a read that cannot
 save (a preview, a file under ``CHECKPOINT_MIN_BYTES``, a store it cannot
 use, a failed write) has nowhere to resume, so it reads the whole file and
 ``partial`` is False. ``max_new_bytes`` 0 means no bound.
+
+``stat_out``: when given, the read sets ``stat_out["mtime"]`` to the
+``st_mtime`` of the open file it read, from the same ``fstat`` that bounds
+the read at ``st_size``. The bytes read are exactly the bytes that stat
+saw, so it is the mtime to stamp them with: an append after it leaves the
+file newer than the stamp. Not set when the file was not opened.

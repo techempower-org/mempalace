@@ -258,6 +258,26 @@ def _is_regular_source_file(filepath: Path, root: Path) -> bool:
                 pass
 
 
+def _read_transcript_bounded(source_file, max_new_bytes, verbatim, save, pre_read_mtime):
+    """``(incremental, partial, read_mtime)`` for one file of the mine loop.
+
+    ``incremental`` and ``partial`` are :func:`read_bounded`'s. When the Claude Code
+    reader read the file, ``read_mtime`` is the mtime from that read's own ``fstat``: the
+    reader stops at that stat's ``st_size``, so the bytes read are exactly the bytes it
+    saw. That is exact where the pre-read stat is only safe (an append before the open no
+    longer forces a re-read), and it describes the inode read even if the path was
+    replaced in between (row 500f0d7a). Any other file keeps ``pre_read_mtime``: its
+    readers open by path and read to EOF.
+    """
+    read_stat: dict = {}
+    incremental, partial = read_bounded(
+        source_file, max_new_bytes, verbatim=verbatim, save=save, stat_out=read_stat
+    )
+    if incremental is not None and read_stat.get("mtime") is not None:
+        return incremental, partial, read_stat["mtime"]
+    return incremental, partial, pre_read_mtime
+
+
 def _source_mtime_now(source_file: str) -> Optional[float]:
     """The file's mtime now, or None when it cannot be stat'ed.
 
@@ -2125,8 +2145,8 @@ def _mine_convos_impl(
         # bytes appended since the last mine; it yields the normalized
         # transcript and authored_at in one pass (row a6cabee8). None: any
         # other file, read in full as before.
-        incremental, partial = read_bounded(
-            source_file, max_new_bytes, verbatim=cfg_verbatim, save=not dry_run
+        incremental, partial, read_mtime = _read_transcript_bounded(
+            source_file, max_new_bytes, cfg_verbatim, not dry_run, read_mtime
         )
         partial_files += partial
         conversations = _normalize_convo_conversations(

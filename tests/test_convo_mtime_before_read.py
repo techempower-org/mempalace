@@ -272,3 +272,71 @@ def test_a_file_whose_pre_read_stat_fails_is_left_for_the_next_mine(tmp_path, mo
     _restore(monkeypatch, "_source_mtime_now", real)
     mine_convos(str(convos), palace, wing="w")
     assert any("ZETA" in d for d in _docs(palace, str(path))), "the next mine files it"
+
+
+# ── row 500f0d7a: a Claude Code transcript is stamped from its read's own fstat ──
+# The reader stops at the st_size of the fstat it takes on the open file, so that
+# fstat's mtime is exact for the bytes read. The pre-read stat is only safe: a change
+# between it and the open would be read now and stamped older, then read again.
+
+
+def _change_before_read(monkeypatch, path, change, seen):
+    """Run ``change`` on ``path`` right before the reader opens it, once; ``seen`` gets the mtime before."""
+    real = convo_miner.read_bounded
+    fired = []
+
+    def wrapped(*args, **kwargs):
+        if not fired and str(args[0]) == str(path):
+            fired.append(True)
+            seen.append(os.path.getmtime(path))
+            change()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(convo_miner, "read_bounded", wrapped)
+
+
+def test_an_append_before_the_open_is_stamped_with_the_mtime_of_the_read(tmp_path, monkeypatch):
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("GAMMA"), encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    seen = []
+
+    def append():
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(_session_lines("EARLYTAIL", 2, start=4))
+        later = seen[0] + 5
+        os.utime(path, (later, later))
+
+    _change_before_read(monkeypatch, path, append, seen)
+    mine_convos(str(convos), palace, wing="w")
+    assert any("EARLYTAIL" in d for d in _docs(palace, str(path)))  # the read saw the append
+    metas = _metas(palace, str(path))
+    # so the stamp is the file's mtime after it, not the pre-read one: nothing left to re-read
+    assert metas and _stamped(metas, seen[0] + 5)
+    assert abs(os.path.getmtime(path) - (seen[0] + 5)) < 0.001
+
+
+def test_a_path_replaced_before_the_open_is_stamped_from_the_file_read(tmp_path, monkeypatch):
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("DELTA"), encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    seen = []
+
+    def replace():
+        incoming = tmp_path / "incoming.jsonl"  # same filesystem, outside the mined directory
+        incoming.write_text(
+            _session_lines("DELTA") + _session_lines("SWAPPED", 2, start=4), encoding="utf-8"
+        )
+        later = seen[0] + 7
+        os.utime(incoming, (later, later))
+        os.replace(incoming, path)  # a sync tool's atomic replace: a new inode at the same path
+
+    _change_before_read(monkeypatch, path, replace, seen)
+    mine_convos(str(convos), palace, wing="w")
+    assert any("SWAPPED" in d for d in _docs(palace, str(path)))
+    metas = _metas(palace, str(path))
+    assert metas and _stamped(metas, seen[0] + 7)  # the inode read, not the one stat'ed first
