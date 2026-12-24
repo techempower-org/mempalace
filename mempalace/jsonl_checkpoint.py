@@ -915,7 +915,11 @@ def read_claude_code_jsonl(
 
 
 def read_bounded(
-    source_file: str, max_new_bytes: int, verbatim: bool = False, save: bool = True
+    source_file: str,
+    max_new_bytes: int,
+    verbatim: bool = False,
+    save: bool = True,
+    stat_out: Optional[dict] = None,
 ) -> Tuple[Optional[Tuple[str, Optional[str]]], bool]:
     """``(result, partial)``: :func:`read_claude_code_jsonl`, parsing at most
     about ``max_new_bytes`` new bytes.
@@ -930,16 +934,25 @@ def read_bounded(
     save (a preview, a file under ``CHECKPOINT_MIN_BYTES``, a store it cannot
     use, a failed write) has nowhere to resume, so it reads the whole file and
     ``partial`` is False. ``max_new_bytes`` 0 means no bound.
+
+    ``stat_out``: when given, the read sets ``stat_out["mtime"]`` to the
+    ``st_mtime`` of the open file it read, from the same ``fstat`` that bounds
+    the read at ``st_size``. The read stops at that size, so an append after
+    the stat is not read and leaves the file newer than the stamp: the next
+    mine reads it. It is not a snapshot: an overwrite or truncation in place
+    during the read is not covered, nor an mtime that does not advance. A read
+    again after a failed checkpoint save sets it again from its own stat. Not
+    set when the file was not opened.
     """
-    result, partial, saved = _read(source_file, verbatim, save, max_new_bytes)
+    result, partial, saved = _read(source_file, verbatim, save, max_new_bytes, stat_out)
     if partial and not saved:
         # Read again without the bound: a piece that left no checkpoint would
         # be read again forever.
-        result, partial, saved = _read(source_file, verbatim, save, 0)
+        result, partial, saved = _read(source_file, verbatim, save, 0, stat_out)
     return result, partial
 
 
-def _read(source_file, verbatim, save, max_new_bytes):
+def _read(source_file, verbatim, save, max_new_bytes, stat_out=None):
     """``(result, partial, saved)``; see :func:`read_bounded`."""
     if Path(source_file).suffix != ".jsonl":
         return None, False, False
@@ -956,7 +969,7 @@ def _read(source_file, verbatim, save, max_new_bytes):
             # A preview (mine --dry-run) writes nothing: no store directory, no
             # lock file, no prune. It reads the file in full, as when the store
             # cannot be used.
-            return _read_locked(fh, None, source_file, verbatim, save, now, 0)
+            return _read_locked(fh, None, source_file, verbatim, save, now, 0, stat_out)
         try:
             # Lock order, as in checkpoint_dropped: the transcript's inode,
             # then the checkpoint lock.
@@ -969,12 +982,14 @@ def _read(source_file, verbatim, save, max_new_bytes):
             dfd = None
         if dfd is not None:
             _prune_in(dfd, now)
-        return _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes)
+        return _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_out)
 
 
-def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes):
+def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_out=None):
     fd = fh.fileno()
     st = os.fstat(fd)
+    if stat_out is not None:
+        stat_out["mtime"] = st.st_mtime  # the stat that bounds this read at st_size
     size = st.st_size
     can_save = dfd is not None and save and size >= CHECKPOINT_MIN_BYTES
     loaded = _load(dfd, source_file, verbatim, st, fd, now) if dfd is not None else None
