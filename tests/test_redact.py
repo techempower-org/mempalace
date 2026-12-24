@@ -3952,3 +3952,62 @@ def test_the_pin_window_does_not_spend_on_table_punctuation_or_padding():
     assert redact(dashes).endswith("| [redacted code] | [redacted code] |")
     padded = "Account number" + " " * 90 + "PIN\n" + "123456" + " " * 200 + "4821"
     assert redact(padded).endswith("[redacted code]" + " " * 200 + "[redacted code]")
+
+
+# xreview r5 on #809: a PIN printed after a paragraph break below its notice, an account label with an
+# abbreviation's period, a PIN read out digit by digit with commas.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for online access is shown below.\n\n**4821**",
+            "Your PIN for online access is shown below.\n\n**[redacted code]**",
+        ),
+        (
+            '{"text":"Your PIN for online access is shown below.\\n\\n**4821**"}',
+            '{"text":"Your PIN for online access is shown below.\\n\\n**[redacted code]**"}',
+        ),
+        (
+            "Your PIN is shown below.\n\n\n4821",
+            "Your PIN is shown below.\n\n\n[redacted code]",
+        ),
+        (
+            "Your old PIN 1234 is retired. Your new PIN is shown below.\n\n4821",
+            "Your old PIN [redacted code] is retired. Your new PIN is shown below.\n\n[redacted code]",
+        ),
+        (
+            "Your account number (Customer No.) is 123456; your PIN is 4821.",
+            "Your account number (Customer No.) is [redacted code]; your PIN is [redacted code].",
+        ),
+        (
+            "Acct. No. 123456, PIN 4821",
+            "Acct. No. [redacted code], PIN [redacted code]",
+        ),
+        ("Your PIN is 4, 8, 2, 1.", "Your PIN is [redacted code]."),
+        ("Your PIN is 4,8,2,1.", "Your PIN is [redacted code]."),
+    ],
+)
+def test_pin_prose_r5_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_the_pin_window_crosses_one_paragraph_break_only_when_it_has_taken_nothing():
+    """A notice whose PIN sits in the next paragraph is taken; a window that took its PIN still ends at
+    the break, and an empty window crosses one break, not two."""
+    assert (
+        redact("Your PIN is 4821.\n\nRent is 1500.")
+        == "Your PIN is [redacted code].\n\nRent is 1500."
+    )
+    assert (
+        redact("Your PIN is shown below.\n\nSee the card.\n\nRent is 1500.")
+        == "Your PIN is shown below.\n\nSee the card.\n\nRent is 1500."
+    )
+
+
+def test_comma_separated_thousands_are_not_a_spelled_pin():
+    """The comma form takes single digits only: an amount with thousands separators keeps its digits
+    apart from the 4+ digit rule (1,500 holds no 4-digit run)."""
+    assert redact("Your PIN is 4821. Rent is 1,500 or 12,500.") == (
+        "Your PIN is [redacted code]. Rent is 1,500 or 12,500."
+    )
