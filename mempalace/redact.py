@@ -2240,10 +2240,11 @@ _PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \
 # between the words of the account reverse form: spaces, real line breaks, or escaped ones
 _PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
 # horizontal spaces: ASCII, no-break, ogham, en to hair, narrow no-break, math, ideographic (CodeRabbit on
-# #809, xreview r3 on #811). One class everywhere: between digit groups, and free in both walks
+# #809, xreview r3 on #811), and a tab, real or escaped in a raw JSONL line (xreview r4). One class
+# everywhere: between digit groups, and free in both walks
 _PIN_SPACE_CHARS = " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
 _PIN_MARK_CHARS = ",./-\u2010\u2011\u2012\u2013"
-_PIN_SPACE = "[" + _PIN_SPACE_CHARS + "]"
+_PIN_SPACE = "(?:[" + _PIN_SPACE_CHARS + "\t]|\\\\t)"
 _PIN_MARK = "[,./\\-\u2010\u2011\u2012\u2013]"
 # between the digit groups of a run (xreview r1-r3 on #811): up to three spaces, or one hyphen, dash, dot,
 # slash or comma with up to two spaces each side
@@ -2260,8 +2261,9 @@ _PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
 # the same, only at a run's first digit (so a scan never restarts inside a run)
 _PIN_RUN_AT = re.compile(r"(?<![0-9])" + _PIN_RUN.pattern)
 # a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]"), up to the longest
-# ("[redacted vault " and a 63-character label, CodeRabbit on #809): free everywhere, never cut into
-_PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\]\n]{0,80}\]")
+# ("[redacted vault " and a 63-character label, CodeRabbit on #809): free everywhere, never cut into. Its
+# body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted" (xreview r4)
+_PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\[\]\n]{0,80}\]")
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
 # an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) "
 _ACCOUNT_LABEL = re.compile(
