@@ -90,8 +90,9 @@ Args:
         Media assets carry no drawer row, so they are never hidden.
     include_trace: when True the result carries ``trace`` with the wall-clock time of
         each stage of this call: ``stages_ms`` (``embed``, ``vector``, ``bm25``,
-        ``graph``, ``rrf``, ``filters``), ``total_ms`` for the whole call (widening
-        repeats included), ``unattributed_ms`` (``total_ms`` less the stages) and
+        ``graph``, ``rrf``, ``rerank``, ``filters``), ``total_ms`` for the whole call
+        (widening repeats included), ``unattributed_ms`` (``total_ms`` less the
+        stages) and
         ``tolerance_ms``, the bound on ``unattributed_ms``: ``max(5 ms, 10% of
         total_ms)``. Stage times are exclusive, so they add up. See
         ``mempalace.stage_trace``.

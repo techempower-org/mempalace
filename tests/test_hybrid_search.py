@@ -352,7 +352,7 @@ def test_no_closet_preview_under_a_tag_filter(tmp_path, monkeypatch):
 
 # ── per-stage timing in the include_trace trace ───────────────────────────
 # search_memories(include_trace=True) reports exclusive wall-clock ms per stage
-# (embed, vector, bm25, graph, rrf, filters). The stages must add up to the call
+# (embed, vector, bm25, graph, rrf, rerank, filters). The stages must add up to the call
 # within trace["tolerance_ms"], and a slow stand-in stage must dominate.
 
 import time  # noqa: E402
@@ -504,6 +504,48 @@ class TestStageTiming:
         assert trace["stages_ms"]["rrf"] > 0.5 * trace["total_ms"]
         _assert_only_the_stand_in_took_time(trace, "rrf")
 
+    def test_slow_rerank_stage_dominates(self, tmp_path, monkeypatch, fake_clock):
+        """xreview r1 on #804: the optional cross-encoder rerank ran in no stage, so its time was unattributed."""
+        import mempalace.cross_encoder_rerank as cer_mod
+
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+
+        def slow_rerank(query, hits, **kwargs):
+            fake_clock.sleep(_SLOW_S)
+            return hits
+
+        monkeypatch.setattr(
+            searcher_mod, "_cross_encoder_rerank_config", lambda: {"model": "stand-in", "top_n": 5}
+        )
+        monkeypatch.setattr(cer_mod, "rerank", slow_rerank)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        _assert_only_the_stand_in_took_time(trace, "rerank")
+
+    def test_a_search_that_raises_in_the_scope_checks_still_times_them(
+        self, tmp_path, monkeypatch, fake_clock
+    ):
+        """xreview r1 on #804: the scope-check stage was started and stopped by hand, so an exception between the two
+        left it open and its time unrecorded. Here the scope checks take 250 ms and then raise."""
+        import sys
+
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = searcher_mod._aligned_query_ids
+
+        def raise_in_scope_checks(*args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "_search_memories_impl":
+                fake_clock.sleep(_SLOW_S)
+                raise RuntimeError("scope check failed")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(searcher_mod, "_aligned_query_ids", raise_in_scope_checks)
+        with tracing() as trace:
+            with pytest.raises(RuntimeError, match="scope check failed"):
+                search_memories("JWT auth tokens", palace, n_results=3)
+        assert trace.report()["stages_ms"]["filters"] == pytest.approx(_SLOW_S * 1000)
+
 
 class TestStageTraceUnit:
     def test_nested_stage_time_is_exclusive(self):
@@ -516,6 +558,75 @@ class TestStageTraceUnit:
         assert report["stages_ms"]["embed"] >= 95
         assert report["stages_ms"]["vector"] < 80  # the embed time is not counted twice
         _assert_sums_to_call(report)
+
+    def test_two_contexts_keep_their_own_nesting(self, fake_clock):
+        """xreview r1 on #804: the nesting stack lived on the shared trace, so stages in two contexts that copied it
+        (child tasks, threads) popped each other's entries. Here vector runs 10 ms in one and bm25 15 ms in another."""
+        import contextvars
+
+        with tracing() as trace:
+            ctx_a, ctx_b = contextvars.copy_context(), contextvars.copy_context()
+            vector = ctx_a.run(lambda: stage("vector").start())
+            bm25 = ctx_b.run(lambda: stage("bm25").start())
+            fake_clock.sleep(0.010)
+            ctx_a.run(vector.stop)
+            fake_clock.sleep(0.005)
+            ctx_b.run(bm25.stop)
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["vector"] == pytest.approx(10.0)
+        assert stages_ms["bm25"] == pytest.approx(15.0)
+
+    def test_two_contexts_keep_their_own_nesting_when_the_later_stage_stops_first(self, fake_clock):
+        """The other order: bm25 (another context) stops first, after 5 ms; vector, 10 ms, is not charged for it."""
+        import contextvars
+
+        with tracing() as trace:
+            ctx_a, ctx_b = contextvars.copy_context(), contextvars.copy_context()
+            vector = ctx_a.run(lambda: stage("vector").start())
+            bm25 = ctx_b.run(lambda: stage("bm25").start())
+            fake_clock.sleep(0.005)
+            ctx_b.run(bm25.stop)
+            fake_clock.sleep(0.005)
+            ctx_a.run(vector.stop)
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["bm25"] == pytest.approx(5.0)
+        assert stages_ms["vector"] == pytest.approx(10.0)
+
+    def test_sibling_stages_both_nest_under_the_outer_one(self, fake_clock):
+        """A stage that has stopped is no longer the open one: the next sibling nests under the outer stage, so the
+        outer stage's own time excludes both siblings."""
+        with tracing() as trace:
+            with stage("filters"):
+                with stage("vector"):
+                    fake_clock.sleep(0.005)
+                with stage("bm25"):
+                    fake_clock.sleep(0.007)
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["vector"] == pytest.approx(5.0)
+        assert stages_ms["bm25"] == pytest.approx(7.0)
+        assert stages_ms["filters"] == pytest.approx(0.0, abs=1e-6)
+
+    def test_a_stage_in_a_thread_nests_under_the_stage_that_started_it(self, fake_clock):
+        """A worker thread run in a copy of the caller's context (as asyncio.to_thread does) counts its stage as
+        nested in the caller's open stage, so the time is not counted twice."""
+        import contextvars
+        import threading
+
+        with tracing() as trace:
+            with stage("vector"):
+                fake_clock.sleep(0.002)
+
+                def work():
+                    with stage("embed"):
+                        fake_clock.sleep(0.010)
+
+                ctx = contextvars.copy_context()
+                t = threading.Thread(target=ctx.run, args=(work,))
+                t.start()
+                t.join()
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["embed"] == pytest.approx(10.0)
+        assert stages_ms["vector"] == pytest.approx(2.0)
 
     def test_stage_is_a_no_op_without_a_trace(self):
         with stage("rrf"):

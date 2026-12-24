@@ -13,19 +13,25 @@ records how long it ran, so a slow search can be pinned on one stage:
 * ``graph``   - knowledge-graph candidate expansion (``candidate_strategy="hybrid"``).
 * ``rrf``     - the final fusion of the vector and BM25 orderings. This is the
   ``fusion_mode`` stage, so it is timed for ``"convex"`` as well as ``"rrf"``.
+* ``rerank``  - the optional cross-encoder rerank of the fused candidates.
 * ``filters`` - scope and filter work: the where-clause, the distance, date and
   tag checks, de-duplication and folding, and the judged-class filter.
 
 Stages nest (``embed`` runs inside ``vector``). A stage's time is *exclusive*:
 time spent in a nested stage is counted there and not in the outer one, so the
 stages never double count. Work outside every stage is ``unattributed_ms``.
+Nesting follows the execution context: the innermost open stage is a context
+variable, so a child task or a thread run in a copy of the context nests under
+the stage that was open when it was made, and never pops another context's
+stage. Stages that run at the same time in two contexts are each timed by
+their own wall clock, so then the stages can add up to more than the call.
 
 Tolerance: the stages cover the call except for glue code, so
 ``abs(total_ms - sum(stages_ms)) <= tolerance_ms`` where
 ``tolerance_ms = max(TOLERANCE_FLOOR_MS, TOLERANCE_FRACTION * total_ms)``.
 
-With no trace active, :func:`stage` does nothing, so untraced searches pay one
-context-variable read per stage.
+With no trace active, :func:`stage` does nothing beyond a context-variable
+read.
 
 ## Classes
 

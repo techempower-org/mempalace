@@ -269,6 +269,30 @@ def _copies_left_results_short(hits, n_results, candidates_fetched, pool_size) -
     )
 
 
+def _cross_encoder_rerank_stage(query, hits, _cer_cfg, degraded_legs):
+    """The optional cross-encoder rerank of the fused hits; the fused hits on failure."""
+    from .. import cross_encoder_rerank as _cer
+
+    # The reranker works on its own deep copy: one that reorders, drops or annotates
+    # candidates and then raises must leave the fused hits exactly as they were, since
+    # those are the fallback (xreview r1 on #802).
+    import copy
+
+    fused_hits = hits
+    hits = _run_search_leg(
+        "cross_encoder_rerank",
+        degraded_legs,
+        lambda: _cer.rerank(
+            query,
+            copy.deepcopy(fused_hits),
+            model_name=_cer_cfg["model"],
+            top_n=_cer_cfg["top_n"],
+        ),
+        fallback=fused_hits,
+    )
+    return hits
+
+
 def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; complexity above ceiling is the cost of the BM25-top-up + warnings + closet-boost branches
     query: str,
     palace_path: str,
@@ -453,107 +477,108 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
             )
 
     scored: list = []
-    _scope_stage = _stage("filters").start()  # distance / date / tag scope checks and scoring
-    drawer_docs = _first_or_empty(drawer_results, "documents")
-    stored_drawer_ids = _aligned_query_ids(drawer_results, len(drawer_docs))
-    from ..tags import metadata_matches_all_tags, normalise_tags
+    with _stage("filters"):  # distance / date / tag scope checks and scoring
+        drawer_docs = _first_or_empty(drawer_results, "documents")
+        stored_drawer_ids = _aligned_query_ids(drawer_results, len(drawer_docs))
+        from ..tags import metadata_matches_all_tags, normalise_tags
 
-    # the backend's where carries the tags; this guard holds even if a backend ignores it (xreview r2 on #708)
-    want_tags = normalise_tags(tags) if tags else []
-    for stored_drawer_id, doc, meta, dist in zip(
-        stored_drawer_ids,
-        drawer_docs,
-        _first_or_empty(drawer_results, "metadatas"),
-        _first_or_empty(drawer_results, "distances"),
-    ):
-        meta = meta or {}
-        doc = doc or ""
-        if _candidate_out_of_scope(dist, meta, max_distance, since_dt, before_dt):
-            continue
-        if want_tags and not metadata_matches_all_tags(meta, want_tags):
-            continue
+        # the backend's where carries the tags; this guard holds even if a backend ignores it (xreview r2 on #708)
+        want_tags = normalise_tags(tags) if tags else []
+        for stored_drawer_id, doc, meta, dist in zip(
+            stored_drawer_ids,
+            drawer_docs,
+            _first_or_empty(drawer_results, "metadatas"),
+            _first_or_empty(drawer_results, "distances"),
+        ):
+            meta = meta or {}
+            doc = doc or ""
+            if _candidate_out_of_scope(dist, meta, max_distance, since_dt, before_dt):
+                continue
+            if want_tags and not metadata_matches_all_tags(meta, want_tags):
+                continue
 
-        meta = meta or {}
-        source = meta.get("source_file", "") or ""
-        boost = 0.0
-        matched_via = "drawer"
-        closet_preview = None
-        if source in closet_boost_by_source:
-            c_rank, c_dist, c_preview = closet_boost_by_source[source]
-            if c_dist <= CLOSET_DISTANCE_CAP and c_rank < len(CLOSET_RANK_BOOSTS):
-                boost = CLOSET_RANK_BOOSTS[c_rank]
-                matched_via = "drawer+closet"
-                # a closet spans its whole source, whose drawers may carry other tags: no preview under a tag filter
-                closet_preview = None if want_tags else c_preview
+            meta = meta or {}
+            source = meta.get("source_file", "") or ""
+            boost = 0.0
+            matched_via = "drawer"
+            closet_preview = None
+            if source in closet_boost_by_source:
+                c_rank, c_dist, c_preview = closet_boost_by_source[source]
+                if c_dist <= CLOSET_DISTANCE_CAP and c_rank < len(CLOSET_RANK_BOOSTS):
+                    boost = CLOSET_RANK_BOOSTS[c_rank]
+                    matched_via = "drawer+closet"
+                    # a closet spans its whole source, whose drawers may carry other tags: no preview under a tag filter
+                    closet_preview = None if want_tags else c_preview
 
-        # Feedback rating adjustment (#159): an explicit useful/not-useful
-        # signal stored in drawer metadata nudges the effective distance.
-        # Bounded and capped (mempalace.ratings) so it can reorder neighbors
-        # but never displace a relevant drawer out of the result set — recall
-        # is preserved. Gated by PALACE_RATING_BOOST (default on; set "0" to
-        # disable for A/B or debugging).
-        rating_adj = 0.0
-        if _rating_boost_enabled():
-            rating_adj = rating_distance_adjustment(meta)
+            # Feedback rating adjustment (#159): an explicit useful/not-useful
+            # signal stored in drawer metadata nudges the effective distance.
+            # Bounded and capped (mempalace.ratings) so it can reorder neighbors
+            # but never displace a relevant drawer out of the result set — recall
+            # is preserved. Gated by PALACE_RATING_BOOST (default on; set "0" to
+            # disable for A/B or debugging).
+            rating_adj = 0.0
+            if _rating_boost_enabled():
+                rating_adj = rating_distance_adjustment(meta)
 
-        # Recency adjustment (#158): newer drawers get a small upward nudge via
-        # exponential decay on age. Bounded and capped (mempalace.recency) so
-        # it reorders neighbors but never displaces a relevant drawer out of
-        # the result set — recall is preserved. Off by default; gated by
-        # PALACE_RECENCY_BOOST (set "1" to enable), half-life configurable via
-        # PALACE_RECENCY_HALFLIFE_DAYS.
-        recency_adj = 0.0
-        if _recency_boost_enabled():
-            recency_adj = recency_distance_adjustment(meta, halflife_days=_recency_halflife_days())
+            # Recency adjustment (#158): newer drawers get a small upward nudge via
+            # exponential decay on age. Bounded and capped (mempalace.recency) so
+            # it reorders neighbors but never displaces a relevant drawer out of
+            # the result set — recall is preserved. Off by default; gated by
+            # PALACE_RECENCY_BOOST (set "1" to enable), half-life configurable via
+            # PALACE_RECENCY_HALFLIFE_DAYS.
+            recency_adj = 0.0
+            if _recency_boost_enabled():
+                recency_adj = recency_distance_adjustment(
+                    meta, halflife_days=_recency_halflife_days()
+                )
 
-        # Clamp to the valid cosine-distance range [0, 2]. When a strong
-        # closet boost (up to 0.40) exceeds the raw distance, the subtraction
-        # can go negative — which (a) yields ``similarity > 1.0`` downstream
-        # and (b) makes the sort key land *below* ordinary positive distances,
-        # inverting the ranking so the best hybrid matches sort last.
-        effective_dist = max(0.0, min(2.0, dist - boost + rating_adj + recency_adj))
-        entry = {
-            "drawer_id": _result_drawer_id(meta, stored_drawer_id),
-            "text": doc,
-            "wing": meta.get("wing", "unknown"),
-            "room": meta.get("room", "unknown"),
-            "topic": meta.get("topic"),
-            # source_file is the basename (display); source_path is the full
-            # stored value, the round-trippable key for the source_file filter.
-            "source_file": Path(source).name if source else "?",
-            "source_path": source,
-            **_result_date_fields(meta),
-            # Similarity is the raw vector score. Closet boost ranks via
-            # effective_distance but must not inflate the advertised score.
-            "similarity": round(_distance_to_similarity(dist, metric), 3),
-            "distance": round(dist, 4),
-            "effective_distance": round(effective_dist, 4),
-            "closet_boost": round(boost, 3),
-            "rating_score": net_rating(meta),
-            "matched_via": matched_via,
-            # Internal: retain the full source_file path + chunk_index so the
-            # enrichment step below doesn't have to reverse-lookup via
-            # basename-suffix matching (which silently collides when two
-            # files share a basename across different directories).
-            "_sort_key": effective_dist,
-            "_source_file_full": source,
-            "_chunk_index": meta.get("chunk_index"),
-            "_parent_drawer_id": meta.get("parent_drawer_id"),
-        }
-        if closet_preview:
-            entry["closet_preview"] = closet_preview
-        scored.append(entry)
+            # Clamp to the valid cosine-distance range [0, 2]. When a strong
+            # closet boost (up to 0.40) exceeds the raw distance, the subtraction
+            # can go negative — which (a) yields ``similarity > 1.0`` downstream
+            # and (b) makes the sort key land *below* ordinary positive distances,
+            # inverting the ranking so the best hybrid matches sort last.
+            effective_dist = max(0.0, min(2.0, dist - boost + rating_adj + recency_adj))
+            entry = {
+                "drawer_id": _result_drawer_id(meta, stored_drawer_id),
+                "text": doc,
+                "wing": meta.get("wing", "unknown"),
+                "room": meta.get("room", "unknown"),
+                "topic": meta.get("topic"),
+                # source_file is the basename (display); source_path is the full
+                # stored value, the round-trippable key for the source_file filter.
+                "source_file": Path(source).name if source else "?",
+                "source_path": source,
+                **_result_date_fields(meta),
+                # Similarity is the raw vector score. Closet boost ranks via
+                # effective_distance but must not inflate the advertised score.
+                "similarity": round(_distance_to_similarity(dist, metric), 3),
+                "distance": round(dist, 4),
+                "effective_distance": round(effective_dist, 4),
+                "closet_boost": round(boost, 3),
+                "rating_score": net_rating(meta),
+                "matched_via": matched_via,
+                # Internal: retain the full source_file path + chunk_index so the
+                # enrichment step below doesn't have to reverse-lookup via
+                # basename-suffix matching (which silently collides when two
+                # files share a basename across different directories).
+                "_sort_key": effective_dist,
+                "_source_file_full": source,
+                "_chunk_index": meta.get("chunk_index"),
+                "_parent_drawer_id": meta.get("parent_drawer_id"),
+            }
+            if closet_preview:
+                entry["closet_preview"] = closet_preview
+            scored.append(entry)
 
-    scored.sort(key=lambda h: h["_sort_key"])
-    # Under an active date window, keep EVERY in-window survivor for the
-    # hybrid re-rank below — the pool was widened precisely so a BM25-strong
-    # drawer deep in the vector ordering can surface; trimming here would cut
-    # it before fusion ever sees it (upstream #463 review finding). The
-    # display cut to n_results happens after the fusion/rerank stages.
-    # Outside a window, upstream v3.9 keeps the wider pre-enrichment pool
-    # (strategy-aware via _candidate_pool_limits) through closet enrichment.
-    hits = scored if date_window_active else scored[:pre_enrichment_limit]
-    _scope_stage.stop()
+        scored.sort(key=lambda h: h["_sort_key"])
+        # Under an active date window, keep EVERY in-window survivor for the
+        # hybrid re-rank below — the pool was widened precisely so a BM25-strong
+        # drawer deep in the vector ordering can surface; trimming here would cut
+        # it before fusion ever sees it (upstream #463 review finding). The
+        # display cut to n_results happens after the fusion/rerank stages.
+        # Outside a window, upstream v3.9 keeps the wider pre-enrichment pool
+        # (strategy-aware via _candidate_pool_limits) through closet enrichment.
+        hits = scored if date_window_active else scored[:pre_enrichment_limit]
 
     # Drawer-grep enrichment: retain the wider pool until repeated
     # closet-rendered passages can be replaced by distinct candidates.
@@ -615,25 +640,8 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # reorders the already-fused candidate list, never replaces fusion.
     _cer_cfg = _cross_encoder_rerank_config()
     if _cer_cfg is not None:
-        from .. import cross_encoder_rerank as _cer
-
-        # The reranker works on its own deep copy: one that reorders, drops or annotates
-        # candidates and then raises must leave the fused hits exactly as they were, since
-        # those are the fallback (xreview r1 on #802).
-        import copy
-
-        fused_hits = hits
-        hits = _run_search_leg(
-            "cross_encoder_rerank",
-            degraded_legs,
-            lambda: _cer.rerank(
-                query,
-                copy.deepcopy(fused_hits),
-                model_name=_cer_cfg["model"],
-                top_n=_cer_cfg["top_n"],
-            ),
-            fallback=fused_hits,
-        )
+        with _stage("rerank"):
+            hits = _cross_encoder_rerank_stage(query, hits, _cer_cfg, degraded_legs)
 
     # The candidates arrive folded (upstream #2593: _finalize_candidate_hits lists a passage's other copies under
     # ``also_in``). Counted with those copies, this is what the vector pool actually ranked.
@@ -952,8 +960,9 @@ def search_memories(
             Media assets carry no drawer row, so they are never hidden.
         include_trace: when True the result carries ``trace`` with the wall-clock time of
             each stage of this call: ``stages_ms`` (``embed``, ``vector``, ``bm25``,
-            ``graph``, ``rrf``, ``filters``), ``total_ms`` for the whole call (widening
-            repeats included), ``unattributed_ms`` (``total_ms`` less the stages) and
+            ``graph``, ``rrf``, ``rerank``, ``filters``), ``total_ms`` for the whole call
+            (widening repeats included), ``unattributed_ms`` (``total_ms`` less the
+            stages) and
             ``tolerance_ms``, the bound on ``unattributed_ms``: ``max(5 ms, 10% of
             total_ms)``. Stage times are exclusive, so they add up. See
             ``mempalace.stage_trace``.
