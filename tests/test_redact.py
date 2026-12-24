@@ -3677,3 +3677,337 @@ def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
     once = redact(build(k))
     assert k not in once
     assert redact(once) == once
+
+
+# 2026-12-24 (row f295c831): a renewal notice read in a session printed a city account number and
+# its PIN in prose; the PIN-name rule above takes only "PIN: 4821" / "pin=4821". All numbers here
+# are made up.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Your PIN is 4821.", "Your PIN is [redacted code]."),
+        ("your PIN number is 482193", "your PIN number is [redacted code]"),
+        ("the PIN for it: 4821", "the PIN for it: [redacted code]"),
+        ("PIN 4821 works", "PIN [redacted code] works"),
+        ("Use passcode 90210 to sign in", "Use passcode [redacted code] to sign in"),
+        ("4821 is your PIN", "[redacted code] is your PIN"),
+        ("| PIN | 4821 |", "| PIN | [redacted code] |"),
+        ("\\nPIN\\t4821\\n", "\\nPIN\\t[redacted code]\\n"),
+    ],
+)
+def test_a_pin_in_prose_is_redacted(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "City account number 000-111-2223 and PIN 9876 are on the notice.",
+            "City account number [redacted code] and PIN [redacted code] are on the notice.",
+        ),
+        (
+            "Account #: 0001112223, PIN: 9876",
+            "Account #: [redacted code], PIN: [redacted assignment]",
+        ),
+        (
+            "| Account number | 000111222 |\\n| PIN | 9876 |",
+            "| Account number | [redacted code] |\\n| PIN | [redacted code] |",
+        ),
+        (
+            "Your PIN is 9876 for account no. 000 111 222.",
+            "Your PIN is [redacted code] for account no. [redacted code].",
+        ),
+    ],
+)
+def test_an_account_number_beside_a_pin_is_redacted_with_it(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "account number 000111222 is on the invoice",  # no PIN near it: an order or bill number
+        "solder PIN 13 to the header",  # too few digits for a PIN
+        "the pin 4821 on the header",  # lower-case pin alone is a header pin
+        "PIN [redacted code] stays",
+        "pinned 4821 items",
+        "spinning 4821 rpm",
+    ],
+)
+def test_pin_prose_rule_leaves_what_is_not_a_pin(text):
+    assert redact(text) is text
+
+
+def test_an_account_number_far_from_a_pin_word_stays():
+    """Only a PIN word within reach (200 characters either side) makes an account number part of a pair."""
+    text = (
+        "account number 000111222 is on the invoice. "
+        + "Filler words here. " * 12
+        + "Your PIN is 9876."
+    )
+    assert redact(text) == text.replace("9876", "[redacted code]")
+
+
+# xreview r1 on #809: the reviewer's own inputs (numbers made up).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your account number is 123456 and your Pin is 4821.",
+            "Your account number is [redacted code] and your Pin is [redacted code].",
+        ),
+        (
+            '{"text":"Your account number is 123456 and your Pin is 4821.\\n"}',
+            '{"text":"Your account number is [redacted code] and your Pin is [redacted code].\\n"}',
+        ),
+        (
+            "Your account number is\n123456 and your PIN is\n4821.",
+            "Your account number is\n[redacted code] and your PIN is\n[redacted code].",
+        ),
+        ("| PIN |\n| --- |\n| 4821 |", "| PIN |\n| --- |\n| [redacted code] |"),
+        (
+            "Your PIN for the city utility account is 4821.",
+            "Your PIN for the city utility account is [redacted code].",
+        ),
+        (
+            '{"text":"Your PIN for the city utility account is \\"4821\\".\\n"}',
+            '{"text":"Your PIN for the city utility account is \\"[redacted code]\\".\\n"}',
+        ),
+    ],
+)
+def test_pin_prose_r1_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_pin_prose_reaches_through_a_placeholder_and_settles():
+    """xreview r3 #3: a placeholder already written does not hide what follows it; a second pass changes nothing."""
+    text = "PIN [redacted code], year 2024"
+    assert redact(text) == "PIN [redacted code], year [redacted code]"
+    assert redact(redact(text)) == redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN.\n" + ("7 " * 200_000) + "X",
+        "PIN.\n" * 40_000 + "." * 201 + "account number 12345.\n" * 25_000,
+        "PIN.\n" + ("7." * 200_000) + "X",
+    ],
+    ids=["spaced-digits", "many-cues-many-accounts", "dotted-digits"],
+)
+def test_pin_prose_is_linear_on_hostile_input(text):
+    import time
+
+    t = time.perf_counter()
+    out = redact(text)
+    assert time.perf_counter() - t < 10.0
+    assert redact(out) == out
+
+
+# xreview r2 on #809: the reviewer's own inputs (numbers made up).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Your PIN No. is 4821.", "Your PIN No. is [redacted code]."),
+        ("Your PIN # is 4821.", "Your PIN # is [redacted code]."),
+        ("4821\nis your PIN.", "[redacted code]\nis your PIN."),
+        ('{"text":"4821\\nis your PIN."}', '{"text":"[redacted code]\\nis your PIN."}'),
+        (
+            "123456 is your account number; your PIN is 4821.",
+            "[redacted code] is your account number; your PIN is [redacted code].",
+        ),
+        (
+            '{"text":"123456\\nis your account number and 4821 is your PIN.\\n"}',
+            '{"text":"[redacted code]\\nis your account number and [redacted code] is your PIN.\\n"}',
+        ),
+    ],
+)
+def test_pin_prose_r2_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_an_account_number_before_its_label_stays_without_a_pin_word():
+    text = "123456 is your account number for the order."
+    assert redact(text) is text
+
+
+# xreview r3 on #809: the reviewer's own inputs (numbers made up). Every 4+ digit run in the window after a
+# PIN word is taken, not only the first.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for account 123456 is 4821.",
+            "Your PIN for account [redacted code] is [redacted code].",
+        ),
+        (
+            "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |",
+            "| Account number | PIN |\n| --- | --- |\n| [redacted code] | [redacted code] |",
+        ),
+        (
+            "Your PIN for account [redacted code] is 4821.",
+            "Your PIN for account [redacted code] is [redacted code].",
+        ),
+        (
+            "Your PIN for the city utility account [redacted code] is 4821.",
+            "Your PIN for the city utility account [redacted code] is [redacted code].",
+        ),
+        (
+            '{"text":"| Account number | PIN |\\n| --- | --- |\\n| 123456 | 4821 |\\n"}',
+            '{"text":"| Account number | PIN |\\n| --- | --- |\\n| [redacted code] | [redacted code] |\\n"}',
+        ),
+    ],
+)
+def test_pin_prose_r3_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN " * 50_000 + "1" * 300_000,
+        "4821 is your " + "a" * 780_000 + "! PIN.",
+        "PIN " + "[redacted code] " * 40_000 + "x",
+    ],
+    ids=["many-cues-one-long-run", "long-adjective", "many-placeholders"],
+)
+def test_pin_window_is_not_quadratic(text):
+    import time
+
+    t = time.perf_counter()
+    redact(text)
+    assert time.perf_counter() - t < 10.0
+
+
+def test_dense_pin_words_do_not_stretch_the_window():
+    """Each window spends its own budget from its own PIN word: a hundred PIN words in a row reach no
+    further than the last one's window (a fresh budget per word let them reach 100 x 48 characters)."""
+    text = "PIN " * 100 + "x" * 200 + " 12345 is the order."
+    assert redact(text) is text
+    near = "PIN " * 100 + "x" * 100 + " 12345 is the order."
+    assert redact(near) == near.replace("12345", "[redacted code]")
+
+
+# xreview r4 on #809: the window is the rest of the paragraph after a PIN word (to a blank line, at most
+# _PIN_GAP characters of content); whitespace and table punctuation are free.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for the City of Springfield water utility account is 4821.",
+            "Your PIN for the City of Springfield water utility account is [redacted code].",
+        ),
+        (
+            "| Account number | PIN |\n| -------------------- | -------------------- |\n| 123456 | 4821 |",
+            "| Account number | PIN |\n| -------------------- | -------------------- |\n"
+            "| [redacted code] | [redacted code] |",
+        ),
+        (
+            '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n| 123456 | 4821 |"}',
+            '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n'
+            '| [redacted code] | [redacted code] |"}',
+        ),
+        (
+            "Your PIN for your account with the City of Springfield Department of Water and Power,"
+            " which you opened in the spring, is 4821.",
+            "Your PIN for your account with the City of Springfield Department of Water and Power,"
+            " which you opened in the spring, is [redacted code].",
+        ),
+    ],
+)
+def test_pin_prose_r4_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_the_pin_window_ends_at_a_blank_line():
+    """A paragraph break (real, or escaped in a raw JSONL line) ends the window: the next paragraph's
+    numbers stay."""
+    assert (
+        redact("Your PIN is 4821.\n\nRent is 1500.")
+        == "Your PIN is [redacted code].\n\nRent is 1500."
+    )
+    raw = '{"text":"Your PIN is 4821.\\n\\nRent is 1500."}'
+    assert redact(raw) == '{"text":"Your PIN is [redacted code].\\n\\nRent is 1500."}'
+
+
+def test_the_pin_window_takes_other_numbers_in_its_paragraph():
+    """The documented bound (xreview r4 #5): numbers after a PIN word in the same paragraph are taken."""
+    text = "Your PIN was changed in 2024. Your rent is 1500 per month."
+    assert (
+        redact(text)
+        == "Your PIN was changed in [redacted code]. Your rent is [redacted code] per month."
+    )
+
+
+def test_the_pin_window_does_not_spend_on_table_punctuation_or_padding():
+    """A separator row of any width and a space-padded column cost the window nothing."""
+    dashes = (
+        "| Account number | PIN |\n| " + "-" * 100 + " | " + "-" * 100 + " |\n| 123456 | 4821 |"
+    )
+    assert redact(dashes).endswith("| [redacted code] | [redacted code] |")
+    padded = "Account number" + " " * 90 + "PIN\n" + "123456" + " " * 200 + "4821"
+    assert redact(padded).endswith("[redacted code]" + " " * 200 + "[redacted code]")
+
+
+# xreview r5 on #809: a PIN printed after a paragraph break below its notice, an account label with an
+# abbreviation's period, a PIN read out digit by digit with commas.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for online access is shown below.\n\n**4821**",
+            "Your PIN for online access is shown below.\n\n**[redacted code]**",
+        ),
+        (
+            '{"text":"Your PIN for online access is shown below.\\n\\n**4821**"}',
+            '{"text":"Your PIN for online access is shown below.\\n\\n**[redacted code]**"}',
+        ),
+        (
+            "Your PIN is shown below.\n\n\n4821",
+            "Your PIN is shown below.\n\n\n[redacted code]",
+        ),
+        (
+            "Your old PIN 1234 is retired. Your new PIN is shown below.\n\n4821",
+            "Your old PIN [redacted code] is retired. Your new PIN is shown below.\n\n[redacted code]",
+        ),
+        (
+            "Your account number (Customer No.) is 123456; your PIN is 4821.",
+            "Your account number (Customer No.) is [redacted code]; your PIN is [redacted code].",
+        ),
+        (
+            "Acct. No. 123456, PIN 4821",
+            "Acct. No. [redacted code], PIN [redacted code]",
+        ),
+        ("Your PIN is 4, 8, 2, 1.", "Your PIN is [redacted code]."),
+        ("Your PIN is 4,8,2,1.", "Your PIN is [redacted code]."),
+    ],
+)
+def test_pin_prose_r5_bypasses_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_the_pin_window_crosses_one_paragraph_break_only_when_it_has_taken_nothing():
+    """A notice whose PIN sits in the next paragraph is taken; a window that took its PIN still ends at
+    the break, and an empty window crosses one break, not two."""
+    assert (
+        redact("Your PIN is 4821.\n\nRent is 1500.")
+        == "Your PIN is [redacted code].\n\nRent is 1500."
+    )
+    assert (
+        redact("Your PIN is shown below.\n\nSee the card.\n\nRent is 1500.")
+        == "Your PIN is shown below.\n\nSee the card.\n\nRent is 1500."
+    )
+
+
+def test_comma_separated_thousands_are_not_a_spelled_pin():
+    """The comma form takes single digits only: an amount with thousands separators keeps its digits
+    apart from the 4+ digit rule (1,500 holds no 4-digit run)."""
+    assert redact("Your PIN is 4821. Rent is 1,500 or 12,500.") == (
+        "Your PIN is [redacted code]. Rent is 1,500 or 12,500."
+    )
