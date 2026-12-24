@@ -4324,3 +4324,59 @@ def test_a_replacement_never_completes_a_larger_placeholder():
     once = _redact_pin_prose(text)
     assert once == "Account 123456\n\n" + "x" * 188 + " [redacted PIN [redacted code] PIN"
     assert _redact_pin_prose(once) == once
+
+
+# xreview r5 on #811: a PIN written one digit per table cell, per backticked or bold digit, or one digit per
+# line or table row is one run; the pass is still its own fixed point on each.
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        (
+            "| Credential | Digit 1 | Digit 2 | Digit 3 | Digit 4 |\n|---|---|---|---|---|\n| PIN | 4 | 8 | 2 | 1 |",
+            "| Credential | Digit 1 | Digit 2 | Digit 3 | Digit 4 |\n|---|---|---|---|---|\n| PIN | [redacted code] |",
+        ),
+        ("Your PIN is `4` `8` `2` `1`.", "Your PIN is `[redacted code]`."),
+        ("Your PIN is **4** **8** **2** **1**.", "Your PIN is **[redacted code]**."),
+        ("Your PIN is 4|8|2|1.", "Your PIN is [redacted code]."),
+        ("Your PIN:\n4\n8\n2\n1\n\nThanks.", "Your PIN:\n[redacted code]\n\nThanks."),
+        ("| PIN |\n|---|\n| 4 |\n| 8 |\n| 2 |\n| 1 |", "| PIN |\n|---|\n| [redacted code] |"),
+        ("Your PIN:\\n4\\n8\\n2\\n1\\n\\nThanks.", "Your PIN:\\n[redacted code]\\n\\nThanks."),
+    ],
+    ids=[
+        "digit-cells",
+        "backticked-digits",
+        "bold-digits",
+        "bare-pipes",
+        "digit-lines",
+        "digit-rows",
+        "escaped-lines",
+    ],
+)
+def test_a_pin_spread_over_cells_or_lines_is_one_run(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert redact(text) == want
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once
+
+
+def test_a_blank_line_still_ends_a_run():
+    # one line break may join digit groups; a paragraph break never does
+    gap = "x" * 170
+    text = "4\n\n8\n\n2\n\n1 " + gap + " PIN"
+    assert redact(text) == text
+
+
+# xreview r5 on #811: a customer or client number labels an account number as "account" does.
+@pytest.mark.parametrize(
+    "label",
+    ["(Customer No.) ", "Customer number: ", "Cust. No. ", "Client ID ", "Customer # "],
+)
+def test_a_customer_number_beside_a_pin_is_taken(label):
+    text = label + "123456\n\nYour PIN is 4821."
+    assert redact(text) == label + "[redacted code]\n\nYour PIN is [redacted code]."
+
+
+def test_a_customer_number_alone_stays():
+    text = "(Customer No.) 123456\n\nThanks for your order."
+    assert redact(text) == text
