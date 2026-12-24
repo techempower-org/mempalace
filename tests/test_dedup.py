@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from mempalace import dedup
 
@@ -345,3 +346,59 @@ def test_dedup_source_group_reads_a_large_source_in_batches():
 
 def test_get_batch_size_fits_the_postgres_parameter_limit():
     assert 0 < dedup.GET_BATCH_SIZE < 65535
+
+
+class _UnorderedCollection:
+    """A backend whose get(ids=...) returns rows in its own order, not the order asked
+    (postgres: an unpaged ``id IN (...)`` has no ORDER BY), and may miss an id."""
+
+    def __init__(self, docs, reverse, missing=()):
+        self.docs, self.reverse, self.missing = docs, reverse, set(missing)
+
+    def get(self, ids=None, include=None, **_):
+        rows = sorted((i for i in ids if i not in self.missing), reverse=self.reverse)
+        return {
+            "ids": rows,
+            "documents": [self.docs[i] for i in rows],
+            "metadatas": [{"wing": "a"} for _ in rows],
+        }
+
+    def query(self, query_texts, n_results, include):
+        # Every equal text is a near-exact match of every other. All of them come back
+        # (n_results ignored) so the test turns only on which drawer the sort puts first.
+        hits = sorted(i for i, d in self.docs.items() if d == query_texts[0])
+        return {"ids": [hits], "distances": [[0.01] * len(hits)]}
+
+    def delete(self, ids):
+        raise AssertionError("a dry run must not delete")
+
+
+@pytest.mark.parametrize("batch", [1, 2, 5000])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_dedup_source_group_keeps_the_same_drawer_whatever_order_the_backend_returns(
+    monkeypatch, batch, reverse
+):
+    """Equal-length duplicates: the drawer kept is the smallest id, whatever order the
+    backend returns rows in and however the ids are batched, so a dry run names the
+    drawers a live run would delete."""
+    monkeypatch.setattr(dedup, "GET_BATCH_SIZE", batch)
+    text = "the same exchange mined twice, long enough to compare"
+    docs = {
+        "d3": text,
+        "d1": text,
+        "d2": text,
+        "d0": "a different and much longer drawer that stays",
+    }
+    col = _UnorderedCollection(docs, reverse=reverse)
+    kept, deleted = dedup.dedup_source_group(col, ["d3", "d1", "d2", "d0"], threshold=0.15)
+    assert sorted(kept) == ["d0", "d1"]
+    assert sorted(deleted) == ["d2", "d3"]
+
+
+def test_dedup_source_group_skips_an_id_the_backend_does_not_return():
+    """A drawer gone between grouping and reading is neither kept nor deleted."""
+    text = "a drawer with enough text to be compared at all"
+    docs = {"d1": text, "d2": "another drawer, different and with enough text"}
+    col = _UnorderedCollection(docs, reverse=False, missing={"d2"})
+    kept, deleted = dedup.dedup_source_group(col, ["d1", "d2"], threshold=0.15)
+    assert kept == ["d1"] and deleted == []
