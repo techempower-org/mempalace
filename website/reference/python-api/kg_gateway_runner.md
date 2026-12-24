@@ -149,16 +149,19 @@ def spent_day(self, day: str) -> float
 #### `starts_since`
 
 ```python
-def starts_since(self, ts: float, exclude: Optional[int] = None) -> List[float]
+def starts_since(self, ts: float, sent_only: bool = False) -> List[float]
 ```
 
-#### `restamp`
+Starts in the window: every reservation (admission, conservative), or only confirmed sends.
+
+#### `mark_sent`
 
 ```python
-def restamp(self, call_id: int, ts: float) -> None
+def mark_sent(self, call_id: int, ts: float) -> None
 ```
 
-The call's start is when it is sent, not when it was admitted (r2 #3).
+The call's start is when it is sent, not when it was admitted (r2 #3), and it now counts as a
+send at other calls' confirmation (r3 #1).
 
 #### `drop_unsent`
 
@@ -167,6 +170,7 @@ def drop_unsent(self, call_id: int) -> None
 ```
 
 A call that lost its pacer slot before the send: nothing went out, so no row (and no start) stays.
+Only a reservation never marked sent and never settled is removed (r3 #2).
 
 #### `reserve`
 
@@ -284,8 +288,9 @@ def confirm_start(self, call_id: int) -> bool
 ```
 
 Right before the send, with no await between this and it (r2 #3): the kill switch and the
-deadline again, and the pacer counted on starts as they are now, this call left out. True
-re-stamps the call's start to now; False removes the unsent call so it is admitted again.
+deadline again, and the pacer counted on confirmed sends only (r3 #1: counting other calls'
+unsent reservations let two slow rechecks drop each other forever). True marks the call sent
+at now; False removes the unsent call so it is admitted again.
 
 ### `class Reply`
 

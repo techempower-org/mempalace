@@ -745,6 +745,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
+- **opt-in KG extraction through a gateway, with hard spend caps, pacing, a kill switch and exclusions** (`HEAD` — pending resolution)
+  mempalace-kg-gateway (mempalace/kg_gateway_runner.py) drains the
+  extraction queue through a gateway model instead of a local one. It claims
+  only rows queued at or after a configured cutoff, newest first. Each drawer
+  gets one call with the write-through prompt, its predicate rule closed to
+  the 39 canonical relations. Triples go through the local worker's write
+  path and carry a new optional edge property, extractor, which is omitted by
+  default, so the local worker's Cypher is unchanged. Before every call,
+  retries included, the runner checks a kill-switch file, a deadline, a total
+  cap and a day cap, then a pacer (at most 50 starts in any 60 s, at most 2
+  in flight; both are ceilings). Each call's worst case (prompt bytes as
+  tokens plus max_tokens out) is reserved in a SQLite ledger before the call
+  is sent and settled from the response's usage. A timeout, a 5xx, or missing or
+  incomplete usage keeps the reservation, so the caps hold with calls in flight and
+  across restarts. A parse failure is retried once, then the drawer is
+  skipped and counted, with nothing written. Exclusions:
+  skip wings, a secret judgement, private source paths, secret-pattern hits
+  and text that redaction changes. These drawers are never sent; the
+  exclusions run again on the row right before each send, the parse retry
+  included, and a drawer whose text changed meanwhile is not sent. The key
+  comes only from a private file; logs carry fingerprints and counts. Ships
+  with a disabled user unit, an example env, --check/--status for a daily
+  check, and --rollback-edges (counts only unless --commit) to remove exactly
+  the tagged edges. All limits are required config. Output follows
+  docs/specs/kg-triple-extraction.md, which this change updates (open
+  questions 1, 3 and 4): canonical mapping must be on, only the 39 canonical
+  relations are written (a predicate mapping to other is dropped and
+  counted), and a re-queued drawer whose text is unchanged is skipped without
+  a call.
+
+  *Tests:* 140 (test_kg_gateway_runner.py 139, test_kg_gateway_runner_live.py 1)
+  *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
+
+
 - **--json on every CLI verb; text-only verbs answer it with one JSON envelope** ([`476dd45`](https://github.com/techempower-org/mempalace/commit/476dd45))
   Every leaf verb now takes ``--json`` / ``-j`` (and ``--quiet`` / ``-q``),
   before or after the verb. Before this, 26 leaves under two-level parents
