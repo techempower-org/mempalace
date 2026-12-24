@@ -37,7 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   nothing; a placeholder up to a 63-character vault label is never cut
   into). A run is 4+ digits in all, letters before or after it allowed
   ("PIN 4821abc"), its groups split by up to three spaces (any horizontal
-  space: no-break, en, em, thin, ideographic ...) or by one hyphen, dash,
+  space: no-break, en, em, thin, ideographic ..., or a tab) or by one
+  hyphen, dash,
   dot, slash or comma with
   up to two spaces each side ("4 8 2 1" with no-break spaces,
   "123 / 456 / 789"); "1,500" is a run as "1500" is. Account numbers use
@@ -53,7 +54,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   forward windows are one walk, and each backward window stops at the
   previous PIN word.
 
-  *Tests:* test_redact.py (the two forms above, raw JSONL and dash variants; the next paragraph is reached and the one after is not; the backward reach is bounded by content; four adversarial inputs under 10 s; no-break, narrow and thin spaces, dashes, dots and slashes in a PIN or an account number, also an account number in the paragraph before; a grouped amount in a window goes like a plain one and stays outside one; five long grouped sequences under 10 s; spaced separators and the pass's own fixed point at the backward window's edge; Unicode spaces on both sides and as a blank line; long vault placeholders on both sides and digits inside one kept; runs followed by letters; a PIN run wider than its account number; the pass's own fixed point (an account brought into reach by a replaced run, runs glued to a PIN word or an account label, the reverse form after two marks); Unicode spaces between digit groups; a PIN word or an account label inside a placeholder; five digits for an account number; the earlier blank-line tests updated to the new bound)
+  *Tests:* test_redact.py (the two forms above, raw JSONL and dash variants; the next paragraph is reached and the one after is not; the backward reach is bounded by content; four adversarial inputs under 10 s; no-break, narrow and thin spaces, dashes, dots and slashes in a PIN or an account number, also an account number in the paragraph before; a grouped amount in a window goes like a plain one and stays outside one; five long grouped sequences under 10 s; spaced separators and the pass's own fixed point at the backward window's edge; Unicode spaces on both sides and as a blank line; long vault placeholders on both sides and digits inside one kept; runs followed by letters; a PIN run wider than its account number; the pass's own fixed point (an account brought into reach by a replaced run, runs glued to a PIN word or an account label, the reverse form after two marks); Unicode spaces between digit groups; a PIN word or an account label inside a placeholder; five digits for an account number; tabs, real and escaped, between digit groups; a replacement that would close an earlier "[redacted"; the earlier blank-line tests updated to the new bound)
   *Files:* `mempalace/redact.py`, `tests/test_redact.py`
 
 
