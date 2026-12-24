@@ -130,7 +130,7 @@ def test_an_append_during_an_incremental_jsonl_read_is_mined_next_run(tmp_path, 
     palace = str(tmp_path / "palace")
     seen = []
     _append_during(
-        monkeypatch, "read_claude_code_jsonl", path, _session_lines("LATETAIL", 2, start=4), seen
+        monkeypatch, "read_bounded", path, _session_lines("LATETAIL", 2, start=4), seen
     )
 
     mine_convos(str(convos), palace, wing="w")
