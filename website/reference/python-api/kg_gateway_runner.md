@@ -163,6 +163,14 @@ def mark_sent(self, call_id: int, ts: float) -> None
 The call's start is when it is sent, not when it was admitted (r2 #3), and it now counts as a
 send at other calls' confirmation (r3 #1).
 
+#### `call_day`
+
+```python
+def call_day(self, call_id: int) -> Optional[str]
+```
+
+The day a call's reservation is booked on (None when the row is gone).
+
 #### `drop_unsent`
 
 ```python
@@ -289,8 +297,10 @@ def confirm_start(self, call_id: int) -> bool
 
 Right before the send, with no await between this and it (r2 #3): the kill switch and the
 deadline again, and the pacer counted on confirmed sends only (r3 #1: counting other calls'
-unsent reservations let two slow rechecks drop each other forever). True marks the call sent
-at now; False removes the unsent call so it is admitted again.
+unsent reservations let two slow rechecks drop each other forever), and the day: a call admitted
+before local midnight and confirmed after it is booked on the old day, which today's cap would
+never count (r4 #1). True marks the call sent at now; False removes the unsent call so it is
+admitted again (against today's cap).
 
 ### `class Reply`
 

@@ -755,7 +755,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default, so the local worker's Cypher is unchanged. Before every call,
   retries included, the runner checks a kill-switch file, a deadline, a total
   cap and a day cap, then a pacer (at most 50 starts in any 60 s, at most 2
-  in flight; both are ceilings). Each call's worst case (prompt bytes as
+  in flight; both are ceilings). Right before the send the kill switch, the
+  deadline, the pacer (confirmed sends only) and the day are checked again: a
+  call admitted before local midnight and confirmed after it is admitted
+  again, against the new day's cap. Each call's worst case (prompt bytes as
   tokens plus max_tokens out) is reserved in a SQLite ledger before the call
   is sent and settled from the response's usage. A timeout, a 5xx, or missing or
   incomplete usage keeps the reservation, so the caps hold with calls in flight and
@@ -775,7 +778,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
 
-  *Tests:* 140 (test_kg_gateway_runner.py 139, test_kg_gateway_runner_live.py 1)
+  *Tests:* 143 (test_kg_gateway_runner.py 142, test_kg_gateway_runner_live.py 1)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 
