@@ -364,6 +364,40 @@ from mempalace.stage_trace import STAGES, stage, tracing  # noqa: E402
 _SLOW_S = 0.25
 
 
+class _FakeClock:
+    """``stage_trace``'s ``time`` in the slow-stage tests: only the stand-in's ``sleep`` advances ``perf_counter``,
+    so every other stage measures 0 ms. With the real clock a loaded host (a lane host running two suites) grew the
+    other stages until the 250 ms stand-in was under half the call (#804's suite on gpu0: 2 of these tests failed;
+    15 runs on an idle host passed)."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def perf_counter(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    import mempalace.stage_trace as stage_trace_mod
+
+    clock = _FakeClock()
+    monkeypatch.setattr(stage_trace_mod, "time", clock)
+    return clock
+
+
+def _assert_only_the_stand_in_took_time(trace, stage_name):
+    """The fake clock is what the trace read: the stand-in's 250 ms is the whole call."""
+    assert trace["stages_ms"][stage_name] == pytest.approx(_SLOW_S * 1000)
+    assert trace["total_ms"] == pytest.approx(_SLOW_S * 1000)
+
+
 def _traced(palace, **kwargs):
     result = _search("JWT auth tokens", palace, n_results=3, include_trace=True, **kwargs)
     return result["trace"]
@@ -397,13 +431,15 @@ class TestStageTiming:
             ("bm25", "_hybrid_rank"),
         ],
     )
-    def test_slow_stand_in_stage_dominates(self, tmp_path, monkeypatch, stage_name, patch_target):
+    def test_slow_stand_in_stage_dominates(
+        self, tmp_path, monkeypatch, fake_clock, stage_name, patch_target
+    ):
         palace = str(tmp_path / "palace")
         _seed_drawers(palace)
         real = getattr(searcher_mod, patch_target)
 
         def slow(*args, **kwargs):
-            time.sleep(_SLOW_S)
+            fake_clock.sleep(_SLOW_S)
             return real(*args, **kwargs)
 
         monkeypatch.setattr(searcher_mod, patch_target, slow)
@@ -414,8 +450,11 @@ class TestStageTiming:
         assert trace["stages_ms"][stage_name] >= _SLOW_S * 1000 * 0.9
         # no other stage came near it: the slow stage dominates the call
         assert trace["stages_ms"][stage_name] > 0.5 * trace["total_ms"]
+        _assert_only_the_stand_in_took_time(trace, stage_name)
 
-    def test_slow_embed_stage_dominates_and_is_not_counted_as_vector(self, tmp_path, monkeypatch):
+    def test_slow_embed_stage_dominates_and_is_not_counted_as_vector(
+        self, tmp_path, monkeypatch, fake_clock
+    ):
         from mempalace.backends import embedding_wrapper
 
         palace = str(tmp_path / "palace")
@@ -423,7 +462,7 @@ class TestStageTiming:
         real = embedding_wrapper._embed_texts
 
         def slow(*args, **kwargs):
-            time.sleep(_SLOW_S)
+            fake_clock.sleep(_SLOW_S)
             return real(*args, **kwargs)
 
         monkeypatch.setattr(embedding_wrapper, "_embed_texts", slow)
@@ -433,27 +472,29 @@ class TestStageTiming:
         assert trace["stages_ms"]["embed"] > 0.5 * trace["total_ms"]
         # embed runs inside the vector query; exclusive time keeps it out of vector
         assert trace["stages_ms"]["vector"] < _SLOW_S * 1000 * 0.5
+        _assert_only_the_stand_in_took_time(trace, "embed")
 
-    def test_slow_graph_stage_dominates(self, tmp_path, monkeypatch):
+    def test_slow_graph_stage_dominates(self, tmp_path, monkeypatch, fake_clock):
         palace = str(tmp_path / "palace")
         _seed_drawers(palace)
 
         def slow_hybrid_merger(*args, **kwargs):
-            time.sleep(_SLOW_S)  # graph expansion's stand-in; adds no candidates
+            fake_clock.sleep(_SLOW_S)  # graph expansion's stand-in; adds no candidates
 
         monkeypatch.setitem(searcher_mod._CANDIDATE_MERGERS, "hybrid", slow_hybrid_merger)
         trace = _traced(palace, candidate_strategy="hybrid")
         _assert_sums_to_call(trace)
         assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "graph"
         assert trace["stages_ms"]["graph"] > 0.5 * trace["total_ms"]
+        _assert_only_the_stand_in_took_time(trace, "graph")
 
-    def test_slow_fusion_stage_dominates(self, tmp_path, monkeypatch):
+    def test_slow_fusion_stage_dominates(self, tmp_path, monkeypatch, fake_clock):
         palace = str(tmp_path / "palace")
         _seed_drawers(palace)
         real = searcher_mod._FUSION_RANKERS["rrf"]
 
         def slow(*args, **kwargs):
-            time.sleep(_SLOW_S)
+            fake_clock.sleep(_SLOW_S)
             return real(*args, **kwargs)
 
         monkeypatch.setitem(searcher_mod._FUSION_RANKERS, "rrf", slow)
@@ -461,6 +502,7 @@ class TestStageTiming:
         _assert_sums_to_call(trace)
         assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "rrf"
         assert trace["stages_ms"]["rrf"] > 0.5 * trace["total_ms"]
+        _assert_only_the_stand_in_took_time(trace, "rrf")
 
 
 class TestStageTraceUnit:
