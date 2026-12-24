@@ -3677,3 +3677,63 @@ def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
     once = redact(build(k))
     assert k not in once
     assert redact(once) == once
+
+
+# 2026-12-24 (row f295c831): a renewal notice read in a session printed a city account number and
+# its PIN in prose; the PIN-name rule above takes only "PIN: 4821" / "pin=4821". All numbers here
+# are made up.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Your PIN is 4821.", "Your PIN is [redacted code]."),
+        ("your PIN number is 482193", "your PIN number is [redacted code]"),
+        ("the PIN for it: 4821", "the PIN for it: [redacted code]"),
+        ("PIN 4821 works", "PIN [redacted code] works"),
+        ("Use passcode 90210 to sign in", "Use passcode [redacted code] to sign in"),
+        ("4821 is your PIN", "[redacted code] is your PIN"),
+        ("| PIN | 4821 |", "| PIN | [redacted code] |"),
+        ("\\nPIN\\t4821\\n", "\\nPIN\\t[redacted code]\\n"),
+    ],
+)
+def test_a_pin_in_prose_is_redacted(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "City account number 000-111-2223 and PIN 9876 are on the notice.",
+            "City account number [redacted code] and PIN [redacted code] are on the notice.",
+        ),
+        (
+            "Account #: 0001112223, PIN: 9876",
+            "Account #: [redacted code], PIN: [redacted assignment]",
+        ),
+        (
+            "| Account number | 000111222 |\\n| PIN | 9876 |",
+            "| Account number | [redacted code] |\\n| PIN | [redacted code] |",
+        ),
+        (
+            "Your PIN is 9876 for account no. 000 111 222.",
+            "Your PIN is [redacted code] for account no. [redacted code].",
+        ),
+    ],
+)
+def test_an_account_number_beside_a_pin_is_redacted_with_it(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "account number 000111222 is on the invoice",  # no PIN near it: an order or bill number
+        "solder PIN 13 to the header",  # too few digits for a PIN
+        "the pin 4821 on the header",  # lower-case pin alone is a header pin
+        "PIN [redacted code] stays",
+        "pinned 4821 items",
+        "spinning 4821 rpm",
+    ],
+)
+def test_pin_prose_rule_leaves_what_is_not_a_pin(text):
+    assert redact(text) is text
