@@ -1,4 +1,4 @@
-"""A resumed mine parse peaks at about 2x its transcript (about 3x for user-heavy text), plus O(tail).
+"""A resumed mine parse peaks at about 2x its transcript, user-heavy text included, plus O(tail).
 
 The incremental read parses only the bytes after its checkpoint, yet
 a resumed mine held a whole-transcript-sized state on top of the transcript it
@@ -25,6 +25,7 @@ Fixtures are fake sessions built at run time.
 
 import gc
 import json
+import os
 import sys
 import tracemalloc
 
@@ -232,11 +233,11 @@ def grown_user_heavy(tmp_path, cp_dir, no_speller):
     return path, len(tail)
 
 
-def test_a_resumed_read_of_user_heavy_text_holds_about_three_transcripts(grown_user_heavy, fed):
-    """Round 1 review: user text is stored raw and rendered at read time, so for a transcript that is mostly
-    user turns the read holds the stored pieces, the rendered user text and the joined transcript at once:
-    about three times the transcript, not two. Pinned at that measured bound (3x plus the tail allowance);
-    rendering and dropping each piece as it is joined is follow-up work."""
+def test_a_resumed_read_of_user_heavy_text_holds_about_two_transcripts(grown_user_heavy, fed):
+    """User text is stored raw and rendered at read time. A read that kept the stored pieces while it
+    rendered and joined them held three transcripts at once for text that is mostly user turns (3.02x
+    measured, mempalace#759); each stored piece is dropped once rendered, so the bound is the same 2x as
+    for assistant-heavy text."""
     path, tail_bytes = grown_user_heavy
     gc.collect()
     tracemalloc.start()
@@ -250,8 +251,120 @@ def test_a_resumed_read_of_user_heavy_text_holds_about_three_transcripts(grown_u
     assert transcript == normalize_conversations(str(path))[0]
     size = sys.getsizeof(transcript)
     print(f"user-heavy peak/size = {peak / size:.2f}")
-    bound = 3 * size + 4 * tail_bytes + (1 << 20)  # a tight allowance: the measured peak is 3.02x
+    bound = 2 * size + 4 * tail_bytes + (1 << 20)
     assert peak <= bound, (
         f"peak {peak / 2**20:.1f} MiB for a {size / 2**20:.1f} MiB transcript "
         f"and a {tail_bytes / 2**10:.0f} KiB tail (bound {bound / 2**20:.1f} MiB)"
     )
+
+
+def test_draining_render_equals_render_and_empties_its_list():
+    """The renderer the resume uses gives the same text and leaves no piece behind."""
+    pieces = [("a", "one\n"), ("u", "a question"), ("a", "two\n"), ("u", "another")]
+    want = nz._render_pieces(list(pieces), spellcheck=False)
+    work = list(pieces)
+    assert nz._render_pieces_draining(work, spellcheck=False) == want
+    assert work == []
+
+
+def test_a_second_resume_after_the_second_pass_save_gives_the_full_read(grown_user_heavy, fed):
+    """The save after a resume takes the stored pieces in a second pass from the checkpoint: the
+    checkpoint it writes resumes again to the transcript a full read gives."""
+    path, tail_bytes = grown_user_heavy
+    jc.read_claude_code_jsonl(str(path))  # resumes, then saves through the second pass
+    assert fed["bytes"] == tail_bytes
+    more = _user_heavy_turns("more", OLD_TURNS + TAIL_TURNS, 2)
+    with open(path, "ab") as f:
+        f.write(more)
+    fed["bytes"] = 0
+    got, _ = jc.read_claude_code_jsonl(str(path))
+    assert fed["bytes"] == len(more), "the second-pass checkpoint did not resume"
+    assert got == normalize_conversations(str(path))[0]
+
+
+def test_no_save_when_the_stored_pieces_cannot_be_read_again(
+    grown_user_heavy, fed, monkeypatch, caplog
+):
+    """A second pass that finds no checkpoint (not expected under the lock) saves nothing rather than a
+    checkpoint without its stored text: the transcript is still whole, and the next read starts from
+    the old checkpoint."""
+    path, tail_bytes = grown_user_heavy
+    inner = jc._load
+    calls = {"n": 0}
+
+    def first_only(*a, **k):
+        calls["n"] += 1
+        return inner(*a, **k) if calls["n"] == 1 else None
+
+    monkeypatch.setattr(jc, "_load", first_only)
+    ckpt = jc.checkpoint_path(str(path), False)
+    before = open(ckpt, "rb").read()
+    with caplog.at_level("WARNING", logger=jc.logger.name):
+        got, _ = jc.read_claude_code_jsonl(str(path))
+    assert calls["n"] == 2
+    assert got == normalize_conversations(str(path))[0]
+    assert "could not be read again" in caplog.text
+    assert open(ckpt, "rb").read() == before, "a checkpoint was written without the second pass"
+
+
+@pytest.mark.parametrize("where", ["open", "read"])
+def test_an_io_error_inside_the_second_pass_keeps_the_old_checkpoint(
+    grown_user_heavy, fed, monkeypatch, caplog, where
+):
+    """An I/O error inside the second pass's own load (not a stand-in for _load) leaves the old
+    checkpoint in place: the first pass's cleanup of a bad checkpoint does not apply to the second,
+    so the next read still resumes (CodeRabbit on #779, comment 5020350763)."""
+    path, tail_bytes = grown_user_heavy
+    ckpt = jc.checkpoint_path(str(path), False)
+    before = open(ckpt, "rb").read()
+    name = os.path.basename(ckpt)
+    calls = {"n": 0}
+    if where == "open":
+        inner = jc._open_private_file
+
+        def flaky(dfd, n):
+            if n == name:
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError(5, "injected EIO on the second open")
+            return inner(dfd, n)
+
+        monkeypatch.setattr(jc, "_open_private_file", flaky)
+    else:
+        inner = jc._read_record
+
+        def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError(5, "injected EIO on the second read")
+            return inner(*a, **k)
+
+        monkeypatch.setattr(jc, "_read_record", flaky)
+    with caplog.at_level("WARNING", logger=jc.logger.name):
+        got, _ = jc.read_claude_code_jsonl(str(path))
+    assert calls["n"] == 2, "the error was not injected into the second pass"
+    assert got == normalize_conversations(str(path))[0]
+    assert "could not be read again" in caplog.text
+    assert os.path.exists(ckpt), "the second pass deleted the old checkpoint"
+    assert open(ckpt, "rb").read() == before
+
+
+def test_a_bounded_read_whose_stored_pieces_cannot_be_read_again_returns_the_whole_transcript(
+    grown_user_heavy, fed, monkeypatch, caplog
+):
+    """The same failure on a bounded read (#781): the piece cut early saved nothing, so read_bounded reads
+    again without the bound and returns the whole transcript, not the cut piece (xreview #779 r1 item 2)."""
+    path, tail_bytes = grown_user_heavy
+    inner = jc._load
+    calls = {"n": 0}
+
+    def first_only(*a, **k):
+        calls["n"] += 1
+        return inner(*a, **k) if calls["n"] == 1 else None
+
+    monkeypatch.setattr(jc, "_load", first_only)
+    with caplog.at_level("WARNING", logger=jc.logger.name):
+        (got, _), partial = jc.read_bounded(str(path), max_new_bytes=max(1, tail_bytes // 3))
+    assert "could not be read again" in caplog.text
+    assert partial is False
+    assert got == normalize_conversations(str(path))[0]

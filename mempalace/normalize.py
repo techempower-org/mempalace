@@ -1198,20 +1198,42 @@ def _final_block_start(messages: list) -> int:
     return start
 
 
+def _user_text_fixer(spellcheck: bool = True):
+    """The read-time fix for user text: the speller, or None (off, or not installed)."""
+    if not spellcheck:
+        return None
+    try:
+        from mempalace.spellcheck import spellcheck_user_text
+
+        return spellcheck_user_text
+    except ImportError:
+        return None
+
+
+def _render_piece(kind: str, text: str, fix) -> str:
+    return ("> " + (fix(text) if fix is not None else text) + "\n") if kind == "u" else text
+
+
 def _render_pieces(pieces, spellcheck: bool = True) -> str:
     """Join pieces (:func:`_transcript_pieces`) into transcript text."""
-    _fix = None
-    if spellcheck:
-        try:
-            from mempalace.spellcheck import spellcheck_user_text
+    fix = _user_text_fixer(spellcheck)
+    return "".join(_render_piece(kind, text, fix) for kind, text in pieces)
 
-            _fix = spellcheck_user_text
-        except ImportError:
-            _fix = None
-    return "".join(
-        ("> " + (_fix(text) if _fix is not None else text) + "\n") if kind == "u" else text
-        for kind, text in pieces
-    )
+
+def _render_pieces_draining(pieces: list, spellcheck: bool = True) -> str:
+    """:func:`_render_pieces`, emptying ``pieces`` as it goes: each piece is
+    dropped once it is rendered, so for user text (stored raw, rendered here)
+    the read holds the rendered pieces and then the joined transcript, never
+    the stored text as well. The caller must hold no other reference to the
+    pieces' text for that to free anything."""
+    fix = _user_text_fixer(spellcheck)
+    pieces.reverse()
+    out = []
+    while pieces:
+        kind, text = pieces.pop()
+        out.append(_render_piece(kind, text, fix))
+    text = None
+    return "".join(out)
 
 
 def _messages_to_transcript(messages: list, spellcheck: bool = True) -> str:
