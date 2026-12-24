@@ -4111,8 +4111,10 @@ def test_a_grouped_amount_in_a_pin_window_goes_like_a_plain_one():
         "PIN 1. " + "1, " * 150_000 + "x",
         "PIN 1. " + "1\u00a0" * 200_000 + "x",
         "PIN 1. " + "1/" * 200_000 + "x",
+        "PIN 1. " + "1 / " * 100_000 + "x",
+        "PIN 1. " + "1  " * 130_000 + "x",
     ],
-    ids=["comma-space", "no-break-space", "slash"],
+    ids=["comma-space", "no-break-space", "slash", "spaced-slash", "double-space"],
 )
 def test_grouped_runs_are_linear(text):
     """A long grouped sequence with no account label after it: neither the window nor the account form may
