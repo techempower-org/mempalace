@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **a PIN written in prose, and an account number beside it, are redacted** (`HEAD` — pending resolution)
+- **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))
   A renewal notice read in a session printed a city account number and its PIN
   as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
   "pin=4821"), so both passed through (row f295c831). A new late pass,

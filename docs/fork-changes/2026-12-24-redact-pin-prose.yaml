@@ -2,8 +2,7 @@ seq: 248
 id: redact-pin-prose
 date: '2026-12-24'
 bucket: Fixed
-commit: HEAD
-fork_pr: 809
+commit: cf0a6fb
 area: Security
 summary: a PIN written in prose, and an account number beside it, are redacted
 body: |
@@ -38,6 +37,7 @@ body: |
   windows are one left-to-right walk and each reverse form starts only at a
   digit run's first digit.
 tests: test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; xreview r3's — an account-qualified PIN, a two-column table, a PIN after a placeholder; xreview r4's — a 53-character gap, 20-dash and 100-dash table separators, a padded table, a blank line ends the window; xreview r5's — a PIN below its notice after one or two blank lines (also escaped, also after an earlier PIN in the paragraph), Customer No. and Acct. No. labels, comma-spoken digits; an empty window crosses one break, not two; thousands separators are no run; dense PIN words do not stretch the window; six adversarial inputs under 10 s)
+fork_pr: 809
 files:
 - mempalace/redact.py
 - tests/test_redact.py
