@@ -1576,3 +1576,37 @@ def test_a_ledger_from_before_the_sent_flag_counts_its_rows_as_sends(tmp_path):
     assert sorted(led.starts_since(T0 - 1)) == [T0, T0 + 1]
     led.mark_sent(cid, T0 + 2)
     assert sorted(led.starts_since(T0 - 1, sent_only=True)) == [T0, T0 + 2]
+
+
+def test_a_send_confirmed_after_midnight_is_counted_against_the_new_day(tmp_path):
+    """r4 #1: a call admitted at 23:59:59 against yesterday's day cap and confirmed after midnight went out
+    with its reservation booked on yesterday, so today's cap never saw it. Confirmation on another day
+    removes the unsent call so it is admitted again, against today's cap."""
+    cfg = make_cfg(tmp_path, day_cap_usd=0.05)
+    led = G.Ledger(cfg.state_dir / "ledger.sqlite3", cfg.day_tz)
+    midnight = led.next_day_start(T0).timestamp()
+    clock = FakeClock(midnight - 1)
+    gate = G.Gate(cfg, led, clock)
+    call_id, _, wait = gate.try_admit("prompt", "fp")
+    assert call_id is not None and wait == 0.0
+    today = led.day_of(midnight)
+    full = led.reserve(midnight, 0.05, "other")  # today's cap is already spent
+    led.mark_sent(full, midnight)
+    led.settle(full, 0.05, "ok")
+    clock.t = midnight + 1
+    assert gate.confirm_start(call_id) is False
+    assert led.db.execute("SELECT COUNT(*) FROM calls WHERE id = ?", (call_id,)).fetchone()[0] == 0
+    with pytest.raises(G.DayCapped):
+        gate.try_admit("prompt", "fp")
+    assert led.spent_day(today) <= 0.05 + 1e-12
+
+
+def test_a_send_confirmed_the_same_day_is_sent(tmp_path):
+    cfg = make_cfg(tmp_path)
+    led = G.Ledger(cfg.state_dir / "ledger.sqlite3", cfg.day_tz)
+    clock = FakeClock()
+    gate = G.Gate(cfg, led, clock)
+    call_id, _, _ = gate.try_admit("prompt", "fp")
+    clock.t += 5
+    assert gate.confirm_start(call_id) is True
+    assert led.starts_since(T0, sent_only=True) == [T0 + 5]
