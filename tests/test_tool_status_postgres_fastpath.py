@@ -293,12 +293,13 @@ def test_tool_status_postgres_reports_the_recorded_embedder_identity(monkeypatch
     _reset_caches()
     monkeypatch.setattr(mcp_server, "_pg_status_cache", None)
     env = _postgres_env()
-    env["MEMPALACE_COLLECTION_NAME"] = "mempalace_drawers"
+    env["MEMPALACE_COLLECTION_NAME"] = "custom_drawers"  # not the default: no hardcoded name passes
     monkeypatch.setattr(os, "environ", env)
     monkeypatch.setattr(mcp_server._config, "_palace_path_override", str(tmp_path))
     sidecar = os.path.join(str(tmp_path), EMBEDDER_SIDECAR_FILENAME)
     write_embedder_sidecar(sidecar, "mempalace_closets", EmbedderIdentity("embeddinggemma", 768))
-    write_embedder_sidecar(sidecar, "mempalace_drawers", EmbedderIdentity("minilm", 384))
+    write_embedder_sidecar(sidecar, "mempalace_drawers", EmbedderIdentity("embeddinggemma", 768))
+    write_embedder_sidecar(sidecar, "custom_drawers", EmbedderIdentity("minilm", 384))
 
     psycopg = pytest.importorskip("psycopg")
     monkeypatch.setattr(
