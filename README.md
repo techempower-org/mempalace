@@ -314,6 +314,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | A key written as a byte-array literal is redacted when its name is a key name | — | [`ae682a9`](https://github.com/techempower-org/mempalace/commit/ae682a9) |
 | `mempalace search` leaves diff fragments, prompt echoes and tool receipts out, and still returns --limit real hits | — | [`17bcd95`](https://github.com/techempower-org/mempalace/commit/17bcd95) |
 | A palace-public declaration also leaves out a hidden custom field equal to a declared value | — | [`c9a0dcf`](https://github.com/techempower-org/mempalace/commit/c9a0dcf) |
+| The convo miner stamps drawers with the mtime from before the read, so text appended during a mine is mined next run | — | `HEAD` — pending resolution |
 | a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path | — | [`070eb9b`](https://github.com/techempower-org/mempalace/commit/070eb9b) |
 | the nightly dream re-checks every accepted finding against the night, applies one that is no longer detected, and names the files of one that still is | — | [`2fc7b64`](https://github.com/techempower-org/mempalace/commit/2fc7b64) |
 | a re-mine keeps a drawer's judged_class / judged_at / judges, and new text under a judged drawer is marked for a re-judge | — | [`7628458`](https://github.com/techempower-org/mempalace/commit/7628458) |

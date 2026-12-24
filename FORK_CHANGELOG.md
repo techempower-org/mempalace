@@ -613,6 +613,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_coverage.py`
 
 
+- **The convo miner stamps drawers with the mtime from before the read, so text appended during a mine is mined next run** (`HEAD` — pending resolution)
+  The convo miner stat'ed each transcript again when it filed the drawers,
+  after the read. An append that landed in between (a live session writing
+  its transcript) was stamped as mined: the stored mtime equalled the
+  file's, so the next mine skipped the appended text until the file changed
+  again. The mine loop now takes the mtime once, before the read, and every
+  stamp of the pass uses it: the shared and private drawers, the manifest,
+  and the sentinels for empty, unreadable, zero-chunk and duplicate files.
+  An append in that window leaves the stored mtime older than the file, so
+  the next mine reads it. The project miner already pairs the mtime with
+  its read (#22). Callers outside the loop that pass no mtime keep the
+  stat-at-filing behaviour. A file that cannot be stat'ed before the read
+  is left for the next mine.
+
+  *Tests:* 8 functions (test_convo_mtime_before_read.py), 12 perturbations red
+  *Files:* `mempalace/convo_miner.py`
+
+
 - **a test guard refuses sibling imports through the tests namespace, and the two left are loaded by file path** ([`070eb9b`](https://github.com/techempower-org/mempalace/commit/070eb9b))
   tests/ has no `__init__.py`, so `tests` is a namespace package over every
   sys.path entry with a tests/ directory, and the editable install puts the main
