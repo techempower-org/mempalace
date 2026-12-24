@@ -201,8 +201,16 @@ def _drawer_id_for_message(session_id: str, message_uuid: str) -> str:
     return f"sweep_{session_id}_{message_uuid}"
 
 
-def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None) -> dict:
+def sweep(
+    jsonl_path: str,
+    palace_path: str,
+    source_label: Optional[str] = None,
+    wing: Optional[str] = None,
+) -> dict:
     """Ingest every user/assistant message not already represented.
+
+    ``wing``, when given, is stamped into every drawer's metadata; when
+    omitted the drawers carry no ``wing`` key, as before.
 
     For each message in the jsonl:
       - If timestamp < cursor for that session, skip (strictly earlier
@@ -317,6 +325,8 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
             "filed_at": datetime.now().isoformat(),
             "ingest_mode": "sweep",
         }
+        if wing:
+            metadata["wing"] = wing
         # The directory this drawer's ``source_file`` sits in, so ``sync``
         # decides a swept drawer by the same reading as a mined one (#2320).
         if source_dir_ino:
@@ -340,8 +350,10 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
     }
 
 
-def sweep_directory(dir_path: str, palace_path: str) -> dict:
+def sweep_directory(dir_path: str, palace_path: str, wing: Optional[str] = None) -> dict:
     """Sweep every .jsonl file in a directory (recursive).
+
+    ``wing``, when given, is passed to :func:`sweep` for every file.
 
     Returns aggregated summary across all files. ``files_attempted``
     includes files that raised, so the count reflects discovery rather
@@ -380,7 +392,7 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
             print(f"  SKIP: {f.name} (not a regular file)", file=sys.stderr)
             continue
         try:
-            result = sweep(str(f), palace_path, source_label=str(f))
+            result = sweep(str(f), palace_path, source_label=str(f), wing=wing)
         except Exception as exc:
             logger.error("sweeper: sweep failed on %s: %s", f, exc)
             print(f"  WARNING: sweep failed on {f}: {exc}", file=sys.stderr)
