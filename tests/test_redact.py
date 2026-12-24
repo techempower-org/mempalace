@@ -3845,7 +3845,7 @@ def test_an_account_number_before_its_label_stays_without_a_pin_word():
         ),
         (
             "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |",
-            "| Account number | PIN |\n| --- | --- |\n| [redacted code] | [redacted code] |",
+            "| Account number | PIN |\n| --- | --- |\n| [redacted code] |",
         ),
         (
             "Your PIN for account [redacted code] is 4821.",
@@ -3857,7 +3857,7 @@ def test_an_account_number_before_its_label_stays_without_a_pin_word():
         ),
         (
             '{"text":"| Account number | PIN |\\n| --- | --- |\\n| 123456 | 4821 |\\n"}',
-            '{"text":"| Account number | PIN |\\n| --- | --- |\\n| [redacted code] | [redacted code] |\\n"}',
+            '{"text":"| Account number | PIN |\\n| --- | --- |\\n| [redacted code] |\\n"}',
         ),
     ],
 )
@@ -3904,12 +3904,12 @@ def test_dense_pin_words_do_not_stretch_the_window():
         (
             "| Account number | PIN |\n| -------------------- | -------------------- |\n| 123456 | 4821 |",
             "| Account number | PIN |\n| -------------------- | -------------------- |\n"
-            "| [redacted code] | [redacted code] |",
+            "| [redacted code] |",
         ),
         (
             '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n| 123456 | 4821 |"}',
             '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n'
-            '| [redacted code] | [redacted code] |"}',
+            '| [redacted code] |"}',
         ),
         (
             "Your PIN for your account with the City of Springfield Department of Water and Power,"
@@ -3949,10 +3949,11 @@ def test_the_pin_window_takes_other_numbers_in_its_paragraph():
 
 def test_the_pin_window_does_not_spend_on_table_punctuation_or_padding():
     """A separator row of any width and a space-padded column cost the window nothing."""
+    # one row's cells are one run since xreview r5 on #811 (a PIN may be one digit per cell)
     dashes = (
         "| Account number | PIN |\n| " + "-" * 100 + " | " + "-" * 100 + " |\n| 123456 | 4821 |"
     )
-    assert redact(dashes).endswith("| [redacted code] | [redacted code] |")
+    assert redact(dashes).endswith("| [redacted code] |")
     padded = "Account number" + " " * 90 + "PIN\n" + "123456" + " " * 200 + "4821"
     assert redact(padded).endswith("[redacted code]" + " " * 200 + "[redacted code]")
 
@@ -4380,3 +4381,13 @@ def test_a_customer_number_beside_a_pin_is_taken(label):
 def test_a_customer_number_alone_stays():
     text = "(Customer No.) 123456\n\nThanks for your order."
     assert redact(text) == text
+
+
+def test_markup_inside_a_run_costs_the_backward_window_nothing():
+    # the backticks between a run's digits are part of the run: free before it is replaced, as after
+    from mempalace.redact import _redact_pin_prose
+
+    text = "Your code `4` `8` `2` `1` " + "x" * 155 + " PIN"
+    assert redact(text) == "Your code `[redacted code]` " + "x" * 155 + " PIN"
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once

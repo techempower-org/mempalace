@@ -2246,15 +2246,35 @@ _PIN_SPACE_CHARS = " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u200
 _PIN_MARK_CHARS = ",./-\u2010\u2011\u2012\u2013"
 _PIN_SPACE = "(?:[" + _PIN_SPACE_CHARS + "\t]|\\\\t)"
 _PIN_MARK = "[,./\\-\u2010\u2011\u2012\u2013]"
-# between the digit groups of a run (xreview r1-r3 on #811): up to three spaces, or one hyphen, dash, dot,
-# slash or comma with up to two spaces each side
-_PIN_SEP = "(?:" + _PIN_SPACE + "{1,3}|" + _PIN_SPACE + "{0,2}" + _PIN_MARK + _PIN_SPACE + "{0,2})"
+# markup around one digit: a table cell's pipe, a backtick, bold or italic marks ("| 4 | 8 |", "`4` `8`",
+# "**4** **8**", xreview r5 on #811)
+_PIN_WRAP_CHARS = "|`*_"
+_PIN_GLUE = "(?:[" + _PIN_SPACE_CHARS + "\t|`*_]|\\\\t)"
+# one line break, real or escaped in a raw JSONL line: a digit per line or per table row (xreview r5)
+_PIN_LB = "(?:\r?\n|(?:\\\\r)?\\\\n)"
+# between the digit groups of a run (xreview r1-r3, r5 on #811): up to eight spaces or markup characters;
+# or one hyphen, dash, dot, slash or comma, or one line break, with up to four of them each side. Never two
+# line breaks: a blank line ends a run
+_PIN_SEP = (
+    "(?:"
+    + _PIN_GLUE
+    + "{1,8}|"
+    + _PIN_GLUE
+    + "{0,4}(?:"
+    + _PIN_MARK
+    + "|"
+    + _PIN_LB
+    + ")"
+    + _PIN_GLUE
+    + "{0,4})"
+)
 # the characters a separator is made of: free in the backward walk, so a run costs the same before and
-# after it is replaced (xreview r2 on #811)
-_PIN_SEP_CHARS = frozenset(_PIN_SPACE_CHARS + _PIN_MARK_CHARS)
+# after it is replaced (xreview r2 on #811; its line breaks are free there already)
+_PIN_SEP_CHARS = frozenset(_PIN_SPACE_CHARS + _PIN_MARK_CHARS + _PIN_WRAP_CHARS)
 # whitespace in both walks; a line of only these is blank
 _PIN_HSPACE = frozenset(_PIN_SPACE_CHARS + "\t\r")
-# a run: 4+ digits in all, one separator between groups ("4821", "48 21", "4, 8, 2, 1", "123 / 456 / 789";
+# a run: 4+ digits in all, one separator between groups ("4821", "48 21", "4, 8, 2, 1", "123 / 456 / 789",
+# "4 | 8 | 2 | 1", "4\n8\n2\n1";
 # "1,500" is a run as "1500" is); letters after it do not matter, as letters before it do not
 # ("PIN 4821abc", CodeRabbit on #809)
 _PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
@@ -2265,16 +2285,17 @@ _PIN_RUN_AT = re.compile(r"(?<![0-9])" + _PIN_RUN.pattern)
 # body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted" (xreview r4)
 _PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\[\]\n]{0,80}\]")
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
-# an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) "
+# an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
+# "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
 _ACCOUNT_LABEL = re.compile(
     _PIN_LEFT
-    + r"(?i:account|acct)"
+    + r"(?i:account|acct|customer|cust|client)"
     + _PIN_END
     + r"(?:[ \t]*(?i:number|num|no\.?|#|id)"
     + _PIN_END
     + ")?"
     # a period only after an abbreviation ("(Customer No.)", "Acct. No.", xreview r5): a sentence end stays
-    + r"(?:[^0-9.\[]|(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt]))\.){0,%d}?(?=[0-9])"
+    + r"(?:[^0-9.\[]|(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt])|(?<=[Cc][Uu][Ss][Tt]))\.){0,%d}?(?=[0-9])"
     % _ACCOUNT_GAP
 )
 # the reverse form, read at a run's end: "123456 is your account number"
