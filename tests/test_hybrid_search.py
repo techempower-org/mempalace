@@ -348,3 +348,318 @@ def test_no_closet_preview_under_a_tag_filter(tmp_path, monkeypatch):
     )
     tagged = _search("JWT auth tokens expiry", palace, n_results=2, tags=["auth"])["results"][0]
     assert tagged["matched_via"] == "drawer+closet" and "closet_preview" not in tagged
+
+
+# ── per-stage timing in the include_trace trace ───────────────────────────
+# search_memories(include_trace=True) reports exclusive wall-clock ms per stage
+# (embed, vector, bm25, graph, rrf, rerank, filters). The stages must add up to the call
+# within trace["tolerance_ms"], and a slow stand-in stage must dominate.
+
+import time  # noqa: E402
+
+import pytest  # noqa: E402
+
+from mempalace.stage_trace import STAGES, stage, tracing  # noqa: E402
+
+_SLOW_S = 0.25
+
+
+class _FakeClock:
+    """``stage_trace``'s ``time`` in the slow-stage tests: only the stand-in's ``sleep`` advances ``perf_counter``,
+    so every other stage measures 0 ms. With the real clock a loaded host (a lane host running two suites) grew the
+    other stages until the 250 ms stand-in was under half the call (#804's suite on gpu0: 2 of these tests failed;
+    15 runs on an idle host passed)."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def perf_counter(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    import mempalace.stage_trace as stage_trace_mod
+
+    clock = _FakeClock()
+    monkeypatch.setattr(stage_trace_mod, "time", clock)
+    return clock
+
+
+def _assert_only_the_stand_in_took_time(trace, stage_name):
+    """The fake clock is what the trace read: the stand-in's 250 ms is the whole call."""
+    assert trace["stages_ms"][stage_name] == pytest.approx(_SLOW_S * 1000)
+    assert trace["total_ms"] == pytest.approx(_SLOW_S * 1000)
+
+
+def _traced(palace, **kwargs):
+    result = _search("JWT auth tokens", palace, n_results=3, include_trace=True, **kwargs)
+    return result["trace"]
+
+
+def _assert_sums_to_call(trace):
+    assert set(trace["stages_ms"]) == set(STAGES)
+    stages_total = sum(trace["stages_ms"].values())
+    assert abs(trace["total_ms"] - stages_total) <= trace["tolerance_ms"]
+    assert trace["unattributed_ms"] == pytest.approx(trace["total_ms"] - stages_total, abs=0.01)
+
+
+class TestStageTiming:
+    def test_trace_lists_every_stage_and_sums_to_the_call(self, tmp_path):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        assert trace["stages_ms"]["vector"] > 0
+        assert trace["stages_ms"]["filters"] > 0
+
+    def test_no_trace_unless_asked(self, tmp_path):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        assert "trace" not in _search("JWT auth tokens", palace, n_results=3)
+
+    @pytest.mark.parametrize(
+        ("stage_name", "patch_target"),
+        [
+            ("vector", "_query_drawers_with_filter_fallback"),
+            ("bm25", "_hybrid_rank"),
+        ],
+    )
+    def test_slow_stand_in_stage_dominates(
+        self, tmp_path, monkeypatch, fake_clock, stage_name, patch_target
+    ):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = getattr(searcher_mod, patch_target)
+
+        def slow(*args, **kwargs):
+            fake_clock.sleep(_SLOW_S)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(searcher_mod, patch_target, slow)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        slowest = max(trace["stages_ms"], key=trace["stages_ms"].get)
+        assert slowest == stage_name
+        assert trace["stages_ms"][stage_name] >= _SLOW_S * 1000 * 0.9
+        # no other stage came near it: the slow stage dominates the call
+        assert trace["stages_ms"][stage_name] > 0.5 * trace["total_ms"]
+        _assert_only_the_stand_in_took_time(trace, stage_name)
+
+    def test_slow_embed_stage_dominates_and_is_not_counted_as_vector(
+        self, tmp_path, monkeypatch, fake_clock
+    ):
+        from mempalace.backends import embedding_wrapper
+
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = embedding_wrapper._embed_texts
+
+        def slow(*args, **kwargs):
+            fake_clock.sleep(_SLOW_S)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(embedding_wrapper, "_embed_texts", slow)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "embed"
+        assert trace["stages_ms"]["embed"] > 0.5 * trace["total_ms"]
+        # embed runs inside the vector query; exclusive time keeps it out of vector
+        assert trace["stages_ms"]["vector"] < _SLOW_S * 1000 * 0.5
+        _assert_only_the_stand_in_took_time(trace, "embed")
+
+    def test_slow_graph_stage_dominates(self, tmp_path, monkeypatch, fake_clock):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+
+        def slow_hybrid_merger(*args, **kwargs):
+            fake_clock.sleep(_SLOW_S)  # graph expansion's stand-in; adds no candidates
+
+        monkeypatch.setitem(searcher_mod._CANDIDATE_MERGERS, "hybrid", slow_hybrid_merger)
+        trace = _traced(palace, candidate_strategy="hybrid")
+        _assert_sums_to_call(trace)
+        assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "graph"
+        assert trace["stages_ms"]["graph"] > 0.5 * trace["total_ms"]
+        _assert_only_the_stand_in_took_time(trace, "graph")
+
+    def test_slow_fusion_stage_dominates(self, tmp_path, monkeypatch, fake_clock):
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = searcher_mod._FUSION_RANKERS["rrf"]
+
+        def slow(*args, **kwargs):
+            fake_clock.sleep(_SLOW_S)
+            return real(*args, **kwargs)
+
+        monkeypatch.setitem(searcher_mod._FUSION_RANKERS, "rrf", slow)
+        trace = _traced(palace, fusion_mode="rrf")
+        _assert_sums_to_call(trace)
+        assert max(trace["stages_ms"], key=trace["stages_ms"].get) == "rrf"
+        assert trace["stages_ms"]["rrf"] > 0.5 * trace["total_ms"]
+        _assert_only_the_stand_in_took_time(trace, "rrf")
+
+    def test_slow_rerank_stage_dominates(self, tmp_path, monkeypatch, fake_clock):
+        """xreview r1 on #804: the optional cross-encoder rerank ran in no stage, so its time was unattributed."""
+        import mempalace.cross_encoder_rerank as cer_mod
+
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+
+        def slow_rerank(query, hits, **kwargs):
+            fake_clock.sleep(_SLOW_S)
+            return hits
+
+        monkeypatch.setattr(
+            searcher_mod, "_cross_encoder_rerank_config", lambda: {"model": "stand-in", "top_n": 5}
+        )
+        monkeypatch.setattr(cer_mod, "rerank", slow_rerank)
+        trace = _traced(palace)
+        _assert_sums_to_call(trace)
+        _assert_only_the_stand_in_took_time(trace, "rerank")
+
+    def test_a_search_that_raises_in_the_scope_checks_still_times_them(
+        self, tmp_path, monkeypatch, fake_clock
+    ):
+        """xreview r1 on #804: the scope-check stage was started and stopped by hand, so an exception between the two
+        left it open and its time unrecorded. Here the scope checks take 250 ms and then raise."""
+        import sys
+
+        palace = str(tmp_path / "palace")
+        _seed_drawers(palace)
+        real = searcher_mod._aligned_query_ids
+
+        def raise_in_scope_checks(*args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "_search_memories_impl":
+                fake_clock.sleep(_SLOW_S)
+                raise RuntimeError("scope check failed")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(searcher_mod, "_aligned_query_ids", raise_in_scope_checks)
+        with tracing() as trace:
+            with pytest.raises(RuntimeError, match="scope check failed"):
+                search_memories("JWT auth tokens", palace, n_results=3)
+        assert trace.report()["stages_ms"]["filters"] == pytest.approx(_SLOW_S * 1000)
+
+
+class TestStageTraceUnit:
+    def test_nested_stage_time_is_exclusive(self):
+        with tracing() as trace:
+            with stage("vector"):
+                time.sleep(0.02)
+                with stage("embed"):
+                    time.sleep(0.1)
+        report = trace.report()
+        assert report["stages_ms"]["embed"] >= 95
+        assert report["stages_ms"]["vector"] < 80  # the embed time is not counted twice
+        _assert_sums_to_call(report)
+
+    def test_two_contexts_keep_their_own_nesting(self, fake_clock):
+        """xreview r1 on #804: the nesting stack lived on the shared trace, so stages in two contexts that copied it
+        (child tasks, threads) popped each other's entries. Here vector runs 10 ms in one and bm25 15 ms in another."""
+        import contextvars
+
+        with tracing() as trace:
+            ctx_a, ctx_b = contextvars.copy_context(), contextvars.copy_context()
+            vector = ctx_a.run(lambda: stage("vector").start())
+            bm25 = ctx_b.run(lambda: stage("bm25").start())
+            fake_clock.sleep(0.010)
+            ctx_a.run(vector.stop)
+            fake_clock.sleep(0.005)
+            ctx_b.run(bm25.stop)
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["vector"] == pytest.approx(10.0)
+        assert stages_ms["bm25"] == pytest.approx(15.0)
+
+    def test_two_contexts_keep_their_own_nesting_when_the_later_stage_stops_first(self, fake_clock):
+        """The other order: bm25 (another context) stops first, after 5 ms; vector, 10 ms, is not charged for it."""
+        import contextvars
+
+        with tracing() as trace:
+            ctx_a, ctx_b = contextvars.copy_context(), contextvars.copy_context()
+            vector = ctx_a.run(lambda: stage("vector").start())
+            bm25 = ctx_b.run(lambda: stage("bm25").start())
+            fake_clock.sleep(0.005)
+            ctx_b.run(bm25.stop)
+            fake_clock.sleep(0.005)
+            ctx_a.run(vector.stop)
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["bm25"] == pytest.approx(5.0)
+        assert stages_ms["vector"] == pytest.approx(10.0)
+
+    def test_sibling_stages_both_nest_under_the_outer_one(self, fake_clock):
+        """A stage that has stopped is no longer the open one: the next sibling nests under the outer stage, so the
+        outer stage's own time excludes both siblings."""
+        with tracing() as trace:
+            with stage("filters"):
+                with stage("vector"):
+                    fake_clock.sleep(0.005)
+                with stage("bm25"):
+                    fake_clock.sleep(0.007)
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["vector"] == pytest.approx(5.0)
+        assert stages_ms["bm25"] == pytest.approx(7.0)
+        assert stages_ms["filters"] == pytest.approx(0.0, abs=1e-6)
+
+    def test_a_stage_in_a_thread_nests_under_the_stage_that_started_it(self, fake_clock):
+        """A worker thread run in a copy of the caller's context (as asyncio.to_thread does) counts its stage as
+        nested in the caller's open stage, so the time is not counted twice."""
+        import contextvars
+        import threading
+
+        with tracing() as trace:
+            with stage("vector"):
+                fake_clock.sleep(0.002)
+
+                def work():
+                    with stage("embed"):
+                        fake_clock.sleep(0.010)
+
+                ctx = contextvars.copy_context()
+                t = threading.Thread(target=ctx.run, args=(work,))
+                t.start()
+                t.join()
+        stages_ms = trace.report()["stages_ms"]
+        assert stages_ms["embed"] == pytest.approx(10.0)
+        assert stages_ms["vector"] == pytest.approx(2.0)
+
+    def test_stage_is_a_no_op_without_a_trace(self):
+        with stage("rrf"):
+            pass
+
+    def test_unknown_stage_is_refused(self):
+        with pytest.raises(ValueError):
+            stage("nope")
+
+
+def test_mcp_tool_search_asks_for_stage_times_and_keeps_them(monkeypatch):
+    """tool_search(include_trace=True) passes include_trace down and merges the stage
+    times under its own trace keys; without it search_memories is not asked to trace."""
+    from mempalace import mcp_server
+
+    captured = []
+    stage_trace = {"stages_ms": {name: 1.0 for name in STAGES}, "total_ms": 6.5}
+
+    def fake_search(*args, **kwargs):
+        captured.append(kwargs)
+        result = {"results": [{"matched_via": "drawer"}]}
+        if kwargs.get("include_trace"):
+            result["trace"] = dict(stage_trace)
+        return result
+
+    monkeypatch.setattr(mcp_server, "search_memories", fake_search)
+    traced = mcp_server.tool_search(query="anything", include_trace=True)
+    assert captured[-1].get("include_trace") is True
+    assert traced["trace"]["stages_ms"] == stage_trace["stages_ms"]
+    assert traced["trace"]["total_ms"] == 6.5
+    assert traced["trace"]["sources"] == {"drawer": 1}
+    assert "candidate_strategy" in traced["trace"] and "fusion_mode" in traced["trace"]
+
+    plain = mcp_server.tool_search(query="anything")
+    assert not captured[-1].get("include_trace")
+    assert "trace" not in plain

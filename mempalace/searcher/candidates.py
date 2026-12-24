@@ -78,20 +78,21 @@ def _merge_hybrid_candidates(
     # hybrid retrieval explicitly wants BM25 candidates that vector
     # missed, even when a strict vector threshold would normally filter
     # them out.
-    _merge_bm25_union_candidates(
-        hits,
-        drawers_col,
-        query,
-        wing,
-        room,
-        n_results,
-        max_distance=0.0,
-        source_file=source_file,
-        stop_words=stop_words,
-        since_dt=since_dt,
-        before_dt=before_dt,
-        tags=tags,
-    )
+    with _stage("bm25"):
+        _merge_bm25_union_candidates(
+            hits,
+            drawers_col,
+            query,
+            wing,
+            room,
+            n_results,
+            max_distance=0.0,
+            source_file=source_file,
+            stop_words=stop_words,
+            since_dt=since_dt,
+            before_dt=before_dt,
+            tags=tags,
+        )
 
     # Step 2 + 3: graph expansion requires postgres backend
     dsn = None
@@ -564,19 +565,22 @@ def _apply_candidate_strategy(
     """
     merger = _CANDIDATE_MERGERS[strategy]
     if merger is not None:
-        merger(
-            hits,
-            drawers_col,
-            query,
-            wing,
-            room,
-            n_results,
-            max_distance=max_distance,
-            source_file=source_file,
-            since_dt=since_dt,
-            before_dt=before_dt,
-            tags=tags,
-        )
+        # "union" is lexical. "hybrid" times its own BM25 step as bm25 inside (stage
+        # time is exclusive), so the rest of it is graph work.
+        with _stage("graph" if strategy == "hybrid" else "bm25"):
+            merger(
+                hits,
+                drawers_col,
+                query,
+                wing,
+                room,
+                n_results,
+                max_distance=max_distance,
+                source_file=source_file,
+                since_dt=since_dt,
+                before_dt=before_dt,
+                tags=tags,
+            )
 
 
 def _finalize_candidate_hits(
@@ -620,17 +624,19 @@ def _finalize_candidate_hits(
         )
 
     vector_weight, bm25_weight = _resolve_hybrid_rank_weights()
-    ranked = _hybrid_rank(
-        hits,
-        query,
-        vector_weight=vector_weight,
-        bm25_weight=bm25_weight,
-        metric=_metric_for_collection(drawers_col),
-        stop_words=stop_words,
-    )
-    hits = _fold_copies_across_sources(
-        _dedupe_rendered_hits(ranked), _search_hit_source, _search_hit_ref
-    )[:n_results]
+    with _stage("bm25"):  # the BM25 half of the hybrid re-rank
+        ranked = _hybrid_rank(
+            hits,
+            query,
+            vector_weight=vector_weight,
+            bm25_weight=bm25_weight,
+            metric=_metric_for_collection(drawers_col),
+            stop_words=stop_words,
+        )
+    with _stage("filters"):
+        hits = _fold_copies_across_sources(
+            _dedupe_rendered_hits(ranked), _search_hit_source, _search_hit_ref
+        )[:n_results]
 
     for hit in hits:
         hit.pop("_sort_key", None)

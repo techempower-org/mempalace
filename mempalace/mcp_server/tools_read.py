@@ -732,6 +732,8 @@ def tool_search(
         for name, value, default in (
             ("include_media", include_media, False),
             ("query_task", query_task, "search"),
+            # per-stage ms, merged into the trace below
+            ("include_trace", bool(include_trace), False),
         )
         if value != default
     }
@@ -840,6 +842,7 @@ def tool_search(
 
         sources = _Counter(r.get("matched_via", "vector") for r in result["results"])
         result["trace"] = {
+            **(result.get("trace") or {}),  # stages_ms / total_ms from search_memories
             "candidate_strategy": candidate_strategy,
             "fusion_mode": fusion_mode,
             "sources": dict(sources),

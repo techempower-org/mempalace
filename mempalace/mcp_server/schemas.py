@@ -437,7 +437,7 @@ TOOLS = {
                 },
                 "include_trace": {
                     "type": "boolean",
-                    "description": "If true, attaches per-source matched_via counts to the response (debug/eval).",
+                    "description": "If true, attaches a trace to the response (debug/eval): per-source matched_via counts, and stages_ms, the exclusive wall-clock ms of each search stage (embed, vector, bm25, graph, rrf, rerank, filters), with total_ms, unattributed_ms and tolerance_ms.",
                 },
             },
             "required": ["query"],
