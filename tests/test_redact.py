@@ -4220,3 +4220,9 @@ def test_digits_inside_a_long_vault_placeholder_are_kept(before):
 def test_a_run_followed_by_letters_is_taken_in_a_pin_window(text, expected):
     assert redact(text) == expected
     assert redact(redact(text)) == redact(text)
+
+
+def test_a_pin_run_wider_than_its_account_number_goes_whole():
+    """The account form stops before a letter-suffixed group; the PIN run (same first digit) takes it too:
+    both spans are one, so no digit of the wider stays."""
+    assert redact("PIN for account 12345 678abc") == "PIN for account [redacted code]abc"
