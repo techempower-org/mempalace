@@ -1086,7 +1086,9 @@ def test_consistent_usage_settles_on_the_counts(tmp_path, usage):
     h = Harness(tmp_path, [drawer(1)], script=[FakeResp(200, p)])
     assert h.run() == 0
     reserved, cost = h.ledger.db.execute("SELECT reserved, cost FROM calls").fetchone()
-    assert cost == pytest.approx((500 * h.cfg.price_in_per_mtok + 10 * h.cfg.price_out_per_mtok) / 1e6)
+    assert cost == pytest.approx(
+        (500 * h.cfg.price_in_per_mtok + 10 * h.cfg.price_out_per_mtok) / 1e6
+    )
     assert cost < reserved
 
 

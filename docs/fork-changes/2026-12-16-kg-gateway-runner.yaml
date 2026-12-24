@@ -17,8 +17,8 @@ body: |
   cap and a day cap, then a pacer (at most 50 starts in any 60 s, at most 2
   in flight; both are ceilings). Each call's worst case (prompt bytes as
   tokens plus max_tokens out) is reserved in a SQLite ledger before the call
-  is sent and settled from the response's usage. A timeout, a 5xx or missing
-  usage keeps the reservation, so the caps hold with calls in flight and
+  is sent and settled from the response's usage. A timeout, a 5xx, or missing or
+  incomplete usage keeps the reservation, so the caps hold with calls in flight and
   across restarts. A parse failure is retried once, then the drawer is
   skipped and counted, with nothing written. Exclusions:
   skip wings, a secret judgement, private source paths, secret-pattern hits

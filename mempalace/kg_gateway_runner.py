@@ -935,14 +935,39 @@ class RunStats:
         self.drawers[outcome] = self.drawers.get(outcome, 0) + n
 
 
+def _count(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
 def _usage_tokens(usage: Any) -> Optional[Tuple[int, int]]:
-    """``(prompt, completion)`` when both are non-negative integers, else None (keep the reservation)."""
+    """``(prompt, completion)`` when both are non-negative integers and the rest of the usage
+    agrees with them, else None (keep the reservation).
+
+    The two counts are priced as the whole bill, so anything showing billed tokens outside them
+    keeps the hold (xreview r1 #1): a ``total_tokens`` other than their sum, reasoning tokens over
+    the completion count that includes them, cached tokens over the prompt count that includes
+    them, or any of those present but not a count."""
     if not isinstance(usage, dict):
         return None
     pin, pout = usage.get("prompt_tokens"), usage.get("completion_tokens")
-    for v in (pin, pout):
-        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+    if not (_count(pin) and _count(pout)):
+        return None
+    if "total_tokens" in usage:
+        total = usage["total_tokens"]
+        if not _count(total) or total != pin + pout:
             return None
+    for key, part, bound in (
+        ("completion_tokens_details", "reasoning_tokens", pout),
+        ("prompt_tokens_details", "cached_tokens", pin),
+    ):
+        details = usage.get(key)
+        if details is None:
+            continue
+        if not isinstance(details, dict):
+            return None
+        if part in details and details[part] is not None:
+            if not _count(details[part]) or details[part] > bound:
+                return None
     return pin, pout
 
 

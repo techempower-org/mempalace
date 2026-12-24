@@ -50,14 +50,16 @@ changes that path.
 is sent, the ledger (`$STATE_DIR/ledger.sqlite3`) reserves that call's worst case: every prompt
 byte counted as one input token, plus 1,024 output tokens. The call then settles to its real
 cost. A timeout, a transport error, a 5xx, or a `usage` without two non-negative integer token
-counts keeps the reservation, because the call may have been billed. Prices and caps must be
+counts keeps the reservation, because the call may have been billed. So does a `usage` that shows
+billed tokens outside those two counts: a `total_tokens` other than their sum, `reasoning_tokens` over
+`completion_tokens`, `cached_tokens` over `prompt_tokens`, or any of these present but not a count. Prices and caps must be
 finite and above 0. A 429 or another 4xx settles at 0. Because of the reservation, the caps
 hold with calls in flight and across restarts.
 
 - **Bound: the settled cost is what `usage` reports.** A call settles to `prompt_tokens` and
-  `completion_tokens` at the configured prices. If a gateway bills tokens it leaves out of those two
-  counts (reasoning tokens, say), the ledger undercounts by that much and the caps can be passed by it;
-  the worst-case reservation holds only until the call settles.
+  `completion_tokens` at the configured prices. Billed tokens the response shows outside them keep the
+  reservation (above); tokens a gateway bills and reports nowhere in `usage` are not seen, so the
+  gateway key's own budget stays the outer cap.
 - **Bound: spend counts against the day the call was admitted** (in `DAY_TZ`). A call admitted just
   before midnight and billed after it counts against the earlier day, so the spend a gateway bills on one
   calendar day can exceed `DAY_CAP_USD` by the calls in flight at midnight (at most `CONCURRENCY`, each
