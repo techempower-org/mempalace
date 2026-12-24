@@ -2,7 +2,7 @@ seq: 248
 id: redact-pin-prose
 date: '2026-12-24'
 bucket: Fixed
-commit: pending
+commit: 809c4247
 area: Security
 summary: a PIN written in prose, and an account number beside it, are redacted
 body: |

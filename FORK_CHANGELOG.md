@@ -18,6 +18,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-24]
+
+
+### Fixed
+
+
+- **a PIN written in prose, and an account number beside it, are redacted** ([`809c4247`](https://github.com/techempower-org/mempalace/commit/809c4247))
+  A renewal notice read in a session printed a city account number and its PIN
+  as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
+  "pin=4821"), so both passed through (row f295c831). A new late pass,
+  _redact_pin_prose, takes:
+  - the first 4+ digit run within 24 characters after "PIN" (capitals),
+    "PIN number"/"PIN code" or "passcode" (any case), the gap holding no digit,
+    full stop or line break ("Your PIN is 4821", "| PIN | 4821 |"), and a run
+    before "is your PIN";
+  - an account number ("account", "acct", with number/no./#/id) of 5+ digits,
+    only when a PIN word is within 200 characters either side; alone it is an
+    order or bill number and stays.
+  Only the digits are replaced, with "[redacted code]" and no hash. A lower-case
+  "pin" alone is left (a header pin). Bound in the safe direction: any 4+ digit
+  run that close after a PIN word is replaced.
+
+  *Tests:* test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays)
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 ## [2026-12-22]
 
 
