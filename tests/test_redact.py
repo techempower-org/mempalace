@@ -4226,3 +4226,69 @@ def test_a_pin_run_wider_than_its_account_number_goes_whole():
     """The account form stops before a letter-suffixed group; the PIN run (same first digit) takes it too:
     both spans are one, so no digit of the wider stays."""
     assert redact("PIN for account 12345 678abc") == "PIN for account [redacted code]abc"
+
+
+# xreview r3 on #811: every check in the pass reads the same before and after a run becomes a placeholder:
+# one space class for separators and walks; distances in content (runs and placeholders cost nothing); a
+# digit or a placeholder beside a PIN or account word alike; the reverse account form found at a run.
+@pytest.mark.parametrize(
+    "sp",
+    ["\u2002", "\u2003", "\u205f", "\u3000", "\u1680"],
+    ids=["en", "em", "math", "ideographic", "ogham"],
+)
+def test_unicode_spaces_group_digits_like_a_space(sp):
+    text = f"Account number: 123{sp}456{sp}789\n\nYour PIN is 48{sp}21."
+    assert redact(text) == "Account number: [redacted code]\n\nYour PIN is [redacted code]."
+
+
+_C = "[redacted code]"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Account number: 123456\n\n" + "1234567890" * 20 + " PIN",
+            "Account number: " + _C + "\n\n" + _C + " PIN",
+        ),
+        (
+            "PIN. " + ("account " + "1" * 190 + ". ") * 5,
+            "PIN. " + ("account " + _C + ". ") * 5,
+        ),
+        (
+            "PIN " + "x" * 150 + " 2222PIN " + "x" * 100 + " 5555",
+            "PIN " + "x" * 150 + " " + _C + "PIN " + "x" * 100 + " " + _C,
+        ),
+        (
+            "PIN " + "x" * 150 + " PIN2222 " + "x" * 100 + " 5555",
+            "PIN " + "x" * 150 + " PIN" + _C + " " + "x" * 100 + " " + _C,
+        ),
+        (
+            "PIN " + "x" * 155 + " 2222account 123456",
+            "PIN " + "x" * 155 + " " + _C + "account " + _C,
+        ),
+        (
+            "PIN " + "x" * 158 + " 1234 // 56789 is your account",
+            "PIN " + "x" * 158 + " " + _C + " // " + _C + " is your account",
+        ),
+    ],
+    ids=[
+        "distance-contraction",
+        "account-cascade",
+        "run-before-pin",
+        "run-after-pin",
+        "run-before-account",
+        "reverse-after-marks",
+    ],
+)
+def test_the_pin_pass_is_its_own_fixed_point(text, expected):
+    from mempalace.redact import _redact_pin_prose
+
+    once = _redact_pin_prose(text)
+    assert once == expected
+    assert _redact_pin_prose(once) == once
+
+
+def test_an_account_label_inside_a_placeholder_is_not_cut_into():
+    text = "[redacted vault bank-account-12345] PIN"
+    assert redact(text) == text
