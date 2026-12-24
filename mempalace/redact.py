@@ -2235,8 +2235,13 @@ _PIN_LEFT = r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))"
 _PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
 # between the words of the account reverse form: spaces, real line breaks, or escaped ones
 _PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
-# a run: 4+ digits, single spaces or hyphens between them, or 4+ single digits read out with commas
-_PIN_RUN = re.compile(r"[0-9](?:(?:[ \-]?[0-9]){3,}|(?:,[ ]?[0-9]){3,})(?![0-9A-Za-z])")
+# between the digit groups of a run (xreview r1 on #811): a space (also no-break, narrow no-break, figure
+# or thin), or a hyphen, dash, dot, slash or comma with one such space after it at most
+_PIN_SPACE = "[ \u00a0\u2007\u2009\u202f]"
+_PIN_SEP = "(?:[,./\\-\u2010\u2011\u2012\u2013]" + _PIN_SPACE + "?|" + _PIN_SPACE + ")"
+# a run: 4+ digits in all, single separators between groups ("4821", "48 21", "4, 8, 2, 1", "4\u00a08\u00a02\u00a01";
+# "1,500" is a run as "1500" is)
+_PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9A-Za-z])")
 # the same, only at a run's first digit (so a scan never restarts inside a run)
 _PIN_RUN_AT = re.compile(r"(?<![0-9])" + _PIN_RUN.pattern)
 # a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]")
@@ -2248,9 +2253,15 @@ _ACCOUNT_NUMBER = re.compile(
     # a period only after an abbreviation ("(Customer No.)", "Acct. No.", xreview r5): a sentence end stays
     + r"(?:[^0-9.\[]|(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt]))\.){0,%d}?"
     % _ACCOUNT_GAP
-    + r"(?P<d>(?<![0-9])[0-9](?:[ \-.]?[0-9]){4,}(?![0-9A-Za-z]))"
+    + "(?P<d>(?<![0-9])[0-9](?:"
+    + _PIN_SEP
+    + "?[0-9]){4,}(?![0-9A-Za-z]))"
     # or before its label: "123456 is your account number" (first digit of a run only)
-    + r"|(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))(?<![0-9][ \-.])(?P<e>[0-9](?:[ \-.]?[0-9]){4,})"
+    + r"|(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))(?<![0-9][ \u00a0\u2007\u2009\u202f,./\-\u2010-\u2013])"
+    + r"(?<![0-9][,./\-\u2010-\u2013][ \u00a0\u2007\u2009\u202f])"
+    + "(?P<e>[0-9](?:"
+    + _PIN_SEP
+    + "?[0-9]){4,})"
     + _PIN_WS
     + r"(?i:is|was)"
     + _PIN_WS

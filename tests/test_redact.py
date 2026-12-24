@@ -4082,6 +4082,14 @@ def test_the_two_sided_pin_window_is_linear(text):
             "Account no. [redacted code], PIN [redacted code]",
         ),
         ("PIN 48.21", "PIN [redacted code]"),
+        (
+            "Account number: 123/456/789\n\nYour PIN is 4821.",
+            "Account number: [redacted code]\n\nYour PIN is [redacted code].",
+        ),
+        (
+            "Account number: 123\u00a0456\u00a0789\n\nYour PIN is 4821.",
+            "Account number: [redacted code]\n\nYour PIN is [redacted code].",
+        ),
     ],
 )
 def test_pin_prose_811_r1_separators_are_redacted(text, expected):
@@ -4095,3 +4103,22 @@ def test_a_grouped_amount_in_a_pin_window_goes_like_a_plain_one():
         "Your PIN is [redacted code]. Rent is [redacted code] or [redacted code]."
     )
     assert redact("Rent is 1,500 or 12/24/2026.") == "Rent is 1,500 or 12/24/2026."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN 1. " + "1, " * 150_000 + "x",
+        "PIN 1. " + "1\u00a0" * 200_000 + "x",
+        "PIN 1. " + "1/" * 200_000 + "x",
+    ],
+    ids=["comma-space", "no-break-space", "slash"],
+)
+def test_grouped_runs_are_linear(text):
+    """A long grouped sequence with no account label after it: neither the window nor the account form may
+    restart at every group."""
+    import time
+
+    t0 = time.monotonic()
+    redact(text)
+    assert time.monotonic() - t0 < 10
