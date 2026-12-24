@@ -200,7 +200,23 @@ def _add_chunks(col, parent, classes):
     )
 
 
-def test_logical_parent_id_hidden_only_when_every_chunk_is_flagged(seeded_collection, palace_path):
+@pytest.fixture
+def unhurried_lookup(monkeypatch):
+    """Pin _JUDGED_LOOKUP_BUDGET_S out of the way for a test about what the lookup PROVES.
+
+    Under load the parent lookups can outlast the 0.5 s budget; it then returns first,
+    every logical id stays visible, and a test expecting one hidden sees set()
+    (mp#781 gpu1 suite). The budget's own behaviour is pinned by
+    test_spent_lookup_budget_skips_parent_resolution.
+    """
+    import mempalace.searcher as S
+
+    monkeypatch.setitem(S.__dict__, "_JUDGED_LOOKUP_BUDGET_S", 3600.0)
+
+
+def test_logical_parent_id_hidden_only_when_every_chunk_is_flagged(
+    seeded_collection, palace_path, unhurried_lookup
+):
     _add_chunks(seeded_collection, "logical_all", ["chatter", "stale"])
     _add_chunks(seeded_collection, "logical_mixed", ["chatter", None])
     hidden = _judged_hidden_ids(
@@ -283,7 +299,7 @@ def test_vector_disabled_path_filters_too(flagged):
 
 
 def test_parent_rows_past_the_limit_keep_the_parent_visible(
-    seeded_collection, palace_path, monkeypatch
+    seeded_collection, palace_path, monkeypatch, unhurried_lookup
 ):
     import mempalace.searcher as S
 
