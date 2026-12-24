@@ -2246,11 +2246,17 @@ _PIN_SEP_CLASS = "[ \u00a0\u2007\u2009\u202f,./\\-\u2010\u2011\u2012\u2013]"
 _PIN_SEP_CHARS = frozenset(" \u00a0\u2007\u2009\u202f,./-\u2010\u2011\u2012\u2013")
 # a run: 4+ digits in all, one separator between groups ("4821", "48 21", "4, 8, 2, 1", "123 / 456 / 789";
 # "1,500" is a run as "1500" is)
-_PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9A-Za-z])")
+# letters after it do not matter, as letters before it do not ("PIN 4821abc", CodeRabbit on #809)
+_PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
 # the same, only at a run's first digit (so a scan never restarts inside a run)
 _PIN_RUN_AT = re.compile(r"(?<![0-9])" + _PIN_RUN.pattern)
-# a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]")
-_PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\]\n]{0,40}\]")
+# a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]"), up to the longest
+# ("[redacted vault " and a 63-character label, CodeRabbit on #809): free in both walks, never cut into
+_PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\]\n]{0,80}\]")
+# horizontal whitespace, free in both walks; a line of only these is blank (CodeRabbit on #809)
+_PIN_HSPACE = frozenset(
+    " \t\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + r"(?![A-Za-z0-9_])")
 _ACCOUNT_NUMBER = re.compile(
     _PIN_LEFT
@@ -2318,7 +2324,7 @@ def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
                     blank = True
                 i += 1 if c == "\n" else 2
                 continue
-            if c in " \t\r" or esc in ("t", "r"):
+            if c in _PIN_HSPACE or esc in ("t", "r"):
                 i += 1 if not esc else 2
                 continue
             blank = in_break = False
@@ -2360,7 +2366,7 @@ def _pin_before_runs(text: str, cue_starts: List[int]) -> List[Tuple[int, int]]:
                 nl = True
                 j -= 2 if esc else 1
                 continue
-            if c in " \t\r" or esc:
+            if c in _PIN_HSPACE or esc:
                 j -= 2 if esc else 1
                 continue
             nl = False
@@ -2368,13 +2374,21 @@ def _pin_before_runs(text: str, cue_starts: List[int]) -> List[Tuple[int, int]]:
                 j -= 1
                 continue
             if c == "]":
-                k = text.rfind("[", max(lo, j - 60), j)
+                k = text.rfind("[", max(lo, j - 100), j)
                 if k >= 0 and _PIN_PLACEHOLDER.fullmatch(text, k, j):
                     j = k
                     continue
             spent += 1
             j -= 1
-        spans += [m.span() for m in _PIN_RUN_AT.finditer(text, j, s)]
+        # runs in the window, but none inside a placeholder ("[redacted vault acct-4821]")
+        held = [m.span() for m in _PIN_PLACEHOLDER.finditer(text, j, s)]
+        h = 0
+        for m in _PIN_RUN_AT.finditer(text, j, s):
+            while h < len(held) and held[h][1] <= m.start():
+                h += 1
+            if h < len(held) and held[h][0] <= m.start():
+                continue
+            spans.append(m.span())
         lo = s
     return spans
 
@@ -2392,10 +2406,16 @@ def _redact_pin_prose(text: str) -> str:
             spans.append(m.span("d") if m.group("d") is not None else m.span("e"))
     if not spans:
         return text
-    out, pos = [], 0
+    # overlapping spans are one, to the furthest end (a PIN run and a wider account number at the same
+    # digit: every digit of either goes, CodeRabbit on #809)
+    merged: List[List[int]] = []
     for start, end in sorted(spans):
-        if start < pos:
-            continue
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    out, pos = [], 0
+    for start, end in merged:
         out.append(text[pos:start])
         out.append(CODE_PLACEHOLDER)
         pos = end
