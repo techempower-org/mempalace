@@ -21,7 +21,19 @@ PostgreSQL collection adapter implementing the RFC 001 collection contract.
 #### `__init__`
 
 ```python
-def __init__(self, dsn: str, table_name: str = 'mempalace_drawers')
+def __init__(self, dsn: str, table_name: str = 'mempalace_drawers', *, palace: Optional[PalaceRef] = None, collection_name: Optional[str] = None)
+```
+
+#### `get_stored_embedder_identity`
+
+```python
+def get_stored_embedder_identity(self)
+```
+
+#### `set_embedder_identity`
+
+```python
+def set_embedder_identity(self, identity) -> None
 ```
 
 #### `add`

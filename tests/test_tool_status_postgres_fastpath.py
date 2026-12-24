@@ -141,7 +141,11 @@ def test_tool_status_postgres_envelope_keys_match_chroma_shape(monkeypatch):
     """Fast-path envelope must carry the exact same top-level keys the
     legacy chroma path returns (``total_drawers``, ``wings``, ``rooms``,
     ``protocol``, ``aaak_dialect``). Existing callers — including
-    palace-daemon's fork-side fast-intercept — depend on byte-compat."""
+    palace-daemon's fork-side fast-intercept — depend on byte-compat.
+
+    Plus ``embedder_identity`` (#468): additive, postgres only so far. palace-daemon
+    reads this payload with ``.get`` (monitor.py ``total_drawers``), so an extra key
+    is compatible; the set stays exact so any other change still fails here."""
     _reset_caches()
     monkeypatch.setattr(os, "environ", _postgres_env())
 
@@ -160,7 +164,9 @@ def test_tool_status_postgres_envelope_keys_match_chroma_shape(monkeypatch):
         "rooms",
         "protocol",
         "aaak_dialect",
+        "embedder_identity",
     }
+    assert result["embedder_identity"] == {"state": "unknown"}
 
 
 def test_tool_status_postgres_falls_back_when_dsn_missing(monkeypatch):

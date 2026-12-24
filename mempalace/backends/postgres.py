@@ -18,6 +18,7 @@ from collections import OrderedDict
 from typing import Any, Optional
 
 from ..config import normalize_wing_name, strip_lone_surrogates
+from ._sidecar import EMBEDDER_SIDECAR_FILENAME, read_embedder_sidecar, write_embedder_sidecar
 from .base import (
     BackendClosedError,
     BaseBackend,
@@ -575,9 +576,21 @@ class PostgresCollection(BaseCollection):
     # read-merge-upsert sends none it did not get from its caller (#639).
     _upsert_carries_judged = True
 
-    def __init__(self, dsn: str, table_name: str = "mempalace_drawers"):
+    def __init__(
+        self,
+        dsn: str,
+        table_name: str = "mempalace_drawers",
+        *,
+        palace: Optional[PalaceRef] = None,
+        collection_name: Optional[str] = None,
+    ):
         self.dsn = dsn
         self.table_name = table_name
+        # Embedder identity (RFC 001, #468) lives in the palace directory's sidecar, keyed by
+        # collection name, as pgvector and chroma keep it: not in the database, so recording a
+        # new palace's identity on its first open needs no table and no DDL.
+        self._palace = palace
+        self._collection_name = collection_name or table_name
         self._conn = None
         self._vec_type: Optional[str] = None
         self._table_am: Optional[str] = None
@@ -587,6 +600,22 @@ class PostgresCollection(BaseCollection):
         self._source_file_indexed = False
         self._rows_since_index_check = VECTOR_INDEX_CHECK_INTERVAL_ROWS
         self._local_row_estimate = 0
+
+    # ------------------------------------------------------------------
+    # Embedder identity (RFC 001)
+    # ------------------------------------------------------------------
+
+    def _embedder_sidecar_path(self) -> Optional[str]:
+        palace = self._palace
+        if palace is None or not palace.local_path:
+            return None
+        return os.path.join(palace.local_path, EMBEDDER_SIDECAR_FILENAME)
+
+    def get_stored_embedder_identity(self):
+        return read_embedder_sidecar(self._embedder_sidecar_path(), self._collection_name)
+
+    def set_embedder_identity(self, identity) -> None:
+        write_embedder_sidecar(self._embedder_sidecar_path(), self._collection_name, identity)
 
     # ------------------------------------------------------------------
     # Writes
@@ -2389,7 +2418,9 @@ class PostgresBackend(BaseBackend):
 
         collection = self._collections.get(cache_key)
         if collection is None:
-            collection = PostgresCollection(str(dsn), table_name=table_name)
+            collection = PostgresCollection(
+                str(dsn), table_name=table_name, palace=palace, collection_name=collection_name
+            )
             collection._open(create=create)
             self._collections[cache_key] = collection
         elif create:
