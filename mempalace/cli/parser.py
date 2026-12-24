@@ -1152,6 +1152,30 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
             "fast (BM25 only, ~100ms), hybrid (vector + BM25 + AGE graph, ~500ms)"
         ),
     )
+
+    def _search_budget_ms(value: str) -> int:
+        # The daemon's HybridSearchBody takes 50..600000 (#284); refuse the rest
+        # here with exit 2 rather than send a request it answers with a 422.
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(f"expected whole milliseconds, got {value!r}")
+        if not 50 <= n <= 600_000:
+            raise argparse.ArgumentTypeError(f"{n} is outside 50..600000 ms")
+        return n
+
+    p_search.add_argument(
+        "--budget-ms",
+        type=_search_budget_ms,
+        default=None,
+        metavar="N",
+        help=(
+            "Latency budget in ms (50..600000) for the daemon's hybrid search "
+            "(--mode hybrid, and the hybrid fallback of --mode auto), sent as budget_ms. "
+            "Past it, or when the daemon is busy, the daemon answers from BM25 and "
+            "marks the result degraded. The other routes do not take a budget."
+        ),
+    )
     p_search.add_argument(
         "--format",
         choices=("table", "compact", "full", "json"),

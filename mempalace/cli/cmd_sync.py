@@ -357,11 +357,19 @@ def _daemon_search_fast(
 
 
 def _daemon_search_hybrid(
-    query: str, n_results: int, wing: str = None, room: str = None, *, drop_exhaust: bool = False
+    query: str,
+    n_results: int,
+    wing: str = None,
+    room: str = None,
+    *,
+    drop_exhaust: bool = False,
+    budget_ms: int | None = None,
 ) -> dict | None:
     """Hybrid search via POST /search/hybrid (vector + BM25 + AGE graph).
 
-    ``drop_exhaust`` as in :func:`_daemon_search_fast`.
+    ``drop_exhaust`` as in :func:`_daemon_search_fast`. ``budget_ms`` (``search
+    --budget-ms``) goes in the body, and in every deeper re-fetch's: past it the
+    daemon answers from BM25 and says so in ``degraded`` (#284, #735).
     """
     from ..exhaust import exhaust_fetch_limit
 
@@ -370,6 +378,8 @@ def _daemon_search_hybrid(
         body["wing"] = wing
     if room:
         body["room"] = room
+    if budget_ms is not None:
+        body["budget_ms"] = budget_ms
     data = _post_daemon_rest("/search/hybrid", body)
     if data is None:
         return None
@@ -602,7 +612,12 @@ def _daemon_search_auto(args, n_results: int, tags):
         return data
     try:
         fb = _daemon_search_hybrid(
-            args.query, n_results, wing=args.wing, room=args.room, drop_exhaust=drop_exhaust
+            args.query,
+            n_results,
+            wing=args.wing,
+            room=args.room,
+            drop_exhaust=drop_exhaust,
+            budget_ms=getattr(args, "budget_ms", None),
         )
     except DaemonError as e:
         # The fallback is an optimisation; losing it must not lose the search.
