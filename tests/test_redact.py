@@ -4122,3 +4122,41 @@ def test_grouped_runs_are_linear(text):
     t0 = time.monotonic()
     redact(text)
     assert time.monotonic() - t0 < 10
+
+
+# xreview r2 on #811: a separator is up to three spaces, or one mark with up to two spaces each side; and
+# every separator character costs nothing in either walk, so a run costs the same before and after it is
+# replaced (the fixed point).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Account number: 123 / 456 / 789\n\nYour PIN is 4821.",
+            "Account number: [redacted code]\n\nYour PIN is [redacted code].",
+        ),
+        ("Your PIN is 4  8  2  1.", "Your PIN is [redacted code]."),
+        ("Your PIN is 48 - 21.", "Your PIN is [redacted code]."),
+        ("Your PIN is 4\u00a0\u00a08\u00a0\u00a021.", "Your PIN is [redacted code]."),
+    ],
+)
+def test_pin_prose_811_r2_spaced_separators_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1234,5678,9012 " + "x" * 158 + " PIN",
+        "1234.5678.9012 " + "x" * 158 + " PIN",
+        "1234 / 5678 / 9012 " + "x" * 156 + " PIN",
+        "1234\u00a05678\u00a09012 " + "x" * 158 + " PIN",
+    ],
+    ids=["comma", "dot", "spaced-slash", "no-break-space"],
+)
+def test_a_grouped_run_at_the_edge_of_the_backward_window_settles_in_one_pass(text):
+    """The pass itself, not only redact()'s loop: a second application changes nothing."""
+    from mempalace.redact import _redact_pin_prose
+
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once
