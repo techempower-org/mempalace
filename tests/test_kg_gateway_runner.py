@@ -1457,6 +1457,64 @@ def _slow_recheck(h, drawer_id, on_recheck):
     h.store.fetch = fetch
 
 
+class SchedClock(G.Clock):
+    """Virtual time in which sleeps overlap: each sleeper wakes at its own deadline, earliest first, once
+    every runnable task has had its turn (FakeClock adds sleeps end to end, so two tasks never wait at once)."""
+
+    def __init__(self, t: float = T0):
+        self.t = t
+        self._heap: list = []
+        self._seq = 0
+        self._driver = None
+        super().__init__(now=lambda: self.t, sleep=self._sleep)
+
+    async def _sleep(self, s: float) -> None:
+        import heapq
+
+        fut = asyncio.get_running_loop().create_future()
+        self._seq += 1
+        heapq.heappush(self._heap, (self.t + max(s, 0.0), self._seq, fut))
+        if self._driver is None or self._driver.done():
+            self._driver = asyncio.ensure_future(self._drive())
+        await fut
+
+    async def _drive(self) -> None:
+        import heapq
+
+        while True:
+            for _ in range(200):  # let every runnable task reach its next sleep
+                await asyncio.sleep(0)
+            if not self._heap:
+                return
+            target, _, fut = heapq.heappop(self._heap)
+            self.t = max(self.t, target)
+            if not fut.done():
+                fut.set_result(None)
+
+
+def test_two_persistently_slow_rechecks_both_send(tmp_path):
+    """r3 #1: confirmation counted the other call's unsent reservation as a start, so two calls whose every
+    recheck takes 69 s at 1/min dropped each other in turn and neither was ever sent (a livelock until the
+    deadline). Only confirmed sends count at confirmation."""
+    clock = SchedClock()
+    h = Harness(tmp_path, [drawer(1), drawer(2)], rate_per_min=1, concurrency=2, clock=clock)
+    real = h.store.fetch
+    seen = {}
+
+    async def fetch(d):
+        seen[d] = seen.get(d, 0) + 1
+        if seen[d] >= 2:  # every recheck, not only the first
+            await clock.sleep(69)
+        return await real(d)
+
+    h.store.fetch = fetch
+    assert h.run() == 0
+    starts = sorted(c["t"] for c in h.http.calls)
+    assert len(starts) == 2, (starts, seen)
+    assert starts[1] - starts[0] >= 60, starts
+    assert max(seen.values()) <= 3, seen  # at most one lost confirmation each, no alternating drops
+
+
 def test_two_sends_never_share_a_pacer_window_when_a_recheck_is_slow(tmp_path):
     """r2 #3: the pacer counted admissions, not sends; a recheck that outlasts the window let a later
     admission and this send land in one window."""
@@ -1492,3 +1550,4 @@ def test_the_pacer_counts_a_slow_recheck_from_the_send(tmp_path):
     starts = sorted(c["t"] for c in h.http.calls)
     assert len(starts) == 2
     assert starts[1] - starts[0] >= 60, starts
+
