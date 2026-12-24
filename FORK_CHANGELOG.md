@@ -36,20 +36,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Unicode spaces included, table punctuation, digits and placeholders cost
   nothing; a placeholder up to a 63-character vault label is never cut
   into). A run is 4+ digits in all, letters before or after it allowed
-  ("PIN 4821abc"), its groups split by up to three spaces (also no-break,
-  narrow, figure or thin) or by one hyphen, dash, dot, slash or comma with
+  ("PIN 4821abc"), its groups split by up to three spaces (any horizontal
+  space: no-break, en, em, thin, ideographic ...) or by one hyphen, dash,
+  dot, slash or comma with
   up to two spaces each side ("4 8 2 1" with no-break spaces,
   "123 / 456 / 789"); "1,500" is a run as "1500" is. Account numbers use
   the same separators, and a PIN run and an account number over the same
-  digits are replaced as one. The reverse-form
-  pattern and the rule to cross a break only when nothing was taken are
+  digits are replaced as one. The pass is its own fixed point: an account
+  number's 200-character reach to a PIN word is counted in content (runs
+  and placeholders cost nothing), and a digit may touch a PIN word or an
+  account label as a placeholder may, so replacing a run brings nothing new
+  into reach. The rule to cross a break only when nothing was taken is
   gone. Bound in the safe direction: numbers in the paragraph after the
   PIN's are now replaced too ("Your PIN is 4821.", a blank line, "Rent is
   1500."), and the paragraph after that keeps its numbers. Linear: the
   forward windows are one walk, and each backward window stops at the
   previous PIN word.
 
-  *Tests:* test_redact.py (the two forms above, raw JSONL and dash variants; the next paragraph is reached and the one after is not; the backward reach is bounded by content; four adversarial inputs under 10 s; no-break, narrow and thin spaces, dashes, dots and slashes in a PIN or an account number, also an account number in the paragraph before; a grouped amount in a window goes like a plain one and stays outside one; five long grouped sequences under 10 s; spaced separators and the pass's own fixed point at the backward window's edge; Unicode spaces on both sides and as a blank line; long vault placeholders on both sides and digits inside one kept; runs followed by letters; a PIN run wider than its account number; the earlier blank-line tests updated to the new bound)
+  *Tests:* test_redact.py (the two forms above, raw JSONL and dash variants; the next paragraph is reached and the one after is not; the backward reach is bounded by content; four adversarial inputs under 10 s; no-break, narrow and thin spaces, dashes, dots and slashes in a PIN or an account number, also an account number in the paragraph before; a grouped amount in a window goes like a plain one and stays outside one; five long grouped sequences under 10 s; spaced separators and the pass's own fixed point at the backward window's edge; Unicode spaces on both sides and as a blank line; long vault placeholders on both sides and digits inside one kept; runs followed by letters; a PIN run wider than its account number; the pass's own fixed point (an account brought into reach by a replaced run, runs glued to a PIN word or an account label, the reverse form after two marks); Unicode spaces between digit groups; a PIN word or an account label inside a placeholder; five digits for an account number; the earlier blank-line tests updated to the new bound)
   *Files:* `mempalace/redact.py`, `tests/test_redact.py`
 
 
