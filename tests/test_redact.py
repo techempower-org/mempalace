@@ -3924,15 +3924,18 @@ def test_pin_prose_r4_bypasses_are_redacted(text, expected):
     assert redact(redact(text)) == redact(text)
 
 
-def test_the_pin_window_ends_at_a_blank_line():
-    """A paragraph break (real, or escaped in a raw JSONL line) ends the window: the next paragraph's
-    numbers stay."""
+def test_the_pin_window_ends_at_the_second_paragraph_break():
+    """The window runs through the PIN word's paragraph and the next (the bound since #809's follow-up):
+    the paragraph after that keeps its numbers, real or escaped in a raw JSONL line."""
     assert (
-        redact("Your PIN is 4821.\n\nRent is 1500.")
-        == "Your PIN is [redacted code].\n\nRent is 1500."
+        redact("Your PIN is 4821.\n\nRent is 1500.\n\nYear 2024.")
+        == "Your PIN is [redacted code].\n\nRent is [redacted code].\n\nYear 2024."
     )
-    raw = '{"text":"Your PIN is 4821.\\n\\nRent is 1500."}'
-    assert redact(raw) == '{"text":"Your PIN is [redacted code].\\n\\nRent is 1500."}'
+    raw = '{"text":"Your PIN is 4821.\\n\\nRent is 1500.\\n\\nYear 2024."}'
+    assert (
+        redact(raw)
+        == '{"text":"Your PIN is [redacted code].\\n\\nRent is [redacted code].\\n\\nYear 2024."}'
+    )
 
 
 def test_the_pin_window_takes_other_numbers_in_its_paragraph():
@@ -3992,13 +3995,8 @@ def test_pin_prose_r5_bypasses_are_redacted(text, expected):
     assert redact(redact(text)) == redact(text)
 
 
-def test_the_pin_window_crosses_one_paragraph_break_only_when_it_has_taken_nothing():
-    """A notice whose PIN sits in the next paragraph is taken; a window that took its PIN still ends at
-    the break, and an empty window crosses one break, not two."""
-    assert (
-        redact("Your PIN is 4821.\n\nRent is 1500.")
-        == "Your PIN is [redacted code].\n\nRent is 1500."
-    )
+def test_the_pin_window_crosses_one_paragraph_break_not_two():
+    """A notice whose PIN sits in the next paragraph is taken; the window crosses one break, not two."""
     assert (
         redact("Your PIN is shown below.\n\nSee the card.\n\nRent is 1500.")
         == "Your PIN is shown below.\n\nSee the card.\n\nRent is 1500."

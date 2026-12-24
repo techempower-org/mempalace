@@ -2209,22 +2209,22 @@ def _redact_codes(text: str) -> str:
 
 # A PIN in prose (2026-12-24, row f295c831: a renewal notice read in a session printed a city account
 # number and its PIN as sentences, which the PIN-name rule, "PIN: 4821" / "pin=4821", does not take).
-# The word is "PIN" or "Pin" (also "PIN No."/"PIN #"), "PIN number"/"PIN code" or "passcode" in any case; a lower-case "pin"
-# alone is left (a header pin). After the word, EVERY 4+ digit run in a window is taken, not only the
-# first (xreview r3: "Your PIN for account 123456 is 4821", a two-column table "| Account number | PIN |
-# ... | 123456 | 4821 |"). The window is the rest of the word's paragraph: it ends at a blank line (real,
-# or escaped in a raw JSONL line) or after _PIN_GAP characters of content (xreview r4: a long notice
-# sentence, a separator row of any width). Whitespace, table punctuation, digit runs and placeholders
-# already written ("[redacted code]") cost nothing, so a placeholder hides nothing after it and a second
-# pass sees the same window. Also taken: a run before
-# "is your PIN" ("4821 is your PIN", "4821\nis your PIN"). An account number, after its label or before
-# "is your account number", is taken only beside a PIN word (within _PIN_PAIR_REACH characters either
-# side): alone it is an order or bill number and stays. Only the digits
-# are replaced, with no hash, as for a one-time code: a PIN is guessable. Bound in the safe direction:
-# any 4+ digit run in a PIN word's paragraph after it is replaced ("PIN changed 2024. Rent is 1500",
-# "Connect PIN 1000 to ground" in electronics notes). No quadratic scan: windows are walked left to right
-# and never re-walked, each reverse form starts only at the first digit of a run, and the pair check is a
-# bisect over the sorted cues (O(n log n) at worst).
+# The word is "PIN" or "Pin" (also "PIN No."/"PIN #"), "PIN number"/"PIN code" or "passcode" in any case; a
+# lower-case "pin" alone is left (a header pin). The word takes EVERY run on both sides of it (#809's
+# xreview r1-r6 found the same secret on either side, in tables, after a notice line, after an account
+# number): before it, back to the start of its paragraph; after it, through its paragraph and the next
+# one ("Your PIN is shown below.", a blank line, "**4821**"). Each side reads at most _PIN_GAP characters
+# of content; whitespace (real or escaped in a raw JSONL line), table punctuation, digits and
+# placeholders already written ("[redacted code]") cost nothing, so a second pass sees the same windows.
+# A run is 4+ digits with single spaces or hyphens between them, or 4+ single digits read out with
+# commas ("4, 8, 2, 1"; "1,500" is no run). An account number, after its label or before "is your
+# account number", is taken only beside a PIN word (within _PIN_PAIR_REACH characters either side):
+# alone it is an order or bill number and stays. Only the digits are replaced, with no hash, as for a
+# one-time code: a PIN is guessable. Bound in the safe direction: any run in those windows is replaced,
+# years and amounts included ("In 2024 I changed my PIN", "Your PIN is 4821.", a blank line, "Rent is
+# 1500.", "Connect PIN 1000 to ground"). Linear: the forward windows are one left-to-right walk; each
+# backward window stops at the previous PIN word, so no character is walked back twice; the pair check
+# is a bisect over the sorted words (O(n log n) at worst).
 _PIN_GAP = 160
 # table punctuation, free in a PIN word's window (a markdown separator row of any width)
 _PIN_FREE = frozenset("|-:+=")
@@ -2233,29 +2233,14 @@ _PIN_PAIR_REACH = 200
 # a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821")
 _PIN_LEFT = r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))"
 _PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
-# between the words of a reverse form: spaces, real line breaks, or escaped ones in a raw JSONL line
+# between the words of the account reverse form: spaces, real line breaks, or escaped ones
 _PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
-# a run in the window: 4+ digits, single spaces or hyphens between them, or 4+ single digits read out with
-# commas ("4, 8, 2, 1", xreview r5; single digits only, so "1,500" is no run)
+# a run: 4+ digits, single spaces or hyphens between them, or 4+ single digits read out with commas
 _PIN_RUN = re.compile(r"[0-9](?:(?:[ \-]?[0-9]){3,}|(?:,[ ]?[0-9]){3,})(?![0-9A-Za-z])")
+# the same, only at a run's first digit (so a scan never restarts inside a run)
+_PIN_RUN_AT = re.compile(r"(?<![0-9])" + _PIN_RUN.pattern)
 # a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]")
 _PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\]\n]{0,40}\]")
-# the reverse form, "4821 is your PIN": the run's first digit only (not one preceded by a digit and a
-# separator), so a long run of spaced digits is scanned once, not once per digit
-_PIN_PROSE = re.compile(
-    r"(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))(?<![0-9][ \-])"
-    + r"(?P<b>[0-9](?:[ \-]?[0-9]){3,})"
-    + _PIN_WS
-    + r"(?i:is|was)"
-    + _PIN_WS
-    + r"(?i:your|the|my)"
-    + _PIN_WS
-    + r"(?:[A-Za-z]+"
-    + _PIN_WS
-    + r"){0,2}"
-    + _PIN_WORD
-    + r"(?![A-Za-z0-9_])"
-)
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + r"(?![A-Za-z0-9_])")
 _ACCOUNT_NUMBER = re.compile(
     _PIN_LEFT
@@ -2277,37 +2262,40 @@ _ACCOUNT_NUMBER = re.compile(
 )
 
 
-def _pin_window_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
-    """The 4+ digit runs in each PIN word's window: the rest of its paragraph (to a blank line, real or
-    escaped in a raw JSONL line), at most _PIN_GAP characters of content. A window that has taken no run
-    since its word crosses one paragraph break ("Your PIN is shown below.\\n\\n**4821**", xreview r5).
-    Free, spending nothing: whitespace and escaped whitespace, table punctuation (``|-:+=``), digit runs
-    and placeholders already written (one counts as a run taken). One left-to-right walk: the positions spent are kept in a queue and
-    a later word drops those before it, so each window ends where its own budget does and no character is
-    walked twice; a later word inside the walk looks again at the break the walk stopped on (O(1) each)."""
+def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
+    """The runs after each PIN word: through its paragraph and the next (a paragraph break is two or
+    more line breaks, real or escaped, with only whitespace between), at most _PIN_GAP characters of
+    content. One left-to-right walk: the content positions spent and the breaks passed are kept in queues
+    and a later word drops those before it, so each window ends where its own budget and breaks do and
+    no character is walked twice; a later word inside the walk looks again at the break it stopped on."""
     from collections import deque
 
     spans: List[Tuple[int, int]] = []
     n, i = len(text), 0
     spent: deque = deque()
-    blank = False  # only whitespace since the last line break
-    last_run = last_cross = -1  # start of the last run taken; where the last break was crossed
+    breaks: deque = deque()
+    blank = in_break = (
+        False  # only whitespace since the last line break; inside a break's line breaks
+    )
     for end in cue_ends:
         if i < end:
-            i, blank = end, False
+            i, blank, in_break = end, False, False
             spent.clear()
+            breaks.clear()
         else:
             while spent and spent[0] < end:
                 spent.popleft()
+            while breaks and breaks[0] < end:
+                breaks.popleft()
         while i < n and len(spent) < _PIN_GAP:
             c = text[i]
             esc = text[i + 1] if c == "\\" and i + 1 < n else ""
             if c == "\n" or esc == "n":
-                if blank:
-                    # a paragraph break: the window ends here once it has taken a run or crossed a break
-                    if last_run >= end or last_cross >= end:
+                if blank and not in_break:
+                    if breaks:  # a second break after the word: the next paragraph has ended
                         break
-                    last_cross, blank = i, False
+                    breaks.append(i)
+                    in_break = True
                 else:
                     blank = True
                 i += 1 if c == "\n" else 2
@@ -2315,25 +2303,61 @@ def _pin_window_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
             if c in " \t\r" or esc in ("t", "r"):
                 i += 1 if not esc else 2
                 continue
-            blank = False
+            blank = in_break = False
             if c in _PIN_FREE:
                 i += 1
                 continue
             if "0" <= c <= "9":
-                if i == 0 or not ("0" <= text[i - 1] <= "9"):
-                    m = _PIN_RUN.match(text, i)
-                    if m:
-                        spans.append(m.span())
-                        last_run, i = i, m.end()
-                        continue
-            elif c == "[":
+                m = _PIN_RUN_AT.match(text, i)
+                if m:
+                    spans.append(m.span())
+                    i = m.end()
+                    continue
+                i += 1
+                continue
+            if c == "[":
                 m = _PIN_PLACEHOLDER.match(text, i)
                 if m:
-                    # counts as a run taken, so a second pass ends the window where the first did
-                    last_run, i = i, m.end()
+                    i = m.end()
                     continue
             spent.append(i)
             i += 1
+    return spans
+
+
+def _pin_before_runs(text: str, cue_starts: List[int]) -> List[Tuple[int, int]]:
+    """The runs before each PIN word, back to the start of its paragraph, at most _PIN_GAP characters of
+    content, and never past the previous PIN word (whose own windows cover what lies after it): each
+    character is walked back at most once."""
+    spans: List[Tuple[int, int]] = []
+    lo = 0
+    for s in cue_starts:
+        j, spent, nl = s, 0, False
+        while j > lo and spent < _PIN_GAP:
+            c = text[j - 1]
+            esc = c in "nrt" and j - 2 >= lo and text[j - 2] == "\\"
+            if c == "\n" or (esc and c == "n"):
+                if nl:  # a paragraph break
+                    break
+                nl = True
+                j -= 2 if esc else 1
+                continue
+            if c in " \t\r" or esc:
+                j -= 2 if esc else 1
+                continue
+            nl = False
+            if c in _PIN_FREE or "0" <= c <= "9":
+                j -= 1
+                continue
+            if c == "]":
+                k = text.rfind("[", max(lo, j - 60), j)
+                if k >= 0 and _PIN_PLACEHOLDER.fullmatch(text, k, j):
+                    j = k
+                    continue
+            spent += 1
+            j -= 1
+        spans += [m.span() for m in _PIN_RUN_AT.finditer(text, j, s)]
+        lo = s
     return spans
 
 
@@ -2342,8 +2366,8 @@ def _redact_pin_prose(text: str) -> str:
     if not cue_matches:
         return text
     cues = [m.start() for m in cue_matches]
-    spans = _pin_window_runs(text, [m.end() for m in cue_matches])
-    spans += [m.span("b") for m in _PIN_PROSE.finditer(text)]
+    spans = _pin_after_runs(text, [m.end() for m in cue_matches])
+    spans += _pin_before_runs(text, cues)
     for m in _ACCOUNT_NUMBER.finditer(text):
         i = bisect.bisect_left(cues, m.start() - _PIN_PAIR_REACH)
         if i < len(cues) and cues[i] <= m.end() + _PIN_PAIR_REACH:
