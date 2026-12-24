@@ -4011,3 +4011,61 @@ def test_comma_separated_thousands_are_not_a_spelled_pin():
     assert redact("Your PIN is 4821. Rent is 1,500 or 12,500.") == (
         "Your PIN is [redacted code]. Rent is 1,500 or 12,500."
     )
+
+
+# The PIN word takes runs on BOTH sides (follow-up to #809, xreview r6): before it within its paragraph,
+# after it through its paragraph and the next, each side within _PIN_GAP characters of content. This
+# replaces the reverse-form pattern and the "cross a break only when empty" rule.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for account 123456 is shown below.\n\n4821",
+            "Your PIN for account [redacted code] is shown below.\n\n[redacted code]",
+        ),
+        ("4, 8, 2, 1 is your PIN.", "[redacted code] is your PIN."),
+        ("4,8,2,1 is your PIN.", "[redacted code] is your PIN."),
+        ("The code 4821 — that's your new PIN.", "The code [redacted code] — that's your new PIN."),
+        (
+            '{"text":"Your PIN for account 123456 is shown below.\\n\\n4821"}',
+            '{"text":"Your PIN for account [redacted code] is shown below.\\n\\n[redacted code]"}',
+        ),
+    ],
+)
+def test_pin_prose_r6_forms_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_the_pin_window_reaches_the_next_paragraph_and_no_further():
+    """The bound after a PIN word: its paragraph and the next one. Numbers two paragraphs on, and numbers
+    before it in an earlier paragraph, stay."""
+    assert (
+        redact("Rent is 1500.\n\nYour PIN is 4821.\n\nCall 5550123.\n\nYear 2024.")
+        == "Rent is 1500.\n\nYour PIN is [redacted code].\n\nCall [redacted code].\n\nYear 2024."
+    )
+
+
+def test_the_backward_reach_is_bounded_by_content():
+    """Before the PIN word, at most _PIN_GAP characters of content are looked at."""
+    far = "Order 98765 " + "word " * 60 + "is not your PIN."
+    assert redact(far).startswith("Order 98765 ")
+    near = "Order 98765 is your PIN."
+    assert redact(near) == "Order [redacted code] is your PIN."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1" * 300_000 + " is your PIN",
+        "1111 PIN " * 40_000,
+        ("x " * 100 + "PIN ") * 5_000,
+        "4, " * 100_000 + "is your PIN",
+    ],
+)
+def test_the_two_sided_pin_window_is_linear(text):
+    import time
+
+    t0 = time.monotonic()
+    redact(text)
+    assert time.monotonic() - t0 < 10
