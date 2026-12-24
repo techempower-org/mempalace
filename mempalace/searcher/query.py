@@ -600,13 +600,18 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     if _cer_cfg is not None:
         from .. import cross_encoder_rerank as _cer
 
+        # The reranker works on its own deep copy: one that reorders, drops or annotates
+        # candidates and then raises must leave the fused hits exactly as they were, since
+        # those are the fallback (xreview r1 on #802).
+        import copy
+
         fused_hits = hits
         hits = _run_search_leg(
             "cross_encoder_rerank",
             degraded_legs,
             lambda: _cer.rerank(
                 query,
-                fused_hits,
+                copy.deepcopy(fused_hits),
                 model_name=_cer_cfg["model"],
                 top_n=_cer_cfg["top_n"],
             ),

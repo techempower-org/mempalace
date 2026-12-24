@@ -96,6 +96,33 @@ def test_cross_encoder_failure_degrades(palace_path, seeded_collection, monkeypa
     assert _ids(result) and _ids(result) == _ids(fused)
 
 
+def test_a_rerank_that_mutates_then_raises_leaves_the_fused_hits_untouched(
+    palace_path, seeded_collection, monkeypatch
+):
+    """xreview r1 on #802: the fallback must be the pre-rerank state, not a reference to it."""
+    import mempalace.cross_encoder_rerank as cer
+
+    fused = search_memories("JWT authentication", palace_path)  # no rerank configured
+
+    def _mutate_then_boom(_query, hits, **_k):
+        for h in hits:
+            h["rerank_score"] = 9.9  # annotate each hit dict
+            h["text"] = "rewritten"
+        hits.reverse()  # reorder the list it was given
+        hits.pop()  # and drop one
+        raise RuntimeError("leg exploded half-way")
+
+    monkeypatch.setattr(
+        searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 5}
+    )
+    monkeypatch.setattr(cer, "rerank", _mutate_then_boom)
+    result = search_memories("JWT authentication", palace_path)
+    assert result["degraded_legs"] == ["cross_encoder_rerank"]
+    assert _ids(result) and _ids(result) == _ids(fused)
+    assert [h["text"] for h in result["results"]] == [h["text"] for h in fused["results"]]
+    assert all("rerank_score" not in h for h in result["results"])
+
+
 def test_calibration_failure_degrades(palace_path, seeded_collection, monkeypatch):
     import mempalace.calibration as calibration
 
