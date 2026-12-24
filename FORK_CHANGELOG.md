@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **a PIN written in prose, and an account number beside it, are redacted** ([`809c4247`](https://github.com/techempower-org/mempalace/commit/809c4247))
+- **a PIN written in prose, and an account number beside it, are redacted** (`HEAD` — pending resolution)
   A renewal notice read in a session printed a city account number and its PIN
   as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
   "pin=4821"), so both passed through (row f295c831). A new late pass,
@@ -32,7 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - every 4+ digit run in the window after "PIN" or "Pin" (also "PIN No."/"PIN #"),
     "PIN number"/"PIN code" or "passcode" (any case): the rest of the word's
     paragraph, to a blank line (real or escaped) or 160 characters of content,
-    with whitespace, table punctuation, digit runs and placeholders already
+    with whitespace, table punctuation, runs of 4+ digits and placeholders already
     written free ("Your PIN for account 123456 is 4821", a table's
     "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |" with
     separators of any width). A window that has taken no run since its word
