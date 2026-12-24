@@ -401,8 +401,8 @@ def test_postgres_backend_create_false_does_not_setup_missing_table(monkeypatch)
     calls = []
 
     class FakeCollection:
-        def __init__(self, dsn, table_name):
-            calls.append(("init", dsn, table_name))
+        def __init__(self, dsn, table_name, *, palace=None, collection_name=None):
+            calls.append(("init", dsn, table_name, palace.local_path, collection_name))
 
         def _open(self, *, create):
             calls.append(("open", create))
@@ -420,17 +420,20 @@ def test_postgres_backend_create_false_does_not_setup_missing_table(monkeypatch)
             create=False,
         )
 
-    assert calls == [("init", "postgresql://example", "mempalace_drawers"), ("open", False)]
+    assert calls == [
+        ("init", "postgresql://example", "mempalace_drawers", "/ignored", "mempalace_drawers"),
+        ("open", False),
+    ]
 
 
 def test_postgres_backend_create_true_sets_up_collection(monkeypatch):
     calls = []
 
     class FakeCollection:
-        def __init__(self, dsn, table_name):
+        def __init__(self, dsn, table_name, *, palace=None, collection_name=None):
             self.dsn = dsn
             self.table_name = table_name
-            calls.append(("init", dsn, table_name))
+            calls.append(("init", dsn, table_name, palace.local_path, collection_name))
 
         def _open(self, *, create):
             calls.append(("open", create))
@@ -452,7 +455,10 @@ def test_postgres_backend_create_true_sets_up_collection(monkeypatch):
     )
 
     assert collection.table_name == "mempalace_drawers"
-    assert calls == [("init", "postgresql://example", "mempalace_drawers"), ("open", True)]
+    assert calls == [
+        ("init", "postgresql://example", "mempalace_drawers", "/ignored", "mempalace_drawers"),
+        ("open", True),
+    ]
 
     backend.get_collection(
         palace=PalaceRef(id="/ignored", local_path="/ignored"),
