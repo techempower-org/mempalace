@@ -2,9 +2,9 @@ seq: 233
 id: convo-mtime-before-read
 date: '2026-12-18'
 bucket: Fixed
-commit: HEAD
+commit: e235ece
 area: Mining
-summary: 'The convo miner stamps drawers with the mtime from before the read, so text appended during a mine is mined next run'
+summary: The convo miner stamps drawers with the mtime from before the read, so text appended during a mine is mined next run
 body: |
   The convo miner stat'ed each transcript again when it filed the drawers,
   after the read. An append that landed in between (a live session writing

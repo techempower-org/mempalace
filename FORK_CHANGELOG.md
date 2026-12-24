@@ -613,7 +613,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_coverage.py`
 
 
-- **The convo miner stamps drawers with the mtime from before the read, so text appended during a mine is mined next run** (`HEAD` — pending resolution)
+- **The convo miner stamps drawers with the mtime from before the read, so text appended during a mine is mined next run** ([`e235ece`](https://github.com/techempower-org/mempalace/commit/e235ece))
   The convo miner stat'ed each transcript again when it filed the drawers,
   after the read. An append that landed in between (a live session writing
   its transcript) was stamped as mined: the stored mtime equalled the
