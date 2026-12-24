@@ -11,12 +11,14 @@ body: |
   "pin=4821"), so both passed through (row f295c831). A new late pass,
   _redact_pin_prose, takes:
   - every 4+ digit run in the window after "PIN" or "Pin" (also "PIN No."/"PIN #"),
-    "PIN number"/"PIN code" or "passcode" (any case): 48 characters of other
-    text, line breaks included, with digit runs and placeholders already
+    "PIN number"/"PIN code" or "passcode" (any case): the rest of the word's
+    paragraph, to a blank line (real or escaped) or 160 characters of content,
+    with whitespace, table punctuation, digit runs and placeholders already
     written free ("Your PIN for account 123456 is 4821", a table's
-    "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |"). A
-    placeholder hides nothing after it, and a second pass sees the same window;
-    each window spends its budget from its own PIN word;
+    "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |" with
+    separators of any width). A placeholder hides nothing after it, and a
+    second pass sees the same window; each window spends its budget from its
+    own PIN word;
   - a run before "is your PIN" (also across a real or escaped line break);
   - an account number ("account", "acct", with number/no./#/id) of 5+ digits
     within 24 characters, or before "is your account number", only when a PIN
@@ -24,11 +26,12 @@ body: |
     words); alone it is an order or bill number and stays.
   Only the digits are replaced, with "[redacted code]" and no hash. A lower-case
   "pin" alone is left (a header pin). Bound in the safe direction: any 4+ digit
-  run in a PIN word's window is replaced, electronics notes and years included
-  ("Connect PIN 1000 to ground", "PIN changed 2024"). No quadratic scan: the
+  run in a PIN word's paragraph after it is replaced, electronics notes,
+  years and amounts included ("Connect PIN 1000 to ground", "Your PIN was
+  changed in 2024. Your rent is 1500 per month."). No quadratic scan: the
   windows are one left-to-right walk and each reverse form starts only at a
   digit run's first digit.
-tests: test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; xreview r3's — an account-qualified PIN, a two-column table, a PIN after a placeholder; dense PIN words do not stretch the window; six adversarial inputs under 10 s)
+tests: test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; xreview r3's — an account-qualified PIN, a two-column table, a PIN after a placeholder; xreview r4's — a 53-character gap, 20-dash and 100-dash table separators, a padded table, a blank line ends the window; dense PIN words do not stretch the window; six adversarial inputs under 10 s)
 files:
 - mempalace/redact.py
 - tests/test_redact.py
