@@ -29,22 +29,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
   "pin=4821"), so both passed through (row f295c831). A new late pass,
   _redact_pin_prose, takes:
-  - the first 4+ digit run within 48 characters after "PIN" or "Pin" (also
-    "PIN No."/"PIN #"), "PIN number"/"PIN code" or "passcode" (any case), the gap holding no digit,
-    full stop or "[" and crossing line breaks ("Your PIN is\n4821", a markdown
-    table's "| PIN |\n| --- |\n| 4821 |"), and a run before "is your PIN"
-    (also across a real or escaped line break);
+  - every 4+ digit run in the window after "PIN" or "Pin" (also "PIN No."/"PIN #"),
+    "PIN number"/"PIN code" or "passcode" (any case): 48 characters of other
+    text, line breaks included, with digit runs and placeholders already
+    written free ("Your PIN for account 123456 is 4821", a table's
+    "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |"). A
+    placeholder hides nothing after it, and a second pass sees the same window;
+    each window spends its budget from its own PIN word;
+  - a run before "is your PIN" (also across a real or escaped line break);
   - an account number ("account", "acct", with number/no./#/id) of 5+ digits
-    within 24 characters, or before "is your account number", only when a PIN word is within 200 characters either
-    side (a bisect over the sorted PIN words); alone it is an order or bill
-    number and stays.
+    within 24 characters, or before "is your account number", only when a PIN
+    word is within 200 characters either side (a bisect over the sorted PIN
+    words); alone it is an order or bill number and stays.
   Only the digits are replaced, with "[redacted code]" and no hash. A lower-case
   "pin" alone is left (a header pin). Bound in the safe direction: any 4+ digit
-  run that close after a PIN word is replaced, electronics notes included
-  ("Connect PIN 1000 to ground"). No quadratic scan: every gap is bounded and
-  each reverse form starts only at a digit run's first digit.
+  run in a PIN word's window is replaced, electronics notes and years included
+  ("Connect PIN 1000 to ground", "PIN changed 2024"). No quadratic scan: the
+  windows are one left-to-right walk and each reverse form starts only at a
+  digit run's first digit.
 
-  *Tests:* test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; no reach through a placeholder; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; three adversarial inputs under 10 s)
+  *Tests:* test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; xreview r3's — an account-qualified PIN, a two-column table, a PIN after a placeholder; dense PIN words do not stretch the window; six adversarial inputs under 10 s)
   *Files:* `mempalace/redact.py`, `tests/test_redact.py`
 
 
