@@ -39,6 +39,7 @@ def cmd_search(args):
                     wing=args.wing,
                     room=args.room,
                     drop_exhaust=drop_exhaust,
+                    budget_ms=getattr(args, "budget_ms", None),
                 )
             elif search_mode == "fast":
                 data = _daemon_search_fast(
