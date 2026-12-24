@@ -76,6 +76,23 @@ def _append_during(monkeypatch, name, path, text, seen):
         return result
 
     monkeypatch.setattr(convo_miner, name, wrapped)
+    return real
+
+
+def _restore(monkeypatch, name, real):
+    """Put back ``convo_miner.<name>`` alone. Never ``monkeypatch.undo()``: that also undoes conftest's autouse
+    embedding stub (same fixture instance), and the next mine loads the real ONNX model, which a cold cache downloads
+    (CI test-linux 3.13 at abe1a528: three non-loopback connects refused)."""
+    monkeypatch.setattr(convo_miner, name, real)
+    _assert_embedding_stub_kept()
+
+
+def _assert_embedding_stub_kept():
+    import mempalace.backends.embedding_wrapper as embedding_wrapper
+
+    assert embedding_wrapper._embed_texts.__name__ == "<lambda>", (
+        "conftest's embedding stub was undone"
+    )
 
 
 def _metas(palace, source, collection="mempalace_drawers"):
@@ -107,14 +124,15 @@ def test_an_append_during_the_read_is_mined_next_run(tmp_path, monkeypatch):
     path.write_text(_exchanges("ALPHA"), encoding="utf-8")
     palace = str(tmp_path / "palace")
     seen = []
-    _append_during(monkeypatch, "normalize_conversations", path, _exchanges("LATETAIL", 2), seen)
+    real = _append_during(
+        monkeypatch, "normalize_conversations", path, _exchanges("LATETAIL", 2), seen
+    )
 
     mine_convos(str(convos), palace, wing="w")
     metas = _metas(palace, str(path))
     assert metas and _stamped(metas, seen[0]), "stamped with the pre-read mtime"
 
-    monkeypatch.undo()
-    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path / "config"))
+    _restore(monkeypatch, "normalize_conversations", real)
     mine_convos(str(convos), palace, wing="w")
     assert any("LATETAIL" in d for d in _docs(palace, str(path))), (
         "the appended text is mined next run"
@@ -129,7 +147,7 @@ def test_an_append_during_an_incremental_jsonl_read_is_mined_next_run(tmp_path, 
     path.write_text(_session_lines("BETA"), encoding="utf-8")
     palace = str(tmp_path / "palace")
     seen = []
-    _append_during(
+    real = _append_during(
         monkeypatch, "read_bounded", path, _session_lines("LATETAIL", 2, start=4), seen
     )
 
@@ -137,8 +155,7 @@ def test_an_append_during_an_incremental_jsonl_read_is_mined_next_run(tmp_path, 
     metas = _metas(palace, str(path))
     assert metas and _stamped(metas, seen[0])
 
-    monkeypatch.undo()
-    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path / "config"))
+    _restore(monkeypatch, "read_bounded", real)
     mine_convos(str(convos), palace, wing="w")
     assert any("LATETAIL" in d for d in _docs(palace, str(path)))
 
@@ -246,12 +263,12 @@ def test_a_file_whose_pre_read_stat_fails_is_left_for_the_next_mine(tmp_path, mo
     path = convos / "flaky.txt"
     path.write_text(_exchanges("ZETA"), encoding="utf-8")
     palace = str(tmp_path / "palace")
+    real = convo_miner._source_mtime_now
     monkeypatch.setattr(convo_miner, "_source_mtime_now", lambda _src: None)
 
     mine_convos(str(convos), palace, wing="w")
     assert _metas(palace, str(path)) == [], "nothing filed or registered for it"
 
-    monkeypatch.undo()
-    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path / "config"))
+    _restore(monkeypatch, "_source_mtime_now", real)
     mine_convos(str(convos), palace, wing="w")
     assert any("ZETA" in d for d in _docs(palace, str(path))), "the next mine files it"
