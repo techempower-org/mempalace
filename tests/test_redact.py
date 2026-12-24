@@ -4162,3 +4162,61 @@ def test_a_grouped_run_at_the_edge_of_the_backward_window_settles_in_one_pass(te
 
     once = _redact_pin_prose(text)
     assert _redact_pin_prose(once) == once
+
+
+# CodeRabbit on #809, carried to #811: Unicode spaces are whitespace in both walks; a placeholder as long
+# as a vault one (a 63-character label) is free and never cut into; a run followed by letters is a run.
+_PIN_UNICODE_SPACES = ["\u00a0", "\u2002", "\u2007", "\u2009", "\u202f", "\u3000"]
+
+
+@pytest.mark.parametrize(
+    "sp", _PIN_UNICODE_SPACES, ids=["nbsp", "en", "figure", "thin", "nnbsp", "ideographic"]
+)
+def test_unicode_spaces_cost_nothing_after_a_pin_word(sp):
+    assert redact("PIN " + sp * 170 + "4821") == "PIN " + sp * 170 + "[redacted code]"
+
+
+@pytest.mark.parametrize(
+    "sp", _PIN_UNICODE_SPACES, ids=["nbsp", "en", "figure", "thin", "nnbsp", "ideographic"]
+)
+def test_unicode_spaces_cost_nothing_before_a_pin_word(sp):
+    assert redact("4821" + sp * 170 + "is the PIN") == "[redacted code]" + sp * 170 + "is the PIN"
+
+
+def test_a_unicode_space_line_is_blank_between_paragraphs():
+    """A line of no-break spaces is a blank line, as a line of spaces is: two such breaks end the window."""
+    text = "Your PIN is below.\n\u00a0\nIt is 4821.\n\u00a0\nRent is 1500."
+    assert redact(text) == text.replace("4821", "[redacted code]")
+
+
+_VAULT_63 = "[redacted vault " + "a" * 63 + "]"
+
+
+def test_long_vault_placeholders_cost_nothing_after_a_pin_word():
+    text = "PIN " + (_VAULT_63 + " ") * 3 + "4821"
+    assert redact(text) == "PIN " + (_VAULT_63 + " ") * 3 + "[redacted code]"
+
+
+def test_long_vault_placeholders_cost_nothing_before_a_pin_word():
+    text = "4821 " + (_VAULT_63 + " ") * 3 + "is the PIN"
+    assert redact(text) == "[redacted code] " + (_VAULT_63 + " ") * 3 + "is the PIN"
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["after-word", "before-word"])
+def test_digits_inside_a_long_vault_placeholder_are_kept(before):
+    ph = "[redacted vault " + "a" * 58 + "-4821]"
+    text = ("PIN " + ph) if before else (ph + " is the PIN")
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("PIN 4821abc", "PIN [redacted code]abc"),
+        ("Your PIN is 4821st on the list.", "Your PIN is [redacted code]st on the list."),
+        ("4821abc is the PIN", "[redacted code]abc is the PIN"),
+    ],
+)
+def test_a_run_followed_by_letters_is_taken_in_a_pin_window(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
