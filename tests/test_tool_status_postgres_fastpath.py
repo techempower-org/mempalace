@@ -283,3 +283,33 @@ def test_tool_status_reports_the_configured_backend_when_resolution_refuses(monk
         result = mcp_server.tool_status()
     assert "error" not in result
     assert result["backend"] == "postgres"
+
+
+def test_tool_status_postgres_reports_the_recorded_embedder_identity(monkeypatch, tmp_path):
+    """The fast path reads the palace sidecar's entry for the configured collection (#803 r1)."""
+    from mempalace.backends._sidecar import EMBEDDER_SIDECAR_FILENAME, write_embedder_sidecar
+    from mempalace.backends.base import EmbedderIdentity
+
+    _reset_caches()
+    monkeypatch.setattr(mcp_server, "_pg_status_cache", None)
+    env = _postgres_env()
+    env["MEMPALACE_COLLECTION_NAME"] = "mempalace_drawers"
+    monkeypatch.setattr(os, "environ", env)
+    monkeypatch.setattr(mcp_server._config, "_palace_path_override", str(tmp_path))
+    sidecar = os.path.join(str(tmp_path), EMBEDDER_SIDECAR_FILENAME)
+    write_embedder_sidecar(sidecar, "mempalace_closets", EmbedderIdentity("embeddinggemma", 768))
+    write_embedder_sidecar(sidecar, "mempalace_drawers", EmbedderIdentity("minilm", 384))
+
+    psycopg = pytest.importorskip("psycopg")
+    monkeypatch.setattr(
+        psycopg,
+        "connect",
+        _stub_psycopg_connect(total=0, wing_rows=[], room_rows=[], recorder=[]),
+    )
+
+    result = mcp_server.tool_status()
+    assert result["embedder_identity"] == {
+        "state": "recorded",
+        "model_name": "minilm",
+        "dimension": 384,
+    }

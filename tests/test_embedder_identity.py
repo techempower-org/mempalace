@@ -1007,3 +1007,24 @@ def test_daemon_status_prints_the_embedder_line(monkeypatch, capsys):
     assert "embedder: not recorded" in capsys.readouterr().out
     cli._print_daemon_status({"total_drawers": 3, "wings": {}})  # an older daemon: no line
     assert "embedder:" not in capsys.readouterr().out
+
+
+def test_postgres_backend_does_not_alias_two_collections_on_one_table(tmp_path, monkeypatch):
+    """Two logical collections of one palace sharing a table_name override keep their own
+    identity entries: the backend's collection cache is keyed by collection name too (#803 r1)."""
+    from mempalace.backends.postgres import PostgresBackend, PostgresCollection
+
+    monkeypatch.setattr(PostgresCollection, "_open", lambda self, create=False: None)
+    backend = PostgresBackend(dsn="postgresql://example")
+    ref = PalaceRef(id=str(tmp_path), local_path=str(tmp_path))
+    shared = {"table_name": "shared_table"}
+    drawers = backend.get_collection(
+        palace=ref, collection_name="mempalace_drawers", options=shared
+    )
+    closets = backend.get_collection(
+        palace=ref, collection_name="mempalace_closets", options=shared
+    )
+    assert drawers is not closets
+    drawers.set_embedder_identity(EmbedderIdentity("minilm", 384))
+    assert closets.get_stored_embedder_identity() is None
+    assert drawers.get_stored_embedder_identity().model_name == "minilm"

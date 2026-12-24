@@ -2392,7 +2392,7 @@ class PostgresBackend(BaseBackend):
 
     def __init__(self, dsn: Optional[str] = None):
         self.dsn = dsn or _dsn_from_env()
-        self._collections: dict[tuple[str, str, str], PostgresCollection] = {}
+        self._collections: dict[tuple[str, str, str, str], PostgresCollection] = {}
         self._closed = False
 
     def get_collection(
@@ -2414,7 +2414,9 @@ class PostgresBackend(BaseBackend):
                 "Set MEMPALACE_POSTGRES_DSN or MEMPALACE_PG_DSN."
             )
         table_name = options.get("table_name") or collection_name
-        cache_key = (str(dsn), palace.id, table_name)
+        # The collection name is part of the key: it names the collection's embedder-identity
+        # entry, so two collections sharing a table_name override must not share an object.
+        cache_key = (str(dsn), palace.id, table_name, collection_name)
 
         collection = self._collections.get(cache_key)
         if collection is None:
