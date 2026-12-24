@@ -305,3 +305,43 @@ def test_dedup_palace_no_groups(mock_get_collection, mock_groups, mock_dedup_gro
     mock_groups.return_value = {}
     dedup.dedup_palace(palace_path=str(tmp_path), dry_run=True)
     mock_dedup_group.assert_not_called()
+
+
+class _CappedCollection:
+    """A collection that refuses a get() of more ids than a backend's bind-parameter limit allows."""
+
+    def __init__(self, n, cap):
+        self.cap = cap
+        self.gets = []
+        self.docs = {f"d{i}": f"document number {i} with enough text to keep" for i in range(n)}
+
+    def get(self, ids=None, include=None, **_):
+        self.gets.append(len(ids))
+        if len(ids) > self.cap:
+            raise RuntimeError(f"number of parameters must be between 0 and {self.cap}")
+        return {
+            "ids": list(ids),
+            "documents": [self.docs[i] for i in ids],
+            "metadatas": [{"wing": "a"} for _ in ids],
+        }
+
+    def query(self, query_texts, n_results, include):
+        return {"ids": [[]], "distances": [[]]}
+
+    def delete(self, ids):
+        raise AssertionError("a dry run must not delete")
+
+
+def test_dedup_source_group_reads_a_large_source_in_batches():
+    """A source with more drawers than one query's parameter limit (postgres: 65535) is read in pieces."""
+    cap = getattr(dedup, "GET_BATCH_SIZE", 500)
+    n = cap * 2 + 7
+    col = _CappedCollection(n, cap=cap)
+    kept, deleted = dedup.dedup_source_group(col, list(col.docs), threshold=0.15, dry_run=True)
+    assert len(kept) == n and deleted == []
+    assert max(col.gets) <= cap
+    assert sum(col.gets) == n
+
+
+def test_get_batch_size_fits_the_postgres_parameter_limit():
+    assert 0 < dedup.GET_BATCH_SIZE < 65535
