@@ -2556,29 +2556,38 @@ _PIN_DRAWER_TAIL = re.compile(
 
 
 def _pin_identifiers(text: str, at: "List[int] | None" = None) -> List[Tuple[int, int]]:
-    """The identifiers' spans, sorted and disjoint. A token holding a character the view decoded from an escape
-    (``at`` as :func:`_pin_view` gives it) is none, and neither is a drawer prefix holding one: only an identifier
-    written as itself keeps its digits (xreview r5 on #812: "PIN 4821\\u0031a1b2c3d4e5f6" decoded to a hash that
-    held the PIN; xreview r1 on #818: "PIN drawer_a_b\\u005f4821abcdefab" decoded to a drawer reference)."""
+    """The identifiers' spans, sorted and disjoint. A drawer reference is one from "drawer_" through its hash, so
+    a digit in its wing or room ("drawer_diary_v2_<hash>", diary_ingest's ids) is part of it (CodeRabbit on #812,
+    review 6507376537). A token holding a character the view decoded from an escape (``at`` as :func:`_pin_view`
+    gives it) is none, and neither is a drawer prefix holding one: only an identifier written as itself keeps its
+    digits (xreview r5 on #812: "PIN 4821\\u0031a1b2c3d4e5f6" decoded to a hash that held the PIN; xreview r1 on
+    #818: "PIN drawer_a_b\\u005f4821abcdefab" decoded to a drawer reference)."""
     plain = _PIN_ID_ESCAPE.sub(lambda m: " " * len(m.group()), text)
     tails = {
-        m.end()
+        m.end(): m.start()
         for m in _PIN_DRAWER_TAIL.finditer(plain)
         if not (at and _pin_decoded(at, *m.span()))
     }
-    out = []
+    out: List[Tuple[int, int]] = []
     for m in _PIN_ID_TOKEN.finditer(plain):
         token = m.group()
         if not (all(c in _PIN_HEX for c in token) and any(c.isalpha() for c in token)):
             continue
         if at and _pin_decoded(at, *m.span()):
             continue
-        if m.start() in tails or (
+        start = tails.get(m.start())
+        if start is None and (
             len(token) >= 16
             and len(_DIGIT_GROUP.findall(token)) >= 3
             and len(_HEX_LETTER_GROUP.findall(token)) >= 3
         ):
-            out.append(m.span())
+            start = m.start()
+        if start is None:
+            continue
+        # a prefix may hold an identifier found before it: one span to the furthest end
+        while out and out[-1][1] > start:
+            start = min(start, out.pop()[0])
+        out.append((start, m.end()))
     return out
 
 
@@ -2681,14 +2690,14 @@ def _pin_view(text: str, letters: bool = True) -> Tuple[str, List[int], List[int
         if at:
             parts.append(text[pos:])
             text = "".join(parts)
-            if letters:
-                text = _pin_unforge(text, at)
+            text = _pin_unforge(text, at, shift, letters)
     return text, at, shift
 
 
-# what stands in the view for the "[" of a placeholder that a decoded escape helped make: a character every walk
-# charges as content, as it does "["
+# what stands in the view for the "[" of a placeholder it must not hold: a character every walk charges as content, as
+# it does "["; and the longest placeholder written ("[redacted" and an 80-character label and "]")
 _PIN_UNFORGED = "\ufffd"
+_PIN_PLACEHOLDER_LEN = 90
 
 
 def _pin_decoded(at: List[int], a: int, b: int) -> bool:
@@ -2701,19 +2710,27 @@ _PIN_OPEN = re.compile(r"\[")
 _PIN_CLOSE = re.compile(r"\]")
 
 
-def _pin_unforge(text: str, at: List[int]) -> str:
-    """The view with no placeholder made from decoded escapes: only one written as itself is held, its digits kept
-    (xreview r5 on #812: "\\u005bredacted code 4821\\u005d" and "[\\u0072edacted code 4821]" decoded to a placeholder
-    that held the PIN). A "[" is read as a plain character, at the same position, when the span from it through the
-    first "]" after it holds a decoded character. A placeholder match is exactly such a span (its body holds no
-    bracket), so none that holds a decoded character is left; and none is made by the change: a "[" before this one
-    whose span reaches the same "]" holds the same decoded character, so it changes too (xreview r6 on #812: with
-    only the matches changed, "\\u005bredacted x \\u005bredacted code 4821]" lost its inner match and its outer one
-    then held the PIN). Linear: the "[" positions, the "]" positions and the decoded positions are each walked
-    once, in order (xreview r2 on #818)."""
+def _pin_unforge(text: str, at: List[int], shift: List[int], letters: bool = True) -> str:
+    """The view with no placeholder it must not hold. A "[" is read as a plain character, at the same position, when
+    the span from it through the first "]" after it holds a decoded escape and either the view decodes letters or
+    the span is longer than _PIN_PLACEHOLDER_LEN as written. In #812's reading (digits only) a placeholder too long
+    as written is none however short its view (CodeRabbit on #812, review 6507376537: a label of 20 escaped digits
+    is 146 characters written and 46 in the view, so the view held it and the PIN word in it was none; main holds
+    none). In the reading that decodes every escape no placeholder a decoded escape helped make is held, only one
+    written as itself (xreview r5 on #812: "\\u005bredacted code 4821\\u005d" and "[\\u0072edacted code 4821]"
+    held the PIN). A placeholder match is such a span (its body holds no bracket), and an outer "[" reaching the
+    same "]" holds the same decoded escape and is longer still, so it changes too (xreview r6 on #812: with only
+    the matches changed, "\\u005bredacted x \\u005bredacted code 4821]" lost its inner match and its outer one
+    then held the PIN). Linear: the brackets and the decoded positions are walked once each, in order (xreview r2
+    on #818)."""
     closes = [m.start() for m in _PIN_CLOSE.finditer(text)]
     if not closes:
         return text
+
+    def to_text(i: int) -> int:
+        k = bisect.bisect_right(at, i) - 1
+        return i if k < 0 else i + shift[k]
+
     starts = []
     k = d = 0
     for m in _PIN_OPEN.finditer(text):
@@ -2725,7 +2742,11 @@ def _pin_unforge(text: str, at: List[int]) -> str:
         # the first decoded character at or after this "[" (one sits at at[d] - 1)
         while d < len(at) and at[d] - 1 < o:
             d += 1
-        if d < len(at) and at[d] - 1 <= closes[k]:
+        if (
+            d < len(at)
+            and at[d] - 1 <= closes[k]
+            and (letters or to_text(closes[k] + 1) - to_text(o) > _PIN_PLACEHOLDER_LEN)
+        ):
             starts.append(o)
     if not starts:
         return text

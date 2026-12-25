@@ -5228,3 +5228,40 @@ def test_a_json_number_cut_by_a_window_edge_is_still_replaced_whole():
         out = _redact_pin_prose(line)
         json.loads(out)
         assert _redact_pin_prose(out) == out
+
+
+# CodeRabbit on #812 at bc13e22d (review 6507376537): two regressions against main
+def test_a_placeholder_too_long_in_the_text_is_no_placeholder_however_short_its_view():
+    """The 80-character label bound is the text's: a label of 20 escaped digits is 146 characters written and 46 in
+    the view, and main holds no such placeholder, so the PIN word inside it is a PIN word and 4821 goes."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"[redacted ' + "\\u0031" * 20 + ' PIN] 4821"}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+    # the control: a placeholder short enough written, with an escaped digit in its label, is held, as on main
+    held = '{"text":"[redacted vault acct-\\u0034821] ok"}'
+    assert _redact_pin_prose(held) == held
+
+
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        ("PIN reset|money|\u2192drawer_diary_v2_98006c156ef81a007a0eb333", None),
+        ("PIN 4821 \u2192drawer_diary_v2_98006c156ef81a007a0eb333", "4821"),
+        ("Your PIN is 4821, see drawer_jp_v2_room3_98006c156ef81a007a0eb333", "4821"),
+    ],
+    ids=["diary-v2-ref", "pin-beside-diary-ref", "digits-in-wing-and-room"],
+)
+def test_a_drawer_reference_stays_whole_with_digits_in_its_prefix(text, gone):
+    """A drawer reference's prefix is part of it: "drawer_diary_v2_<hash>" (diary_ingest's ids) keeps its "2", and a
+    PIN beside it is still taken."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    ref = text[text.index("drawer_") :]
+    assert ref in out, out
+    if gone:
+        assert gone not in out
+    assert _redact_pin_prose(out) == out
