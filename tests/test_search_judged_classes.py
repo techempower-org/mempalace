@@ -336,3 +336,13 @@ def test_a_full_page_on_one_parent_key_stops_the_other_key_hiding_it(
     )
     monkeypatch.setitem(S.__dict__, "_JUDGED_PARENT_ROW_LIMIT", 2)
     assert _judged_hidden_ids(palace_path, None, ["P"]) == set()
+
+
+def test_the_parent_key_overflow_test_is_not_satisfied_by_a_spent_budget():
+    """set() is also what a spent lookup budget returns, so the overflow test must pin the budget out of the way."""
+    import inspect
+
+    params = inspect.signature(
+        test_a_full_page_on_one_parent_key_stops_the_other_key_hiding_it
+    ).parameters
+    assert "unhurried_lookup" in params
