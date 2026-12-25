@@ -44,8 +44,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   account label and its number; an escaped backslash before it ("\\u4821")
   makes it a backslash and text, whose digits are taken (parity decides, in
   both walks and the account label). A PIN word or an account label starts a
-  word right after a JSON escape ("\u201cPIN: 4821"), never after a literal
-  backslash ("\\u201cPIN", "a\\nPIN"). A PIN word or an account label inside a
+  word right after a JSON escape ("\u201cPIN: 4821", "\u" and four hex
+  digits), never after a literal backslash ("\\u201cPIN", "a\\nPIN"). The
+  reverse form ("4821 is your PIN") is also taken across a blank line, as the
+  explicit matcher before this change took it. Sync never prunes a drawer
+  whose stored source_file holds a redaction placeholder: the write boundary
+  redacts that path, so its absence on disk proves nothing, and the drawer is
+  kept and reported as unresolved. A PIN word or an account label inside a
   placeholder is part of it. The pass is its own fixed point: every check
   reads the same before and after a group becomes a placeholder. Bound in
   the safe direction: numbers in the paragraph after the PIN's go too
@@ -55,7 +60,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   window stops at the previous PIN word.
 
   *Tests:* test_redact.py (every finding of
-  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+  *Files:* `mempalace/redact.py`, `mempalace/sync.py`, `tests/test_redact.py`, `tests/test_sync.py`
 
 
 - **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))

@@ -2329,6 +2329,20 @@ _ACCOUNT_AFTER = re.compile(
     + r"){0,2}(?i:account|acct)"
     + _PIN_END
 )
+# the PIN reverse form, read at a run's end: "4821 is your PIN", also across a blank line ("4821\n\nis your PIN"),
+# as the merge base's explicit matcher took it; the backward window stops at a paragraph break (CodeRabbit on #812)
+_PIN_AFTER = re.compile(
+    _PIN_WS
+    + r"(?i:is|was)"
+    + _PIN_WS
+    + r"(?i:your|the|my)"
+    + _PIN_WS
+    + r"(?:[A-Za-z]+"
+    + _PIN_WS
+    + r"){0,2}"
+    + _PIN_WORD
+    + _PIN_END
+)
 # an account number has 5+ digits
 _ACCOUNT_DIGITS = 5
 
@@ -2478,7 +2492,14 @@ def _pin_word_start(text: str, x: int) -> bool:
         return True
     if x >= 2 and text[x - 1] in "nrt" and text[x - 2] == "\\" and _pin_escaped(text, x - 1):
         return True
-    return x >= 6 and text[x - 6] == "\\" and text[x - 5] == "u" and _pin_escaped(text, x - 5)
+    # a JSON escape is "\\u" and four hex digits ("\\uA\\\\n" is not one, CodeRabbit on #812)
+    return (
+        x >= 6
+        and text[x - 6] == "\\"
+        and text[x - 5] == "u"
+        and all(c in "0123456789abcdefABCDEF" for c in text[x - 4 : x])
+        and _pin_escaped(text, x - 5)
+    )
 
 
 def _pin_matches(pattern: "re.Pattern[str]", text: str, held_end) -> List["re.Match[str]"]:
@@ -2525,6 +2546,7 @@ def _redact_pin_prose(text: str) -> str:
     cues = [m.start() for m in cue_matches]
     spans = _pin_after_runs(text, [m.end() for m in cue_matches])
     spans += _pin_before_runs(text, cues, held)
+    spans += [(a, e) for a, e in runs if _PIN_AFTER.match(text, e)]
     # distances in content: a run or a placeholder is one point, so replacing a run moves nothing
     free = sorted(held + runs)
     fstarts = [a for a, _ in free]
