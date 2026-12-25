@@ -2545,11 +2545,14 @@ def _write_prepared(
 ) -> tuple:
     """Serial, main-thread write half of :func:`process_file`.
 
-    Performs the embedding write for a single already-prepared file. This
-    is byte-for-byte the same write sequence ``process_file`` runs once it
-    has chunks in hand: already-mined skip check, ``mine_lock``, post-lock
-    re-check, stale-drawer purge, novelty tag, batched ``assert_no_collisions``
-    + ``collection.upsert``, then the closet build.
+    Performs the embedding write for a single already-prepared file, in the
+    broad order ``process_file`` uses once it has chunks in hand: already-mined
+    skip check, ``mine_lock``, post-lock re-check, stale-drawer purge, novelty
+    tag, batched ``assert_no_collisions`` + ``collection.upsert``, then the
+    closet build. It differs from ``process_file`` (xreview r4 on #815; row
+    4edd1f72): a batch whose upsert raises leaves the earlier batches stored
+    (no failed-mine cleanup by the ids the run created), the drawers carry no
+    ``chunk_total``, and the closets are purged only when new drawers went in.
 
     MUST be called from a single thread (the main thread). Every embedding
     forward pass happens inside the ``upsert`` calls below, so serializing

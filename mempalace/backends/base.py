@@ -497,10 +497,10 @@ def _redacting_write(fn):
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()  # a default argument is written too
 
-        # Each row's owner (xreview r3 on #815): a row the boundary of an enclosing write already keyed keeps that
-        # key (a wrapper's write calling its backend's, which sees the path redacted); a row the store holds keeps
-        # the store's key (a round-trip carries the redacted path); any other row is keyed from the path it is
-        # given. A key the caller passes is never taken.
+        # Each row's owner (xreview r3-r4 on #815): a row passed down by an enclosing write exactly as that write
+        # sent it (same id, key and stored path: a wrapper's write calling its backend's) keeps that key; any other
+        # row the store holds keeps the store's key, whatever path this write gives it; any other row is keyed from
+        # the path it is given. A key the caller passes is never taken.
         forced = _SOURCE_KEYED.get()
         if "ids" in explicit:
             ids = bound.arguments.get("ids")
@@ -512,18 +512,32 @@ def _redacting_write(fn):
         def keyed_redacted(metadatas):
             if metadatas is None:
                 return redact_metadatas(metadatas)
+            rows = [metadatas] if isinstance(metadatas, dict) else list(metadatas)
+            passed_down = {}
+            for rid, meta in zip(ids or [], rows):
+                sent = (forced or {}).get(rid)
+                if (
+                    sent is not None
+                    and isinstance(meta, dict)
+                    and (meta.get("source_key"), meta.get("source_file")) == sent
+                ):
+                    passed_down[rid] = sent[0]
             stored = {}
             if fn.__name__ in ("update", "upsert") and ids:
-                # only a row whose path holds a redaction placeholder can differ from the key its path gives: a
-                # plain path is the one its key was made from, so it needs no read
-                rows = [metadatas] if isinstance(metadatas, dict) else list(metadatas)
-                unforced = [
+                # a row that names a source and was not passed down: the store's key, if it holds one, stays
+                need = [
                     rid
                     for rid, meta in zip(ids, rows)
-                    if (forced is None or rid not in forced) and _holds_placeholder(meta)
+                    if rid not in passed_down
+                    and isinstance(meta, dict)
+                    and isinstance(meta.get("source_file"), str)
                 ]
-                stored = _stored_source_keys(self, unforced)
-            return redact_metadatas(_with_source_keys(metadatas, ids, stored, forced or {}, keys))
+                stored = _stored_source_keys(self, need)
+            out = redact_metadatas(_with_source_keys(metadatas, ids, stored, passed_down))
+            for rid, meta in zip(ids or [], [out] if isinstance(out, dict) else list(out)):
+                if isinstance(meta, dict):
+                    keys[rid] = (meta.get("source_key"), meta.get("source_file"))
+            return out
 
         for name, redact in (("documents", redact_documents), ("metadatas", keyed_redacted)):
             if name in explicit:
@@ -536,7 +550,7 @@ def _redacting_write(fn):
                 }
             else:
                 redact(None)
-        # the rows this write keyed, for the boundaries inside it: only these ids keep these keys there
+        # the rows as this write sends them, for the boundaries inside it: a row arriving there as sent keeps its key
         token = _SOURCE_KEYED.set({**(forced or {}), **keys})
         try:
             return fn(*bound.args, **bound.kwargs)
@@ -551,20 +565,14 @@ def _redacting_write(fn):
 # path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and two paths can share that stored form. So
 # every row with a source_file also gets source_key, the sha256 of the path as the miner knew it, set here before
 # redaction; the boundary keeps it verbatim (mempalace.redact). Deletes and the mined check select by it,
-# literally. A row's key comes from one of three places, never from the caller (xreview r3 on #815): the boundary of
-# an enclosing write that keyed this row id (EmbeddingCollection's write calls its backend's, whose metadata is
-# already redacted), so this holds the ids that write keyed; else the store, for a row it holds with a key (an
-# update or upsert of rows read back carries their redacted path); else the row's own source_file.
+# literally. A row's key comes from one of three places, never from the caller (xreview r3-r4 on #815): the
+# enclosing write that sent this row down as it arrives (EmbeddingCollection's write calls its backend's, whose
+# metadata is already redacted), so this holds id -> (key, stored path) for the rows that write sent; else the
+# store, for a row it holds with a key, whatever path the write gives it (a row's id comes from its file's path);
+# else the row's own source_file.
 _SOURCE_KEYED: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar(
     "mempalace_source_keyed", default=None
 )
-
-
-def _holds_placeholder(meta) -> bool:
-    """Whether a row's source_file holds a redaction placeholder: a stored form read back, whose key the store
-    holds (every placeholder the boundary writes starts "[redacted", any case)."""
-    path = meta.get("source_file") if isinstance(meta, dict) else None
-    return isinstance(path, str) and "[redacted" in path.lower()
 
 
 def _stored_source_keys(collection, ids) -> dict:
