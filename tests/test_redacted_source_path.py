@@ -459,6 +459,133 @@ def test_keyless_rows_under_the_literal_path_go_on_a_re_mine_as_main(tmp_path, m
     assert all(m.get("source_key") for m in now["metadatas"])
 
 
+# xreview r3 on #815 (finding 1): a row's owner is the key the store holds for it. A metadata round-trip (an update
+# or upsert of rows read back, as rename_wing does) carries the stored, redacted path, and a caller's own key is no
+# proof either: neither may move the row to another file.
+@pytest.mark.parametrize("how", ["update", "upsert", "rename_wing", "forged_key"])
+def test_a_metadata_round_trip_keeps_the_rows_owner(tmp_path, monkeypatch, how):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = _source(tmp_path)
+    _chunks(monkeypatch, 2)
+    miner.process_file(a, tmp_path, col, "wing", ROOMS, "agent", False)
+    got = col.get(include=["metadatas", "documents"])
+    assert len(got["ids"]) == 2 and all(m["source_key"] == _key(str(a)) for m in got["metadatas"])
+    assert all(m["source_file"] != str(a) for m in got["metadatas"]), (
+        "precondition: the path is stored rewritten"
+    )
+    metas = [dict(m) for m in got["metadatas"]]
+    if how == "update":
+        col.update(ids=got["ids"], metadatas=[{**m, "wing": "wing2"} for m in metas])
+    elif how == "upsert":
+        col.upsert(ids=got["ids"], documents=got["documents"], metadatas=metas)
+    elif how == "rename_wing":
+        col.rename_wing(from_wing="wing", to_wing="wing2")
+    else:
+        col.update(
+            ids=got["ids"],
+            metadatas=[{**m, "source_key": _key("/elsewhere/other.md")} for m in metas],
+        )
+    after = col.get(ids=got["ids"], include=["metadatas"])["metadatas"]
+    assert [m["source_key"] for m in after] == [_key(str(a))] * 2, (
+        f"{how} moved the rows to another owner"
+    )
+
+
+class _NestingStore:
+    """A store whose upsert, while it runs, makes one unrelated write through the same boundary."""
+
+    def __init__(self, nested=None):
+        self.rows = {}
+        self.nested = nested
+
+    def get(self, ids=None, include=None, **_kw):
+        found = [i for i in (ids or []) if i in self.rows]
+        return {"ids": found, "metadatas": [self.rows[i] for i in found]}
+
+    def _put(self, ids, metadatas):
+        for i, m in zip(ids, metadatas or [{}] * len(ids)):
+            self.rows[i] = m
+
+    def upsert(self, *, documents, ids, metadatas=None):
+        self._put(ids, metadatas)
+        if self.nested:
+            nested_id, nested_meta = self.nested
+            self.nested = None
+            self.add(documents=["another note"], ids=[nested_id], metadatas=[nested_meta])
+
+    def add(self, *, documents, ids, metadatas=None):
+        self._put(ids, metadatas)
+
+
+# xreview r3 on #815 (finding 4): the boundary inside an outer write keeps the outer one's key only for the rows the
+# outer one keyed; an unrelated write made meanwhile is keyed from its own path, whatever key it carries
+def test_an_unrelated_write_inside_an_outer_write_is_keyed_from_its_own_path():
+    from mempalace.backends.base import _redacting_write
+
+    class Store(_NestingStore):
+        upsert = _redacting_write(_NestingStore.upsert)
+        add = _redacting_write(_NestingStore.add)
+
+    a, other = "/x/PIN 1234 notes.md", "/p/other notes.md"
+    store = Store(nested=("x1", {"source_file": other, "source_key": _key(a)}))
+    store.upsert(documents=["a garden note"], ids=["a1"], metadatas=[{"source_file": a}])
+    assert store.rows["a1"]["source_key"] == _key(a)
+    assert store.rows["x1"]["source_key"] == _key(other), "a nested write took another file's key"
+
+
+# xreview r3 on #815 (finding 3): the project miner's prefetch shortcut proves "mined" by the same ownership as the
+# per-file check: rows under a stored form that another file's key owns do not make this path mined
+def test_the_prefetch_shortcut_does_not_count_another_files_rows_under_its_path(
+    tmp_path, monkeypatch
+):
+    import os
+
+    from mempalace.palace import prefetch_complete_mtimes
+    from mempalace.redact import stored_identity
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = _source(tmp_path)
+    b = tmp_path / os.path.basename(stored_identity("source_file", str(a)))
+    b.write_text("Other notes.\n" * 40, encoding="utf-8")
+    st = os.stat(a)
+    os.utime(b, (st.st_atime, st.st_mtime))
+    _chunks(monkeypatch, 2)
+    miner.process_file(a, tmp_path, col, "wing", ROOMS, "agent", False)
+    assert {m["source_file"] for m in col.get(include=["metadatas"])["metadatas"]} == {str(b)}, (
+        "precondition"
+    )
+    got = prefetch_complete_mtimes(col, [str(b), str(a)])
+    assert got is not None, "precondition: this backend streams metadata"
+    assert str(b) not in got, "another file's rows proved this path mined"
+
+
+# xreview r3 on #815 (finding 5): every read a purge needs runs before its first delete, so a failed read leaves the
+# file's drawers as they were, as the error says
+@pytest.mark.parametrize("judged", [False, True])
+@pytest.mark.parametrize("read", ["source_row_ids", "legacy_stored_form_count"])
+def test_a_failed_purge_read_deletes_nothing(tmp_path, monkeypatch, judged, read):
+    import os
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    _chunks(monkeypatch, 3)
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
+    before = sorted(col.get(include=[])["ids"])
+    assert len(before) == 3
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    _chunks(monkeypatch, 2)
+
+    def unavailable(*a, **k):
+        raise RuntimeError("read unavailable")
+
+    monkeypatch.setattr(miner, read, unavailable)
+    miner.process_file(
+        src, tmp_path, CarriesJudged(col) if judged else col, "wing", ROOMS, "agent", False
+    )
+    assert sorted(col.get(include=[])["ids"]) == before, f"a failed {read} read came after a delete"
+
+
 def test_postgres_indexes_the_source_key():
     from mempalace.backends import postgres
 
