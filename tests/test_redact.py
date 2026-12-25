@@ -4569,3 +4569,49 @@ def test_an_escaped_backslash_before_t_costs_content_in_both_walks(k, taken):
         ("4821" + fill + "is your PIN", "[redacted code]" + fill + "is your PIN"),
     ):
         assert _redact_pin_prose(text) == (want if taken else text)
+
+
+# CodeRabbit on #812 (5051676344): a JSON escape ends a word, so a PIN word or an account label right after one
+# ("\u201cPIN") starts a word; a literal backslash before "u" or "n" ("\\u201cPIN", "a\\nPIN") does not (parity)
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ('{"text":"\\u201cPIN: 4821\\u201d"}', '{"text":"\\u201cPIN: [redacted code]\\u201d"}'),
+        ('{"text":"\\u201cpasscode 4821"}', '{"text":"\\u201cpasscode [redacted code]"}'),
+        ('{"text":"\\\\u201cPIN 4821"}', '{"text":"\\\\u201cPIN 4821"}'),
+        ('{"text":"a\\\\nPIN 4821"}', '{"text":"a\\\\nPIN 4821"}'),
+        ('{"text":"a\\nPIN 4821"}', '{"text":"a\\nPIN [redacted code]"}'),
+        ('{"text":"a\\\\\\nPIN 4821"}', '{"text":"a\\\\\\nPIN [redacted code]"}'),
+    ],
+    ids=["escape-then-pin", "escape-then-passcode", "pair-u-is-text", "pair-n-is-text", "escaped-n", "pair-then-n"],
+)
+def test_a_word_starts_after_a_json_escape_and_not_after_a_literal_backslash(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+
+
+def test_an_account_label_after_a_json_escape_is_a_label():
+    from mempalace.redact import _redact_pin_prose
+
+    tail = " " + "x" * 170 + " PIN"
+    text = '{"text":"\\u201cAccount 12345678\\u201d' + tail + '"}'
+    want = '{"text":"\\u201cAccount [redacted code]\\u201d' + tail + '"}'
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+    # control: "u201cAccount" after a literal backslash is one word, not a label
+    pair = '{"text":"\\\\u201cAccount 12345678' + tail + '"}'
+    assert _redact_pin_prose(pair) == pair
+
+
+# CodeRabbit on #812 (5051676347): a label match rejected because it starts inside a placeholder must not swallow the
+# real label after it ("client] Account ")
+def test_a_rejected_placeholder_match_does_not_consume_a_real_label():
+    from mempalace.redact import _redact_pin_prose
+
+    tail = "\n\n" + "x" * 170 + " PIN 4821"
+    text = "[redacted vault client] Account 12345" + tail
+    want = "[redacted vault client] Account [redacted code]" + "\n\n" + "x" * 170 + " PIN [redacted code]"
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
