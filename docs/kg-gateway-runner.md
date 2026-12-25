@@ -32,7 +32,8 @@ changes that path.
   and its edges are added to the old ones (spec open question 4). If a re-mine re-queues a row
   while its call is out, the stale result is not written (`claim_lost`) and the new row is
   extracted on its own claim. The skip is scoped to the extractor tag, so a new model or prompt
-  extracts again, and a committed rollback clears it for the drawers whose edges it removed.
+  extracts again. A drawer a rollback emptied comes back as `gw:rolled_back` and is never skipped,
+  whatever a ledger remembers (see Rolling back).
 
 ## Guards (checked before every call, retries included)
 
@@ -75,6 +76,12 @@ hold with calls in flight and across restarts, within the bounds below.
   cap. A call confirmed just before midnight can still connect and be billed after it, so the spend a
   gateway bills on one calendar day can exceed `DAY_CAP_USD` by the calls in flight at midnight (at most
   `CONCURRENCY`, each at most its worst case). `TOTAL_CAP_USD` is not affected.
+- **Bound: a call billed above its reservation stops the runner.** The caps hold only while each call
+  costs at most its worst case. A reply whose `usage` prices above it (a gateway that adds its own
+  prompt, or ignores `max_tokens`) is recorded at that cost (`over_reservation`), its triples are not
+  written, and the runner exits 3 and stays down. The caps can then be passed by what that call and the
+  others in flight cost (at most `CONCURRENCY` calls, each priced as its gateway billed it). A gateway
+  that bills more than it reports in `usage` is not seen; the key's own budget stays the outer cap.
 
 **Outcomes** (queue `error` column; all prefixed `gw:`):
 
@@ -107,7 +114,10 @@ hold with calls in flight and across restarts, within the bounds below.
   released (`completion_failed`), to be extracted again. If the row cannot be read either, the runner
   claims nothing until it reads (so no second attempt at that drawer starts), then settles it the
   same way. A runner stopped first needs no record of it: the row is done with its edges or
-  unfinished with none, and is extracted again once its claim lapses.
+  unfinished with none, and is extracted again once its claim lapses. If the read-back finds the row
+  re-queued (a re-mine), the attempt is logged as superseded with its commit unknown, never as
+  "nothing written": a re-mine can clear a completion that landed, so the newer row is no receipt for
+  the attempt. Its edges, if any landed, stay beside those of the new extraction.
 - `PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS` (shared with the local worker) must be at least 1, or the
   runner refuses to start (exit 2): below that the shared write helper returns without writing.
 - A **value the literal check refuses** (it carries the AGE quote tag) is dropped before any write
@@ -118,7 +128,8 @@ hold with calls in flight and across restarts, within the bounds below.
 
 **Exit status:** 0 deliberate stop · 1 repeated transient failures, secret patterns unavailable,
 or a database error (the unit restarts after 5 min) · 2 bad config, including canonical mapping
-off, or another runner holding the ledger · 3 auth or budget refused by the gateway (it stays down).
+off, another runner holding the ledger, or a rollback of the tag running · 3 auth or budget refused
+by the gateway, or a call billed above its reservation (it stays down).
 
 ## Key and privacy
 
@@ -160,13 +171,21 @@ kg() { ( set -a; . ~/.config/mempalace/kg-gateway.env; set +a; mempalace-kg-gate
 kg --check        # reads config + ledger; makes no call
 ```
 
-The env file holds no secret (the key is in its own file), so the subshell's environment carries
-nothing sensitive beyond the database DSN.
+The env file holds the database DSN, which may carry the database password: keep it 0600 and
+owned by the runner's user, and never commit a filled copy. The gateway key is never in it (its own
+file), so the subshell's environment carries the DSN and nothing else sensitive.
 
 Every limit is required (no defaults): price in/out, day cap, total cap, deadline, cutoff and the skip wings. The
 unit runs with `Nice=15`, `IOSchedulingClass=idle`, `CPUQuota=50%` and `MemoryMax=1G`. The memory
 limit leaves room for the embedding model the canonical mapper loads when
 `PALACE_KG_CANONICAL_MAPPING=1`.
+
+**No filesystem sandbox.** It is a user unit, and the unit claims no sandbox beyond
+`NoNewPrivileges` and `PrivateTmp`. A user unit's namespace options (`ProtectSystem`, `ProtectHome`,
+`PrivateDevices`) need an unprivileged user namespace, which hosts that restrict them in AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`, the Ubuntu default) refuse; `systemd-analyze
+--user security` can still score such a unit well. A sandboxed form is a system template unit with
+`User=`, which is not shipped here.
 
 ## Observe, stop, roll back
 
@@ -187,14 +206,22 @@ the writer and make sure it has exited before deleting:
 ```bash
 touch ~/.local/state/mempalace/kg-gateway/STOP
 systemctl --user stop mempalace-kg-gateway     # returns once the process has exited
-kg --rollback-edges --commit   # refused (exit 2) while any runner still holds the ledger
+kg --rollback-edges --commit   # refused (exit 2) while any runner on the tag runs, anywhere
 ```
 
 The rollback deletes edges whose `extractor` equals the current tag, and nothing else. Entities
-stay, because other edges may share them. Queue rows keep their marks. It also clears every
-unchanged-text record the ledger holds under that tag (parse failures included), so any re-queued
-drawer is extracted again instead of skipped. The edge delete commits in the graph before the ledger is
-cleared. The command marks the ledger (`rollback_pending`) before the delete and clears the mark after
+stay, because other edges may share them. The delete is database-wide: every runner on the tag wrote
+under it, on any host and with any `STATE_DIR`. So a committed rollback takes the tag's advisory lock
+exclusive, which every runner on the tag holds shared for its whole run; while any of them runs the
+rollback is refused (exit 2), and a runner does not start while a rollback runs. In the same transaction
+as the delete it re-queues each drawer whose edges it removed (`gw:rolled_back`, claim and completion
+cleared; a drawer with no edge under the tag keeps its mark) and records its time for the tag in
+`mempalace_kg_gateway_rollbacks` (created on first use, beside the queue table). A `gw:rolled_back` row
+is never skipped as unchanged. A runner whose ledger the command never touched (another `STATE_DIR`)
+reads that time when it starts and, once per rollback, forgets its records under the tag, so a later
+re-mine of unchanged text is extracted again. The command also clears every unchanged-text record its
+own ledger holds under the tag (parse failures included). The edge delete commits in the graph before
+the ledger is cleared. The command marks the ledger (`rollback_pending`) before the delete and clears the mark after
 the records; while the mark stands a runner refuses to start (exit 2, "an interrupted rollback"). If
 the command stops between the two, run it again: it finds no edges left and clears the records. Both
 the runner and the command read the mark while holding the ledger lock. A rollback for another tag is

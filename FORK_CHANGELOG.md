@@ -795,8 +795,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is read back and settled, and the runner claims nothing until it is; a
   restart needs no record of it (the row is done with its edges or
   unfinished with none).
+  A rollback commit is database-wide: it takes the extractor tag's advisory
+  lock exclusive (every runner holds it shared), re-queues the drawers it
+  emptied as gw:rolled_back (never skipped as unchanged) and records its time
+  per tag, which a runner with another state dir reads at start to forget its
+  records. A call billed above its reservation stops the runner (exit 3).
 
-  *Tests:* 179 (test_kg_gateway_runner.py 178, test_kg_gateway_runner_live.py 1)
+  *Tests:* 187 (test_kg_gateway_runner.py 185, test_kg_gateway_runner_live.py 2)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 

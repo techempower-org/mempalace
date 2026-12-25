@@ -370,6 +370,25 @@ async def open(self) -> None
 async def close(self) -> None
 ```
 
+#### `hold_tag`
+
+```python
+async def hold_tag(self, tag: str) -> bool
+```
+
+Hold the extractor tag's advisory lock, shared, on a connection of its own for the run's life
+(xreview r1 on #813). Every runner on the tag holds it, whatever its host or state dir; a rollback
+commit takes it exclusive, so it never runs beside one. False: a rollback holds it now.
+
+#### `rollback_stamp`
+
+```python
+async def rollback_stamp(self, tag: str) -> Optional[str]
+```
+
+The database's time of the last committed rollback of ``tag`` (as text), or None: none ran, or
+the table a rollback creates is absent.
+
 #### `claim`
 
 ```python
@@ -490,6 +509,10 @@ async def process(self, row: Claimed) -> None
 ```python
 async def run(self) -> int
 ```
+
+### `class TagBusy(Exception)`
+
+A runner on this extractor tag holds its advisory lock (any host, any state dir).
 
 ### `class LedgerBusy(Exception)`
 
@@ -626,13 +649,22 @@ A ``valid_from`` the graph's temporal contract accepts (``YYYY-MM-DD`` or
 ``YYYY-MM-DDTHH:MM:SSZ``), else None. ``lenient`` (the drawer's own authored time) also accepts
 any ISO-8601 time: an aware one is normalised to UTC seconds, a naive one to its date.
 
+### `tag_lock_key`
+
+```python
+def tag_lock_key(tag: str) -> int
+```
+
+The advisory lock key for an extractor tag: a signed 64-bit integer from its hash.
+
 ### `rollback_cypher`
 
 ```python
 def rollback_cypher(tag: str, commit: bool) -> str
 ```
 
-Count (or delete) exactly the edges this runner wrote under ``tag``.
+Count (or delete) exactly the edges written under ``tag``, and the drawers they came from: a
+committed one returns each emptied drawer's source once.
 
 ### `rollback`
 
@@ -641,7 +673,14 @@ def rollback(dsn: str, tag: str, commit: bool) -> dict
 ```
 
 Edges tagged ``tag``: counted (default), or deleted with ``commit``. Entities stay, since
-other edges may share them. Queue rows are left as they are.
+other edges may share them.
+
+A commit is database-wide (xreview r1 on #813): it takes the tag's advisory lock exclusive, so it is
+refused (``TagBusy``) while any runner on the tag runs, on any host and with any state dir. In one
+transaction it deletes the edges, re-queues the drawers they came from with error
+``gw:rolled_back`` (which no ledger skips as unchanged), and records the time per tag in
+``mempalace_kg_gateway_rollbacks``, so a runner whose ledger this command never touched forgets its
+records under the tag when it starts.
 
 ### `check_line`
 

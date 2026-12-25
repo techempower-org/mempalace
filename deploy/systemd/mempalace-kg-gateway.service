@@ -37,6 +37,10 @@ MemoryMax=1G
 TasksMax=64
 NoNewPrivileges=yes
 PrivateTmp=yes
+# No filesystem sandbox is claimed. ProtectSystem/ProtectHome/PrivateDevices in a user unit need an
+# unprivileged user namespace, which kernel.apparmor_restrict_unprivileged_userns=1 refuses, and
+# `systemd-analyze --user security` still scores the unit as if they held. A sandboxed form is a
+# system template unit with User= (docs/kg-gateway-runner.md, "No filesystem sandbox").
 
 SyslogIdentifier=mempalace-kg-gateway
 

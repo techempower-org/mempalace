@@ -51,7 +51,11 @@ def scratch(tmp_path, request):
     graph = _sql(conn, "SELECT count(*) FROM ag_catalog.ag_graph WHERE name = %s", (GRAPH,))[0][0]
     tables = [
         t
-        for t in ("mempalace_drawers", "mempalace_kg_extraction_queue", "mempalace_kg_gateway_rollbacks")
+        for t in (
+            "mempalace_drawers",
+            "mempalace_kg_extraction_queue",
+            "mempalace_kg_gateway_rollbacks",
+        )
         if _sql(conn, "SELECT to_regclass(%s)", (f"public.{t}",))[0][0] is not None
     ]
     if graph or tables:
@@ -194,13 +198,19 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
     asyncio.run(local_write())
 
     tag = G.extractor_tag(cfg.model, G.vocab_prompt_template())
-    assert G.rollback(DSN, tag, commit=False) == {"tag": tag, "edges": 2, "drawers": 2, "deleted": False}
+    assert G.rollback(DSN, tag, commit=False) == {
+        "tag": tag,
+        "edges": 2,
+        "drawers": 2,
+        "deleted": False,
+    }
     ctx = _sql(
         scratch,
         f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() WHERE r.extractor = '{tag}' "
         "RETURN r.context $$) AS (c agtype)",
     )
     assert sorted(str(c[0]) for c in ctx) == ['"drawer:new-1"', '"drawer:new-5"']
+
     # xreview r1 on #813 (H1): a runner on the tag holds its advisory lock (shared), on any host and
     # with any state dir; a rollback commit is refused while one does
     async def hold_then_try():
@@ -226,8 +236,13 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
             "public.mempalace_kg_extraction_queue WHERE drawer_id IN ('new-1', 'new-5', 'new-2')",
         )
     )
-    assert rq["new-1"] == (True, True, "gw:rolled_back") and rq["new-5"] == (True, True, "gw:rolled_back")
+    assert rq["new-1"] == (True, True, "gw:rolled_back") and rq["new-5"] == (
+        True,
+        True,
+        "gw:rolled_back",
+    )
     assert rq["new-2"] == (False, False, "gw:parse_failed")  # no edge of its own: untouched
+
     # and the rollback's time is kept per tag, for runners whose ledgers it never touched
     async def stamp():
         store = G.PgStore(DSN, cfg, "gw:test:stamp")

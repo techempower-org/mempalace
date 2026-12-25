@@ -2274,7 +2274,9 @@ def test_a_committed_rollback_returns_the_drawers_it_emptied():
     assert "DELETE r" in q and "r.source" in q and "DISTINCT" in q
 
 
-def test_a_rollback_commit_is_refused_while_a_runner_on_the_tag_runs_anywhere(tmp_path, monkeypatch, capsys):
+def test_a_rollback_commit_is_refused_while_a_runner_on_the_tag_runs_anywhere(
+    tmp_path, monkeypatch, capsys
+):
     """H1: the ledger lock is local to one state dir. A runner holds the tag's advisory lock (shared) in
     the database; a rollback commit takes it exclusive or is refused."""
     _cli_env(tmp_path, monkeypatch)
@@ -2314,10 +2316,7 @@ def test_a_lost_claim_after_an_unknown_commit_does_not_say_nothing_was_written(t
     h.store.claimed.add("d0001")
     with caplog.at_level("INFO", logger=G.logger.name):
         asyncio.run(h.runner.process(G.Claimed("d0001", "work")))
-    lines = [r.getMessage() for r in caplog.records if "d0001" not in r.getMessage()]
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "superseded" in text and "unknown" in text
     assert "claim lost before the commit; nothing written" not in text
     h.store.claim_state = orig
-    del lines
-
