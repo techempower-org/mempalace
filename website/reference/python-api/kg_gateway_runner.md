@@ -274,7 +274,9 @@ def __init__(self, cfg: Config, ledger: Ledger, clock: Clock)
 def latch(self, e: 'Fatal') -> 'Fatal'
 ```
 
-Set the latch (the first Fatal wins) and return ``e`` for raising.
+Set the latch and return ``e`` for raising. The first Fatal wins, except that one the unit
+must not restart after (any code but EXIT_TRANSIENT) replaces a restartable one (CR 5055280018
+on #813): a stop that stays down is never masked by one that restarts.
 
 #### `worst_case`
 
