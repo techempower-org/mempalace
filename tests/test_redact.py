@@ -4583,7 +4583,14 @@ def test_an_escaped_backslash_before_t_costs_content_in_both_walks(k, taken):
         ('{"text":"a\\nPIN 4821"}', '{"text":"a\\nPIN [redacted code]"}'),
         ('{"text":"a\\\\\\nPIN 4821"}', '{"text":"a\\\\\\nPIN [redacted code]"}'),
     ],
-    ids=["escape-then-pin", "escape-then-passcode", "pair-u-is-text", "pair-n-is-text", "escaped-n", "pair-then-n"],
+    ids=[
+        "escape-then-pin",
+        "escape-then-passcode",
+        "pair-u-is-text",
+        "pair-n-is-text",
+        "escaped-n",
+        "pair-then-n",
+    ],
 )
 def test_a_word_starts_after_a_json_escape_and_not_after_a_literal_backslash(text, want):
     from mempalace.redact import _redact_pin_prose
@@ -4612,6 +4619,11 @@ def test_a_rejected_placeholder_match_does_not_consume_a_real_label():
 
     tail = "\n\n" + "x" * 170 + " PIN 4821"
     text = "[redacted vault client] Account 12345" + tail
-    want = "[redacted vault client] Account [redacted code]" + "\n\n" + "x" * 170 + " PIN [redacted code]"
+    want = (
+        "[redacted vault client] Account [redacted code]"
+        + "\n\n"
+        + "x" * 170
+        + " PIN [redacted code]"
+    )
     assert _redact_pin_prose(text) == want
     assert _redact_pin_prose(want) == want

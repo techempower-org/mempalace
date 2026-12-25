@@ -2233,9 +2233,11 @@ _PIN_GAP = 160
 _PIN_FREE = frozenset("|-:+=")
 _ACCOUNT_GAP = 24
 _PIN_PAIR_REACH = 200
-# a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821");
-# a digit may touch the word, as a placeholder may ("4821PIN"), so replacing a run never makes a new word
-_PIN_LEFT = r"(?:(?<![A-Za-z_])|(?<=\\[nrt]))"
+# a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821") or
+# after a JSON escape ("\\u201cPIN", CodeRabbit on #812); a digit may touch the word, as a placeholder may
+# ("4821PIN"), so replacing a run never makes a new word. A lookbehind cannot count backslashes, so a match
+# is kept only where _pin_word_start agrees: "\\\\u201cPIN" and "a\\\\nPIN" are a literal backslash and a word
+_PIN_LEFT = r"(?:(?<![A-Za-z_])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
 _PIN_END = r"(?![A-Za-z_])"
 _PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
 # between the words of the account reverse form: spaces, real line breaks, or escaped ones
@@ -2373,7 +2375,8 @@ def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
                 i += 1 if not esc else 2
                 continue
             blank = in_break = False
-            if esc == "\\":  # an escaped backslash: two characters of content, and the next one starts a token
+            if esc == "\\":
+                # an escaped backslash: two characters of content, and the next one starts a token
                 spent.append(i)
                 spent.append(i + 1)
                 i += 2
@@ -2407,7 +2410,9 @@ def _pin_escaped(text: str, k: int) -> bool:
     return (k - b) % 2 == 1
 
 
-def _pin_before_runs(text: str, cue_starts: List[int], held: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+def _pin_before_runs(
+    text: str, cue_starts: List[int], held: List[Tuple[int, int]]
+) -> List[Tuple[int, int]]:
     """The runs before each PIN word, back to the start of its paragraph, at most _PIN_GAP characters of
     content, and never past the previous PIN word (whose own windows cover what lies after it): each
     character is walked back at most once. held is _pin_free_spans' list, found from the start of the text, so
@@ -2466,6 +2471,38 @@ def _pin_takes(text: str, lo: int, hi: int, held: List[Tuple[int, int]]) -> List
     return out
 
 
+def _pin_word_start(text: str, x: int) -> bool:
+    """Whether a word may start at text[x]: after no letter, or after an escape whose backslash is not
+    itself escaped (an escaped line break or tab, or a JSON escape)."""
+    if x == 0 or not (text[x - 1].isascii() and (text[x - 1].isalpha() or text[x - 1] == "_")):
+        return True
+    if x >= 2 and text[x - 1] in "nrt" and text[x - 2] == "\\" and _pin_escaped(text, x - 1):
+        return True
+    return x >= 6 and text[x - 6] == "\\" and text[x - 5] == "u" and _pin_escaped(text, x - 5)
+
+
+def _pin_matches(pattern: "re.Pattern[str]", text: str, held_end) -> List["re.Match[str]"]:
+    """pattern's matches at word starts and outside held spans, left to right without overlap. A match
+    rejected for starting inside a held span resumes at that span's end, and any other rejected match one
+    character on, so it never swallows a real match after it ("[redacted vault client] Account 12345",
+    CodeRabbit on #812)."""
+    out: List["re.Match[str]"] = []
+    pos, n = 0, len(text)
+    while pos <= n:
+        m = pattern.search(text, pos)
+        if m is None:
+            break
+        end = held_end(m.start())
+        if end is not None:
+            pos = max(end, m.start() + 1)
+        elif not _pin_word_start(text, m.start()):
+            pos = m.start() + 1
+        else:
+            out.append(m)
+            pos = max(m.end(), m.start() + 1)
+    return out
+
+
 def _pin_free_spans(text: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
     """The held spans (placeholders, JSON escapes), and the takes outside them, each in one left-to-right scan:
     what costs nothing anywhere in the pass."""
@@ -2478,11 +2515,11 @@ def _redact_pin_prose(text: str) -> str:
     # a PIN word inside a placeholder ("[redacted vault my-passcode]") is part of it
     hstarts = [a for a, _ in held]
 
-    def inside_held(x: int) -> bool:
+    def held_end(x: int) -> "int | None":
         k = bisect.bisect_right(hstarts, x) - 1
-        return k >= 0 and x < held[k][1]
+        return held[k][1] if k >= 0 and x < held[k][1] else None
 
-    cue_matches = [m for m in _PIN_CUE.finditer(text) if not inside_held(m.start())]
+    cue_matches = _pin_matches(_PIN_CUE, text, held_end)
     if not cue_matches:
         return text
     cues = [m.start() for m in cue_matches]
@@ -2508,9 +2545,8 @@ def _redact_pin_prose(text: str) -> str:
 
     run_end = dict(runs)
     accounts: List[Tuple[int, int, int, int]] = []  # (match start, run start, run end, match end)
-    for m in _ACCOUNT_LABEL.finditer(text):
-        if inside_held(m.start()):  # "[redacted vault client]" is a placeholder, not a label (CodeRabbit on #812)
-            continue
+    # a label inside a placeholder ("[redacted vault client]") is part of it (CodeRabbit on #812)
+    for m in _pin_matches(_ACCOUNT_LABEL, text, held_end):
         e = run_end.get(m.end())
         if e is not None and digits(m.end(), e) >= _ACCOUNT_DIGITS:
             accounts.append((m.start(), m.end(), e, e))
