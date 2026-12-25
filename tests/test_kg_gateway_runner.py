@@ -1875,7 +1875,18 @@ class _RecPool:
         return self._conn()
 
 
-def test_pgstore_hold_keeps_the_claim_and_take_back_runs_the_cypher(tmp_path):
+def test_pgstore_hold_keeps_the_claim_and_take_back_runs_the_cypher(tmp_path, monkeypatch):
+    # CI's ".[dev]" install has no psycopg; take_back's retry helper only needs its two error classes.
+    from mempalace import kg_triple_worker as KW
+
+    class _NoDriver:
+        class OperationalError(Exception):
+            pass
+
+        class InterfaceError(Exception):
+            pass
+
+    monkeypatch.setattr(KW, "_load_psycopg2", lambda: _NoDriver)
     pool = _RecPool()
     store = G.PgStore("postgresql://u@127.0.0.1:1/none", make_cfg(tmp_path), "gw:w1", pool=pool)
     t = G.Triple("Alice", "works_on", "Palace")
