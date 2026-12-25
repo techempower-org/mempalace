@@ -1728,6 +1728,7 @@ class FlakyStore(FakeStore):
         if self.lease_out > 0:
             self.lease_out -= 1
             self.claimed.discard(drawer_id)
+        return True
 
 
 def flaky(tmp_path, **kw_store):
@@ -1793,6 +1794,8 @@ def test_the_last_attempt_with_a_failed_take_back_completes_with_the_edges_that_
     assert stood == G.MAX_WRITE_ATTEMPTS  # one Alice per attempt, none taken back
     assert h.store.done["d0001"] == (stood, G.ERROR_PREFIX + "write_failed")
     assert h.ledger.get_meta("take_back_failed") == str(G.MAX_WRITE_ATTEMPTS)
+    # the ledger counts each standing edge once, not once per attempt plus the total
+    assert h.ledger.db.execute("SELECT SUM(triples) FROM drawers").fetchone()[0] == stood
 
 
 def _kwargs(**over):

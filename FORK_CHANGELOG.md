@@ -767,7 +767,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is sent and settled from the response's usage. A timeout, a 5xx, or missing or
   incomplete usage keeps the reservation, so the caps hold with calls in flight and
   across restarts. A parse failure is retried once, then the drawer is
-  skipped and counted, with nothing written. Exclusions:
+  skipped and counted, with nothing written. A failed triple write (a
+  database error) never completes the row: the edges that attempt wrote are
+  taken back (the write is a CREATE, so a retry would double them) and the
+  row is held for the claim lease, then claimed again; the third failed
+  attempt completes it as gw:write_failed, not remembered, so a re-queue
+  extracts again. A value the literal check refuses is dropped and counted.
+  Exclusions:
   skip wings, a secret judgement, private source paths, secret-pattern hits
   and text that redaction changes. These drawers are never sent; the
   exclusions run again on the row right before each send, the parse retry
@@ -782,7 +788,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
 
-  *Tests:* 153 (test_kg_gateway_runner.py 152, test_kg_gateway_runner_live.py 1)
+  *Tests:* 160 (test_kg_gateway_runner.py 159, test_kg_gateway_runner_live.py 1)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 

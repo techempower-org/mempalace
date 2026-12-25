@@ -92,7 +92,13 @@ hold with calls in flight and across restarts, within the bounds below.
   Three in a row stop the runner.
 - **Missing or empty text** gives `gw:empty_or_missing`.
 - **Unchanged text** on a re-queued drawer gives `gw:skipped_unchanged`.
-- A **failed write** gives `gw:partial_write`. The count of triples written is kept.
+- A **failed write** (a database error) never completes the row. The edges that attempt wrote
+  are taken back, since the write is a `CREATE` and a retry would double them, and the row is
+  held with `gw:write_retry` until the claim lease (15 min) lets it be claimed again. The third
+  failed attempt completes it as `gw:write_failed`, with the count of edges no take-back reached
+  (meta `take_back_failed`); it is not remembered, so a re-queue extracts again.
+- A **value the literal check refuses** (it carries the AGE quote tag) is dropped before any write
+  and counted in meta `dropped_invalid`; the rest of the drawer completes as usual.
 - A **lost claim** (re-queued by a re-mine during the call or the writes) is counted as
   `claim_lost` in the ledger; the queue row is the new one and is extracted again.
 
