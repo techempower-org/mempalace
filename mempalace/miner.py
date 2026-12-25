@@ -51,8 +51,13 @@ from .palace import (
 # ``_compute_topic_tunnels_for_wing`` post-mine block.
 from .collision_scan import assert_no_collisions
 from .hallways import compute_hallways_for_wing
-from .backends.base import widen_path_where
-from .backends.judged import carry_from_snapshot, owned_source_ids, snapshot_judged
+from .backends.judged import (
+    carry_from_snapshot,
+    legacy_stored_form_count,
+    snapshot_judged,
+    source_row_ids,
+)
+from .ids import source_key
 from .ids import ID_RECIPE, make_drawer_id_from_chunk
 
 # Re-exported: callers and tests import these from the miner (#2676).
@@ -2283,8 +2288,7 @@ def process_file(
             # deleting another miner's work for the same file. (#2122)
             if written_ids:
                 # By the ids this run created (row c06dd30a): they are exact, whatever path the write
-                # boundary stored. The source's other rows (earlier runs') go next, by the ids its path
-                # gives them, never by a widened match that could reach another file.
+                # boundary stored. The source's other rows (earlier runs') go next, by literal source_key.
                 try:
                     collection.delete(ids=written_ids)
                 except Exception:
@@ -2294,13 +2298,11 @@ def process_file(
                         exc_info=True,
                     )
             try:
-                # the source's own rows: those under its path literally, as before, then those under its
-                # stored form that its path owns (CodeRabbit 5053879692: they were missed, leaving old and
-                # new rows mixed)
-                collection.delete(where={"source_file": source_file})
-                _delete_ids(
-                    collection, owned_source_ids(collection, source_file, stored_form_only=True)
-                )
+                # the source's own rows, by literal source_key (and its keyless rows by the literal path,
+                # as main): a PIN-named file's stored rows go too (CodeRabbit 5053879692: old and new were
+                # left mixed), and no other file's (Sen 02:41)
+                _purge_source(collection, source_file)
+                _report_legacy(collection, source_file)
             except Exception:
                 logger.warning(
                     "Failed to clean partial drawers after upsert error for %s",
@@ -2370,6 +2372,28 @@ def process_file(
 # its CPU on a multi-core box.
 
 
+def _report_legacy(collection, source_file: str) -> int:
+    """Log how many legacy rows sit under this source's redacted form with no source_key: they are kept, since
+    any file whose path redacts the same could own them (Sen 02:41). The log names the key, never the path."""
+    n = legacy_stored_form_count(collection, source_file)
+    if n:
+        logger.warning(
+            "%d legacy row(s) under a redacted path with no source_key kept for source key %s: written before "
+            "source keys, their file is unknown; never deleted by guess",
+            n,
+            source_key(source_file)[:16],
+        )
+    return n
+
+
+def _purge_source(collection, source_file: str) -> None:
+    """Delete the source's rows by literal reads only: one delete where ``source_key`` is its key (always issued, so
+    a backend whose delete fails fails the purge, as main's literal delete did), then the rows under its literal
+    path with no key, by id, as main deletes them (Sen 02:41). A row of another file has another key and stays."""
+    collection.delete(where={"source_key": source_key(source_file)})
+    _delete_ids(collection, source_row_ids(collection, source_file))
+
+
 def _delete_ids(collection, ids: list, chunk: int = 500) -> None:
     """Delete ``ids`` in bounded batches (a source can hold many drawers)."""
     for start in range(0, len(ids), chunk):
@@ -2388,23 +2412,25 @@ def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunk
     bound of those backends' non-atomic carry. Any failed or incomplete read raises before anything is
     deleted.
 
-    The source's drawers are its own (:func:`mempalace.backends.judged.owned_source_ids`): those stored
-    under its path, and those stored under its redacted form whose id its path gives, so a file whose path
-    the write boundary rewrote loses its obsolete rows too, and no file sharing that form loses any
-    (CodeRabbit on 7fad8e4d; Sen 01:12)."""
+    The source's drawers are found by literal reads only (:func:`mempalace.backends.judged.source_row_ids`):
+    those with its ``source_key``, and those under its literal path with no key, as main. A file whose path the
+    write boundary rewrote loses its obsolete rows too; a row of another file has another key. Legacy rows under
+    a redacted form with no key are counted and logged, never deleted (Sen 02:41)."""
     if getattr(collection, "_upsert_carries_judged", False):
         keep = {
             make_drawer_id_from_chunk(wing, room, source_file, c["chunk_index"]) for c in chunks
         }
         _delete_ids(
-            collection, [i for i in owned_source_ids(collection, source_file) if i not in keep]
+            collection, [i for i in source_row_ids(collection, source_file) if i not in keep]
         )
+        _report_legacy(collection, source_file)
         return {}
     # keyed by id: only the source's fresh ids read it, so a row of another file found here carries nothing
-    judged = snapshot_judged(collection, widen_path_where({"source_file": source_file}))
-    stored_form = owned_source_ids(collection, source_file, stored_form_only=True)
-    collection.delete(where={"source_file": source_file})
-    _delete_ids(collection, stored_form)
+    judged = snapshot_judged(collection, {"source_key": source_key(source_file)})
+    for rid, row in snapshot_judged(collection, {"source_file": source_file}).items():
+        judged.setdefault(rid, row)
+    _purge_source(collection, source_file)
+    _report_legacy(collection, source_file)
     return judged
 
 

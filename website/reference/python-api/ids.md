@@ -32,16 +32,18 @@ prevents the classic ``"/a1" + "23" == "/a" + "123"`` collision.
 Returns ``drawer_&#123;wing}_&#123;room}_&#123;hash24}`` where hash24 is the first
 24 hex chars of SHA-256 over the delimited input.
 
-### `drawer_owned_by`
+### `source_key`
 
 ```python
-def drawer_owned_by(source_file: str, drawer_id: str, meta: dict | None) -> bool
+def source_key(source_file: str) -> str
 ```
 
-Whether a drawer is ``source_file``'s own (row c06dd30a; Sen 01:12): its stored ``source_file`` is the
-path itself, or its id is the one :func:`make_drawer_id_from_chunk` gives this path for the row's own
-wing, room and chunk_index. A row found by a path's redacted stored form alone is not proof: two paths
-can share that form ("PIN 1234 notes.md", "PIN 5678 notes.md"), and their ids differ.
+The key of a drawer's source: the sha256 hex of its path as the miner knew it (row c06dd30a; Sen 02:41).
+
+The write boundary stores it on every drawer with a ``source_file`` (:func:`mempalace.backends.base`
+``_with_source_keys``), before redaction rewrites the path, and keeps it verbatim; every rebuild, purge and
+failure delete and the mined check select by it with literal equality. Two paths that redact to one stored
+form ("PIN 1234 notes.md", "PIN 5678 notes.md") have different keys.
 
 ### `make_drawer_id_from_content`
 

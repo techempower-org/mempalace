@@ -69,18 +69,28 @@ def source_ids(collection: Any, where: dict, page: int = 1000) -> list
 
 Every id matching ``where``, read page by page; raises when an answer does not line up.
 
-### `owned_source_ids`
+### `source_row_ids`
 
 ```python
-def owned_source_ids(collection: Any, source_file: str, page: int = 1000, stored_form_only: bool = False) -> list
+def source_row_ids(collection: Any, source_file: str, page: int = 1000) -> list
 ```
 
-Every id of ``source_file``'s own drawers, read page by page: the rows stored under the path and under
-its redacted stored form (:func:`mempalace.backends.base.widen_path_where`), kept only where
-:func:`mempalace.ids.drawer_owned_by` holds, so a delete by these ids never reaches another file whose
-path redacts to the same form (row c06dd30a; Sen 01:12). With ``stored_form_only``, only the rows not
-stored under the path itself (for a caller that has deleted those literally). Raises when an answer does
-not line up.
+Every id of ``source_file``'s drawers, by literal reads only (row c06dd30a; Sen 02:41): the rows whose
+``source_key`` is this path's, and the rows stored under the path itself with no ``source_key`` (written
+before it existed; read as main reads them). A row stored under the path with another key is another file's
+(one named as this path's redacted form would be, xreview r2 on #815) and is left out. A legacy row stored
+under a redacted form with no key is not found here: :func:`legacy_stored_form_count` counts those. Raises when
+an answer does not line up.
+
+### `legacy_stored_form_count`
+
+```python
+def legacy_stored_form_count(collection: Any, source_file: str, page: int = 1000) -> int
+```
+
+How many rows are stored under ``source_file``'s redacted form with no ``source_key``: written before the
+key existed, by this file or by any other whose path redacts the same, so never deleted by guess (Sen 02:41);
+the miner reports the count. A read that feeds no delete. 0 for a path the boundary stores as is.
 
 ### `carry_from_snapshot`
 

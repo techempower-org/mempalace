@@ -131,35 +131,61 @@ def source_ids(collection: Any, where: dict, page: int = 1000) -> list:
         offset += page
 
 
-def owned_source_ids(
-    collection: Any, source_file: str, page: int = 1000, stored_form_only: bool = False
-) -> list:
-    """Every id of ``source_file``'s own drawers, read page by page: the rows stored under the path and under
-    its redacted stored form (:func:`mempalace.backends.base.widen_path_where`), kept only where
-    :func:`mempalace.ids.drawer_owned_by` holds, so a delete by these ids never reaches another file whose
-    path redacts to the same form (row c06dd30a; Sen 01:12). With ``stored_form_only``, only the rows not
-    stored under the path itself (for a caller that has deleted those literally). Raises when an answer does
-    not line up."""
-    from ..ids import drawer_owned_by
-    from .base import widen_path_where
+def source_row_ids(collection: Any, source_file: str, page: int = 1000) -> list:
+    """Every id of ``source_file``'s drawers, by literal reads only (row c06dd30a; Sen 02:41): the rows whose
+    ``source_key`` is this path's, and the rows stored under the path itself with no ``source_key`` (written
+    before it existed; read as main reads them). A row stored under the path with another key is another file's
+    (one named as this path's redacted form would be, xreview r2 on #815) and is left out. A legacy row stored
+    under a redacted form with no key is not found here: :func:`legacy_stored_form_count` counts those. Raises when
+    an answer does not line up."""
+    from ..ids import source_key
 
-    where = widen_path_where({"source_file": source_file})
+    key = source_key(source_file)
     out: list = []
+    seen: set = set()
+    for where, mine in (
+        ({"source_key": key}, lambda m: True),
+        ({"source_file": source_file}, lambda m: m.get("source_key") in (None, key)),
+    ):
+        offset = 0
+        while True:
+            ids, _docs, metas = _rows(
+                collection.get(where=where, include=["metadatas"], limit=page, offset=offset)
+            )
+            if len(metas) != len(ids):
+                raise ValueError("source row ids: metadata does not line up with ids")
+            for i, m in zip(ids, metas):
+                if i not in seen and mine(m or {}):
+                    seen.add(i)
+                    out.append(i)
+            if len(ids) < page:
+                break
+            offset += page
+    return out
+
+
+def legacy_stored_form_count(collection: Any, source_file: str, page: int = 1000) -> int:
+    """How many rows are stored under ``source_file``'s redacted form with no ``source_key``: written before the
+    key existed, by this file or by any other whose path redacts the same, so never deleted by guess (Sen 02:41);
+    the miner reports the count. A read that feeds no delete. 0 for a path the boundary stores as is."""
+    from ..redact import stored_identity
+
+    stored = stored_identity("source_file", source_file)
+    if stored == source_file:
+        return 0
+    count = 0
     offset = 0
     while True:
         ids, _docs, metas = _rows(
-            collection.get(where=where, include=["metadatas"], limit=page, offset=offset)
+            collection.get(
+                where={"source_file": stored}, include=["metadatas"], limit=page, offset=offset
+            )
         )
         if len(metas) != len(ids):
-            raise ValueError("owned source ids: metadata does not line up with ids")
-        out.extend(
-            i
-            for i, m in zip(ids, metas)
-            if drawer_owned_by(source_file, i, m)
-            and not (stored_form_only and (m or {}).get("source_file") == source_file)
-        )
+            raise ValueError("legacy count: metadata does not line up with ids")
+        count += sum(1 for m in metas if "source_key" not in (m or {}))
         if len(ids) < page:
-            return out
+            return count
         offset += page
 
 

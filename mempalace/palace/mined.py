@@ -237,15 +237,15 @@ def file_already_mined(
         # Tracks, per matching stored_mtime group, how many drawers have
         # been seen so far toward that group's own chunk_total (#21).
         group_counts: dict = {}
-        # A project file whose path the write boundary rewrote (a PIN cue in its name) is stored under the
-        # redacted form: the read widens to it, and keeps only the rows this path owns, since another file can
-        # share the form (row c06dd30a; CodeRabbit on 7fad8e4d). Conversation scopes keep the literal read.
-        from mempalace.backends.base import widen_path_where
-        from mempalace.ids import drawer_owned_by
+        # By literal source_key, then the literal path for rows with no key (written before keys), as main
+        # reads them: a file whose path the write boundary rewrote is found by its key, and a row under the path
+        # with another key is another file's (row c06dd30a; Sen 02:41; xreview r2 on #815)
+        from mempalace.ids import source_key
 
-        where = {"source_file": source_file}
-        if extract_mode is None:
-            where = widen_path_where(where)
+        key = source_key(source_file)
+        reads = [({"source_key": key}, True), ({"source_file": source_file}, False)]
+        seen_ids: set = set()
+        where, keyed = reads.pop(0)
         while True:
             results = collection.get(
                 where=where,
@@ -257,8 +257,9 @@ def file_already_mined(
             metadatas = results.get("metadatas") or []
             for rid, meta in zip(ids, metadatas):
                 meta = meta or {}
-                if extract_mode is None and not drawer_owned_by(source_file, rid, meta):
+                if rid in seen_ids or (not keyed and meta.get("source_key") not in (None, key)):
                     continue
+                seen_ids.add(rid)
                 # extract_mode scoping (was the existing ``else`` branch):
                 if extract_mode is not None and not _metadata_matches_extract_mode(
                     meta, extract_mode
@@ -283,7 +284,11 @@ def file_already_mined(
                 if seen >= chunk_total:
                     return True
             if not ids:
-                break
+                if not reads:
+                    break
+                where, keyed = reads.pop(0)
+                offset = 0
+                continue
             offset += len(ids)
         return False
     except Exception:

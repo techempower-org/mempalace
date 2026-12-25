@@ -2987,6 +2987,8 @@ def _redact_value(value, skip_hex: bool = False):
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
 _PATH_FIELD = re.compile(r"source_file|source_path")
+# a drawer's source_key (mempalace.ids.source_key): kept verbatim, and only in that exact form (row c06dd30a)
+_SOURCE_KEY_VALUE = re.compile(r"[0-9a-f]{64}")
 # The byte-array exemption goes by value, not by key alone (post-merge review of #746): only a value that
 # reads as one path (absolute, home-relative or a drive letter, one line) keeps it. Any other value under
 # an identity key, a key literal written straight into source_file for one, goes through the byte pass.
@@ -3003,7 +3005,11 @@ def _redact_metadata(meta):
         return meta
     out = {}
     for k, v in meta.items():
-        if (
+        if k == "source_key" and isinstance(v, str) and _SOURCE_KEY_VALUE.fullmatch(v):
+            out[k] = (
+                v  # a sha256 of the path, set by the write boundary: no secret, and selects need it as is
+            )
+        elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
             and isinstance(v, str)

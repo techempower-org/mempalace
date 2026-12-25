@@ -13,6 +13,7 @@ registry-ready ABC. Embedder injection, maintenance hooks, and the full
 conformance suite land in follow-up PRs.
 """
 
+import contextvars
 import functools
 import inspect
 from abc import ABC, abstractmethod
@@ -495,7 +496,15 @@ def _redacting_write(fn):
         # check the patterns even with nothing to scan: a broken config fails every write.
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()  # a default argument is written too
-        for name, redact in (("documents", redact_documents), ("metadatas", redact_metadatas)):
+
+        # the outermost boundary of a call keys every row from the path it was given; a boundary inside it (a
+        # wrapper's write calling its backend's) sees the path already redacted, so it keys only a row with no key
+        outer = not _SOURCE_KEYED.get()
+
+        def keyed_redacted(metadatas):
+            return redact_metadatas(_with_source_keys(metadatas, replace=outer))
+
+        for name, redact in (("documents", redact_documents), ("metadatas", keyed_redacted)):
             if name in explicit:
                 bound.arguments[name] = redact(bound.arguments[name])
             elif var_keyword and name in bound.arguments.get(var_keyword, {}):
@@ -506,67 +515,45 @@ def _redacting_write(fn):
                 }
             else:
                 redact(None)
-        return fn(*bound.args, **bound.kwargs)
+        if not outer:
+            return fn(*bound.args, **bound.kwargs)
+        token = _SOURCE_KEYED.set(True)
+        try:
+            return fn(*bound.args, **bound.kwargs)
+        finally:
+            _SOURCE_KEYED.reset(token)
 
     write.__redacts_secrets__ = True
     return write
 
 
-# Path identity at reads (row c06dd30a). A write stores source_file as the write boundary redacts it,
-# so a path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and a select by the path as
-# the caller knows it finds none of those rows. Reads stay literal: two paths can share one stored form
-# ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a widened match is no identity, and any read whose
-# result feeds a delete must not reach another file's rows (xreview r1 on #815, Sen 00:15 and 01:12;
-# CodeRabbit on 7fad8e4d). A caller that needs a source's stored rows widens its ``where`` on purpose
-# with :func:`widen_path_where` and keeps only the rows the source owns (``mempalace.ids.drawer_owned_by``).
-_PATH_KEYS = ("source_file", "source_path")
+# Source identity (row c06dd30a; Sen 02:41). A write stores source_file as the write boundary redacts it, so a
+# path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and two paths can share that stored form. So
+# every row with a source_file also gets source_key, the sha256 of the path as the caller gave it, set here before
+# redaction (any value the caller passed is replaced); the boundary keeps it verbatim (mempalace.redact). Deletes
+# and the mined check select by it, literally. A write boundary inside another's call (EmbeddingCollection's write
+# calls its backend's) gets the path already redacted: it keeps the key the outer one set and keys only a row
+# without one.
+_SOURCE_KEYED: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "mempalace_source_keyed", default=False
+)
 
 
-def _path_forms(key: str, value):
-    from ..redact import stored_identity
+def _with_source_keys(metadatas, replace: bool = True):
+    from ..ids import source_key
 
-    if not isinstance(value, str):
-        return [value]
-    stored = stored_identity(key, value)
-    return [value] if stored == value else [value, stored]
+    def keyed(meta):
+        if isinstance(meta, dict) and isinstance(meta.get("source_file"), str):
+            if not replace and meta.get("source_key") is not None:
+                return meta
+            return {**meta, "source_key": source_key(meta["source_file"])}
+        return meta
 
-
-def _widen_path_value(key: str, value):
-    if isinstance(value, str):
-        forms = _path_forms(key, value)
-        return value if len(forms) == 1 else {"$in": forms}
-    if isinstance(value, dict) and len(value) == 1:
-        op, arg = next(iter(value.items()))
-        if op == "$eq" and isinstance(arg, str):
-            return _widen_path_value(key, arg)
-        if op == "$ne" and isinstance(arg, str):
-            forms = _path_forms(key, arg)
-            return value if len(forms) == 1 else {"$nin": forms}
-        if op in ("$in", "$nin") and isinstance(arg, (list, tuple)):
-            out: list = []
-            for item in arg:
-                for form in _path_forms(key, item):
-                    if form not in out:
-                        out.append(form)
-            return value if out == list(arg) else {op: out}
-    return value
-
-
-def widen_path_where(where):
-    """``where`` with each source_file/source_path condition matching the stored form too. For a read whose
-    rows the caller then filters to the ones a source owns; never for a delete, or a read that feeds one
-    unfiltered."""
-    if not isinstance(where, dict):
-        return where
-    out = {}
-    for k, v in where.items():
-        if k in ("$and", "$or") and isinstance(v, (list, tuple)):
-            out[k] = [widen_path_where(c) for c in v]
-        elif k in _PATH_KEYS:
-            out[k] = _widen_path_value(k, v)
-        else:
-            out[k] = v
-    return out
+    if isinstance(metadatas, dict):
+        return keyed(metadatas)
+    if isinstance(metadatas, (list, tuple)):
+        return [keyed(m) for m in metadatas]
+    return metadatas
 
 
 class BaseCollection(ABC):
