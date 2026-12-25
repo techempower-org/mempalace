@@ -2557,10 +2557,15 @@ _PIN_DRAWER_TAIL = re.compile(
 
 def _pin_identifiers(text: str, at: "List[int] | None" = None) -> List[Tuple[int, int]]:
     """The identifiers' spans, sorted and disjoint. A token holding a character the view decoded from an escape
-    (``at`` as :func:`_pin_view` gives it) is none: only one written as itself keeps its digits (xreview r5 on
-    #812: "PIN 4821\\u0031a1b2c3d4e5f6" decoded to a hash that held the PIN)."""
+    (``at`` as :func:`_pin_view` gives it) is none, and neither is a drawer prefix holding one: only an identifier
+    written as itself keeps its digits (xreview r5 on #812: "PIN 4821\\u0031a1b2c3d4e5f6" decoded to a hash that
+    held the PIN; xreview r1 on #818: "PIN drawer_a_b\\u005f4821abcdefab" decoded to a drawer reference)."""
     plain = _PIN_ID_ESCAPE.sub(lambda m: " " * len(m.group()), text)
-    tails = {m.end() for m in _PIN_DRAWER_TAIL.finditer(plain)}
+    tails = {
+        m.end()
+        for m in _PIN_DRAWER_TAIL.finditer(plain)
+        if not (at and _pin_decoded(at, *m.span()))
+    }
     out = []
     for m in _PIN_ID_TOKEN.finditer(plain):
         token = m.group()
