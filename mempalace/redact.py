@@ -2563,17 +2563,21 @@ def _pin_identifiers(text: str, at: "List[int] | None" = None) -> List[Tuple[int
     digits (xreview r5 on #812: "PIN 4821\\u0031a1b2c3d4e5f6" decoded to a hash that held the PIN; xreview r1 on
     #818: "PIN drawer_a_b\\u005f4821abcdefab" decoded to a drawer reference)."""
     plain = _PIN_ID_ESCAPE.sub(lambda m: " " * len(m.group()), text)
+    # the drawer prefixes and the tokens are each found in order, so each walks the decoded positions once (xreview
+    # r4 on #818)
+    tail_decoded = _pin_decoded_in_order(at) if at else None
     tails = {
         m.end(): m.start()
         for m in _PIN_DRAWER_TAIL.finditer(plain)
-        if not (at and _pin_decoded(at, *m.span()))
+        if not (tail_decoded and tail_decoded(*m.span()))
     }
+    token_decoded = _pin_decoded_in_order(at) if at else None
     out: List[Tuple[int, int]] = []
     for m in _PIN_ID_TOKEN.finditer(plain):
         token = m.group()
         if not (all(c in _PIN_HEX for c in token) and any(c.isalpha() for c in token)):
             continue
-        if at and _pin_decoded(at, *m.span()):
+        if token_decoded and token_decoded(*m.span()):
             continue
         start = tails.get(m.start())
         if start is None and (
@@ -2671,8 +2675,12 @@ def _pin_view(text: str, letters: bool = True) -> Tuple[str, List[int], List[int
             # an escape is the character it spells (xreview r4 on #812: an escaped "P" makes "PIN"), but not one
             # that would change how the line reads: a lone surrogate, a quote, a backslash or a control character
             # stays an escape, held whole as before
-            if 0xD800 <= cp <= 0xDFFF or cp < 0x20 or cp == 0x7F or cp in (0x22, 0x5C):
-                continue
+            if (
+                0xD800 <= cp <= 0xDFFF
+                or cp in (0x22, 0x5C)
+                or unicodedata.category(chr(cp)) == "Cc"
+            ):
+                continue  # a lone surrogate, a quote, a backslash or any control character (C0, DEL, C1)
             ch = chr(cp)
             if not letters and not ch.isdecimal():
                 continue  # #812's view: an escape of anything but a decimal digit is held whole
@@ -2700,10 +2708,18 @@ _PIN_UNFORGED = "\ufffd"
 _PIN_PLACEHOLDER_LEN = 90
 
 
-def _pin_decoded(at: List[int], a: int, b: int) -> bool:
-    """Whether view span [a, b) holds a character the view decoded from an escape (one sits at ``at[k] - 1``)."""
-    k = bisect.bisect_left(at, a + 1)
-    return k < len(at) and at[k] - 1 < b
+def _pin_decoded_in_order(at: List[int]):
+    """Whether view span [a, b) holds a character the view decoded from an escape (one sits at ``at[k] - 1``), for
+    spans asked in order of their starts: one cursor walks the decoded positions once, however many spans."""
+    d = 0
+
+    def decoded(a: int, b: int) -> bool:
+        nonlocal d
+        while d < len(at) and at[d] - 1 < a:
+            d += 1
+        return d < len(at) and at[d] - 1 < b
+
+    return decoded
 
 
 _PIN_OPEN = re.compile(r"\[")
