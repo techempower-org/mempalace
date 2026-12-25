@@ -4924,6 +4924,43 @@ def test_a_pin_written_in_escaped_or_non_ascii_digits_is_taken(text):
     assert _redact_pin_prose(out) == out
 
 
+# xreview r3 on #812: an escaped digit is one character to every matcher, so the reverse form crosses an escaped
+# blank line after escaped digits (finding 1) and surrogate-pair digits make an account-number run (finding 2)
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"\\u0034\\u0038\\u0032\\u0031\\n\\nis your PIN"}',
+        '{"text":"Account number: \\ud835\\udfcf\\ud835\\udfd0\\ud835\\udfd1\\ud835\\udfd2\\ud835\\udfd3'
+        "\\ud835\\udfd4 " + "x" * 170 + ' PIN"}',
+    ],
+    ids=["reverse-across-escaped-blank-line", "surrogate-account-run"],
+)
+def test_escaped_digits_are_one_character_to_every_matcher(line):
+    import json
+    import unicodedata
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    left = "".join(str(unicodedata.decimal(c)) for c in json.loads(out)["text"] if c.isdecimal())
+    assert left == "", f"digits survive: {left}"
+    assert _redact_pin_prose(out) == out
+
+
+# xreview r3 on #812 (finding 3): each take widened to its number walked the whole numeric-looking run again, so an
+# object-shaped line of many dotted ones cost n x run
+def test_number_widening_walks_a_numeric_run_once():
+    import time
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"PIN":' + "1.." * 20_000 + "1}"
+    t = time.perf_counter()
+    out = _redact_pin_prose(line)
+    assert time.perf_counter() - t < 5.0
+    assert "1..1" not in out
+
+
 # xreview r2 on #812 (finding 3): a Unicode line or paragraph separator is a line break, not content, so a run of
 # them never pushes a PIN out of its window
 @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85", "\v", "\f", "\x1c", "\x1d", "\x1e"])
