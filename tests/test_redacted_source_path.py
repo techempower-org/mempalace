@@ -407,9 +407,10 @@ def test_legacy_rows_under_a_redacted_form_are_counted_never_deleted(
     col = get_collection(str(tmp_path / "palace"), create=True)
     src = _source(tmp_path)
     _chunks(monkeypatch, 3)
-    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
-    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
-    monkeypatch.undo()
+    # scoped: undo() would also drop conftest's autouse stubs (CodeRabbit 5055533814)
+    with monkeypatch.context() as legacy_write:
+        legacy_write.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
+        miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
     legacy = sorted(col.get(include=[])["ids"])
     assert len(legacy) == 3
     assert not any("source_key" in m for m in col.get(include=["metadatas"])["metadatas"])
@@ -440,9 +441,10 @@ def test_keyless_rows_under_the_literal_path_go_on_a_re_mine_as_main(tmp_path, m
     src = tmp_path / "garden notes.md"
     src.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
     _chunks(monkeypatch, 3)
-    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
-    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
-    monkeypatch.undo()
+    # scoped: undo() would also drop conftest's autouse stubs (CodeRabbit 5055533814)
+    with monkeypatch.context() as legacy_write:
+        legacy_write.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
+        miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
     old = col.get(include=["metadatas"])
     assert len(old["ids"]) == 3 and not any("source_key" in m for m in old["metadatas"])
     assert {m["source_file"] for m in old["metadatas"]} == {str(src)}, (
@@ -767,9 +769,10 @@ def _legacy_rows_and_a_file_named_as_their_path(tmp_path, monkeypatch, same_mtim
     col = get_collection(str(tmp_path / "palace"), create=True)
     a = _source(tmp_path)
     _chunks(monkeypatch, 3)
-    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
-    miner.process_file(a, tmp_path, col, "wing", ROOMS, "agent", False)
-    monkeypatch.undo()
+    # scoped: undo() would also drop conftest's autouse stubs (CodeRabbit 5055533814)
+    with monkeypatch.context() as legacy_write:
+        legacy_write.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
+        miner.process_file(a, tmp_path, col, "wing", ROOMS, "agent", False)
     legacy = sorted(col.get(include=[])["ids"])
     assert len(legacy) == 3
     b = tmp_path / os.path.basename(stored_identity("source_file", str(a)))
@@ -839,3 +842,21 @@ def test_a_rewritten_legacy_row_under_a_placeholder_path_stays_unowned(tmp_path,
     assert sorted(col.get(ids=legacy, include=[])["ids"]) == legacy, (
         "a file named as the placeholder path purged a rewritten legacy row"
     )
+
+
+# CodeRabbit 5055533808: a partial update on a backend whose update reads, merges and calls its own upsert (milvus,
+# qdrant, pgvector, BaseCollection.update) keeps the stored key; the update's missing key is no override
+def test_a_partial_update_through_a_merging_self_upsert_keeps_the_key():
+    from mempalace.backends.base import _redacting_write
+
+    class Merging(_boundary_store()):
+        def update(self, *, ids, documents=None, metadatas=None):
+            merged = [{**self.rows.get(i, {}), **(m or {})} for i, m in zip(ids, metadatas)]
+            self.upsert(documents=[""] * len(ids), ids=ids, metadatas=merged)
+
+    Merging.update = _redacting_write(Merging.update)
+    a = "/x/PIN 1234 notes.md"
+    store = Merging()
+    store.upsert(documents=["a"], ids=["r1"], metadatas=[{"source_file": a, "wing": "w"}])
+    store.update(ids=["r1"], metadatas=[{"wing": "w2"}])
+    assert (store.rows["r1"]["wing"], store.rows["r1"].get("source_key")) == ("w2", _key(a))

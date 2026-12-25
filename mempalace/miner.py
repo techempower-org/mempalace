@@ -2397,10 +2397,12 @@ def _purge_source(collection, source_file: str) -> None:
     _report_legacy(legacy, source_file)
 
 
-def _delete_ids(collection, ids: list, chunk: int = 500) -> None:
-    """Delete ``ids`` in bounded batches (a source can hold many drawers)."""
-    for start in range(0, len(ids), chunk):
-        collection.delete(ids=ids[start : start + chunk])
+def _delete_ids(collection, ids: list) -> None:
+    """Delete ``ids`` in one call, as main deletes a source's rows (its literal-path delete, the judged rebuild's
+    stale ids): a delete that fails leaves them all, so a judged snapshot taken before is never half used
+    (CodeRabbit 5054363014)."""
+    if ids:
+        collection.delete(ids=list(ids))
 
 
 def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunks: list) -> dict:

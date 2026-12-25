@@ -451,27 +451,36 @@ def test_an_existing_palace_builds_the_missing_ones_analyzes_and_its_plans_use_t
     """The 2026-11-21 production gap: a palace created before the parent-id indexes. ensure_lookup_indexes builds
     them CONCURRENTLY, ANALYZEs (an expression index has no statistics until then, and the planner keeps its
     default guess), and the judged-parent lookup's plan uses each index. A rerun builds nothing."""
+    from mempalace.backends import postgres as pg
+
     col, conn = _lookup_table(tmp_path)
     try:
         with conn.cursor() as cur:
             for key in ("parent_drawer_id", "parent_entry_id"):
                 cur.execute(f'DROP INDEX "{col.table_name}_meta_{key}_idx"')
+        # the parent keys are dropped; source_file and source_key (#815) are built at CREATE TABLE
+        rebuilt = {"parent_drawer_id", "parent_entry_id"}
         dry = col.ensure_lookup_indexes(dry_run=True)
-        assert [r["state"] for r in dry] == ["present", "missing", "missing"]
+        assert [r["state"] for r in dry] == [
+            "missing" if k in rebuilt else "present" for k in pg.LOOKUP_INDEX_KEYS
+        ]
 
         report = col.ensure_lookup_indexes(plan_check_min_pages=0)
-        assert [r["state"] for r in report] == ["present", "built", "built"]
-        assert all(r["marked"] for r in report[1:]), report
-        assert all(r["plan_uses_index"] for r in report[1:]), report
-        assert all(r["generic_plan_uses_index"] for r in report[1:]), report
+        assert [r["state"] for r in report] == [
+            "built" if k in rebuilt else "present" for k in pg.LOOKUP_INDEX_KEYS
+        ]
+        built = [r for r in report if r["key"] in rebuilt]
+        assert all(r["marked"] for r in built), report
+        assert all(r["plan_uses_index"] for r in built), report
+        assert all(r["generic_plan_uses_index"] for r in built), report
         assert report[0]["plan_note"] == "no judged-parent lookup on this key"
         with conn.cursor() as cur:
-            for r in report[1:]:
+            for r in built:
                 cur.execute("SELECT count(*) FROM pg_stats WHERE tablename = %s", (r["index"],))
                 assert cur.fetchone()[0] > 0, f"{r['index']} has no statistics: ANALYZE did not run"
 
         again = col.ensure_lookup_indexes(plan_check_min_pages=0)
-        assert [r["state"] for r in again] == ["present"] * 3
+        assert [r["state"] for r in again] == ["present"] * len(pg.LOOKUP_INDEX_KEYS)
     finally:
         with conn.cursor() as cur:
             cur.execute(f'DROP TABLE IF EXISTS "{col.table_name}"')
@@ -891,13 +900,17 @@ def test_a_rerun_analyzes_a_palace_whose_indexes_exist_without_statistics(tmp_pa
             assert cur.fetchone()[0] == 0, (
                 "precondition: the expression indexes have no statistics yet"
             )
+        from mempalace.backends import postgres as pg
+
         report = col.ensure_lookup_indexes(plan_check_min_pages=0)
-        assert [r["state"] for r in report] == ["present"] * 3
+        assert [r["state"] for r in report] == ["present"] * len(pg.LOOKUP_INDEX_KEYS)
+        # the judged-parent keys: the ones whose plans the run checks
+        parents = [r for r in report if r["key"] in ("parent_drawer_id", "parent_entry_id")]
         with conn.cursor() as cur:
-            for r in report[1:]:
+            for r in parents:
                 cur.execute("SELECT count(*) FROM pg_stats WHERE tablename = %s", (r["index"],))
                 assert cur.fetchone()[0] > 0, f"{r['index']} still has no statistics"
-        assert all(r["plan_uses_index"] for r in report[1:]), report
+        assert all(r["plan_uses_index"] for r in parents), report
     finally:
         _drop_lookup_table(col, conn)
 
@@ -955,7 +968,7 @@ def test_long_table_names_get_distinct_lookup_index_names_that_fit():
     assert lookup_index_name("t", "source_file") == "t_source_file_id_idx"
     for table in ("x" * 50, "x" * 63, "é" * 31):
         names = [lookup_index_name(table, key) for key in LOOKUP_INDEX_KEYS]
-        assert len(set(names)) == 3, names
+        assert len(set(names)) == len(LOOKUP_INDEX_KEYS), names
         assert all(len(n.encode()) <= 63 for n in names), names
 
 
@@ -1013,7 +1026,9 @@ def test_a_palace_with_only_the_single_column_source_file_index_builds_the_order
         assert report[0]["marked"], report[0]
         assert _index_columns(conn, name) == ["metadata ->> 'source_file'::text", "id"]
         assert _index_columns(conn, old) == ["metadata ->> 'source_file'::text"]
-        assert [r["state"] for r in col.ensure_lookup_indexes()] == ["present"] * 3
+        assert [r["state"] for r in col.ensure_lookup_indexes()] == ["present"] * len(
+            pg.LOOKUP_INDEX_KEYS
+        )
         for key in ("parent_drawer_id", "parent_entry_id"):
             assert len(_index_columns(conn, pg.lookup_index_name(col.table_name, key))) == 1
     finally:
@@ -1081,7 +1096,7 @@ def test_a_common_source_file_does_not_walk_the_primary_key_for_a_limited_read(t
         conn.close()
 
 
-def test_a_collection_with_a_long_name_gets_all_three_lookup_indexes(tmp_path):
+def test_a_collection_with_a_long_name_gets_every_lookup_index(tmp_path):
     """Before the hashed names, a 50-character table gave both parent indexes the same truncated name, and creating
     the second one stopped collection setup."""
     import uuid
@@ -1101,8 +1116,8 @@ def test_a_collection_with_a_long_name_gets_all_three_lookup_indexes(tmp_path):
     try:
         col.add(ids=["seed"], documents=["d"], metadatas=[{"wing": "w"}], embeddings=[[0.0] * 384])
         report = col.ensure_lookup_indexes(dry_run=True)
-        assert [r["state"] for r in report] == ["present"] * 3, report
-        assert len({r["index"] for r in report}) == 3
+        assert [r["state"] for r in report] == ["present"] * len(pg.LOOKUP_INDEX_KEYS), report
+        assert len({r["index"] for r in report}) == len(pg.LOOKUP_INDEX_KEYS)
         assert [r["index"] for r in report] == [
             pg.lookup_index_name(col.table_name, k) for k in pg.LOOKUP_INDEX_KEYS
         ]
@@ -1130,10 +1145,11 @@ def test_the_table_is_found_where_the_collections_own_statements_find_it(tmp_pat
         parts["options"] = f"{parts.get('options', '')} -csearch_path={other},public".strip()
         dsn = make_conninfo(**parts)
         elsewhere = pg.PostgresCollection(dsn, table_name=col.table_name)
+        n = len(pg.LOOKUP_INDEX_KEYS)
         assert [r["state"] for r in elsewhere.ensure_lookup_indexes(dry_run=True)] == [
             "present"
-        ] * 3
-        assert [r["state"] for r in elsewhere.ensure_lookup_indexes()] == ["present"] * 3
+        ] * n
+        assert [r["state"] for r in elsewhere.ensure_lookup_indexes()] == ["present"] * n
     finally:
         with conn.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{other}" CASCADE')
