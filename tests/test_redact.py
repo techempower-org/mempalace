@@ -4971,6 +4971,43 @@ def test_escaped_letters_of_a_cue_are_letters(line):
     assert _redact_pin_prose(out) == out
 
 
+# xreview r5 on #812 (finding 1): what the view decodes never makes a placeholder or an identifier, whose digits the
+# pass would keep: only one written as itself is held
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is \\u005bredacted code 4821\\u005d"}',
+        '{"text":"Your PIN is [\\u0072edacted code 4821]"}',
+        '{"text":"Your PIN is [redacted code \\u0034821]"}',
+        '{"text":"PIN 4821\\u0031a1b2c3d4e5f6"}',
+    ],
+    ids=[
+        "escaped-brackets",
+        "escaped-letter-in-brackets",
+        "escaped-digit-in-brackets",
+        "escaped-digit-in-hash",
+    ],
+)
+def test_a_decoded_escape_never_makes_a_held_span(line):
+    import json
+    import re
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    text = json.loads(out)["text"]
+    assert not re.search(r"4821|\b48211", text), f"digits survive: {text}"
+    assert _redact_pin_prose(out) == out
+
+
+def test_a_placeholder_written_as_itself_stays_held():
+    """The control: a placeholder in the text (one an earlier pass wrote) is held, its label digits kept."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Your PIN is [redacted vault acct-4821] ok"}'
+    assert _redact_pin_prose(line) == line
+
+
 def test_an_escaped_line_separator_is_a_separator():
     """An escaped U+2028 spells a line separator, which costs nothing in the windows, as a raw one does."""
     from mempalace.redact import _redact_pin_prose
@@ -5064,13 +5101,14 @@ def test_a_raw_line_separator_inside_a_json_string_keeps_the_line_jsonl():
     json.loads(out)
 
 
-def test_a_non_digit_escape_and_a_lone_surrogate_are_held():
-    """Only an escape of a decimal digit is read as a digit: a lone high surrogate, a low one, and a letter stay."""
+def test_a_lone_surrogate_escape_is_held():
+    """A lone high or low surrogate spells no character: it stays an escape (xreview r5 on #812, finding 5)."""
     import json
 
-    from mempalace.redact import _redact_pin_prose
+    from mempalace.redact import _pin_view, _redact_pin_prose
 
-    line = '{"text":"note \\ud835 and \\udfd2 and \\u0041 stay"}'
+    line = '{"text":"note \\ud835 and \\udfd2 stay"}'
+    assert _pin_view(line)[0] == line
     assert _redact_pin_prose(line) == line
     json.loads(line)
 
