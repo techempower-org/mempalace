@@ -22,6 +22,14 @@ Expected recovery:
 
 ## Functions
 
+### `sanitizer_report`
+
+```python
+def sanitizer_report(sanitized: dict)
+```
+
+What a search result says about the sanitizer, or None if it changed nothing.
+
 ### `sanitize_query`
 
 ```python
@@ -40,6 +48,10 @@ Returns:
         was_sanitized (bool): Whether any sanitization was applied
         original_length (int): Length of the raw input
         clean_length (int): Length of the sanitized output
+        truncated (bool): Whether part of the query's content was dropped
+            (edge whitespace is trimmed from every query and not counted)
+        replaced_lone_surrogates (bool): Whether lone surrogates were
+            replaced with U+FFFD
         method (str): Which extraction method was used
             - "passthrough": query was short enough, no action taken
             - "question_extraction": found and extracted a question sentence

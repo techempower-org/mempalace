@@ -661,6 +661,111 @@ def test_cmd_search_calls_search(mock_config_cls):
 
 
 @patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_sanitizes_a_contaminated_query_and_says_so(mock_config_cls, capsys):
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    mock_config_cls.return_value.daemon_strict = False  # the local route, as its sibling test
+    args = argparse.Namespace(
+        palace=None,
+        query="You are a helpful assistant. " * 40 + "Where is the config?",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+    )
+    with patch("mempalace.searcher.search") as mock_search:
+        cmd_search(args)
+    assert mock_search.call_args.kwargs["query"] == "Where is the config"
+    assert "Query sanitized" in capsys.readouterr().err
+
+
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_daemon_route_searches_the_sanitized_query(mock_config_cls, capsys):
+    """The fork's daemon-strict route sends the cleaned query too: the CLI sanitizes before it branches."""
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    args = argparse.Namespace(
+        palace=None,
+        query="You are a helpful assistant. " * 40 + "Where is the config?",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+        all_classes=True,  # the mempalace_search tool route, the one that carries every argument
+    )
+    sent = {}
+
+    def fake_tool(name, arguments):
+        sent["name"], sent["arguments"] = name, arguments
+        return {"results": []}
+
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=True),
+        patch("mempalace.cli._call_daemon_tool", side_effect=fake_tool),
+    ):
+        cmd_search(args)
+    assert sent["name"] == "mempalace_search"
+    assert sent["arguments"]["query"] == "Where is the config"
+    assert "Query sanitized" in capsys.readouterr().err
+
+
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_local_route_searches_the_trimmed_query_without_a_notice(
+    mock_config_cls, capsys
+):
+    """Review round 1: with no report (edge whitespace only) the raw query used to be searched."""
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    mock_config_cls.return_value.daemon_strict = False
+    args = argparse.Namespace(
+        palace=None,
+        query="  short query  ",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+    )
+    with patch("mempalace.searcher.search") as mock_search:
+        cmd_search(args)
+    assert mock_search.call_args.kwargs["query"] == "short query"
+    assert "Query sanitized" not in capsys.readouterr().err
+
+
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_daemon_route_searches_the_trimmed_query_without_a_notice(
+    mock_config_cls, capsys
+):
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    args = argparse.Namespace(
+        palace=None,
+        query="  short query  ",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+        all_classes=True,
+    )
+    sent = {}
+
+    def fake_tool(name, arguments):
+        sent["name"], sent["arguments"] = name, arguments
+        return {"results": []}
+
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=True),
+        patch("mempalace.cli._call_daemon_tool", side_effect=fake_tool),
+    ):
+        cmd_search(args)
+    assert sent["arguments"]["query"] == "short query"
+    assert "Query sanitized" not in capsys.readouterr().err
+
+
+@patch("mempalace.cli.MempalaceConfig")
 def test_cmd_search_error_exits(mock_config_cls):
     mock_config_cls.return_value.palace_path = "/fake/palace"
     mock_config_cls.return_value.daemon_strict = False  # #49: prevent MagicMock-truthy daemon route

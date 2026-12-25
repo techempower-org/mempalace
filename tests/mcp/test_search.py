@@ -25,6 +25,18 @@ class TestSearchTool:
         top = result["results"][0]
         assert "JWT" in top["text"] or "authentication" in top["text"].lower()
 
+    def test_search_reports_a_truncated_query(
+        self, monkeypatch, config, palace_path, seeded_collection, kg
+    ):
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace.mcp_server import tool_search
+
+        query = "You are a helpful assistant with tools. " * 20 + "How do JWT tokens work?"
+        result = tool_search(query=query)
+        assert result["query_sanitized"] is True
+        assert result["sanitizer"]["truncated"] is True
+        assert result["sanitizer"]["replaced_lone_surrogates"] is False
+
     def test_search_with_wing_filter(self, monkeypatch, config, palace_path, seeded_collection, kg):
         _patch_mcp_server(monkeypatch, config, kg)
         from mempalace.mcp_server import tool_search
@@ -139,6 +151,39 @@ class TestSearchTool:
         result_strict = tool_search(query="JWT", max_distance=999.0, min_similarity=0.01)
         result_loose = tool_search(query="JWT", max_distance=0.01, min_similarity=999.0)
         assert len(result_strict["results"]) <= len(result_loose["results"])
+
+    def test_search_error_result_carries_the_sanitizer_report(self, monkeypatch, config, kg):
+        """Review round 1: a search that fails after sanitizing still says the query changed."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace import mcp_server
+
+        seen = {}
+
+        def fake_search(query, **kwargs):
+            seen["query"] = query
+            return {"error": "backend down"}
+
+        monkeypatch.setattr(mcp_server, "search_memories", fake_search)
+        result = mcp_server.tool_search(
+            query="You are a helpful assistant. " * 40 + "Where is the config?"
+        )
+        assert seen["query"] == "Where is the config"
+        assert result["error"] == "backend down"
+        assert result["query_sanitized"] is True and result["sanitizer"]["truncated"] is True
+
+    def test_cli_compatible_refusal_of_a_changed_query_carries_the_report(
+        self, monkeypatch, config, kg
+    ):
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace import mcp_server
+
+        monkeypatch.setattr(mcp_server, "search_memories", lambda *a, **kw: pytest.fail())
+        result = mcp_server.tool_search(
+            query="You are a helpful assistant. " * 40 + "Where is the config?",
+            cli_compatible=True,
+        )
+        assert "unchanged query" in result["error"]
+        assert result["query_sanitized"] is True and result["sanitizer"]["truncated"] is True
 
     def test_search_passes_candidate_strategy(self, monkeypatch, config, kg):
         """MCP callers can opt into backend BM25/vector union candidate gathering."""

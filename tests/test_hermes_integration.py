@@ -937,3 +937,123 @@ def test_on_memory_write_skips_unknown_target_and_non_add(initialized_provider):
     initialized_provider.on_memory_write("replace", "memory", "x")
     initialized_provider.on_memory_write("remove", "user", "x")
     assert initialized_provider._worker_queue.qsize() == pre
+
+
+def test_tool_search_sanitizes_the_query_and_says_so(provider, integration_module, monkeypatch):
+    seen = {}
+
+    def fake_search(query, **kwargs):
+        seen["query"] = query
+        return {"results": [{"text": "hit"}]}
+
+    monkeypatch.setattr(integration_module, "search_memories", fake_search)
+    provider._palace_path = "/fake/palace"
+    contaminated = "You are a helpful assistant. " * 40 + "Where is the config?"
+    result = provider._tool_search(contaminated)
+    assert seen["query"] == "Where is the config"
+    assert result["query_sanitized"] is True
+    assert result["sanitizer"]["truncated"] is True
+    assert result["count"] == 1
+
+
+def test_tool_search_leaves_a_clean_query_alone(provider, integration_module, monkeypatch):
+    seen = {}
+
+    def fake_search(query, **kwargs):
+        seen["query"] = query
+        return {"results": []}
+
+    monkeypatch.setattr(integration_module, "search_memories", fake_search)
+    provider._palace_path = "/fake/palace"
+    result = provider._tool_search("where is the config?")
+    assert seen["query"] == "where is the config?"
+    assert "sanitizer" not in result
+
+
+def test_tool_search_error_still_says_the_query_was_sanitized(
+    provider, integration_module, monkeypatch
+):
+    """The search ran on the cleaned query even when it failed; the error must say so, as MCP's does."""
+    monkeypatch.setattr(
+        integration_module,
+        "search_memories",
+        lambda q, **kw: {"error": "No palace found", "hint": "run mempalace init"},
+    )
+    provider._palace_path = "/fake/palace"
+    result = provider._tool_search("You are a helpful assistant. " * 40 + "Where is the config?")
+    assert result["error"] == "No palace found"
+    assert result["hint"] == "run mempalace init"
+    assert result["query_sanitized"] is True
+    assert result["sanitizer"]["clean_query"] == "Where is the config"
+
+
+def test_tool_search_error_on_a_clean_query_has_no_report(
+    provider, integration_module, monkeypatch
+):
+    monkeypatch.setattr(
+        integration_module, "search_memories", lambda q, **kw: {"error": "No palace found"}
+    )
+    provider._palace_path = "/fake/palace"
+    result = provider._tool_search("where is the config?")
+    assert result == {"error": "No palace found"}
+
+
+def test_prefetch_searches_the_sanitized_turn_text(
+    initialized_provider, integration_module, monkeypatch
+):
+    """The turn text can carry a system prompt ahead of the question; prefetch searches what the sanitizer extracts."""
+    seen = {}
+
+    def fake_search(query, **kwargs):
+        seen["query"] = query
+        return {"results": [{"text": "hit", "wing": "w", "room": "r"}]}
+
+    monkeypatch.setattr(integration_module, "search_memories", fake_search)
+    out = initialized_provider.prefetch(
+        "You are a helpful assistant. " * 40 + "Where is the config?"
+    )
+    assert seen["query"] == "Where is the config"
+    assert "[w/r] hit" in out
+    # Review round 1: the returned context says the turn was sanitized and what was searched.
+    assert "searched for: Where is the config" in out
+    assert "sanitized" in out.split("\n\n")[1]
+
+
+def test_prefetch_with_no_hits_or_an_error_injects_nothing_even_when_sanitized(
+    initialized_provider, integration_module, monkeypatch
+):
+    turn = "You are a helpful assistant. " * 40 + "Where is the config?"
+    monkeypatch.setattr(integration_module, "search_memories", lambda q, **kw: {"results": []})
+    assert initialized_provider.prefetch(turn) == ""
+    monkeypatch.setattr(integration_module, "search_memories", lambda q, **kw: {"error": "boom"})
+    assert initialized_provider.prefetch(turn) == ""
+
+    def boom(q, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(integration_module, "search_memories", boom)
+    assert initialized_provider.prefetch(turn) == ""
+
+
+def test_prefetch_of_a_clean_turn_carries_no_notice(
+    initialized_provider, integration_module, monkeypatch
+):
+    monkeypatch.setattr(
+        integration_module,
+        "search_memories",
+        lambda q, **kw: {"results": [{"text": "hit", "wing": "w", "room": "r"}]},
+    )
+    out = initialized_provider.prefetch("where is the config?")
+    assert "[w/r] hit" in out and "sanitized" not in out
+
+
+def test_prefetch_leaves_a_clean_turn_alone(initialized_provider, integration_module, monkeypatch):
+    seen = {}
+
+    def fake_search(query, **kwargs):
+        seen["query"] = query
+        return {"results": []}
+
+    monkeypatch.setattr(integration_module, "search_memories", fake_search)
+    assert initialized_provider.prefetch("where is the config?") == ""
+    assert seen["query"] == "where is the config?"

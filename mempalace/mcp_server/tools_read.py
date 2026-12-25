@@ -757,7 +757,9 @@ def tool_search(
                 "error": "cli-compatible search does not support " + ", ".join(unsupported_controls)
             }
         if sanitized["clean_query"] != query or sanitized["was_sanitized"]:
-            return {"error": "cli-compatible search requires an unchanged query"}
+            return _with_sanitizer_report(
+                {"error": "cli-compatible search requires an unchanged query"}, sanitized
+            )
         error_output = io.StringIO()
         try:
             with _cli_search_capture_lock, contextlib.redirect_stderr(error_output):
@@ -874,16 +876,19 @@ def tool_search(
         result["vector_disabled"] = True
         result["vector_disabled_reason"] = _vector_disabled_reason
     # Attach sanitizer metadata for transparency
-    if sanitized["was_sanitized"]:
-        result["query_sanitized"] = True
-        result["sanitizer"] = {
-            "method": sanitized["method"],
-            "original_length": sanitized["original_length"],
-            "clean_length": sanitized["clean_length"],
-            "clean_query": sanitized["clean_query"],
-        }
+    _with_sanitizer_report(result, sanitized)
     if context:
         result["context_received"] = True
+    return result
+
+
+def _with_sanitizer_report(result: dict, sanitized: dict) -> dict:
+    """``result`` (a search result or a refusal after sanitizing) with the sanitizer's report, when
+    it changed the query: every return after ``sanitize_query`` says so."""
+    report = sanitizer_report(sanitized)
+    if report:
+        result["query_sanitized"] = True
+        result["sanitizer"] = report
     return result
 
 
