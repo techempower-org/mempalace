@@ -32,12 +32,14 @@ body: |
   explicit matcher before this change took it. Sync never prunes a drawer
   whose stored source_file holds a redaction placeholder: the write boundary
   redacts that path, so its absence on disk proves nothing, and the drawer is
-  kept and reported as unresolved. A digit group inside an identifier (a
-  token of 12+ letters and digits that is all hex or holds several digit
-  groups: a drawer id's hash, a commit sha, a content hash) is part of it and
-  stays, so an AAAK closet line's drawer reference and a hash near a PIN word
-  are not cut into pieces; a run that reaches into one is cut back to the
-  part outside it. A PIN word or an account label inside a
+  kept and reported as unresolved. A digit group inside an identifier (a hex
+  token of 12+ characters with a letter, and several digit groups or 16+
+  characters: a drawer id's hash, a commit sha, a content hash) is part of it
+  and stays, so an AAAK closet line's drawer reference and a hash near a PIN
+  word are not cut into pieces; a run that reaches into one is cut back to the
+  part outside it. Tokens are read with every escape as a boundary, so an
+  escape's characters never join the token after it, and a PIN glued into a
+  token whose letters are not hex is taken. A PIN word or an account label inside a
   placeholder is part of it. The pass is its own fixed point: every check
   reads the same before and after a group becomes a placeholder. Bound in
   the safe direction: numbers in the paragraph after the PIN's go too
@@ -45,7 +47,7 @@ body: |
   the header"); the paragraph after that, and a single digit outside every
   window, stay. Linear: the forward windows are one walk, and each backward
   window stops at the previous PIN word.
-tests: test_redact.py (every finding of #811's six review rounds and #809's CodeRabbit review, red first: an account number before a paragraph break, the reverse form with commas, Unicode spaces and tabs, long vault placeholders, a PIN word or account label inside a placeholder, runs glued to letters, one digit per table cell, backtick, bold mark, line or table row, a bullet or numbered list, space-padded cells, customer and client labels, JSON escapes on both sides and between a label and its number; CodeRabbit's three findings on #812: an escaped backslash before u or t in both walks and before an account number, separator characters free after a PIN word as before it, an account label inside a placeholder; its second round: a PIN word and an account label right after a JSON escape, with literal-backslash controls, and a placeholder label match that must not swallow the real label after it; its third round: the reverse form across a blank line (real and escaped, with a control) and a JSON escape that needs four hex digits; its fourth round: drawer ids, a commit sha and a content hash near a PIN word stay whole, a PIN glued to a word or beside an identifier is still taken, and a run reaching into a hash takes only the PIN; test_sync.py: a source the redactor rewrote is unresolved, never missing; the fixed point on each; a blank line ending the window; a single digit outside every window and a single digit as an account number staying; the earlier expectations updated to the new bound)
+tests: test_redact.py (every finding of #811's six review rounds and #809's CodeRabbit review, red first: an account number before a paragraph break, the reverse form with commas, Unicode spaces and tabs, long vault placeholders, a PIN word or account label inside a placeholder, runs glued to letters, one digit per table cell, backtick, bold mark, line or table row, a bullet or numbered list, space-padded cells, customer and client labels, JSON escapes on both sides and between a label and its number; CodeRabbit's three findings on #812: an escaped backslash before u or t in both walks and before an account number, separator characters free after a PIN word as before it, an account label inside a placeholder; its second round: a PIN word and an account label right after a JSON escape, with literal-backslash controls, and a placeholder label match that must not swallow the real label after it; its third round: the reverse form across a blank line (real and escaped, with a control) and a JSON escape that needs four hex digits; its fourth round: drawer ids, a commit sha and a content hash near a PIN word stay whole, a PIN glued to a word or beside an identifier is still taken, and a run reaching into a hash takes only the PIN; its fifth round: a PIN after a JSON escape, a PIN glued into a token with non-hex letters and a short one-group hex token are taken, a hash after an escape stays, and many PIN words among many identifiers scale linearly; test_sync.py: a source the redactor rewrote is unresolved, never missing; the fixed point on each; a blank line ending the window; a single digit outside every window and a single digit as an account number staying; the earlier expectations updated to the new bound)
 files:
 - mempalace/redact.py
 - mempalace/sync.py
