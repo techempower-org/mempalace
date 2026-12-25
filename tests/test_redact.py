@@ -4904,6 +4904,11 @@ def test_a_bare_json_number_in_a_raw_jsonl_line_keeps_the_line_valid(line):
         # and so are other decimal digits, written plainly
         "Your PIN is \uff14\uff18\uff12\uff11.",
         "Your PIN is \u0664\u0668\u0662\u0661.",
+        # xreview r2 on #812 (finding 2): escapes of any decimal block are digits, not only 003x and FF1x
+        '{"text":"Your PIN is \\u0664\\u0668\\u0662\\u0661."}',
+        '{"text":"Your PIN is \\u096a\\u096e\\u0968\\u0967."}',
+        # an astral decimal digit (MATHEMATICAL BOLD DIGIT) is a surrogate pair in JSON
+        '{"text":"Your PIN is \\ud835\\udfd2\\ud835\\udfd6\\ud835\\udfd0\\ud835\\udfcf."}',
     ],
 )
 def test_a_pin_written_in_escaped_or_non_ascii_digits_is_taken(text):
@@ -4917,6 +4922,28 @@ def test_a_pin_written_in_escaped_or_non_ascii_digits_is_taken(text):
     left = "".join(str(unicodedata.decimal(c)) for c in decoded if c.isdecimal())
     assert left == "", f"digits survive: {left}"
     assert _redact_pin_prose(out) == out
+
+
+# xreview r2 on #812 (finding 3): a Unicode line or paragraph separator is a line break, not content, so a run of
+# them never pushes a PIN out of its window
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85", "\v", "\f", "\x1c", "\x1d", "\x1e"])
+def test_unicode_line_separators_cost_nothing(sep):
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose("Your PIN is " + sep * 161 + "4821.")
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+def test_a_non_digit_escape_and_a_lone_surrogate_are_held():
+    """Only an escape of a decimal digit is read as a digit: a lone high surrogate, a low one, and a letter stay."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"note \\ud835 and \\udfd2 and \\u0041 stay"}'
+    assert _redact_pin_prose(line) == line
+    json.loads(line)
 
 
 def test_an_escaped_backslash_before_a_digit_escape_is_text():
