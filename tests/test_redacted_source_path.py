@@ -586,6 +586,56 @@ def test_a_failed_purge_read_deletes_nothing(tmp_path, monkeypatch, judged, read
     assert sorted(col.get(include=[])["ids"]) == before, f"a failed {read} read came after a delete"
 
 
+# xreview r4 on #815 (finding 1): a row the store holds keeps its stored key whatever path a later write gives it,
+# plain or not: a row's id comes from its file's path, and so does its owner
+@pytest.mark.parametrize("how", ["update", "upsert"])
+def test_a_later_write_with_another_plain_path_keeps_the_rows_owner(tmp_path, how):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a, b = "/x/garden notes.md", "/x/other notes.md"
+    col.upsert(
+        documents=["a garden note"],
+        ids=["r1"],
+        metadatas=[{"source_file": a, "wing": "w", "room": "r"}],
+    )
+    assert col.get(ids=["r1"], include=["metadatas"])["metadatas"][0]["source_key"] == _key(a)
+    meta = {"source_file": b, "wing": "w", "room": "r", "source_key": _key(b)}
+    if how == "update":
+        col.update(ids=["r1"], metadatas=[meta])
+    else:
+        col.upsert(documents=["a garden note"], ids=["r1"], metadatas=[meta])
+    assert col.get(ids=["r1"], include=["metadatas"])["metadatas"][0]["source_key"] == _key(a), (
+        f"an {how} with another path moved the row to that path's owner"
+    )
+
+
+# xreview r4 on #815 (finding 2): what an enclosing write keyed is inherited only by the row it passes down, as it
+# passed it; a row with the same id written meanwhile to another store, for another path, is keyed from its own path
+def test_the_same_id_in_another_store_is_keyed_from_its_own_path():
+    from mempalace.backends.base import _redacting_write
+
+    class Store(_NestingStore):
+        upsert = _redacting_write(_NestingStore.upsert)
+        add = _redacting_write(_NestingStore.add)
+
+    a, other = "/x/PIN 1234 notes.md", "/p/other notes.md"
+    second = Store()
+
+    class First(Store):
+        def upsert(self, *, documents, ids, metadatas=None):
+            self._put(ids, metadatas)
+            second.add(
+                documents=["another note"], ids=list(ids), metadatas=[{"source_file": other}]
+            )
+
+    First.upsert = _redacting_write(First.upsert)
+    first = First()
+    first.upsert(documents=["a garden note"], ids=["r1"], metadatas=[{"source_file": a}])
+    assert first.rows["r1"]["source_key"] == _key(a)
+    assert second.rows["r1"]["source_key"] == _key(other), (
+        "a write to another store took the enclosing row's key"
+    )
+
+
 def test_postgres_indexes_the_source_key():
     from mempalace.backends import postgres
 
