@@ -33,7 +33,7 @@ from pathlib import Path
 import chromadb
 import pytest
 import yaml
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
 from mempalace.convo_miner import mine_convos
@@ -228,12 +228,34 @@ def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
     )
 
 
-@settings(
+# turns of a transcript: up to 8 (user paragraph, assistant document) pairs; a draw can run past hypothesis's
+# entropy cap, so a few seeds in a hundred end in a data_too_large health check before the test body runs
+_TURNS = st.lists(
+    st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8
+)
+_CONVO_SETTINGS = settings(
     max_examples=12,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
-@given(st.lists(st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8))
+
+
+def test_a_transcript_draw_that_runs_large_is_not_a_failure():
+    """Under hypothesis 6.179.0, seed 78 draws turns past the entropy cap often enough that the
+    convo test failed with FailedHealthCheck (data_too_large), a red no mempalace code ran in
+    (gpu0 12-25). The seed is pinned; a hypothesis that draws differently may not trip it."""
+
+    @seed(78)
+    @settings(_CONVO_SETTINGS, database=None)
+    @given(_TURNS)
+    def draw(turns):
+        assert len(turns) >= 2
+
+    draw()
+
+
+@_CONVO_SETTINGS
+@given(_TURNS)
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     tmp = tmp_path_factory.mktemp("convo")
     convos = tmp / "convos"
