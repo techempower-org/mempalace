@@ -4935,6 +4935,29 @@ def test_unicode_line_separators_cost_nothing(sep):
     assert _redact_pin_prose(out) == out
 
 
+def test_paragraph_separators_never_end_a_window():
+    """Two U+2029 are not a blank line: the PIN's window runs on, so a number two "paragraphs" later is still taken (the
+    safe direction; with real blank lines that paragraph stays)."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose("Your PIN is below.\u2029\u2029Note.\u2029\u2029Code 4821.")
+    assert "4821" not in out
+    assert "4821" in _redact_pin_prose("Your PIN is below.\n\nNote.\n\nCode 4821.")
+
+
+def test_a_raw_line_separator_inside_a_json_string_keeps_the_line_jsonl():
+    """A literal U+2028 inside a JSON string is valid JSON: the view reads it as a space, not a line break, so the line
+    is still one JSONL line and a bare number beside a PIN word is replaced by a quoted placeholder."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"your PIN\u2028below","code":4821}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    json.loads(out)
+
+
 def test_a_non_digit_escape_and_a_lone_surrogate_are_held():
     """Only an escape of a decimal digit is read as a digit: a lone high surrogate, a low one, and a letter stay."""
     import json

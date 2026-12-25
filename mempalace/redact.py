@@ -2218,7 +2218,8 @@ def _redact_codes(text: str) -> str:
 # of content; whitespace (real or escaped in a raw JSONL line), table punctuation, the characters a separator is
 # made of, digits and placeholders already written ("[redacted code]") cost nothing, the same on both sides
 # (CodeRabbit on #812), so a second pass sees the same windows.
-# A run is 4+ digits in all, one separator between groups (see _PIN_SEP). An account number, after its
+# Inside a window every digit group is taken; outside them, a run is 4+ digits in all, one separator between groups
+# (see _PIN_SEP). An account number, after its
 # label or before "is your account number", is taken only beside a PIN word (within _PIN_PAIR_REACH
 # characters of content either side): alone it is an order or bill number and stays. Only the digits are
 # replaced, with no hash, as for a one-time code: a PIN is guessable. Bound in the safe direction: any run
@@ -2598,36 +2599,56 @@ def _pin_outside(
 
 # a digit written as a JSON escape in a raw JSONL line: "\u0034", or a fullwidth one "\uFF14" (xreview r1 on #812). An
 # escaped backslash before it makes it a backslash and text (pairs are read first, so parity decides)
-_PIN_DIGIT_ESCAPE_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|\\u(?P<hex>003[0-9]|[Ff][Ff]1[0-9])")
+# a JSON escape, and a low surrogate after a high one: the pair is one character (an astral decimal digit such as
+# MATHEMATICAL BOLD DIGIT is written as two escapes in JSON)
+_PIN_DIGIT_ESCAPE_SCAN = re.compile(
+    r"(?P<pairs>(?:\\\\)+)|\\u(?P<hex>[0-9A-Fa-f]{4})"
+    r"(?:(?<=\\u[dD][89abAB][0-9A-Fa-f]{2})\\u(?P<lo>[dD][c-fC-F][0-9A-Fa-f]{2}))?"
+)
+# line and paragraph separators other than "\n" (Unicode's, and the ASCII control ones str.isspace counts): read as a
+# space, so they cost nothing and a run of them never pushes a PIN out of its window (xreview r2 on #812). Not as a
+# line break, so two of them never end a paragraph: a window runs on past them, which takes more, never less
+_PIN_OTHER_BREAKS = "\u2028\u2029\x85\v\f\x1c\x1d\x1e"
+_PIN_ASCII_BREAK = re.compile("[\v\f\x1c-\x1e]")
 # what fills the rest of an escape's six characters in the view: a space the walks and runs treat as glue
 _PIN_VIEW_FILL = "\u205f"
 
 
 def _pin_view(text: str) -> Tuple[str, Dict[int, int]]:
     """The text the PIN pass reads: every decimal digit as its ASCII digit, at the same position (a fullwidth or
-    Arabic-Indic digit is one character either way), and every digit escape as its digit and five spaces of glue;
+    Arabic-Indic digit is one character either way), every line or paragraph separator but "\\n" as a space, and
+    every escape of a decimal digit (any block; an astral one as its surrogate pair) as its digit and glue;
     with each such escape's start mapped to its end, so a replacement takes the whole escape. Same length, same
     positions: spans found in the view are cut from the text (xreview r1 on #812: "\u0034\u0038\u0032\u0031" and
     "４８２１" are a PIN)."""
-    if text.isascii() and "\\u" not in text:
+    if text.isascii() and "\\u" not in text and not _PIN_ASCII_BREAK.search(text):
         return text, {}
+    table = {ord(c): " " for c in _PIN_OTHER_BREAKS if c in text}
     if not text.isascii():
-        table = {
-            ord(c): str(unicodedata.decimal(c))
-            for c in set(text)
-            if not c.isascii() and c.isdecimal()
-        }
-        if table:
-            text = text.translate(table)
+        table.update(
+            {
+                ord(c): str(unicodedata.decimal(c))
+                for c in set(text)
+                if not c.isascii() and c.isdecimal()
+            }
+        )
+    if table:
+        text = text.translate(table)
     escapes: Dict[int, int] = {}
     if "\\u" in text:
         parts, pos = [], 0
         for m in _PIN_DIGIT_ESCAPE_SCAN.finditer(text):
             if m.group("hex") is None:
                 continue
+            cp = int(m.group("hex"), 16)
+            if m.group("lo") is not None:
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (int(m.group("lo"), 16) - 0xDC00)
+            digit = None if 0xD800 <= cp <= 0xDFFF else unicodedata.decimal(chr(cp), None)
+            if digit is None:
+                continue  # an escape of anything but a decimal digit is held whole, as before
             a, b = m.span()
             parts.append(text[pos:a])
-            parts.append(str(int(m.group("hex"), 16) & 0xF) + _PIN_VIEW_FILL * 5)
+            parts.append(str(digit) + _PIN_VIEW_FILL * (b - a - 1))
             escapes[a] = b
             pos = b
         if escapes:
