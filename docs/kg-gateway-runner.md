@@ -116,7 +116,8 @@ hold with calls in flight and across restarts, within the bounds below.
 - **Unchanged text** on a re-queued drawer gives `gw:skipped_unchanged`.
 - **Each attempt is one transaction**: every edge it writes, then the queue row's completion,
   which applies only while the claim is still this runner's. Either all of it commits or none of it
-  does, so no edge of an attempt ever stands without its completion, and nothing is ever taken back.
+  does, so an attempt's edges never commit without its completion, and nothing is ever taken back
+  (a later re-mine can clear the completion while the edges stay).
 - A **failed write** (a database error) rolls the attempt back and never completes the row. A
   transient error (the connection dropped) retries the whole transaction first, as the shared write
   helper does. Then the row is held with `gw:write_retry:<attempt>` until the claim lease (15 min)
@@ -174,16 +175,20 @@ systemctl --user daemon-reload
 ```
 
 The CLI reads its settings from the environment, as the unit does from its `EnvironmentFile`. To
-run it by hand with the same settings, load the file in a subshell:
-
-This sources the file as shell code, while systemd's `EnvironmentFile` has its own parser: the two
-read `$`, backslashes, backticks and quotes differently, and no command here shows the values the unit
-parsed. Keep values plain (no `$`, backslash, backtick or quote): then both read the same values.
+run it by hand with the same settings, let systemd read the file with the unit's own parser:
 
 ```bash
-kg() { ( set -a; . ~/.config/mempalace/kg-gateway.env; set +a; mempalace-kg-gateway "$@" ); }
+kg() {
+  systemd-run --user --quiet --pipe --wait --collect \
+    -p EnvironmentFile="$HOME/.config/mempalace/kg-gateway.env" \
+    "$HOME/.local/bin/mempalace-kg-gateway" "$@"
+}
 kg --check        # reads config + ledger; makes no call
 ```
+
+Do not source the file in a shell instead: the shell reads it as code, not as `EnvironmentFile`
+does. A line `MEMPALACE_KG_GW_MODEL=alpha;true` gives the unit `alpha;true`, but a shell sets
+`alpha` and runs `true`; `$`, `#`, spaces, quotes and backslashes differ too.
 
 The env file holds the database DSN, which may carry the database password: keep it 0600 and
 owned by the runner's user, and never commit a filled copy. The gateway key is never in it (its own
