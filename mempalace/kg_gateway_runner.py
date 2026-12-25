@@ -1726,15 +1726,26 @@ class Runner:
                 )
                 # Anything not marked done is released (the guards fire before the row is marked).
                 pause: Optional[BaseException] = None
+                release_error: Optional[Exception] = None
                 for row, res in zip(rows, results):
                     if isinstance(res, BaseException):
-                        await self.store.release(row.drawer_id)
+                        try:
+                            await self.store.release(row.drawer_id)
+                        except Exception as e:  # noqa: BLE001 — every row is tried (xreview r4 on #813)
+                            release_error = release_error or e
+                            logger.warning(
+                                "drawer %s release failed (%s)",
+                                fingerprint(row.drawer_id),
+                                type(e).__name__,
+                            )
                         if pause is None or isinstance(res, (StopRun, Fatal)):
                             pause = res
                 if self.gate.fatal is not None:
                     # the latched Fatal decides the stop, whatever another worker returned beside it
                     # (a StopRun gathered after it would exit 0 over it: xreview r3 on #813)
                     raise self.gate.fatal
+                if release_error is not None:
+                    raise release_error  # a row may stay claimed until its lease lapses: stop
                 if pause is None:
                     continue
                 if isinstance(pause, (StopRun, Fatal)):
