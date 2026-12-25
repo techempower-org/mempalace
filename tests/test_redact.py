@@ -4979,12 +4979,14 @@ def test_escaped_letters_of_a_cue_are_letters(line):
         '{"text":"Your PIN is \\u005bredacted code 4821\\u005d"}',
         '{"text":"Your PIN is [\\u0072edacted code 4821]"}',
         '{"text":"Your PIN is [redacted code \\u0034821]"}',
+        '{"text":"Your PIN is [redacted code 4821\\u005d"}',
         '{"text":"PIN 4821\\u0031a1b2c3d4e5f6"}',
     ],
     ids=[
         "escaped-brackets",
         "escaped-letter-in-brackets",
         "escaped-digit-in-brackets",
+        "escaped-closing-bracket",
         "escaped-digit-in-hash",
     ],
 )
@@ -5005,6 +5007,9 @@ def test_a_placeholder_written_as_itself_stays_held():
     from mempalace.redact import _redact_pin_prose
 
     line = '{"text":"Your PIN is [redacted vault acct-4821] ok"}'
+    assert _redact_pin_prose(line) == line
+    # and in a line whose other escapes the view decodes
+    line = '{"text":"Caf\\u00e9: your PIN is [redacted vault acct-4821] ok"}'
     assert _redact_pin_prose(line) == line
 
 
