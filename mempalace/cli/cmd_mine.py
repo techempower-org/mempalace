@@ -244,6 +244,17 @@ def cmd_mine(args):  # noqa: C901 — fork daemon/hub routing + upstream model/m
     ):
         return
 
+    # extract walks a tree (scan_formats), so a file would mine nothing and
+    # still report "Done". Fork difference from upstream 898e7332: projects mode
+    # takes one file here (#451) and session mode takes one, so only extract is refused.
+    if mode == "extract" and os.path.isfile(os.path.expanduser(args.dir)):
+        print(
+            f"mempalace: {mode} mode mines directories; {args.dir!r} is a file — "
+            "pass its directory, or use --mode convos for a single conversation file",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     # --redetect-origin re-runs corpus_origin on the current corpus state
     # and overwrites <palace>/.mempalace/origin.json before mining proceeds.
     # Heuristic-only by design — full LLM detection lives on `mempalace init`.
