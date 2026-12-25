@@ -4657,3 +4657,41 @@ def test_a_word_start_after_a_json_escape_needs_four_hex_digits():
     assert _redact_pin_prose(text) == text
     # control: a real JSON escape before the word
     assert _redact_pin_prose("\\u00e9PIN 4821") == "\\u00e9PIN [redacted code]"
+
+
+# CodeRabbit on #812 (review 6502978925, AAAK pointers) and Sen 19:53: the window takes any digit group near a PIN
+# word, and a digit group inside an identifier (a drawer id, a commit sha, a content hash) is one too, so an AAAK
+# closet line's "→drawer_..." reference and any hash in money prose were cut into pieces at write. A digit group in
+# a long token that mixes letters and several digit groups is part of that identifier and stays; a PIN glued to a
+# word ("PIN 4821abc") is still taken
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN reset call|money|→drawer_money_calls_98006c156ef81a007a0eb333",
+        "PIN reset call|money|→drawer_money_calls_1234abcd5678ef901234abcd,drawer_money_calls_00112233445566778899aabb",
+        "the PIN changed in commit 502e0aee5f4a5655e44c29eec95e4286daf01b76",
+        '{"text":"my PIN note\\nsee sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}',
+    ],
+)
+def test_a_digit_group_inside_an_identifier_stays(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN 4821abc",
+        "my PIN is 4821",
+        "PIN 4821thankyouverymuch",
+        "PIN: 4821 and drawer_money_calls_98006c156ef81a007a0eb333",
+        '{"text":"PIN\\n4821\\nthanks"}',
+    ],
+)
+def test_a_pin_beside_an_identifier_is_still_taken(text):
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    assert "4821" not in out
+    assert "98006c156ef81a007a0eb333" in out or "98006c" not in text
