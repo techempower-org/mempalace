@@ -239,11 +239,15 @@ def file_already_mined(
         group_counts: dict = {}
         # By literal source_key, then the literal path for rows with no key (written before keys), as main
         # reads them: a file whose path the write boundary rewrote is found by its key, and a row under the path
-        # with another key is another file's (row c06dd30a; Sen 02:41; xreview r2 on #815)
+        # with another key is another file's (row c06dd30a; Sen 02:41; xreview r2 on #815). A keyless row under a
+        # path holding a placeholder is a legacy row of an unknown file and proves nothing (xreview r5 on #815).
         from mempalace.ids import source_key
+        from mempalace.redact import holds_redaction
 
         key = source_key(source_file)
-        reads = [({"source_key": key}, True), ({"source_file": source_file}, False)]
+        reads = [({"source_key": key}, True)]
+        if not holds_redaction(source_file):
+            reads.append(({"source_file": source_file}, False))
         seen_ids: set = set()
         where, keyed = reads.pop(0)
         while True:
@@ -486,8 +490,11 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
         return None
     wanted = set(source_files)
     # a row under a path with another path's key is that other file's (a stored, redacted form): it proves nothing
-    # for this path, as in file_already_mined (row c06dd30a; xreview r3 on #815)
+    # for this path, as in file_already_mined (row c06dd30a; xreview r3 on #815); nor does a keyless row under a
+    # path holding a placeholder (xreview r5 on #815). It reads by the stored path: a row stored under a redacted
+    # form is not counted here, and its file falls back to file_already_mined.
     from ..ids import source_key
+    from ..redact import holds_redaction
 
     wanted_keys = {src: source_key(src) for src in wanted}
     # Per source_file: stored mtime -> [drawer count, largest chunk_total,
@@ -502,7 +509,9 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
             src = meta.get("source_file")
             if src not in wanted or src in unprovable:
                 continue
-            if meta.get("source_key") not in (None, wanted_keys[src]):
+            if meta.get("source_key") != wanted_keys[src] and (
+                meta.get("source_key") is not None or holds_redaction(src)
+            ):
                 continue
             version = meta.get("normalize_version", 1)
             stored_mtime = meta.get("source_mtime")

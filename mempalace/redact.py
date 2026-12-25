@@ -1944,6 +1944,13 @@ _CODE = re.compile(
 CODE_PLACEHOLDER = "[redacted code]"
 
 
+def holds_redaction(value: str) -> bool:
+    """True when ``value`` holds the text every redaction placeholder starts with ("[redacted", any case): a stored
+    path that may be another path's rewritten form (#815). A superset of what the boundary writes, so a path that
+    could be one is never read as plainly its own."""
+    return "[redacted" in value.lower()
+
+
 # A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
 # drawers): no shape sees it, each element being one to four characters. An array of _BYTES_MIN or more byte values,
 # _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with whitespace and comments (# ..., // ..., /* ... */ up

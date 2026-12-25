@@ -497,11 +497,16 @@ def _redacting_write(fn):
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()  # a default argument is written too
 
-        # Each row's owner (xreview r3-r4 on #815): a row passed down by an enclosing write exactly as that write
-        # sent it (same id, key and stored path: a wrapper's write calling its backend's) keeps that key; any other
-        # row the store holds keeps the store's key, whatever path this write gives it; any other row is keyed from
-        # the path it is given. A key the caller passes is never taken.
-        forced = _SOURCE_KEYED.get()
+        # Each row's owner (xreview r3-r5 on #815): a row passed down by an enclosing write on this very store or
+        # on the collection that wraps it (its write calling this one), exactly as that write sent it (same id, key
+        # and stored path), keeps that key; any other row the store holds keeps the store's key, whatever this write
+        # gives it; any other row is keyed from the path it is given. A key the caller passes is never taken.
+        enclosing = _SOURCE_KEYED.get()
+        forced = (
+            enclosing[1]
+            if enclosing is not None and any(target is self for target in enclosing[0])
+            else None
+        )
         if "ids" in explicit:
             ids = bound.arguments.get("ids")
         else:
@@ -513,30 +518,45 @@ def _redacting_write(fn):
             if metadatas is None:
                 return redact_metadatas(metadatas)
             rows = [metadatas] if isinstance(metadatas, dict) else list(metadatas)
-            passed_down = {}
+            if ids is not None and len(rows) != len(ids):
+                # a row with no metadata here is a row this boundary cannot key: the write fails, as Chroma's does
+                raise ValueError(
+                    f"{fn.__name__}: {len(rows)} metadatas for {len(ids)} ids "
+                    "(metadatas and documents must have the same length as ids)"
+                )
+            passed_down = {}  # id -> the key the enclosing write sent it with
+            settled = set()  # the ids whose stored owner the enclosing write already read
             for rid, meta in zip(ids or [], rows):
                 sent = (forced or {}).get(rid)
                 if (
                     sent is not None
                     and isinstance(meta, dict)
-                    and (meta.get("source_key"), meta.get("source_file")) == sent
+                    and (meta.get("source_key"), meta.get("source_file")) == sent[:2]
                 ):
                     passed_down[rid] = sent[0]
-            stored = {}
-            if fn.__name__ in ("update", "upsert") and ids:
-                # a row that names a source and was not passed down: the store's key, if it holds one, stays
-                need = [
-                    rid
-                    for rid, meta in zip(ids, rows)
-                    if rid not in passed_down
-                    and isinstance(meta, dict)
-                    and isinstance(meta.get("source_file"), str)
-                ]
-                stored = _stored_source_keys(self, need)
+                    if sent[2]:
+                        settled.add(rid)
+            # The store's owner of a row it holds stays (xreview r4-r5 on #815): an upsert or update reads every row
+            # that names a source and whose owner no enclosing write has read. A row naming no source is never
+            # given a key here, and the caller's is dropped: every backend's update merges into the stored row (the
+            # contract, BaseCollection.update), so its key stays; an upsert on a replacing backend drops the row's
+            # source_file and key together, as main drops the path, and no purge or mined check reaches it. An add
+            # reads none: no backend's add replaces a held row by itself (Chroma ignores the id, postgres does
+            # nothing on conflict, sqlite_exact refuses it), and pgvector's and qdrant's add call their own upsert.
+            need = [
+                rid
+                for rid, meta in zip(ids or [], rows)
+                if fn.__name__ != "add"
+                and rid not in settled
+                and isinstance(meta, dict)
+                and isinstance(meta.get("source_file"), str)
+            ]
+            stored = _stored_source_keys(self, need)
             out = redact_metadatas(_with_source_keys(metadatas, ids, stored, passed_down))
+            read = set(need) | settled
             for rid, meta in zip(ids or [], [out] if isinstance(out, dict) else list(out)):
                 if isinstance(meta, dict):
-                    keys[rid] = (meta.get("source_key"), meta.get("source_file"))
+                    keys[rid] = (meta.get("source_key"), meta.get("source_file"), rid in read)
             return out
 
         for name, redact in (("documents", redact_documents), ("metadatas", keyed_redacted)):
@@ -550,8 +570,11 @@ def _redacting_write(fn):
                 }
             else:
                 redact(None)
-        # the rows as this write sends them, for the boundaries inside it: a row arriving there as sent keeps its key
-        token = _SOURCE_KEYED.set({**(forced or {}), **keys})
+        # the rows as this write sends them, for the write it delegates to: this store's own (an add calling its
+        # upsert) or the wrapped collection's; a write to any other store inherits nothing
+        delegate = getattr(type(self), "_write_delegate", None)
+        targets = (self, getattr(self, delegate)) if delegate else (self,)
+        token = _SOURCE_KEYED.set((targets, keys))
         try:
             return fn(*bound.args, **bound.kwargs)
         finally:
@@ -565,11 +588,12 @@ def _redacting_write(fn):
 # path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and two paths can share that stored form. So
 # every row with a source_file also gets source_key, the sha256 of the path as the miner knew it, set here before
 # redaction; the boundary keeps it verbatim (mempalace.redact). Deletes and the mined check select by it,
-# literally. A row's key comes from one of three places, never from the caller (xreview r3-r4 on #815): the
-# enclosing write that sent this row down as it arrives (EmbeddingCollection's write calls its backend's, whose
-# metadata is already redacted), so this holds id -> (key, stored path) for the rows that write sent; else the
-# store, for a row it holds with a key, whatever path the write gives it (a row's id comes from its file's path);
-# else the row's own source_file.
+# literally. A row's key comes from one of three places, never from the caller (xreview r3-r5 on #815): the
+# enclosing write that sent this row down as it arrives, when that write is on this store (a backend's add calling
+# its own upsert) or on the collection wrapping it (EmbeddingCollection's write calls its backend's, whose metadata
+# is already redacted), so this holds (those stores, id -> (key, stored path, whether that write read the row's
+# stored owner)) for the rows that write sent. The store's key, for a row it holds with one, comes first, whatever
+# the write gives it (a row's id comes from its file's path); then the enclosing write's; then the row's own path.
 _SOURCE_KEYED: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar(
     "mempalace_source_keyed", default=None
 )
@@ -590,7 +614,7 @@ def _stored_source_keys(collection, ids) -> dict:
 
 
 def _with_source_keys(metadatas, ids=None, stored=None, forced=None, keys=None):
-    """The metadatas with each row's source_key set from ``forced``, ``stored`` or its own source_file, in that
+    """The metadatas with each row's source_key set from ``stored``, ``forced`` or its own source_file, in that
     order; a row with none of the three carries no key. ``keys`` (when given) collects ``id -> key`` per row."""
     from ..ids import source_key
 
@@ -600,10 +624,10 @@ def _with_source_keys(metadatas, ids=None, stored=None, forced=None, keys=None):
         if not isinstance(meta, dict):
             return meta
         rid = ids[index] if ids is not None and index < len(ids) else None
-        if rid is not None and rid in forced:
-            key = forced[rid]
-        elif rid is not None and rid in stored:
+        if rid is not None and rid in stored:
             key = stored[rid]
+        elif rid is not None and rid in forced:
+            key = forced[rid]
         elif isinstance(meta.get("source_file"), str):
             key = source_key(meta["source_file"])
         else:
@@ -630,6 +654,9 @@ class BaseCollection(ABC):
     # True when upsert itself carries the judged keys stored at write time (#639; postgres does it
     # in its INSERT statement). The default update() then copies none of them from its earlier read.
     _upsert_carries_judged = False
+    # The attribute holding the collection this one's writes delegate to (a wrapper's backend), if any: only that
+    # collection's write, or this one's own, inherits the source keys this one's write set (xreview r5 on #815).
+    _write_delegate: Optional[str] = None
 
     def __init_subclass__(cls, **kwargs):
         # Every backend's writes redact secrets before they run, so no caller can skip it

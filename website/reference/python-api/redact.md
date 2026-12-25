@@ -220,6 +220,16 @@ names a digest or an id (a content hash for dedup); every other rule still appli
 ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
 one identifier in an identity metadata field (``_redact_metadata``).
 
+### `holds_redaction`
+
+```python
+def holds_redaction(value: str) -> bool
+```
+
+True when ``value`` holds the text every redaction placeholder starts with ("[redacted", any case): a stored
+path that may be another path's rewritten form (#815). A superset of what the boundary writes, so a path that
+could be one is never read as plainly its own.
+
 ### `redact_documents`
 
 ```python
