@@ -4709,7 +4709,8 @@ def test_a_run_reaching_into_an_identifier_still_takes_the_pin():
 
 
 # CodeRabbit on #812 at 87ea9f73 (5052630609, 5052630614): an identifier is a hex token (a drawer id's hash, a sha, a
-# content hash) of 12+ characters with a letter and 2+ digit groups, read with every escape as a boundary. An
+# content hash) of 12+ characters with a letter, and 2+ digit groups or 16+ characters, read with every escape as a
+# boundary. An
 # escape's characters never join the token after it ("\u00a048214821" is an escape, then the PIN), and a token with
 # letters that are not hex is no identifier, so a PIN glued into one is taken ("PIN4821thankyou2")
 @pytest.mark.parametrize(
