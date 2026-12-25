@@ -16,11 +16,11 @@ Windows; the cross-process contention helper mirrors the other lock tests.
 from __future__ import annotations
 
 import multiprocessing
-import os
 import sys
-import time
 
 import pytest
+
+from _holder_wait import hold_until, wait_ready
 
 from mempalace.palace import MineAlreadyRunning, mine_palace_lock
 
@@ -41,21 +41,15 @@ def _hold_lock(palace_path: str, ready_flag: str, release_flag: str) -> int:
     try:
         with mine_palace_lock(palace_path):
             open(ready_flag, "w").close()
-            for _ in range(500):
-                if os.path.exists(release_flag):
-                    return 0
-                time.sleep(0.01)
+            hold_until(release_flag)
             return 0
     except MineAlreadyRunning:
         return 1
 
 
 def _wait_for(path: str) -> bool:
-    for _ in range(500):
-        if os.path.exists(path):
-            return True
-        time.sleep(0.01)
-    return False
+    wait_ready(path)
+    return True
 
 
 def test_rebuild_refuses_when_lock_held_leaves_palace_untouched(tmp_path, monkeypatch):
@@ -82,7 +76,7 @@ def test_rebuild_refuses_when_lock_held_leaves_palace_untouched(tmp_path, monkey
     holder = ctx.Process(target=_hold_lock, args=(str(palace), ready, release))
     holder.start()
     try:
-        assert _wait_for(ready), "holder failed to acquire the palace lock"
+        wait_ready(ready, holder)
 
         with pytest.raises(MineAlreadyRunning):
             rebuild_from_sqlite(
