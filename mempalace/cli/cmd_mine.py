@@ -244,9 +244,10 @@ def cmd_mine(args):  # noqa: C901 — fork daemon/hub routing + upstream model/m
     ):
         return
 
-    # Only convos takes a single file; the other modes walk a tree, so a file
-    # would mine nothing and still report "Done". tool_mine rejects it the same way.
-    if mode != "convos" and os.path.isfile(os.path.expanduser(args.dir)):
+    # extract walks a tree (scan_formats), so a file would mine nothing and
+    # still report "Done". Fork difference from upstream 898e7332: projects mode
+    # takes one file here (#451) and session mode takes one, so only extract is refused.
+    if mode == "extract" and os.path.isfile(os.path.expanduser(args.dir)):
         print(
             f"mempalace: {mode} mode mines directories; {args.dir!r} is a file — "
             "pass its directory, or use --mode convos for a single conversation file",
