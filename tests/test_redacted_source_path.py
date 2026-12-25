@@ -88,3 +88,47 @@ def test_a_purge_by_the_mined_path_reaches_the_stored_rows(tmp_path, monkeypatch
     assert col.count() == 2
     col.delete(where={"source_file": str(src)})
     assert col.count() == 0
+
+
+def test_the_where_rewrite_covers_every_operator_and_is_idempotent():
+    from mempalace.backends.base import widen_path_where
+    from mempalace.redact import stored_identity
+
+    p = "/home/u/PIN 1234 notes.md"
+    s = stored_identity("source_file", p)
+    assert s != p
+    assert widen_path_where({"source_file": p}) == {"source_file": {"$in": [p, s]}}
+    assert widen_path_where({"source_file": {"$eq": p}}) == {"source_file": {"$in": [p, s]}}
+    assert widen_path_where({"source_file": {"$ne": p}}) == {"source_file": {"$nin": [p, s]}}
+    assert widen_path_where({"source_path": {"$in": [p, "/a/b.md"]}}) == {
+        "source_path": {"$in": [p, s, "/a/b.md"]}
+    }
+    nested = {"$and": [{"wing": "w"}, {"$or": [{"source_file": p}, {"room": "r"}]}]}
+    assert widen_path_where(nested) == {
+        "$and": [{"wing": "w"}, {"$or": [{"source_file": {"$in": [p, s]}}, {"room": "r"}]}]
+    }
+    once = widen_path_where({"source_file": p})
+    assert widen_path_where(once) == once
+    plain = {"source_file": "/a/b.md", "wing": "PIN 1234"}
+    assert widen_path_where(plain) is not None and widen_path_where(plain) == plain
+
+
+class PathDeleteFails(FailSecondUpsert):
+    """As above, and once the batch has failed a delete by ``where`` raises: only the ids can
+    clean up. (Earlier deletes by ``where``, before the batches, go through.)"""
+
+    def delete(self, ids=None, where=None):
+        if where is not None and self.calls >= 2:
+            raise RuntimeError("delete by where unavailable")
+        return self._col.delete(ids=ids, where=where)
+
+
+def test_the_compensation_deletes_by_id_even_when_the_path_delete_fails(tmp_path, monkeypatch):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    _chunks(monkeypatch, 3)
+    monkeypatch.setattr(miner, "DRAWER_UPSERT_BATCH_SIZE", 2)
+    proxy = PathDeleteFails(col)
+    with pytest.raises(RuntimeError, match="second-batch failure"):
+        miner.process_file(src, tmp_path, proxy, "wing", ROOMS, "agent", False)
+    assert proxy.written and col.get(ids=proxy.written, include=[])["ids"] == []

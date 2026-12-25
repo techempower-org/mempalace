@@ -635,3 +635,11 @@ def initialize_last_modified_metadata(metadatas)
 ```
 
 Initialize last_modified from filed_at without mutating caller data.
+
+### `widen_path_where`
+
+```python
+def widen_path_where(where)
+```
+
+``where`` with each source_file/source_path condition matching the stored form too.

@@ -512,6 +512,91 @@ def _redacting_write(fn):
     return write
 
 
+# Path identity at reads and deletes (row c06dd30a). A write stores source_file as the write boundary
+# redacts it, so a path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and a select by
+# the path as the caller knows it found none of its rows: the failed-mine compensation, purge,
+# re-mine and the collision guard all missed them. Every ``where`` a collection method receives now
+# matches the given path and its stored form; a row stored before the rule (unrewritten) still
+# matches the given one. Rewriting is idempotent (a stored form redacts to itself), so a method that
+# calls another is safe.
+_PATH_KEYS = ("source_file", "source_path")
+_WHERE_METHODS = (
+    "query",
+    "get",
+    "delete",
+    "count_where",
+    "get_all_metadata",
+    "get_all_rows",
+    "get_recent",
+    "facet_counts",
+    "lexical_search",
+)
+
+
+def _path_forms(key: str, value):
+    from ..redact import stored_identity
+
+    if not isinstance(value, str):
+        return [value]
+    stored = stored_identity(key, value)
+    return [value] if stored == value else [value, stored]
+
+
+def _widen_path_value(key: str, value):
+    if isinstance(value, str):
+        forms = _path_forms(key, value)
+        return value if len(forms) == 1 else {"$in": forms}
+    if isinstance(value, dict) and len(value) == 1:
+        op, arg = next(iter(value.items()))
+        if op == "$eq" and isinstance(arg, str):
+            return _widen_path_value(key, arg)
+        if op == "$ne" and isinstance(arg, str):
+            forms = _path_forms(key, arg)
+            return value if len(forms) == 1 else {"$nin": forms}
+        if op in ("$in", "$nin") and isinstance(arg, (list, tuple)):
+            out: list = []
+            for item in arg:
+                for form in _path_forms(key, item):
+                    if form not in out:
+                        out.append(form)
+            return value if out == list(arg) else {op: out}
+    return value
+
+
+def widen_path_where(where):
+    """``where`` with each source_file/source_path condition matching the stored form too."""
+    if not isinstance(where, dict):
+        return where
+    out = {}
+    for k, v in where.items():
+        if k in ("$and", "$or") and isinstance(v, (list, tuple)):
+            out[k] = [widen_path_where(c) for c in v]
+        elif k in _PATH_KEYS:
+            out[k] = _widen_path_value(k, v)
+        else:
+            out[k] = v
+    return out
+
+
+def _path_widening(fn):
+    """Wrap a method taking ``where`` so its path conditions match the stored form too."""
+    if getattr(fn, "__widens_paths__", False):
+        return fn
+    signature = inspect.signature(fn)
+    if "where" not in signature.parameters:
+        return fn
+
+    @functools.wraps(fn)
+    def call(self, *args, **kwargs):
+        bound = signature.bind(self, *args, **kwargs)
+        if bound.arguments.get("where"):
+            bound.arguments["where"] = widen_path_where(bound.arguments["where"])
+        return fn(*bound.args, **bound.kwargs)
+
+    call.__widens_paths__ = True
+    return call
+
+
 class BaseCollection(ABC):
     """Per-collection read/write surface every backend must implement."""
 
@@ -530,6 +615,10 @@ class BaseCollection(ABC):
             fn = getattr(cls, name, None)
             if callable(fn) and not getattr(fn, "__isabstractmethod__", False):
                 setattr(cls, name, _redacting_write(fn))
+        for name in _WHERE_METHODS:
+            fn = getattr(cls, name, None)
+            if callable(fn) and not getattr(fn, "__isabstractmethod__", False):
+                setattr(cls, name, _path_widening(fn))
 
     @abstractmethod
     def add(

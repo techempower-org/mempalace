@@ -3018,6 +3018,13 @@ def _redact_metadata(meta):
     return meta if all(out[k] is meta[k] for k in meta) else out
 
 
+def stored_identity(key: str, value: str) -> str:
+    """The value a write stores for metadata ``key`` (row c06dd30a): what a select by that key must
+    look for. A path the boundary rewrote (a PIN cue in a file name) is found by its stored form."""
+    patterns()
+    return _redact_metadata({key: value})[key]
+
+
 def redact_metadatas(metadatas):
     """Metadata as a write passes it (a list of dicts, one dict, or None), its string values
     redacted. The caller's dicts are never changed in place."""

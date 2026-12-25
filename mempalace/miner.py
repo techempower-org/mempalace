@@ -2229,6 +2229,7 @@ def process_file(
 
         drawers_added = 0
         all_metas: list = []
+        written_ids: list = []
         try:
             for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
                 batch_docs: list = []
@@ -2260,6 +2261,8 @@ def process_file(
                     )
                 assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
                 batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
+                # recorded before the call: a batch that raised may have written part of itself
+                written_ids.extend(batch_ids)
                 collection.upsert(
                     documents=batch_docs,
                     ids=batch_ids,
@@ -2274,6 +2277,17 @@ def process_file(
             # on legacy rows, and would leave partial content searchable until
             # the next mine. The source lock prevents this cleanup from
             # deleting another miner's work for the same file. (#2122)
+            if written_ids:
+                # By the ids this run wrote (row c06dd30a): they are exact, whatever path the write
+                # boundary stored. The path delete below stays for rows of earlier runs.
+                try:
+                    collection.delete(ids=written_ids)
+                except Exception:
+                    logger.warning(
+                        "Failed to delete this run's drawers by id after upsert error for %s",
+                        source_file,
+                        exc_info=True,
+                    )
             try:
                 collection.delete(where={"source_file": source_file})
             except Exception:

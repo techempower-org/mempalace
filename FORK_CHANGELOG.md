@@ -24,6 +24,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **purge, re-mine and failed-mine cleanup reach a source file whose stored path was redacted** (`HEAD` — pending resolution)
+  The write boundary redacts metadata, source_file included, so a path whose
+  name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
+  operation that then selected by the path as the miner knows it missed those
+  rows: a failed mine left its first batches searchable, file_already_mined
+  never saw the file as mined (it was mined again every run), and a delete by
+  path deleted nothing (row c06dd30a; CodeRabbit on #812). Two changes:
+  the failed-mine cleanup now deletes the ids that run wrote, then the path
+  as before; and every collection method taking a where (get, delete, query,
+  count_where, get_all_metadata, get_all_rows, get_recent, facet_counts,
+  lexical_search) matches a source_file or source_path condition against the
+  given path and its stored form (mempalace.redact.stored_identity), across
+  $eq, $ne, $in, $nin, $and and $or. A row stored before the rule still
+  matches the given path. The rewrite is idempotent.
+
+  *Tests:* test_redacted_source_path.py (6 tests — the stored path differs; a failed mine removes every drawer it wrote, also when the path delete fails; a mined file is seen as mined; a purge by path reaches the stored rows; the where rewrite over every operator and idempotent)
+  *Files:* `mempalace/backends/base.py`, `mempalace/miner.py`, `mempalace/redact.py`, `tests/test_redacted_source_path.py`
+
+
 - **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))
   A renewal notice read in a session printed a city account number and its PIN
   as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",

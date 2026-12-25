@@ -228,6 +228,15 @@ def redact_documents(documents)
 
 Documents as a write passes them (a list, a single string, or None), redacted.
 
+### `stored_identity`
+
+```python
+def stored_identity(key: str, value: str) -> str
+```
+
+The value a write stores for metadata ``key`` (row c06dd30a): what a select by that key must
+look for. A path the boundary rewrote (a PIN cue in a file name) is found by its stored form.
+
 ### `redact_metadatas`
 
 ```python
