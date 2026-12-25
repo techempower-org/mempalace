@@ -640,3 +640,173 @@ def test_postgres_indexes_the_source_key():
     from mempalace.backends import postgres
 
     assert "source_key" in postgres.LOOKUP_INDEX_KEYS
+
+
+class _ReplacingStore(_NestingStore):
+    """A store whose add and update replace a row's metadata whole, as a replacing backend's do."""
+
+    def update(self, *, ids, documents=None, metadatas=None):
+        self._put(ids, metadatas)
+
+
+def _boundary_store():
+    from mempalace.backends.base import _redacting_write
+
+    class Store(_ReplacingStore):
+        upsert = _redacting_write(_ReplacingStore.upsert)
+        add = _redacting_write(_ReplacingStore.add)
+        update = _redacting_write(_ReplacingStore.update)
+
+    return Store
+
+
+# xreview r5 on #815 (finding 1): a key is inherited only by the write an enclosing write delegates to (itself or
+# the collection it wraps), never by another store, even one sent the very (key, stored path) pair the enclosing
+# write holds for that id
+@pytest.mark.parametrize("holds", [True, False])
+def test_another_store_sent_the_same_pair_does_not_inherit_the_key(holds):
+    from mempalace.backends.base import _redacting_write
+
+    Store = _boundary_store()
+    a, c = "/x/PIN 1234 notes.md", "/c/garden notes.md"
+    second = Store()
+    if holds:
+        second.upsert(documents=["c note"], ids=["r1"], metadatas=[{"source_file": c}])
+        assert second.rows["r1"]["source_key"] == _key(c)
+
+    class First(Store):
+        def upsert(self, *, documents, ids, metadatas=None):
+            self._put(ids, metadatas)
+            # forwards the rows exactly as this write's boundary sent them: same id, key and stored path
+            second.upsert(
+                documents=documents, ids=list(ids), metadatas=[dict(m) for m in metadatas]
+            )
+
+    First.upsert = _redacting_write(First.upsert)
+    first = First()
+    first.upsert(documents=["a garden note"], ids=["r1"], metadatas=[{"source_file": a}])
+    stored_path = first.rows["r1"]["source_file"]
+    assert first.rows["r1"]["source_key"] == _key(a) and stored_path != a, "precondition"
+    want = _key(c) if holds else _key(stored_path)
+    assert second.rows["r1"]["source_key"] == want, (
+        "another store inherited the enclosing write's key"
+    )
+
+
+# Control for the finding above: a backend whose write calls its own upsert (pgvector's add, qdrant's add, the base
+# update) passes the key down, so a row first written under a PIN path keeps its own path's key
+def test_a_write_calling_its_own_upsert_passes_the_key_down():
+    from mempalace.backends.base import _redacting_write
+
+    Store = _boundary_store()
+
+    class SelfCalling(Store):
+        def add(self, *, documents, ids, metadatas=None):
+            self.upsert(documents=documents, ids=ids, metadatas=metadatas)
+
+    SelfCalling.add = _redacting_write(SelfCalling.add)
+    a = "/x/PIN 1234 notes.md"
+    store = SelfCalling()
+    store.add(documents=["a garden note"], ids=["r1"], metadatas=[{"source_file": a}])
+    assert store.rows["r1"]["source_file"] != a, "precondition: the path is stored redacted"
+    assert store.rows["r1"]["source_key"] == _key(a), (
+        "the self call keyed the row from its redacted path"
+    )
+
+
+# xreview r5 on #815 (finding 3): every write shape keeps the owner of a row the store holds
+def test_an_add_over_a_held_row_keeps_its_owner():
+    # pgvector's and qdrant's add call their own upsert, which replaces a held row
+    from mempalace.backends.base import _redacting_write
+
+    class Store(_boundary_store()):
+        def add(self, *, documents, ids, metadatas=None):
+            self.upsert(documents=documents, ids=ids, metadatas=metadatas)
+
+    Store.add = _redacting_write(Store.add)
+    a, b = "/x/garden notes.md", "/x/other notes.md"
+    store = Store()
+    store.upsert(documents=["a"], ids=["r1"], metadatas=[{"source_file": a}])
+    store.add(documents=["b"], ids=["r1"], metadatas=[{"source_file": b}])
+    assert store.rows["r1"]["source_key"] == _key(a), "an add moved a held row to another owner"
+
+
+# An update naming no source reads nothing (the embedding wrapper's metadata-only update stays read-free): the
+# backend merges, so the stored key stays and the caller's is dropped
+def test_an_update_without_a_source_file_keeps_the_key(tmp_path):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = "/x/garden notes.md"
+    col.upsert(
+        documents=["a"], ids=["r1"], metadatas=[{"source_file": a, "wing": "w", "room": "r"}]
+    )
+    col.update(ids=["r1"], metadatas=[{"wing": "w2", "source_key": _key("/y/forged.md")}])
+    meta = col.get(ids=["r1"], include=["metadatas"])["metadatas"][0]
+    assert (meta["wing"], meta.get("source_key")) == ("w2", _key(a))
+
+
+@pytest.mark.parametrize("how", ["add", "upsert", "update"])
+def test_metadatas_that_do_not_line_up_with_ids_fail_the_write(how):
+    Store = _boundary_store()
+    store = Store()
+    kwargs = {"ids": ["r1", "r2"], "metadatas": [{"source_file": "/x/garden notes.md"}]}
+    if how != "update":
+        kwargs["documents"] = ["a", "b"]
+    with pytest.raises(ValueError):
+        getattr(store, how)(**kwargs)
+    assert store.rows == {}, "a write whose metadatas do not line up with its ids ran"
+
+
+# xreview r5 on #815 (finding 2): a keyless row under a path holding a redaction placeholder is a legacy row of an
+# unknown file, even when a real file is named as that path: it is counted and kept, and it proves nothing mined
+def _legacy_rows_and_a_file_named_as_their_path(tmp_path, monkeypatch, same_mtime):
+    import os
+
+    from mempalace.backends import base
+    from mempalace.redact import stored_identity
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = _source(tmp_path)
+    _chunks(monkeypatch, 3)
+    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
+    miner.process_file(a, tmp_path, col, "wing", ROOMS, "agent", False)
+    monkeypatch.undo()
+    legacy = sorted(col.get(include=[])["ids"])
+    assert len(legacy) == 3
+    b = tmp_path / os.path.basename(stored_identity("source_file", str(a)))
+    assert b != a and stored_identity("source_file", str(b)) == str(b)
+    assert {m["source_file"] for m in col.get(include=["metadatas"])["metadatas"]} == {str(b)}
+    b.write_text("Other notes.\n" * 40, encoding="utf-8")
+    st = os.stat(a)
+    shift = 0 if same_mtime else 60
+    os.utime(b, (st.st_atime + shift, st.st_mtime + shift))
+    _chunks(monkeypatch, 2)
+    return col, b, legacy
+
+
+@pytest.mark.parametrize("judged", [False, True])
+def test_legacy_rows_under_a_placeholder_path_survive_a_file_named_as_it(
+    tmp_path, monkeypatch, judged, caplog
+):
+    import logging
+
+    col, b, legacy = _legacy_rows_and_a_file_named_as_their_path(tmp_path, monkeypatch, False)
+    with caplog.at_level(logging.WARNING):
+        miner.process_file(
+            b, tmp_path, CarriesJudged(col) if judged else col, "wing", ROOMS, "agent", False
+        )
+    assert sorted(col.get(ids=legacy, include=[])["ids"]) == legacy, (
+        "a legacy row was deleted by a file named as its stored path"
+    )
+    assert any("3 legacy row(s)" in r.getMessage() for r in caplog.records)
+    assert col.count() == 5, "the file named as the legacy path was not mined"
+
+
+def test_legacy_rows_under_a_placeholder_path_do_not_make_a_file_named_as_it_mined(
+    tmp_path, monkeypatch
+):
+    from mempalace.palace import file_already_mined, prefetch_complete_mtimes
+
+    col, b, _legacy = _legacy_rows_and_a_file_named_as_their_path(tmp_path, monkeypatch, True)
+    assert file_already_mined(col, str(b), check_mtime=True) is False
+    got = prefetch_complete_mtimes(col, [str(b)])
+    assert got is not None and str(b) not in got, "legacy rows proved the file mined"
