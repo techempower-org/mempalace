@@ -5032,6 +5032,34 @@ def test_a_drawer_reference_written_as_itself_stays_beside_decoded_escapes():
     assert "drawer_a_b_4821abcdefab" in _redact_pin_prose(line)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is ' + "\\u0078" * 200 + ' 4821."}',
+        '{"text":"4821 ' + "\\u00e9" * 200 + ' is your PIN"}',
+        '{"text":"Your PIN is ' + "\\u0078" * 10000 + '4821."}',
+    ],
+    ids=["after", "before", "after-10000"],
+)
+def test_a_decoded_escape_costs_the_window_nothing(line):
+    """xreview r2 on #818: at #812's head a letter escape is held and costs nothing, so the window reaches past any
+    number of them; decoding it for the cue must not make it content the window pays for."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+def test_an_account_pairs_across_decoded_escapes():
+    """The pairing walk counts decoded escapes as the windows do: free."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Your PIN is 4821. ' + "\\u0078 " * 300 + 'Account number: 123456789"}'
+    out = _redact_pin_prose(line)
+    assert "123456789" not in out
+
+
 def test_an_escaped_line_separator_is_a_separator():
     """An escaped U+2028 spells a line separator, which costs nothing in the windows, as a raw one does."""
     from mempalace.redact import _redact_pin_prose
