@@ -4,7 +4,7 @@ date: '2026-12-24'
 bucket: Fixed
 commit: HEAD
 area: Storage
-summary: a re-mine, a shrinking or failed re-mine and the mined check reach a source file whose stored path was redacted; reads by path stay literal and deletes never reach another file
+summary: mining reaches a file whose stored path was redacted; deletes reach only its own rows
 body: |
   The write boundary redacts metadata, source_file included, so a path whose
   name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
@@ -33,7 +33,7 @@ body: |
   literal: a purge's preview counts only what its delete removes, so a
   redacted file's rows are purged by their stored path; the 12 quarantined
   drawers re-mine from #812's output.
-tests: test_redacted_source_path.py (15 tests — the stored path differs; a failed mine removes every drawer it wrote, also when the path delete fails; the compensation keeps a row stored before its batch; a mined file is seen as mined, and another file with the same stored form does not make it so; a delete or a read by one path never reaches another with the same stored form; a rebuild never deletes another file's rows; a changed file whose path was rewritten mines again, and a shrunk one loses its obsolete tail on both rebuild paths; a failed re-mine leaves no mixed rows; the where rewrite over every operator and idempotent; the stored-form-only ids leave out rows stored under the path); test_miner.py (the batch-failure fake takes ids, as the real get does)
+tests: test_redacted_source_path.py (15 tests — the stored path differs; a failed mine removes the drawers its batch created (ids absent before it), also when the path delete fails, and keeps a row stored before its batch; a mined file is seen as mined, and another file with the same stored form does not make it so; a delete or a read by one path never reaches another with the same stored form; a rebuild never deletes another file's rows; a changed file whose path was rewritten mines again, and a shrunk one loses its obsolete tail on both rebuild paths; a failed re-mine leaves no mixed rows; the where rewrite over every operator and idempotent; the stored-form-only ids leave out rows stored under the path); test_miner.py (the batch-failure fake takes ids, as the real get does)
 files:
 - mempalace/backends/base.py
 - mempalace/backends/judged.py
