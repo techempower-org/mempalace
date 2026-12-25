@@ -1232,22 +1232,22 @@ def test_cmd_mine_rejects_a_file_in_extract_mode(
 
 
 @pytest.mark.parametrize(
-    "mode,target,kwarg",
+    "mode,target,kwarg,name",
     [
-        ("convos", "mempalace.convo_miner.mine_convos", "convo_dir"),
-        ("session", "mempalace.convo_miner.mine_sessions", "convo_dir"),
-        ("projects", "mempalace.miner.mine", "project_dir"),
+        ("convos", "mempalace.convo_miner.mine_convos", "convo_dir", "session.jsonl"),
+        ("session", "mempalace.convo_miner.mine_sessions", "convo_dir", "session.jsonl"),
+        ("projects", "mempalace.miner.mine", "project_dir", "notes.md"),
     ],
 )
 @patch("mempalace.cli._forward_mine_to_hub", return_value=False)
 @patch("mempalace.cli._daemon_strict", return_value=False)
 @patch("mempalace.cli.MempalaceConfig")
 def test_cmd_mine_modes_that_take_a_file_still_get_it(
-    mock_config_cls, _strict, _hub, mode, target, kwarg, tmp_path
+    mock_config_cls, _strict, _hub, mode, target, kwarg, name, tmp_path
 ):
     """The fork's projects mode (#451) and session mode take one file; only extract is refused."""
     mock_config_cls.return_value.palace_path = str(tmp_path / "palace")
-    src = tmp_path / "session.jsonl"
+    src = tmp_path / name
     src.write_text("{}\n", encoding="utf-8")
     with patch(target) as mock_mine:
         cmd_mine(_single_file_mine_args(src, mode))
