@@ -179,3 +179,109 @@ def test_the_compensation_deletes_by_id_even_when_the_path_delete_fails(tmp_path
     with pytest.raises(RuntimeError, match="second-batch failure"):
         miner.process_file(src, tmp_path, proxy, "wing", ROOMS, "agent", False)
     assert proxy.written and col.get(ids=proxy.written, include=[])["ids"] == []
+
+
+# CodeRabbit on 7fad8e4d (Sen 01:12: any read whose result feeds a delete stays literal). Reads by a path are
+# literal unless a caller widens them on purpose: a purge's preview counted another file's rows that its literal
+# delete then kept, and every other read that collects ids to delete would reach them too
+def test_a_read_by_one_path_does_not_find_another_with_the_same_stored_form(tmp_path, monkeypatch):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = tmp_path / "PIN 1234 notes.md"
+    b = tmp_path / "PIN 5678 notes.md"
+    b.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    _chunks(monkeypatch, 2)
+    miner.process_file(b, tmp_path, col, "wing", ROOMS, "agent", False)
+    assert col.get(where={"source_file": str(a)}, include=[])["ids"] == []
+    assert col.get(where={"source_file": {"$in": [str(a)]}}, include=[])["ids"] == []
+
+
+class CarriesJudged:
+    """The real collection, as a backend whose upsert carries judged keys (postgres): the rebuild deletes only the
+    source's ids the fresh chunks do not reuse."""
+
+    _upsert_carries_judged = True
+
+    def __init__(self, col):
+        self._col = col
+
+    def __getattr__(self, name):
+        return getattr(self._col, name)
+
+
+# CodeRabbit 5053879687: on postgres the rebuild collected the source's ids through a widened read, so mining
+# "PIN 1234 notes.md" deleted the drawers of "PIN 5678 notes.md"
+def test_a_rebuild_never_deletes_another_files_rows_with_the_same_stored_form(
+    tmp_path, monkeypatch
+):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = tmp_path / "PIN 1234 notes.md"
+    b = tmp_path / "PIN 5678 notes.md"
+    for f in (a, b):
+        f.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    _chunks(monkeypatch, 2)
+    miner.process_file(b, tmp_path, col, "wing", ROOMS, "agent", False)
+    b_ids = sorted(col.get(include=[])["ids"])
+    miner.process_file(a, tmp_path, CarriesJudged(col), "wing", ROOMS, "agent", False)
+    assert sorted(col.get(ids=b_ids, include=[])["ids"]) == b_ids, "B's drawers were deleted"
+    assert col.count() == 4
+
+
+# CodeRabbit 5053879689: a PIN-named file that shrinks kept its obsolete tail, since the literal purge missed its
+# stored rows; the stale rows go by the ids this source's path gives them
+@pytest.mark.parametrize("judged", [False, True])
+def test_a_shrunk_file_whose_path_was_rewritten_loses_its_obsolete_tail(
+    tmp_path, monkeypatch, judged
+):
+    import os
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    _chunks(monkeypatch, 3)
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
+    assert col.count() == 3
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    _chunks(monkeypatch, 2)
+    target = CarriesJudged(col) if judged else col
+    miner.process_file(src, tmp_path, target, "wing", ROOMS, "agent", False)
+    assert col.count() == 2, "the obsolete chunk is still stored"
+
+
+# CodeRabbit 5053879692: a failed re-mine of a PIN-named file left old and new rows mixed (the literal path
+# delete missed its stored rows). It now removes the source's own rows, as it does for any other path
+def test_a_failed_re_mine_whose_path_was_rewritten_leaves_no_mixed_rows(tmp_path, monkeypatch):
+    import os
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    _chunks(monkeypatch, 3)
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    monkeypatch.setattr(miner, "DRAWER_UPSERT_BATCH_SIZE", 2)
+    proxy = FailSecondUpsert(CarriesJudged(col))
+    with pytest.raises(RuntimeError, match="second-batch failure"):
+        miner.process_file(src, tmp_path, proxy, "wing", ROOMS, "agent", False)
+    assert col.count() == 0, f"{col.count()} row(s) of the failed re-mine are still stored"
+
+
+# a widened read that decides a skip is owned too: another file with the same stored form and the same mtime does
+# not make this one look mined
+def test_another_file_with_the_same_stored_form_does_not_make_this_one_mined(
+    tmp_path, monkeypatch
+):
+    import os
+
+    from mempalace.palace import file_already_mined
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = tmp_path / "PIN 1234 notes.md"
+    b = tmp_path / "PIN 5678 notes.md"
+    for f in (a, b):
+        f.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    _chunks(monkeypatch, 2)
+    miner.process_file(b, tmp_path, col, "wing", ROOMS, "agent", False)
+    st = os.stat(b)
+    os.utime(a, (st.st_atime, st.st_mtime))
+    assert file_already_mined(col, str(b), check_mtime=True) is True
+    assert file_already_mined(col, str(a), check_mtime=True) is False
