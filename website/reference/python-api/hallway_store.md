@@ -196,25 +196,52 @@ def upsert_many(self, records, conn = None) -> int
 #### `replace_wing`
 
 ```python
-def replace_wing(self, wing: str, records: list[dict], conn = None) -> None
+def replace_wing(self, wing: str, records: list[dict], conn = None, batch_size: int = 2000) -> dict
 ```
 
-Swap one wing's rows in ONE transaction. Other wings are untouched.
+Make one wing's rows equal ``records`` in ONE transaction, writing only what changed.
 
-Both halves of that matter, and the JSON path had both: it preserved
-other wings (scope) *and* wrote a temp file then ``os.replace``d it
-(atomicity), so a wing could never be observed half-written. A DELETE
-followed by N autocommit INSERTs keeps the scope and quietly drops the
-atomicity -- a crash after the DELETE leaves the wing EMPTY, a crash
-midway leaves it partial, and the recompute that would repair it only
-runs on the next mine of that wing. So the whole swap commits or rolls
-back together.
+The recompute after a mine used to DELETE the wing and re-INSERT every pair, so an
+unchanged wing of 300K pairs rewrote 300K rows on every mine. Now the wing's stored rows
+are read, compared with ``records`` column by column
+(with the stored ``created_at`` kept), and only the difference is written:
 
-When the caller passes ``conn`` the caller's transaction governs.
+- a pair that is new is inserted;
+- a pair whose columns changed is updated and keeps its stored ``created_at``;
+- a pair that no longer appears is deleted;
+- an identical pair is not written at all, so an identical recompute writes 0 rows.
 
-The delete runs even when ``records`` is empty: a wing whose pairs all
-fell below ``min_count`` must end up with no rows, not with its
-previous snapshot left behind.
+Still one transaction, so a wing is never observed half-written. A transaction-scoped
+advisory lock on the wing serializes two recomputes of the same wing (writers that take
+that lock; this method always does). An empty ``records`` still clears the wing: a wing
+whose pairs all fell below ``min_count`` must end up with no rows.
+
+Other wings are not written, and this is checked rather than assumed: a record whose
+``wing`` is not ``wing`` raises ``ValueError`` before any statement is sent, and an id
+already stored in another wing raises ``ValueError`` instead of moving that row into this
+wing (the store's own transaction is then rolled back). The read is wing-filtered and the
+deletes go by ids from that read.
+
+A caller's ``conn`` must be inside a transaction (autocommit off). In autocommit each
+statement would commit alone, so the lock would end with its own statement and a failure
+part-way would leave the wing half-written; such a connection raises ``ValueError``
+before any statement is sent. The caller's transaction governs: the caller commits, and
+after an exception the caller rolls back; the lock is held until then. Run it at READ
+COMMITTED (postgres's default): at REPEATABLE READ or SERIALIZABLE, a snapshot the caller
+took before this call can read the wing as it was before another recompute committed.
+
+Two differences from a DELETE and re-INSERT of the same records, both intended: a pair
+already stored keeps its stored ``created_at`` (the record's is not written), and a stored
+NULL in ``rooms``, ``dynamics`` or ``extra`` compares equal to an empty list or object, so
+that row stays NULL there instead of being rewritten with the empty value.
+
+Memory: when the store opens the connection, the stored rows stream through a server-side
+cursor ``batch_size`` rows at a time, so the client holds the new records plus the
+difference, never the wing's stored rows. On a caller's connection the read is a plain
+cursor (the caller's transaction mode may not allow a named one), so the driver may
+buffer the wing's stored rows and ``batch_size`` is not used.
+
+Returns ``&#123;"inserted", "updated", "deleted", "unchanged"}`` counts.
 
 #### `delete`
 

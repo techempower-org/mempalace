@@ -1,0 +1,40 @@
+seq: 229
+id: hallways-replace-wing-diff
+date: '2026-12-16'
+bucket: Performance
+commit: HEAD
+area: Performance
+summary: the hallway recompute writes only changed pairs; an unchanged wing writes 0 rows
+body: |
+  compute_hallways_for_wing runs after every mine that files a drawer, and
+  PostgresHallwayStore.replace_wing deleted the wing and re-inserted every
+  pair. The largest wing measured holds about 342K pairs, so a mine that
+  changed nothing rewrote 342K rows and their index entries. replace_wing
+  now reads the wing's stored rows, compares each with the new record
+  column by column, and writes only the
+  difference in the same single transaction: new pairs are inserted,
+  changed pairs are updated and keep their stored created_at, vanished
+  pairs are deleted by id, identical pairs are not written. A
+  transaction-scoped advisory lock on the wing serializes two recomputes of
+  one wing. An empty record list still clears the wing. When the store
+  opens the connection, the stored rows stream through a server-side
+  cursor, so the client holds the new records plus the difference, never
+  the stored rows; a caller's connection uses a plain cursor, and its rows
+  may be tuples or dicts (dict_row). Other wings are not written, and
+  that is checked: a record of another wing, or a caller's connection in
+  autocommit (where the lock would not hold and a failure would leave the
+  wing half-written), raises ValueError before any statement; an id
+  already stored in another wing raises instead of moving that row, and
+  the store's transaction rolls back. Two intended differences from a
+  delete and re-insert: a stored pair keeps its created_at, and a stored
+  NULL in rooms, dynamics or extra stays NULL where the new value is
+  empty. replace_wing
+  returns inserted/updated/deleted/unchanged counts. A stopgap: the
+  recompute itself still reads every drawer of the wing; an incremental
+  update is a separate design.
+tests: 17 (test_hallway_replace_wing_diff.py 17, of them 3 live postgres, one checked by xmin, one on a dict_row connection and one for the autocommit refusal and a cross-wing id); test_hallway_store.py 6 updated to the new statement shape and to records of the replaced wing
+files:
+- mempalace/hallway_store.py
+- tests/test_hallway_replace_wing_diff.py
+- tests/test_hallway_store.py
+- .github/workflows/ci.yml
