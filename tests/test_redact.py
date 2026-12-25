@@ -4627,3 +4627,33 @@ def test_a_rejected_placeholder_match_does_not_consume_a_real_label():
     )
     assert _redact_pin_prose(text) == want
     assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (review 6503403503): the reverse form "4821 is your PIN" is taken across a blank line, as the
+# merge base's explicit matcher did, independently of the backward window (which stops at a paragraph break)
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("4821\n\nis your PIN", "[redacted code]\n\nis your PIN"),
+        ("4821\n \nwas the PIN number", "[redacted code]\n \nwas the PIN number"),
+        ('{"text":"4821\\n\\nis your PIN"}', '{"text":"[redacted code]\\n\\nis your PIN"}'),
+        # control: a run before a blank line and a PIN word that is not the reverse form stays
+        ("Order 4821\n\nPIN changed", "Order 4821\n\nPIN changed"),
+    ],
+)
+def test_the_reverse_pin_form_is_taken_across_a_blank_line(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (5051996336): a word starts after "\\u" only when four hex digits follow the "u"; "\\uA\\\\n"
+# is a backslash, "uA", an escaped backslash and "n", so "PIN" after it is not a word start
+def test_a_word_start_after_a_json_escape_needs_four_hex_digits():
+    from mempalace.redact import _redact_pin_prose
+
+    text = "\\uA\\\\nPIN 4821"
+    assert _redact_pin_prose(text) == text
+    # control: a real JSON escape before the word
+    assert _redact_pin_prose("\\u00e9PIN 4821") == "\\u00e9PIN [redacted code]"
