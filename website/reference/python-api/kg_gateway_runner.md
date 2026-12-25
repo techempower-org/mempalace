@@ -717,7 +717,7 @@ while a runner's completing transaction holds it. A runner that lost its lock co
 seen here; its next completion is refused by its fence (xreview r2). In one
 transaction it deletes the edges, re-queues the drawers they came from with error
 ``gw:rolled_back`` (which no ledger skips as unchanged), and records the time per tag in
-``mempalace_kg_gateway_rollbacks``, so a runner whose ledger this command never touched forgets its
+``mempalace_kg_gateway_rollbacks`` (strictly increasing per tag: never at or before the last), so a runner whose ledger this command never touched forgets its
 records under the tag when it starts.
 
 ### `check_line`
