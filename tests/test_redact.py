@@ -3728,7 +3728,6 @@ def test_an_account_number_beside_a_pin_is_redacted_with_it(text, expected):
     "text",
     [
         "account number 000111222 is on the invoice",  # no PIN near it: an order or bill number
-        "solder PIN 13 to the header",  # too few digits for a PIN
         "the pin 4821 on the header",  # lower-case pin alone is a header pin
         "PIN [redacted code] stays",
         "pinned 4821 items",
@@ -4334,7 +4333,9 @@ def test_a_replacement_never_completes_a_larger_placeholder():
     [
         (
             "| Credential | Digit 1 | Digit 2 | Digit 3 | Digit 4 |\n|---|---|---|---|---|\n| PIN | 4 | 8 | 2 | 1 |",
-            "| Credential | Digit 1 | Digit 2 | Digit 3 | Digit 4 |\n|---|---|---|---|---|\n| PIN | [redacted code] |",
+            # the header's single digits are in the PIN word's window too (every digit group is taken)
+            "| Credential | Digit [redacted code] | Digit [redacted code] | Digit [redacted code] | Digit [redacted code] |\n"
+            "|---|---|---|---|---|\n| PIN | [redacted code] |",
         ),
         ("Your PIN is `4` `8` `2` `1`.", "Your PIN is `[redacted code]`."),
         ("Your PIN is **4** **8** **2** **1**.", "Your PIN is **[redacted code]**."),
@@ -4478,7 +4479,22 @@ def test_json_escapes_cost_the_window_nothing():
     assert redact(text) == '{"text":"PIN ' + "\\u2014" * 30 + ' [redacted code]"}'
 
 
+def test_a_short_number_beside_a_pin_word_goes_too():
+    # accepted over-redaction in the safe direction: a pin number on a board is taken like a PIN
+    assert redact("solder PIN 13 to the header") == "solder PIN [redacted code] to the header"
+
+
 def test_an_account_label_reaches_its_number_across_a_json_escape():
     text = '{"text":"Account number:\\u00a0123456\\n\\nYour PIN is 4821."}'
     want = '{"text":"Account number:\\u00a0[redacted code]\\n\\nYour PIN is [redacted code]."}'
     assert redact(text) == want
+
+
+def test_json_escapes_cost_the_backward_window_nothing():
+    text = '{"text":"4821 ' + "\\u2014" * 100 + ' is your PIN"}'
+    assert redact(text) == '{"text":"[redacted code] ' + "\\u2014" * 100 + ' is your PIN"}'
+
+
+def test_digits_glued_after_a_json_escape_are_taken():
+    # the scan stops at the escape, so the digits after it start their own take
+    assert redact('{"text":"PIN \\u20148821"}') == '{"text":"PIN \\u2014[redacted code]"}'
