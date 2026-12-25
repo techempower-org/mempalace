@@ -2302,7 +2302,6 @@ def process_file(
                 # as main): a PIN-named file's stored rows go too (CodeRabbit 5053879692: old and new were
                 # left mixed), and no other file's (Sen 02:41)
                 _purge_source(collection, source_file)
-                _report_legacy(collection, source_file)
             except Exception:
                 logger.warning(
                     "Failed to clean partial drawers after upsert error for %s",
@@ -2372,10 +2371,10 @@ def process_file(
 # its CPU on a multi-core box.
 
 
-def _report_legacy(collection, source_file: str) -> int:
-    """Log how many legacy rows sit under this source's redacted form with no source_key: they are kept, since
-    any file whose path redacts the same could own them (Sen 02:41). The log names the key, never the path."""
-    n = legacy_stored_form_count(collection, source_file)
+def _report_legacy(n: int, source_file: str) -> int:
+    """Log ``n``, the legacy rows under this source's redacted form with no source_key (counted before any delete):
+    they are kept, since any file whose path redacts the same could own them (Sen 02:41). The log names the key,
+    never the path."""
     if n:
         logger.warning(
             "%d legacy row(s) under a redacted path with no source_key kept for source key %s: written before "
@@ -2390,8 +2389,12 @@ def _purge_source(collection, source_file: str) -> None:
     """Delete the source's rows by literal reads only: one delete where ``source_key`` is its key (always issued, so
     a backend whose delete fails fails the purge, as main's literal delete did), then the rows under its literal
     path with no key, by id, as main deletes them (Sen 02:41). A row of another file has another key and stays."""
+    # every read first: a failed read raises before anything is deleted (xreview r3 on #815)
+    ids = source_row_ids(collection, source_file)
+    legacy = legacy_stored_form_count(collection, source_file)
     collection.delete(where={"source_key": source_key(source_file)})
-    _delete_ids(collection, source_row_ids(collection, source_file))
+    _delete_ids(collection, ids)
+    _report_legacy(legacy, source_file)
 
 
 def _delete_ids(collection, ids: list, chunk: int = 500) -> None:
@@ -2420,17 +2423,17 @@ def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunk
         keep = {
             make_drawer_id_from_chunk(wing, room, source_file, c["chunk_index"]) for c in chunks
         }
-        _delete_ids(
-            collection, [i for i in source_row_ids(collection, source_file) if i not in keep]
-        )
-        _report_legacy(collection, source_file)
+        stale = [i for i in source_row_ids(collection, source_file) if i not in keep]
+        # read before the delete, as every read
+        legacy = legacy_stored_form_count(collection, source_file)
+        _delete_ids(collection, stale)
+        _report_legacy(legacy, source_file)
         return {}
     # keyed by id: only the source's fresh ids read it, so a row of another file found here carries nothing
     judged = snapshot_judged(collection, {"source_key": source_key(source_file)})
     for rid, row in snapshot_judged(collection, {"source_file": source_file}).items():
         judged.setdefault(rid, row)
     _purge_source(collection, source_file)
-    _report_legacy(collection, source_file)
     return judged
 
 

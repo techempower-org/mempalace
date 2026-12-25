@@ -15,16 +15,22 @@ body: |
   the file (row c06dd30a; CodeRabbit on #812). Two paths can share one stored
   form ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a stored form is no
   identity (xreview r1-r2 on #815). One model (Sen 02:41): the write boundary
-  stores source_key = sha256 of the path it is given on every drawer with a
-  source_file (mempalace.ids.source_key), before redaction, and redaction
-  keeps a 64-hex source_key verbatim; a write the collection passes on to its
-  backend keeps the key the outer boundary set, so it is never taken from the
-  redacted path. Every rebuild purge and failed-mine cleanup deletes where
-  source_key is the file's key, then the rows under the literal path with no
-  key, by id, as main deletes them; the postgres rebuild deletes the source's
-  ids the fresh chunks do not reuse, found the same two ways.
-  file_already_mined reads by literal source_key, then the literal path for
-  rows with no key. A row under a redacted form with no key was written
+  stores source_key = sha256 of the path as the miner knew it on every
+  drawer with a source_file (mempalace.ids.source_key), before redaction, and
+  redaction keeps a 64-hex source_key verbatim. A row's key comes from the
+  boundary of an enclosing write that keyed that row id (a collection's write
+  calling its backend's sees the path already redacted), else from the store
+  for a row it holds with a key (an update, upsert or rename_wing of rows
+  read back carries their redacted path), else from the row's own
+  source_file; a key the caller passes is never taken (xreview r3 on #815).
+  The rebuild purge and the failed-mine cleanup of the sequential mine delete
+  where source_key is the file's key, then the rows under the literal path
+  with no key, by id, as main deletes them, every read first, so a failed
+  read deletes nothing; the postgres rebuild deletes the source's ids the
+  fresh chunks do not reuse, found the same two ways. The parallel mine path
+  has no failed-mine cleanup, on main as here (row 4edd1f72).
+  file_already_mined and the project miner's prefetch shortcut read by
+  literal source_key, then the literal path for rows with no key. A row under a redacted form with no key was written
   before keys, and any file whose path redacts the same could own it: it is
   counted and logged by key prefix, never deleted by guess. The failed-mine
   compensation first deletes the ids that run created (those absent before
@@ -32,7 +38,7 @@ body: |
   (the drawer id is a hash of the real path, so two files never meet there).
   Postgres indexes source_key. The 12 quarantined drawers re-mine from #812's
   output.
-tests: test_redacted_source_path.py (21 tests — the stored path differs; every drawer stores the key of its path, the write boundary keys from the path it is given and a nested write keeps it, redaction keeps a source_key and only that; a failed mine removes the drawers it wrote, keeps a row stored before its batch, deletes by id when the path delete fails; a mined file is seen as mined by its own key; neither a read, a delete nor a rebuild by one path reaches another with the same stored form, nor a file named as another's stored form; a shrunk file, also in a redacted wing, loses its tail; a failed re-mine leaves no mixed rows; a row without chunk_index goes with its source; legacy keyless rows under a redacted form are counted, never deleted; keyless rows under the literal path go on a re-mine as main; postgres indexes the key). test_miner.py, test_miner_single_file.py, test_mine_file_errors.py — the fakes that keyed a failing purge on a source_file delete key on the file's source_key.
+tests: test_redacted_source_path.py (25 tests — the stored path differs; every drawer stores the key of its path, the write boundary keys from the path it is given and a nested write keeps it, redaction keeps a source_key and only that; a failed mine removes the drawers it wrote, keeps a row stored before its batch, deletes by id when the path delete fails; a mined file is seen as mined by its own key; neither a read, a delete nor a rebuild by one path reaches another with the same stored form, nor a file named as another's stored form; a shrunk file, also in a redacted wing, loses its tail; an update, upsert, rename_wing or forged key keeps a row's owner; an unrelated write inside an outer write is keyed from its own path; the prefetch shortcut counts no other file's rows; a failed purge read deletes nothing; a failed re-mine leaves no mixed rows; a row without chunk_index goes with its source; legacy keyless rows under a redacted form are counted, never deleted; keyless rows under the literal path go on a re-mine as main; postgres indexes the key). test_miner.py, test_miner_single_file.py, test_mine_file_errors.py — the fakes that keyed a failing purge on a source_file delete key on the file's source_key.
 files:
 - mempalace/backends/base.py
 - mempalace/backends/judged.py

@@ -407,7 +407,7 @@ def test_legacy_rows_under_a_redacted_form_are_counted_never_deleted(
     col = get_collection(str(tmp_path / "palace"), create=True)
     src = _source(tmp_path)
     _chunks(monkeypatch, 3)
-    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, replace=True: metadatas)
+    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
     miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
     monkeypatch.undo()
     legacy = sorted(col.get(include=[])["ids"])
@@ -440,7 +440,7 @@ def test_keyless_rows_under_the_literal_path_go_on_a_re_mine_as_main(tmp_path, m
     src = tmp_path / "garden notes.md"
     src.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
     _chunks(monkeypatch, 3)
-    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, replace=True: metadatas)
+    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
     miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
     monkeypatch.undo()
     old = col.get(include=["metadatas"])

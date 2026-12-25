@@ -446,7 +446,13 @@ def prefetch_mined_set(
 
 
 # The keys file_already_mined() reads when called without an extract_mode.
-_PROJECT_MINED_KEYS = ("source_file", "source_mtime", "chunk_total", "normalize_version")
+_PROJECT_MINED_KEYS = (
+    "source_file",
+    "source_mtime",
+    "chunk_total",
+    "normalize_version",
+    "source_key",
+)
 
 
 def _is_plain_number(value) -> bool:
@@ -479,6 +485,11 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
     if rows is None:
         return None
     wanted = set(source_files)
+    # a row under a path with another path's key is that other file's (a stored, redacted form): it proves nothing
+    # for this path, as in file_already_mined (row c06dd30a; xreview r3 on #815)
+    from ..ids import source_key
+
+    wanted_keys = {src: source_key(src) for src in wanted}
     # Per source_file: stored mtime -> [drawer count, largest chunk_total,
     # whether some drawer has no chunk_total].
     groups: dict[str, dict] = {}
@@ -490,6 +501,8 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
             meta = meta or {}
             src = meta.get("source_file")
             if src not in wanted or src in unprovable:
+                continue
+            if meta.get("source_key") not in (None, wanted_keys[src]):
                 continue
             version = meta.get("normalize_version", 1)
             stored_mtime = meta.get("source_mtime")

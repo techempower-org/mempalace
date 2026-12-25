@@ -197,7 +197,13 @@ def test_title_or_source_metadata_update_reembeds_existing_document(
     assert embedder.calls[0][1][0][expected_metadata_key] == expected_path
     if expected_title is not None:
         assert embedder.calls[0][1][0]["title"] == expected_title
-    assert inner.calls["update"]["metadatas"] == [changed_metadata]
+    # a row with a source_file also carries the key of that path (row c06dd30a, #815)
+    expected = dict(changed_metadata)
+    if "source_file" in expected:
+        from mempalace.ids import source_key
+
+        expected["source_key"] = source_key(expected["source_file"])
+    assert inner.calls["update"]["metadatas"] == [expected]
     assert inner.calls["update"]["embeddings"] is not None
 
 

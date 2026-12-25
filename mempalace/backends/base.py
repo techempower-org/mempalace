@@ -497,12 +497,33 @@ def _redacting_write(fn):
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()  # a default argument is written too
 
-        # the outermost boundary of a call keys every row from the path it was given; a boundary inside it (a
-        # wrapper's write calling its backend's) sees the path already redacted, so it keys only a row with no key
-        outer = not _SOURCE_KEYED.get()
+        # Each row's owner (xreview r3 on #815): a row the boundary of an enclosing write already keyed keeps that
+        # key (a wrapper's write calling its backend's, which sees the path redacted); a row the store holds keeps
+        # the store's key (a round-trip carries the redacted path); any other row is keyed from the path it is
+        # given. A key the caller passes is never taken.
+        forced = _SOURCE_KEYED.get()
+        if "ids" in explicit:
+            ids = bound.arguments.get("ids")
+        else:
+            ids = (bound.arguments.get(var_keyword) or {}).get("ids") if var_keyword else None
+        ids = [ids] if isinstance(ids, str) else (list(ids) if ids is not None else None)
+        keys: dict = {}
 
         def keyed_redacted(metadatas):
-            return redact_metadatas(_with_source_keys(metadatas, replace=outer))
+            if metadatas is None:
+                return redact_metadatas(metadatas)
+            stored = {}
+            if fn.__name__ in ("update", "upsert") and ids:
+                # only a row whose path holds a redaction placeholder can differ from the key its path gives: a
+                # plain path is the one its key was made from, so it needs no read
+                rows = [metadatas] if isinstance(metadatas, dict) else list(metadatas)
+                unforced = [
+                    rid
+                    for rid, meta in zip(ids, rows)
+                    if (forced is None or rid not in forced) and _holds_placeholder(meta)
+                ]
+                stored = _stored_source_keys(self, unforced)
+            return redact_metadatas(_with_source_keys(metadatas, ids, stored, forced or {}, keys))
 
         for name, redact in (("documents", redact_documents), ("metadatas", keyed_redacted)):
             if name in explicit:
@@ -515,9 +536,8 @@ def _redacting_write(fn):
                 }
             else:
                 redact(None)
-        if not outer:
-            return fn(*bound.args, **bound.kwargs)
-        token = _SOURCE_KEYED.set(True)
+        # the rows this write keyed, for the boundaries inside it: only these ids keep these keys there
+        token = _SOURCE_KEYED.set({**(forced or {}), **keys})
         try:
             return fn(*bound.args, **bound.kwargs)
         finally:
@@ -529,30 +549,68 @@ def _redacting_write(fn):
 
 # Source identity (row c06dd30a; Sen 02:41). A write stores source_file as the write boundary redacts it, so a
 # path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and two paths can share that stored form. So
-# every row with a source_file also gets source_key, the sha256 of the path as the caller gave it, set here before
-# redaction (any value the caller passed is replaced); the boundary keeps it verbatim (mempalace.redact). Deletes
-# and the mined check select by it, literally. A write boundary inside another's call (EmbeddingCollection's write
-# calls its backend's) gets the path already redacted: it keeps the key the outer one set and keys only a row
-# without one.
-_SOURCE_KEYED: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
-    "mempalace_source_keyed", default=False
+# every row with a source_file also gets source_key, the sha256 of the path as the miner knew it, set here before
+# redaction; the boundary keeps it verbatim (mempalace.redact). Deletes and the mined check select by it,
+# literally. A row's key comes from one of three places, never from the caller (xreview r3 on #815): the boundary of
+# an enclosing write that keyed this row id (EmbeddingCollection's write calls its backend's, whose metadata is
+# already redacted), so this holds the ids that write keyed; else the store, for a row it holds with a key (an
+# update or upsert of rows read back carries their redacted path); else the row's own source_file.
+_SOURCE_KEYED: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar(
+    "mempalace_source_keyed", default=None
 )
 
 
-def _with_source_keys(metadatas, replace: bool = True):
+def _holds_placeholder(meta) -> bool:
+    """Whether a row's source_file holds a redaction placeholder: a stored form read back, whose key the store
+    holds (every placeholder the boundary writes starts "[redacted", any case)."""
+    path = meta.get("source_file") if isinstance(meta, dict) else None
+    return isinstance(path, str) and "[redacted" in path.lower()
+
+
+def _stored_source_keys(collection, ids) -> dict:
+    """``id -> source_key`` the store holds, for those of ``ids`` it holds with one. A failed read fails the write:
+    a row is never re-keyed by guess."""
+    if not ids:
+        return {}
+    got = collection.get(ids=list(ids), include=["metadatas"])
+    found_ids, metas = got["ids"], got["metadatas"] or []
+    return {
+        rid: meta["source_key"]
+        for rid, meta in zip(found_ids, metas)
+        if isinstance(meta, dict) and isinstance(meta.get("source_key"), str)
+    }
+
+
+def _with_source_keys(metadatas, ids=None, stored=None, forced=None, keys=None):
+    """The metadatas with each row's source_key set from ``forced``, ``stored`` or its own source_file, in that
+    order; a row with none of the three carries no key. ``keys`` (when given) collects ``id -> key`` per row."""
     from ..ids import source_key
 
-    def keyed(meta):
-        if isinstance(meta, dict) and isinstance(meta.get("source_file"), str):
-            if not replace and meta.get("source_key") is not None:
-                return meta
-            return {**meta, "source_key": source_key(meta["source_file"])}
-        return meta
+    stored, forced = stored or {}, forced or {}
+
+    def keyed(index, meta):
+        if not isinstance(meta, dict):
+            return meta
+        rid = ids[index] if ids is not None and index < len(ids) else None
+        if rid is not None and rid in forced:
+            key = forced[rid]
+        elif rid is not None and rid in stored:
+            key = stored[rid]
+        elif isinstance(meta.get("source_file"), str):
+            key = source_key(meta["source_file"])
+        else:
+            key = None
+        if rid is not None and keys is not None:
+            keys[rid] = key
+        out = {k: v for k, v in meta.items() if k != "source_key"}
+        if key is not None:
+            out["source_key"] = key
+        return out
 
     if isinstance(metadatas, dict):
-        return keyed(metadatas)
+        return keyed(0, metadatas)
     if isinstance(metadatas, (list, tuple)):
-        return [keyed(m) for m in metadatas]
+        return [keyed(i, m) for i, m in enumerate(metadatas)]
     return metadatas
 
 
