@@ -24,6 +24,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **a PIN word takes every digit group on both sides of it, through the next paragraph** (`HEAD` — pending resolution)
+  The prose PIN pass (redact-pin-prose) is changed to a single model, after
+  two cross-model reviews kept finding the same secret in new layouts (an
+  account number before a paragraph break, a PIN read out digit by digit
+  before its label, one digit per table cell, line, backtick or bullet,
+  space-padded cells). A PIN word now takes what lies on both sides of it:
+  back to the start of its paragraph, and through its paragraph and the
+  next. Each side reads at most 160 characters of content (whitespace,
+  Unicode spaces included, table punctuation, digits, placeholders up to a
+  63-character vault label, and JSON escapes in a raw JSONL line cost
+  nothing). Inside those windows every digit group is replaced, a single
+  digit included, so no layout between the digits matters. An account
+  number, a run of 5+ digits after an account, customer or client label
+  ("Account number:", "(Customer No.)", "Client ID") or before "is your
+  account number", is replaced only within 200 characters of content of a
+  PIN word; alone it is an order or bill number and stays. A "\uXXXX" escape
+  is held whole: never replaced, never cut into, and one step between an
+  account label and its number. A PIN word or an account label inside a
+  placeholder is part of it. The pass is its own fixed point: every check
+  reads the same before and after a group becomes a placeholder. Bound in
+  the safe direction: numbers in the paragraph after the PIN's go too
+  ("Rent is 1500."), and a short number beside a PIN word ("solder PIN 13 to
+  the header"); the paragraph after that, and a single digit outside every
+  window, stay. Linear: the forward windows are one walk, and each backward
+  window stops at the previous PIN word.
+
+  *Tests:* test_redact.py (every finding of
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 - **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))
   A renewal notice read in a session printed a city account number and its PIN
   as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
