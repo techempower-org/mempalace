@@ -1,0 +1,34 @@
+seq: 250
+id: redact-pin-escaped-letters
+date: '2026-12-25'
+bucket: Fixed
+commit: HEAD
+fork_pr: 0
+area: Security
+summary: a PIN word or account label written with an escaped letter in a raw JSONL line is found, and no placeholder is made from decoded escapes
+body: |
+  Split from #812 (Flow 2b8610af: the gap is on main). In a raw JSONL line the
+  prose PIN pass (redact-pin-every-digit) read only an escape of a decimal
+  digit as its character; any other "\uXXXX" escape was held whole, so a PIN
+  word or an account label with an escaped letter ("\u0050IN: 4821",
+  "Account \u004Eo. 123456") was not found and its PIN and account stayed.
+  Every escape is now decoded to its character for the cue and the walks
+  (one that would change how the line reads, a quote, backslash, control
+  character or lone surrogate, stays a held escape), so the label is found
+  and its numbers are taken. Decoding must not make a
+  held span: a placeholder whose brackets or letters came from escapes
+  ("\u005bredacted code 4821\u005d", "[\u0072edacted code 4821]") would hold
+  the PIN inside it. A "[" is read as a plain character, at the same
+  position, when the span from it through the first "]" after it holds a
+  decoded character; a placeholder match is such a span, so none holding a
+  decoded character is left, and none is made by the change: an outer "["
+  reaching the same "]" holds the same decoded character, so it changes too
+  ("\u005bredacted x \u005bredacted code 4821]", xreview r6 on #812). A
+  placeholder written as itself is still held, its digits kept, and a token
+  decoded from escapes is never an identifier, so a PIN glued through
+  escapes into hex is taken. One scan of the brackets; the held-escape walks
+  keep their cost (161 escaped quotes, backslashes or controls before a PIN).
+tests: test_redact.py (red first at #812's reverted head bc13e22d: an escaped letter in a PIN word and in an account label, escaped uppercase PIN, an escaped bracket or letter forging a placeholder, an escaped closing bracket, a written placeholder beside decoded escapes kept held, decoded tokens never identifiers, the held-escape cost checks; the nested placeholder, escaped outer and literal outer, which pass at the base as on main and go red against the match-only rule of #812's f8fe36d3)
+files:
+- mempalace/redact.py
+- tests/test_redact.py
