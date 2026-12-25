@@ -3806,6 +3806,63 @@ def test_pin_prose_is_linear_on_hostile_input(text):
     assert redact(out) == out
 
 
+# CI on e36a517c: each account walked back to its nearest PIN cue through every free character between them, so one
+# cue, a long run of spaces and many accounts cost accounts x run (4000 accounts after 100,000 spaces: 58 s)
+@pytest.mark.parametrize("gap", [" ", "\n", "."])
+def test_account_pairing_walks_a_free_run_once(gap):
+    import time
+
+    text = "PIN.\n" + gap * 100_000 + "account number 12345.\n" * 2000
+    t = time.perf_counter()
+    out = redact(text)
+    assert time.perf_counter() - t < 5.0
+    assert redact(out) == out
+
+
+def test_account_pairing_reach_matches_the_bounded_walk():
+    """The memoized reach gives the same pairing as walking each pair (randomized texts around the cap)."""
+    import bisect
+    import random
+
+    from mempalace import redact as r
+
+    rng = random.Random(812)
+    pieces = [
+        "PIN ",
+        "pin: ",
+        "  ",
+        "\n",
+        ".",
+        "-",
+        "x",
+        "word ",
+        "\\\\",
+        "\\n",
+        "[redacted]",
+        "12345 ",
+        "acct ",
+    ]
+    for _ in range(300):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(5, 120)))
+        held, _runs = r._pin_free_spans(text)
+        hstarts = [x for x, _ in held]
+
+        def held_end(x, held=held, hstarts=hstarts):
+            k = bisect.bisect_right(hstarts, x) - 1
+            return held[k][1] if k >= 0 and x < held[k][1] else None
+
+        cap = rng.randint(0, 40)
+        for a in range(0, len(text), 3):
+            reach = r._pin_reach(text, a, cap, held_end)
+            for b in range(a, len(text) + 1):
+                assert (r._pin_cost(text, a, b, cap, held_end) <= cap) == (b <= reach), (
+                    text,
+                    a,
+                    b,
+                    cap,
+                )
+
+
 # xreview r2 on #809: the reviewer's own inputs (numbers made up).
 @pytest.mark.parametrize(
     "text, expected",
