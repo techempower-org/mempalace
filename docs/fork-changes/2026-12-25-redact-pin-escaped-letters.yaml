@@ -3,7 +3,7 @@ id: redact-pin-escaped-letters
 date: '2026-12-25'
 bucket: Fixed
 commit: HEAD
-fork_pr: 0
+fork_pr: 818
 area: Security
 summary: a PIN word or account label written with an escaped letter in a raw JSONL line is found, and no placeholder is made from decoded escapes
 body: |
