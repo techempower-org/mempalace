@@ -3739,10 +3739,11 @@ def test_pin_prose_rule_leaves_what_is_not_a_pin(text):
 
 
 def test_an_account_number_far_from_a_pin_word_stays():
-    """Only a PIN word within reach (200 characters either side) makes an account number part of a pair."""
+    """Only a PIN word within reach (200 characters of content either side, counted as the windows count it)
+    makes an account number part of a pair."""
     text = (
         "account number 000111222 is on the invoice. "
-        + "Filler words here. " * 12
+        + "Filler words here. " * 13
         + "Your PIN is 9876."
     )
     assert redact(text) == text.replace("9876", "[redacted code]")
@@ -4320,9 +4321,10 @@ def test_a_tab_groups_digits_like_a_space(text):
 def test_a_replacement_never_completes_a_larger_placeholder():
     from mempalace.redact import _redact_pin_prose
 
-    text = "Account 123456\n\n" + "x" * 188 + " [redacted PIN 4821 PIN"
+    # 201 characters of content from the account to the first PIN word, as the windows count it (xreview r1 on #812)
+    text = "Account 123456\n\n" + "x" * 192 + " [redacted PIN 4821 PIN"
     once = _redact_pin_prose(text)
-    assert once == "Account 123456\n\n" + "x" * 188 + " [redacted PIN [redacted code] PIN"
+    assert once == "Account 123456\n\n" + "x" * 192 + " [redacted PIN [redacted code] PIN"
     assert _redact_pin_prose(once) == once
 
 
@@ -4747,7 +4749,7 @@ def test_an_identifier_after_an_escape_stays(text):
 
 
 # CodeRabbit on #812 at 87ea9f73 (5052630618): each take looks only at the identifiers it overlaps, so many PIN words
-# among many identifiers cost linear time
+# among many identifiers cost near-linear time (a bisect per take)
 def test_many_takes_among_many_identifiers_scale_linearly(scales_linearly):
     from mempalace.redact import _redact_pin_prose
 
@@ -4859,3 +4861,17 @@ def test_an_escaped_backslash_before_a_digit_escape_is_text():
     out = _redact_pin_prose(line)
     json.loads(out)
     assert "4821" not in out and "34821" not in out and "\\u00a0" in out
+
+
+def test_a_json_number_cut_by_a_window_edge_is_still_replaced_whole():
+    """A window may end inside a number ("4821e2": the budget runs out at the "e"). The replacement takes the whole
+    number either way, so the line parses at every padding."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    for pad in range(120, 200):
+        line = '{"text":"Your PIN","pad":"' + "x" * pad + '","v":4821e2,"w":-1234.5e3}'
+        out = _redact_pin_prose(line)
+        json.loads(out)
+        assert _redact_pin_prose(out) == out

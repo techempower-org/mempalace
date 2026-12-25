@@ -39,7 +39,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   number, a run of 5+ digits after an account, customer or client label
   ("Account number:", "(Customer No.)", "Client ID") or before "is your
   account number", is replaced only within 200 characters of content of a
-  PIN word; alone it is an order or bill number and stays. A "\uXXXX" escape
+  PIN word, counted as the windows count content (whitespace free); alone
+  it is an order or bill number and stays. A "\uXXXX" escape
   is held whole: never replaced, never cut into, and one step between an
   account label and its number; an escaped backslash before it ("\\u4821")
   makes it a backslash and text, whose digits are taken (parity decides, in
@@ -50,21 +51,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   explicit matcher before this change took it. Sync never prunes a drawer
   whose stored source_file holds a redaction placeholder: the write boundary
   redacts that path, so its absence on disk proves nothing, and the drawer is
-  kept and reported as unresolved. A digit group inside an identifier (a hex
-  token of 12+ characters with a letter, and several digit groups or 16+
-  characters: a drawer id's hash, a commit sha, a content hash) is part of it
-  and stays, so an AAAK closet line's drawer reference and a hash near a PIN
+  kept and reported as unresolved. Digits are read as digits however they
+  are written: a fullwidth or other decimal digit, and in a raw JSONL line a
+  digit escape ("\u0034", "\uFF14"), which is replaced whole. In a JSONL
+  line (one that starts with "{" and ends with "}"), a take outside every
+  JSON string is a number: the whole number is replaced by a quoted
+  placeholder, so the line still parses. A digit group inside an identifier
+  (the hex hash of a drawer reference, "drawer_<wing>_<room>_<hex>"; or a hex
+  token of 16+ characters whose digits and letters alternate as a hash's do,
+  3+ groups of each: a commit sha, a content hash) is part of it and stays, so an AAAK closet line's drawer reference and a hash near a PIN
   word are not cut into pieces; a run that reaches into one is cut back to the
   part outside it. Tokens are read with every escape as a boundary, so an
   escape's characters never join the token after it, and a PIN glued into a
-  token whose letters are not hex is taken. A PIN word or an account label inside a
+  token whose letters are not hex, or into hex text that is no hash
+  ("4821abcdefab2"), is taken. Bound: a PIN glued into a 16+ character hex
+  token that alternates as a hash does ("4821a1b2c3d4e5f6") is kept as an
+  identifier. A PIN word or an account label inside a
   placeholder is part of it. The pass is its own fixed point: every check
   reads the same before and after a group becomes a placeholder. Bound in
   the safe direction: numbers in the paragraph after the PIN's go too
   ("Rent is 1500."), and a short number beside a PIN word ("solder PIN 13 to
   the header"); the paragraph after that, and a single digit outside every
-  window, stay. Linear: the forward windows are one walk, and each backward
-  window stops at the previous PIN word.
+  window, stay. Near-linear: the forward windows are one walk and each
+  backward window stops at the previous PIN word; locating held spans and
+  identifiers adds O(n log n) bisects, and each account's pairing walk stops
+  at 200 characters of content.
 
   *Tests:* test_redact.py (every finding of
   *Files:* `mempalace/redact.py`, `mempalace/sync.py`, `tests/test_redact.py`, `tests/test_sync.py`
