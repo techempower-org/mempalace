@@ -1639,3 +1639,44 @@ def test_a_second_first_open_that_loses_the_migration_race_opens(tmp_path, monke
     cid = led.reserve(T0, 0.01, "fp")
     led.mark_sent(cid, T0)
     assert led.starts_since(T0 - 1, sent_only=True) == [T0]
+
+
+# ── CodeRabbit reviews 6474942941 / 6499874668 (unanswered findings) ──
+
+
+@pytest.mark.parametrize("name", ["RATE_PER_MIN", "CONCURRENCY"])
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan", "1e400"])
+def test_a_non_finite_rate_or_concurrency_is_a_config_error(tmp_path, name, value):
+    """CodeRabbit 5029100065: int(float('inf')) raises OverflowError and int(nan) ValueError, outside num()."""
+    env = full_env(tmp_path)
+    env["MEMPALACE_KG_GW_" + name] = value
+    with pytest.raises(G.ConfigError):
+        G.Config.from_env(env)
+
+
+def test_a_private_prefix_through_a_symlink_then_dotdot_resolves_the_link_first(tmp_path):
+    """CodeRabbit 5029100075: normpath dropped "link/.." before realpath saw the link, so the prefix named a
+    directory the link does not lead to and the real private tree was sent."""
+    target = tmp_path / "target" / "sub"
+    target.mkdir(parents=True)
+    (tmp_path / "target" / "private").mkdir()
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf" / "link").symlink_to(target)
+    env = full_env(tmp_path)
+    env["MEMPALACE_KG_GW_PRIVATE_PATH_PREFIXES"] = str(tmp_path / "conf" / "link" / ".." / "private")
+    cfg = G.Config.from_env(env)
+    stored = str(tmp_path / "target" / "private" / "notes.md")  # where the link's ".." really leads
+    assert G.exclusion("t", {"source_file": stored}, "work", cfg) == "private_path"
+
+
+def test_a_source_path_through_a_symlink_then_dotdot_resolves_the_link_first(tmp_path):
+    target = tmp_path / "target" / "sub"
+    target.mkdir(parents=True)
+    (tmp_path / "target" / "private").mkdir()
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf" / "link").symlink_to(target)
+    env = full_env(tmp_path)
+    env["MEMPALACE_KG_GW_PRIVATE_PATH_PREFIXES"] = str(tmp_path / "target" / "private")
+    cfg = G.Config.from_env(env)
+    src = str(tmp_path / "conf" / "link" / ".." / "private" / "notes.md")
+    assert G.exclusion("t", {"source_file": src}, "work", cfg) == "private_path"
