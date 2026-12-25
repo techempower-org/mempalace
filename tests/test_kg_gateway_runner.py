@@ -2776,3 +2776,64 @@ def test_a_failing_close_keeps_the_runs_exit_and_closes_the_store(tmp_path, monk
     monkeypatch.setattr(G.GatewayClient, "aclose", aclose)
     assert G.cli_main([]) == G.EXIT_FATAL
     assert _CliStore.closed == [1]
+
+
+# ── CodeRabbit on b115a845 (review 6508056446), red first ─────────────
+
+
+def test_a_restartable_fatal_latched_first_yields_to_one_that_stays_down(tmp_path):
+    """CR 5055280018: A's 5xx is the fifth transient in a row (Fatal, exit 1: the unit restarts) and is
+    latched first; B's reply, in flight beside it, is billed above its reservation (Fatal, exit 3). The
+    run exits 3 with B's reason: a stop that stays down is never masked by a restartable one."""
+    h = Harness(
+        tmp_path,
+        [drawer(1), drawer(2)],
+        script=[FakeResp(503, {}), ok(TWO, pin=10**6)],
+        concurrency=2,
+    )
+    h.store.queue = ["d0001", "d0002"]
+    h.runner.consecutive_transient = G.MAX_CONSECUTIVE_TRANSIENT - 1
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+    assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
+
+
+def test_a_fatal_whose_settle_fails_is_still_latched(tmp_path):
+    """CR 5055280023: the ledger cannot record the over-reservation (disk full): the stop is latched
+    before the settle, so the run still exits 3 with the reservation reason, never 1."""
+    import sqlite3
+
+    h = Harness(tmp_path, [drawer(1)], script=[ok(TWO, pin=10**6)], concurrency=1)
+    orig = h.ledger.settle
+
+    def settle(call_id, cost, outcome, *a):
+        if outcome == "over_reservation":
+            raise sqlite3.OperationalError("database or disk is full")
+        return orig(call_id, cost, outcome, *a)
+
+    h.ledger.settle = settle
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+    assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
+
+
+def test_an_auth_refusal_whose_settle_fails_is_still_latched(tmp_path):
+    import sqlite3
+
+    h = Harness(tmp_path, [drawer(1)], script=[FakeResp(401, {})], concurrency=1)
+    orig = h.ledger.settle
+
+    def settle(call_id, cost, outcome, *a):
+        if outcome == "http_401":
+            raise sqlite3.OperationalError("database is locked")
+        return orig(call_id, cost, outcome, *a)
+
+    h.ledger.settle = settle
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+    assert h.ledger.get_meta("stop_reason") == "http_401"
+
+
+def test_the_claim_and_the_pending_count_leave_rows_another_worker_marked(tmp_path, monkeypatch):
+    """CR review 6508056446 (architecture): the local worker's retry sets queued_at = NOW() and its own
+    error, which would make a backlog row look new. The gateway claims, and counts as pending, only
+    rows with no error or one of its own (gw:)."""
+    for sql in (G._CLAIM_SQL, G._PENDING_SQL):
+        assert "(error IS NULL OR error LIKE 'gw:%%')" in sql, sql

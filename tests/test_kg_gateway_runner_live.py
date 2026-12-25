@@ -531,3 +531,40 @@ def test_live_a_rollback_stamp_always_moves_forward(scratch, tmp_path):
         (future, tag),
     )
     assert got == [(True,)], "a rollback recorded a stamp at or before an earlier one"
+
+
+def test_live_a_local_retry_never_makes_a_backlog_row_claimable(scratch, tmp_path):
+    """CodeRabbit review 6508056446: the local worker's retry (kg_triple_worker._mark_error) sets
+    queued_at = NOW() on a backlog row with no triples. The gateway must not claim it (its text
+    would be sent): it claims only rows with no error or one of its own."""
+    from mempalace import kg_gateway_runner as G
+    from mempalace import kg_triple_worker as kw
+
+    from test_kg_gateway_runner import make_cfg
+
+    cutoff = datetime(2026, 12, 16, 23, 0, tzinfo=timezone.utc)
+    _seed(scratch, cutoff)
+    kw._mark_error(scratch, "old-1", "local extraction failed")  # the local worker's retry
+    assert _sql(
+        scratch,
+        "SELECT queued_at >= %s FROM public.mempalace_kg_extraction_queue WHERE drawer_id = 'old-1'",
+        (cutoff,),
+    ) == [(True,)]
+    cfg = make_cfg(tmp_path, queued_since=cutoff, concurrency=2)
+
+    async def claim_all():
+        store = G.PgStore(DSN, cfg, "gw:test:local")
+        await store.open()
+        try:
+            got = []
+            while True:
+                rows = await store.claim(2)
+                if not rows:
+                    return got
+                got += [r.drawer_id for r in rows]
+        finally:
+            await store.close()
+
+    claimed = asyncio.run(claim_all())
+    assert "old-1" not in claimed
+    assert sorted(claimed) == ["new-1", "new-2", "new-4", "new-5"]
