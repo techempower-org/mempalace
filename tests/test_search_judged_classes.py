@@ -319,7 +319,7 @@ def test_spent_lookup_budget_skips_parent_resolution(seeded_collection, palace_p
 
 
 def test_a_full_page_on_one_parent_key_stops_the_other_key_hiding_it(
-    seeded_collection, palace_path, monkeypatch
+    seeded_collection, palace_path, monkeypatch, unhurried_lookup
 ):
     """xreview r3: parent_drawer_id=P overflows (an unflagged chunk unread); parent_entry_id=P has one flagged chunk."""
     import mempalace.searcher as S
