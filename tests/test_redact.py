@@ -4555,3 +4555,17 @@ def test_an_account_label_inside_a_placeholder_is_not_a_label():
     assert _redact_pin_prose(held) == held
     # a real label outside a placeholder still pairs with the PIN word
     assert _redact_pin_prose("Client 12345" + tail) == "Client [redacted code]" + tail
+
+
+# an escaped backslash then "t" ("\\\\t" in a raw JSONL line) is a backslash and a letter, three characters of content,
+# never an escaped tab: the window reads as far before a PIN word as after it (CodeRabbit on #812, parity)
+@pytest.mark.parametrize("k, taken", [(40, True), (60, False)], ids=["in-reach", "out-of-reach"])
+def test_an_escaped_backslash_before_t_costs_content_in_both_walks(k, taken):
+    from mempalace.redact import _redact_pin_prose
+
+    fill = " " + "\\\\t" * k + " "
+    for text, want in (
+        ("PIN" + fill + "4821", "PIN" + fill + "[redacted code]"),
+        ("4821" + fill + "is your PIN", "[redacted code]" + fill + "is your PIN"),
+    ):
+        assert _redact_pin_prose(text) == (want if taken else text)
