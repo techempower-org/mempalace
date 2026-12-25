@@ -229,14 +229,19 @@ def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
 
 
 # turns of a transcript: up to 8 (user paragraph, assistant document) pairs; a draw can run past hypothesis's
-# entropy cap, so a few seeds in a hundred end in a data_too_large health check before the test body runs
+# entropy cap, so a few seeds in a hundred end in a data_too_large health check before the test body runs:
+# that check is suppressed here, since large transcripts are the point of this strategy
 _TURNS = st.lists(
     st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8
 )
 _CONVO_SETTINGS = settings(
     max_examples=12,
     deadline=None,
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+    suppress_health_check=[
+        HealthCheck.too_slow,
+        HealthCheck.function_scoped_fixture,
+        HealthCheck.data_too_large,
+    ],
 )
 
 
