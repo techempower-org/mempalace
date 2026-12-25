@@ -601,10 +601,14 @@ _SOURCE_KEYED: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar
 
 def _stored_source_keys(collection, ids) -> dict:
     """``id -> source_key`` the store holds, for those of ``ids`` it holds: None for a row it holds with no key (a
-    legacy row). A failed read fails the write: a row is never re-keyed by guess."""
+    legacy row). A collection not created yet holds no rows (a new palace's first write: qdrant and pgvector create
+    it on that write). Any other failed read fails the write: a row is never re-keyed by guess."""
     if not ids:
         return {}
-    got = collection.get(ids=list(ids), include=["metadatas"])
+    try:
+        got = collection.get(ids=list(ids), include=["metadatas"])
+    except CollectionNotInitializedError:
+        return {}
     found_ids, metas = got["ids"], got["metadatas"] or []
     return {
         rid: meta.get("source_key") if isinstance(meta.get("source_key"), str) else None
