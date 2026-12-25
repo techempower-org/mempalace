@@ -9,6 +9,7 @@ the contract's consumer is ``HybridSearchBody`` in palace-daemon, another repo.
 
 import json
 import os
+import contextlib
 import pathlib
 import subprocess
 import sys
@@ -20,10 +21,20 @@ import pytest
 
 from mempalace import cli
 
-# The repo whose code is under test: cli is a package (mempalace/cli/__init__.py), so
-# two dirnames would land in mempalace/ and `python -m mempalace.cli` would import
-# whatever mempalace the venv has installed instead of this tree.
-_REPO_ROOT = str(pathlib.Path(cli.__file__).resolve().parents[2])
+# The repo whose code is under test, from THIS file's path (tests/ sits in the repo root),
+# never from cli.__file__: that would make the check below true of any mempalace on
+# sys.path, an installed copy included.
+_REPO_ROOT = str(pathlib.Path(__file__).resolve().parents[1])
+
+
+def _repo_root_of(cli_file: str) -> str:
+    """The repo root, after proving ``cli_file`` lies under it (not an installed copy)."""
+    resolved = pathlib.Path(cli_file).resolve()
+    assert _REPO_ROOT in map(str, resolved.parents), f"{resolved} is not under {_REPO_ROOT}"
+    return _REPO_ROOT
+
+
+_repo_root_of(cli.__file__)
 
 _HIT = {
     "text": "the pgvector advisory lock race",
@@ -71,20 +82,30 @@ class _StandIn(BaseHTTPRequestHandler):
             type(self).posts.append((path, params))
             self._answer({"results": list(type(self).fast_hits), "query": params.get("q")})
         else:
+            type(self).posts.append((path, {k: v[-1] for k, v in parse_qs(qs).items()}))
             self._answer({"ok": True})
 
     def log_message(self, *a):
         pass
 
 
-@pytest.fixture
-def daemon():
+@contextlib.contextmanager
+def _serve():
     _StandIn.posts = []
     _StandIn.fast_hits = []
     srv = HTTPServer(("127.0.0.1", 0), _StandIn)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield srv, _StandIn
-    srv.shutdown()
+    try:
+        yield srv, _StandIn
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.fixture
+def daemon():
+    with _serve() as pair:
+        yield pair
 
 
 def _search(srv, tmp_path, argv):
