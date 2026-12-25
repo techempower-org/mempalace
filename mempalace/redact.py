@@ -1755,16 +1755,7 @@ def redact(
     passes = patterns()
     if not text:
         return text
-    clean = text
-    for combined, kinds in passes:
-
-        def replace(m: re.Match, kinds=kinds) -> str:
-            if m.group("_mprkeep") is not None:
-                return m.group(0)
-            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-            return _placeholder(kind, m.group(0))
-
-        clean = combined.sub(replace, clean)
+    clean = _run_passes(text, passes)
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -1809,6 +1800,41 @@ def redact(
 
 _ASSIGNMENT_PASSES = 8
 _LATE_ROUNDS = 4
+
+
+def _run_passes(text: str, passes: List[Pass], seen: Optional[set] = None) -> str:
+    """The configured and vault passes of ``redact()``, in order, each on the text the one before it left. With
+    ``seen``, the kind of every match a pass REPLACES (never an existing placeholder it keeps) is added to it: the
+    match pass's own record, which ``vault_hits`` reads instead of comparing texts or counting markers."""
+    clean = text
+    for combined, kinds in passes:
+
+        def replace(m: re.Match, kinds=kinds) -> str:
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            if seen is not None:
+                seen.add(kind)
+            return _placeholder(kind, m.group(0))
+
+        clean = combined.sub(replace, clean)
+    return clean
+
+
+def vault_hits(text: str) -> List[str]:
+    """The labels of the vault kinds (``vault <label>``) that ``redact(text)`` replaces, sorted and unique: the
+    answer to "does this text hold a vault value", from the same passes in the same order as ``redact()``, and
+    never a value. A caller used to count ``[redacted vault …]`` markers before and after ``redact()``; that held
+    only while no pass matched inside or across an existing placeholder, and "the text changed" cannot tell a vault
+    value from a credential shape (claude-config#160). Raises as ``redact()`` does when the vault cannot be read.
+    Only these passes can produce a vault label: the later rules (codes, assignments, shapes, byte arrays) write
+    placeholders of their own kinds."""
+    passes = patterns()
+    if not text:
+        return []
+    seen: set = set()
+    _run_passes(text, passes, seen)
+    return sorted({k[len("vault "):] for k in seen if k.startswith("vault ")})
 
 # A bare ``key`` or ``access`` name is too common to be a secret name (``sort(key=…)``, ``key: value``
 # in prose), so _SECRET_NAME leaves it; but a long random-looking value right after one is a
