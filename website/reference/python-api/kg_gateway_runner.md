@@ -268,6 +268,14 @@ Checks every guard and reserves the call's worst case in one step (no await in b
 def __init__(self, cfg: Config, ledger: Ledger, clock: Clock)
 ```
 
+#### `latch`
+
+```python
+def latch(self, e: 'Fatal') -> 'Fatal'
+```
+
+Set the latch (the first Fatal wins) and return ``e`` for raising.
+
 #### `worst_case`
 
 ```python
@@ -280,7 +288,7 @@ def worst_case(self, prompt: str) -> float
 def check_stop(self) -> None
 ```
 
-Guards 1 and 2. Also used between drawers and while sleeping.
+The latch, then guards 1 and 2. Also used between drawers and while sleeping.
 
 #### `try_admit`
 
@@ -348,6 +356,12 @@ and a restart needs no record of it.
 An attempt's transaction failed before its commit and was rolled back: nothing was written.
 Carries the exception class name only (a message can carry triple text).
 
+### `class RolledBackDuringRun(Exception)`
+
+The completing transaction's fence refused it: a rollback of the tag committed since this run read
+its stamp, or holds the tag's lock now, or no stamp was read. The transaction was rolled back:
+nothing of it was written (xreview r2 on #813).
+
 ### `class PgStore`
 
 Queue claims and marks, drawer reads, and AGE writes, on the worker's pool and write path.
@@ -376,9 +390,11 @@ async def close(self) -> None
 async def hold_tag(self, tag: str) -> bool
 ```
 
-Hold the extractor tag's advisory lock, shared, on a connection of its own for the run's life
-(xreview r1 on #813). Every runner on the tag holds it, whatever its host or state dir; a rollback
-commit takes it exclusive, so it never runs beside one. False: a rollback holds it now.
+Take the extractor tag's advisory lock, shared, on a connection of its own, held while that
+connection lives (xreview r1 on #813). Every runner on the tag takes it at its start, whatever its
+host or state dir; a rollback commit takes it exclusive, so it is refused while the lock is
+held. If this connection alone is lost, the lock goes with it: each completing transaction is
+fenced on its own (``_check_fence``, xreview r2). False: a rollback holds it now.
 
 #### `rollback_stamp`
 
@@ -388,6 +404,24 @@ async def rollback_stamp(self, tag: str) -> Optional[str]
 
 The database's time of the last committed rollback of ``tag`` (as text), or None: none ran, or
 the table a rollback creates is absent.
+
+#### `set_fence`
+
+```python
+def set_fence(self, tag: str, stamp: Optional[str]) -> None
+```
+
+The stamp this run read for ``tag`` at its start, after its tag lock was held.
+
+#### `skip_unchanged`
+
+```python
+async def skip_unchanged(self, drawer_id: str, triples: int) -> bool
+```
+
+Complete a re-queued row whose text this ledger extracted before, without a call, in one
+fenced transaction: refused (RolledBackDuringRun) after a rollback this run did not see, and
+not completed when the row is not this worker's claim or is marked rolled back. True: done.
 
 #### `claim`
 
@@ -447,11 +481,12 @@ worker's own, unsent). Raises ValueError on a value the literal check refuses.
 async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool
 ```
 
-One transaction: every write, then the completion, conditional on this worker's claim.
-True: committed (the edges and the completion). False: the claim was not ours; rolled back,
-nothing written. WriteFailed: a statement failed; rolled back, nothing written (a transient
-failure retries the whole transaction first). Any other exception comes from the commit
-itself: whether it landed is unknown, and the row must be read.
+One transaction: the rollback fence, every write, then the completion, conditional on this
+worker's claim. True: committed (the edges and the completion). False: the claim was not ours;
+rolled back, nothing written. RolledBackDuringRun: the fence refused it; rolled back, nothing
+written. WriteFailed: a statement failed; rolled back, nothing written (a transient failure
+retries the whole transaction first). Any other exception comes from the commit itself:
+whether it landed is unknown, and the row must be read.
 
 #### `hold_for_retry`
 
@@ -664,7 +699,8 @@ def rollback_cypher(tag: str, commit: bool) -> str
 ```
 
 Count (or delete) exactly the edges written under ``tag``, and the drawers they came from: a
-committed one returns each emptied drawer's source once.
+committed one returns one row per deleted edge (its source), so the rows count the edges and their
+distinct sources the drawers (xreview r2 on #813).
 
 ### `rollback`
 
@@ -676,7 +712,9 @@ Edges tagged ``tag``: counted (default), or deleted with ``commit``. Entities st
 other edges may share them.
 
 A commit is database-wide (xreview r1 on #813): it takes the tag's advisory lock exclusive, so it is
-refused (``TagBusy``) while any runner on the tag runs, on any host and with any state dir. In one
+refused (``TagBusy``) while any runner on the tag holds it, on any host and with any state dir, or
+while a runner's completing transaction holds it. A runner that lost its lock connection is not
+seen here; its next completion is refused by its fence (xreview r2). In one
 transaction it deletes the edges, re-queues the drawers they came from with error
 ``gw:rolled_back`` (which no ledger skips as unchanged), and records the time per tag in
 ``mempalace_kg_gateway_rollbacks``, so a runner whose ledger this command never touched forgets its
