@@ -534,7 +534,6 @@ def _add_triple_cypher(
     raw_relation_type: Optional[str] = None,
     context: Optional[str] = None,
     extractor: Optional[str] = None,
-    attempt: Optional[str] = None,
 ) -> str:
     """Render the inlined Cypher source for a single ``add_triple`` write.
 
@@ -552,8 +551,6 @@ def _add_triple_cypher(
     omitted when None (the local worker's default), so that path renders
     the same Cypher as before; the gateway runner sets it so its edges can
     be counted and removed as a set (``kg_gateway_runner --rollback-edges``).
-    ``attempt`` (gateway runner only, omitted when None) names the extraction attempt, so a
-    take-back deletes that attempt's edge and never an earlier identical one.
     """
     # Build the property map keys dynamically — a Cypher property map
     # rejects bare ``NULL`` as a value (``SyntaxError: a name constant is
@@ -585,9 +582,6 @@ def _add_triple_cypher(
     if extractor is not None:
         prop_pairs.append("extractor: $ext")
         params["ext"] = extractor
-    if attempt is not None:
-        prop_pairs.append("attempt: $att")
-        params["att"] = attempt
 
     cypher = f"""
         MERGE (s:Entity {{name: $subj}})
@@ -627,8 +621,36 @@ class _KGHandle:
         raw_relation_type: Optional[str] = None,
         context: Optional[str] = None,
         extractor: Optional[str] = None,
-        attempt: Optional[str] = None,
     ) -> None:
+        sql = self.add_triple_sql(
+            subject,
+            predicate,
+            object_,
+            source=source,
+            valid_from=valid_from,
+            confidence=confidence,
+            raw_relation_type=raw_relation_type,
+            context=context,
+            extractor=extractor,
+        )
+        await _execute_with_retry(self.pool, sql, drawer_hint=source, log_safe=self.log_safe)
+
+    def add_triple_sql(
+        self,
+        subject: str,
+        predicate: str,
+        object_: str,
+        *,
+        source: str,
+        valid_from: Optional[str] = None,
+        confidence: float = DEFAULT_TRIPLE_CONFIDENCE,
+        raw_relation_type: Optional[str] = None,
+        context: Optional[str] = None,
+        extractor: Optional[str] = None,
+    ) -> str:
+        """The one statement ``add_triple`` sends, validated and rendered, unsent: the gateway
+        runner sends it inside its own transaction (each attempt's writes and its completion
+        commit together). Raises ValueError on a value carrying the outer dollar-quote tag."""
         # Defense in depth: reject any value carrying the AGE outer
         # dollar-quote tag before the inlining step. ``_cypher_literal``
         # raises ValueError on hit; we let it bubble up so callers see
@@ -646,8 +668,6 @@ class _KGHandle:
             _cypher_literal(context)
         if extractor is not None:
             _cypher_literal(extractor)
-        if attempt is not None:
-            _cypher_literal(attempt)
 
         cypher_inlined = _add_triple_cypher(
             subject,
@@ -659,18 +679,16 @@ class _KGHandle:
             raw_relation_type=raw_relation_type,
             context=context,
             extractor=extractor,
-            attempt=attempt,
         )
         # AGE expects cypher() first arg as a single-quoted string literal
         # ("name constant"). psycopg3 binds %s as a server-side $1 param
         # which AGE rejects. Render the graph name inline as a literal.
         # AGE_GRAPH_NAME is a module constant validated below.
-        sql = (
+        return (
             f"SELECT * FROM cypher('{AGE_GRAPH_NAME}', "
             f"{_AGE_DQ_OPEN}{cypher_inlined}{_AGE_DQ_CLOSE}) "
             f"AS (ok agtype)"
         )
-        await _execute_with_retry(self.pool, sql, drawer_hint=source, log_safe=self.log_safe)
 
 
 async def _execute_with_retry(

@@ -1867,7 +1867,10 @@ class _TxPool:
         return self._conn()
 
     def kinds(self):
-        return [e[0] if e[0] != "sql" else ("update" if "UPDATE" in e[1] else "write") for e in self.events]
+        return [
+            e[0] if e[0] != "sql" else ("update" if "UPDATE" in e[1] else "write")
+            for e in self.events
+        ]
 
 
 def _pg(tmp_path, monkeypatch, pool):
@@ -1974,6 +1977,7 @@ def test_the_worker_sends_the_sql_its_builder_renders(monkeypatch):
     kw_ = dict(source="drawer:d1", valid_from="2026-12-16", context="drawer:d1", extractor="m@v")
     asyncio.run(h.add_triple("Alice", "works_on", "Palace", **kw_))
     assert sent == [h.add_triple_sql("Alice", "works_on", "Palace", **kw_)]
+
 
 def test_an_interrupted_rollback_commit_blocks_the_runner_until_it_is_run_again(
     tmp_path, monkeypatch, capsys

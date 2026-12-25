@@ -338,9 +338,15 @@ async def chat(self, messages: List[dict]) -> Tuple[int, Any]
 
 ### `class Unsettled`
 
-An attempt whose edges are written and whose completion neither committed visibly nor
-failed visibly (mark_done raised, and the row could not be read back). The claim is kept, so
-no other worker extracts the row, until the row reads again and the attempt is settled.
+An attempt whose commit raised and whose row could not be read back, so whether it landed is
+unknown. Either way nothing needs undoing (the edges and the completion commit together, or
+neither does); the runner claims nothing until the row reads again and the attempt is settled,
+and a restart needs no record of it.
+
+### `class WriteFailed(Exception)`
+
+An attempt's transaction failed before its commit and was rolled back: nothing was written.
+Carries the exception class name only (a message can carry triple text).
 
 ### `class PgStore`
 
@@ -407,13 +413,26 @@ this claim: mark_done keeps worker_id), ``ours`` (still claimed and unfinished) 
 async def release(self, drawer_id: str) -> None
 ```
 
-#### `write_triple`
+#### `plan`
 
 ```python
-async def write_triple(self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str, attempt: Optional[str] = None) -> str
+def plan(self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str) -> Tuple[str, Optional[str]]
 ```
 
-The ``plan_write`` outcome; the triple is written only for ``write``. Raises on a write failure.
+The ``plan_write`` outcome, and for ``write`` the statement that writes the edge (the
+worker's own, unsent). Raises ValueError on a value the literal check refuses.
+
+#### `commit_attempt`
+
+```python
+async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool
+```
+
+One transaction: every write, then the completion, conditional on this worker's claim.
+True: committed (the edges and the completion). False: the claim was not ours; rolled back,
+nothing written. WriteFailed: a statement failed; rolled back, nothing written (a transient
+failure retries the whole transaction first). Any other exception comes from the commit
+itself: whether it landed is unknown, and the row must be read.
 
 #### `hold_for_retry`
 
@@ -423,15 +442,6 @@ async def hold_for_retry(self, drawer_id: str, error: str) -> bool
 
 Keep the claim and leave the row unfinished, with a reason; the claim lease (not this call)
 sets when it is claimed again. False when the claim was no longer ours.
-
-#### `take_back`
-
-```python
-async def take_back(self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str, attempt: Optional[str] = None) -> None
-```
-
-Delete one edge that ``write_triple`` wrote for this triple, drawer, extractor and attempt.
-The write is a CREATE, so a retry without this would write the edge twice. Raises on a failure.
 
 #### `pending`
 
@@ -580,34 +590,22 @@ The key, from a regular file owned by this user and unreadable by group and othe
 ### `plan_write`
 
 ```python
-def plan_write(t: Triple, drawer_id: str, valid_from: Optional[str], tag: str, attempt: Optional[str] = None) -> Tuple[str, Optional[dict]]
+def plan_write(t: Triple, drawer_id: str, valid_from: Optional[str], tag: str) -> Tuple[str, Optional[dict]]
 ```
 
 (outcome, add_triple kwargs). Outcomes: ``write``; ``dropped`` (the mapper calls it a code token or
 junk); ``noncanonical`` (it maps only to the ``other`` bucket). Only the 39 canonical relations are
-written, with the raw predicate kept as ``raw_relation_type`` when it differs. ``attempt`` names
-this extraction attempt on the edge, so a take-back reaches only this attempt's edges.
+written, with the raw predicate kept as ``raw_relation_type`` when it differs.
 
-### `take_back_cypher`
-
-```python
-def take_back_cypher(kwargs: dict) -> str
-```
-
-Cypher deleting ONE edge matching an ``add_triple`` write: the same entities, relation, drawer
-anchor and extractor, and the write's attempt id when it has one (so an earlier identical edge
-is never the one deleted). ``LIMIT 1`` so the same triple twice in one attempt is taken back
-twice, once each. Raises ValueError on a value carrying the outer dollar-quote tag.
-
-### `retry_state`
+### `retry_count`
 
 ```python
-def retry_state(error: Optional[str]) -> Tuple[int, int]
+def retry_count(error: Optional[str]) -> int
 ```
 
-(attempts so far, edges standing over them) from a held queue row's error,
-``gw:write_retry:&lt;n>:&lt;standing>``. A row without that error is a new queue generation: (0, 0).
-A bare ``gw:write_retry`` (a hold written before the count rode on the row) counts as one.
+Write attempts so far, from a held queue row's error ``gw:write_retry:&lt;n>``. A row without
+that error is a new queue generation: 0. A bare ``gw:write_retry`` counts as one, and the
+``:&lt;n>:&lt;standing>`` form an earlier build wrote counts its ``n``.
 
 ### `exclusion`
 

@@ -93,26 +93,28 @@ hold with calls in flight and across restarts, within the bounds below.
   Three in a row stop the runner.
 - **Missing or empty text** gives `gw:empty_or_missing`.
 - **Unchanged text** on a re-queued drawer gives `gw:skipped_unchanged`.
-- A **failed write** (a database error) never completes the row. The edges that attempt wrote
-  are taken back, since the write is a `CREATE` and a retry would double them, and the row is
-  held with `gw:write_retry:<attempt>:<standing>` until the claim lease (15 min) lets it be claimed
-  again. The count rides on the queue row, so a re-queue (which clears `error`) starts it again. The
-  third failed attempt completes it as `gw:write_failed`, with the count of edges no take-back reached
-  over the attempts (meta `take_back_failed`); it is not remembered, so a re-queue extracts again.
-- Every edge an attempt writes carries that attempt's id (`attempt`), and a take-back matches it,
-  so an earlier identical edge (the same triple from an earlier extraction) is never the one deleted.
-- A **completion whose outcome is unknown** (the queue update raised after the edges committed) is
-  read back. Completed: the edges stay and the text is remembered. Not completed: the edges are taken
-  back and the row is released (`completion_failed`), to be extracted again. If the row cannot be read
-  either, the claim is kept and the edges stay until it reads again; then the attempt is settled the
-  same way. A runner stopped first leaves that attempt's edges in place, tagged (`--rollback-edges`).
+- **Each attempt is one transaction**: every edge it writes, then the queue row's completion,
+  which applies only while the claim is still this runner's. Either all of it commits or none of it
+  does, so no edge of an attempt ever stands without its completion, and nothing is ever taken back.
+- A **failed write** (a database error) rolls the attempt back and never completes the row. A
+  transient error (the connection dropped) retries the whole transaction first, as the shared write
+  helper does. Then the row is held with `gw:write_retry:<attempt>` until the claim lease (15 min)
+  lets it be claimed again. The count rides on the queue row, so a re-queue (which clears `error`)
+  starts it again. The third failed attempt completes it as `gw:write_failed` with no edges; it is
+  not remembered, so a re-queue extracts again.
+- A **commit whose outcome is unknown** (the commit itself raised) is read back. Completed: it
+  landed, edges and all, and the text is remembered. Not completed: nothing landed; the row is
+  released (`completion_failed`), to be extracted again. If the row cannot be read either, the runner
+  claims nothing until it reads (so no second attempt at that drawer starts), then settles it the
+  same way. A runner stopped first needs no record of it: the row is done with its edges or
+  unfinished with none, and is extracted again once its claim lapses.
 - `PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS` (shared with the local worker) must be at least 1, or the
   runner refuses to start (exit 2): below that the shared write helper returns without writing.
 - A **value the literal check refuses** (it carries the AGE quote tag) is dropped before any write
   and counted in meta `dropped_invalid`; the rest of the drawer completes as usual.
 - A **lost claim** (re-queued by a re-mine during the call or the writes) is counted as
   `claim_lost` in the ledger; the queue row is the new one and is extracted again. A claim lost
-  during the writes takes back the edges it wrote, as one lost during the call writes none.
+  during the writes rolls them back with the completion, as one lost during the call writes none.
 
 **Exit status:** 0 deliberate stop · 1 repeated transient failures, secret patterns unavailable,
 or a database error (the unit restarts after 5 min) · 2 bad config, including canonical mapping

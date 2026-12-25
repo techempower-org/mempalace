@@ -767,13 +767,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is sent and settled from the response's usage. A timeout, a 5xx, or missing or
   incomplete usage keeps the reservation, so the caps hold with calls in flight and
   across restarts. A parse failure is retried once, then the drawer is
-  skipped and counted, with nothing written. A failed triple write (a
-  database error) never completes the row: the edges that attempt wrote are
-  taken back (the write is a CREATE, so a retry would double them) and the
-  row is held for the claim lease, then claimed again; the third failed
-  attempt completes it as gw:write_failed, not remembered, so a re-queue
-  extracts again. A value the literal check refuses is dropped and counted.
-  A claim lost during the writes takes its edges back. A committed rollback
+  skipped and counted, with nothing written. Each attempt's edges and the
+  queue row's completion (conditional on the claim) commit in one
+  transaction, so an edge never stands without its completion. A failed
+  triple write (a database error) rolls the attempt back and never completes
+  the row: it is held for the claim lease, then claimed again; the third
+  failed attempt completes it as gw:write_failed, not remembered, so a
+  re-queue extracts again. A value the literal check refuses is dropped and
+  counted. A claim lost during the writes rolls them back. A committed rollback
   marks the ledger before its graph delete and a runner refuses to start
   until the ledger clear has finished.
   Exclusions:
@@ -790,12 +791,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   relations are written (a predicate mapping to other is dropped and
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
-  A failed write takes back that attempt's edges (each carries the attempt's
-  id) and holds the row, with the retry count on the queue row; a completion
-  whose outcome is unknown is read back and settled before the row is
-  extracted again.
+  The retry count rides on the queue row. A commit whose outcome is unknown
+  is read back and settled, and the runner claims nothing until it is; a
+  restart needs no record of it (the row is done with its edges or
+  unfinished with none).
 
-  *Tests:* 173 (test_kg_gateway_runner.py 172, test_kg_gateway_runner_live.py 1)
+  *Tests:* 179 (test_kg_gateway_runner.py 178, test_kg_gateway_runner_live.py 1)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 
