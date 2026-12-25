@@ -2557,20 +2557,29 @@ _PIN_DRAWER_TAIL = re.compile(
 
 
 def _pin_identifiers(text: str) -> List[Tuple[int, int]]:
-    """The identifiers' spans, sorted and disjoint."""
+    """The identifiers' spans, sorted and disjoint. A drawer reference is one from "drawer_" through its hash, so
+    a digit in its wing or room ("drawer_diary_v2_<hash>", diary_ingest's ids) is part of it (CodeRabbit on #812,
+    review 6507376537)."""
     plain = _PIN_ID_ESCAPE.sub(lambda m: " " * len(m.group()), text)
-    tails = {m.end() for m in _PIN_DRAWER_TAIL.finditer(plain)}
-    out = []
+    tails = {m.end(): m.start() for m in _PIN_DRAWER_TAIL.finditer(plain)}
+    out: List[Tuple[int, int]] = []
     for m in _PIN_ID_TOKEN.finditer(plain):
         token = m.group()
         if not (all(c in _PIN_HEX for c in token) and any(c.isalpha() for c in token)):
             continue
-        if m.start() in tails or (
+        start = tails.get(m.start())
+        if start is None and (
             len(token) >= 16
             and len(_DIGIT_GROUP.findall(token)) >= 3
             and len(_HEX_LETTER_GROUP.findall(token)) >= 3
         ):
-            out.append(m.span())
+            start = m.start()
+        if start is None:
+            continue
+        # a prefix may hold an identifier found before it: one span to the furthest end
+        while out and out[-1][1] > start:
+            start = min(start, out.pop()[0])
+        out.append((start, m.end()))
     return out
 
 
@@ -2659,7 +2668,57 @@ def _pin_view(text: str) -> Tuple[str, List[int], List[int]]:
         if at:
             parts.append(text[pos:])
             text = "".join(parts)
+            text = _pin_unforge(text, at, shift)
     return text, at, shift
+
+
+# what stands in the view for the "[" of a placeholder too long as written: a character every walk charges as content,
+# as it does "["; and the longest placeholder written ("[redacted" and an 80-character label and "]")
+_PIN_UNFORGED = "\ufffd"
+_PIN_PLACEHOLDER_LEN = 90
+_PIN_OPEN = re.compile(r"\[")
+_PIN_CLOSE = re.compile(r"\]")
+
+
+def _pin_unforge(text: str, at: List[int], shift: List[int]) -> str:
+    """The view with no placeholder longer as written than a placeholder can be (CodeRabbit on #812, review
+    6507376537: a label of 20 escaped digits is 146 characters written and 46 in the view, so the view held it and
+    the PIN word in it was no PIN word; main holds none). A "[" is read as a plain character, at the same position,
+    when the span from it through the first "]" after it holds a decoded escape and is longer than
+    _PIN_PLACEHOLDER_LEN in the text. A placeholder match is such a span (its body holds no bracket), and an outer
+    "[" reaching the same "]" is longer still, so it changes too. Linear: the brackets and the decoded positions are
+    walked once each, in order."""
+    closes = [m.start() for m in _PIN_CLOSE.finditer(text)]
+    if not closes:
+        return text
+
+    def to_text(i: int) -> int:
+        k = bisect.bisect_right(at, i) - 1
+        return i if k < 0 else i + shift[k]
+
+    starts = []
+    k = d = 0
+    for m in _PIN_OPEN.finditer(text):
+        o = m.start()
+        while k < len(closes) and closes[k] <= o:
+            k += 1
+        if k == len(closes):
+            break
+        # the first decoded character at or after this "[" (one sits at at[d] - 1)
+        while d < len(at) and at[d] - 1 < o:
+            d += 1
+        if (
+            d < len(at)
+            and at[d] - 1 <= closes[k]
+            and to_text(closes[k] + 1) - to_text(o) > _PIN_PLACEHOLDER_LEN
+        ):
+            starts.append(o)
+    if not starts:
+        return text
+    chars = list(text)
+    for i in starts:
+        chars[i] = _PIN_UNFORGED
+    return "".join(chars)
 
 
 def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int | None"]:
