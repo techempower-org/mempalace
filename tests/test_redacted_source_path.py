@@ -428,6 +428,37 @@ def test_legacy_rows_under_a_redacted_form_are_counted_never_deleted(
     assert not any(str(src) in m or src.name in m for m in reports), "the report names the path"
 
 
+@pytest.mark.parametrize("judged", [False, True])
+def test_keyless_rows_under_the_literal_path_go_on_a_re_mine_as_main(tmp_path, monkeypatch, judged):
+    """Rows written before source keys, under a path the boundary leaves as it is: their file is known from the
+    literal path, so a re-mine replaces them as main does (Sen 02:41: rows without a key, literal source_file)."""
+    import os
+
+    from mempalace.backends import base
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = tmp_path / "garden notes.md"
+    src.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    _chunks(monkeypatch, 3)
+    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, replace=True: metadatas)
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
+    monkeypatch.undo()
+    old = col.get(include=["metadatas"])
+    assert len(old["ids"]) == 3 and not any("source_key" in m for m in old["metadatas"])
+    assert {m["source_file"] for m in old["metadatas"]} == {str(src)}, (
+        "precondition: the path is stored as it is"
+    )
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    _chunks(monkeypatch, 2)
+    miner.process_file(
+        src, tmp_path, CarriesJudged(col) if judged else col, "wing", ROOMS, "agent", False
+    )
+    now = col.get(include=["metadatas"])
+    assert len(now["ids"]) == 2, "a keyless row of this file outlived its re-mine"
+    assert all(m.get("source_key") for m in now["metadatas"])
+
+
 def test_postgres_indexes_the_source_key():
     from mempalace.backends import postgres
 
