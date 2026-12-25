@@ -121,6 +121,20 @@ class TestHybridGraphArm:
         searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
         assert [h["text"] for h in hits] == ["chunk one"]
 
+    def test_chunk_surfaced_without_a_drawer_id_is_not_re_added(self, monkeypatch):
+        # A hit that names no drawer id keys on (path, chunk) as before; the
+        # graph row for that chunk carries a resolved id, so its drawer key
+        # differs. Its path blocks it, as on the union arm (xreview 731 r2 2).
+        _graph(
+            monkeypatch,
+            [("drawer_A", "w", "r", "alpha one", {"source_file": LIVE, "chunk_index": 0})],
+        )
+        no_id = _vector_hit("drawer_A", "alpha one", LIVE, 0)
+        del no_id["drawer_id"]
+        hits = [no_id]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["alpha one"]
+
     def test_legacy_graph_row_without_chunk_index_keeps_path_key(self, monkeypatch):
         # No chunk index: the drawer key does not apply (it would collapse a
         # parent's legacy rows), so the graph row keys on (path, None) as
