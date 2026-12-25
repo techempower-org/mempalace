@@ -389,3 +389,117 @@ def test_live_recheck_reads_the_row_again_before_the_retry(scratch, tmp_path, mo
     assert q == {"rc-1": "gw:excluded:judged_secret", "rc-2": None}
     outcomes = [r[0] for r in ledger.db.execute("SELECT outcome FROM calls ORDER BY id")]
     assert outcomes.count("excluded_before_send") == 1
+
+
+def test_live_a_rollback_during_the_run_fences_completions_and_counts_every_edge(
+    scratch, tmp_path, monkeypatch
+):
+    """xreview r2 on #813. M6: a drawer with three edges and one with one: the committed rollback
+    reports 4 edges and 2 drawers. H1: a store fenced on the stamp it read before the rollback (none)
+    is refused a skip and an attempt afterwards, even after a re-mine cleared gw:rolled_back, and
+    writes no edge; fenced on the new stamp, it completes; while a rollback holds the tag's lock, the
+    completion is refused."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    from mempalace import kg_canonical_writepass as W
+    from mempalace.kg_canonical_vocab import CanonicalMapper
+
+    monkeypatch.setenv("PALACE_KG_CANONICAL_MAPPING", "1")
+    monkeypatch.setattr(W, "_mapper", CanonicalMapper(use_embeddings=False))
+    from mempalace import kg_gateway_runner as G
+
+    from test_kg_gateway_runner import make_cfg
+
+    cfg = make_cfg(tmp_path)
+    tag = G.extractor_tag(cfg.model, G.vocab_prompt_template())
+    me = "gw:test:fence"
+
+    def claim(drawer_id):
+        _sql(
+            scratch,
+            "INSERT INTO public.mempalace_kg_extraction_queue (drawer_id, wing, queued_at, started_at, "
+            "worker_id) VALUES (%s, 'work', NOW(), NOW(), %s) ON CONFLICT (drawer_id) DO UPDATE SET "
+            "started_at = NOW(), worker_id = EXCLUDED.worker_id, completed_at = NULL",
+            (drawer_id, me),
+        )
+
+    def remine(drawer_id):  # kg_writethrough's upsert: clears the error and the claim
+        _sql(
+            scratch,
+            "UPDATE public.mempalace_kg_extraction_queue SET queued_at = NOW(), started_at = NULL, "
+            "completed_at = NULL, error = NULL, worker_id = NULL WHERE drawer_id = %s",
+            (drawer_id,),
+        )
+
+    def row(drawer_id):
+        return _sql(
+            scratch,
+            "SELECT completed_at IS NOT NULL, error FROM public.mempalace_kg_extraction_queue "
+            "WHERE drawer_id = %s",
+            (drawer_id,),
+        )[0]
+
+    def edges():
+        got = _sql(
+            scratch,
+            f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() WHERE r.extractor = "
+            f"'{tag}' RETURN count(r) $$) AS (n agtype)",
+        )
+        return int(str(got[0][0]))
+
+    triples = {
+        "f-1": [("Alice", "Palace"), ("Bob", "Gateway"), ("Carol", "Runner")],
+        "f-2": [("Dave", "Ledger")],
+    }
+
+    async def go():
+        store = G.PgStore(DSN, cfg, me)
+        await store.open()
+        try:
+            store.set_fence(tag, await store.rollback_stamp(tag))  # as a run reads it at its start
+            assert store._fence == (tag, None)
+            for d, ts in triples.items():
+                claim(d)
+                items = [store.plan(G.Triple(s, "works_on", o), d, None, tag)[1] for s, o in ts]
+                assert await store.commit_attempt(d, items, len(items)) is True
+            assert edges() == 4
+            assert G.rollback(DSN, tag, commit=False) == {
+                "tag": tag,
+                "edges": 4,
+                "drawers": 2,
+                "deleted": False,
+            }
+            done = G.rollback(DSN, tag, commit=True)
+            assert (done["edges"], done["drawers"], done["requeued"]) == (4, 2, 2)
+            assert edges() == 0
+            # a re-mine of unchanged text clears gw:rolled_back; this run's fence still refuses
+            for d in triples:
+                remine(d)
+                claim(d)
+            with pytest.raises(G.RolledBackDuringRun):
+                await store.skip_unchanged("f-1", 3)
+            assert row("f-1") == (False, None)
+            items = [store.plan(G.Triple("Dave", "works_on", "Ledger"), "f-2", None, tag)[1]]
+            with pytest.raises(G.RolledBackDuringRun):
+                await store.commit_attempt("f-2", items, 1)
+            assert row("f-2") == (False, None) and edges() == 0
+            # a run that read the new stamp completes
+            store.set_fence(tag, await store.rollback_stamp(tag))
+            assert await store.skip_unchanged("f-1", 3) is True
+            assert row("f-1") == (True, "gw:skipped_unchanged")
+            # a rollback holding the tag's lock (exclusive) refuses the completion
+            import psycopg
+
+            with psycopg.connect(DSN, autocommit=True) as other:
+                assert other.execute(
+                    "SELECT pg_try_advisory_lock(%s)", (G.tag_lock_key(tag),)
+                ).fetchone()[0]
+                with pytest.raises(G.RolledBackDuringRun):
+                    await store.commit_attempt("f-2", items, 1)
+            assert row("f-2") == (False, None) and edges() == 0
+            assert await store.commit_attempt("f-2", items, 1) is True
+            assert edges() == 1
+        finally:
+            await store.close()
+
+    asyncio.run(go())
