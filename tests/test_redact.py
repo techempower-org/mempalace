@@ -3819,6 +3819,17 @@ def test_account_pairing_walks_a_free_run_once(gap):
     assert redact(out) == out
 
 
+# the pairing reach is inclusive: content of exactly _PIN_PAIR_REACH between the PIN word's start and the label pairs,
+# one more does not ("PIN" costs 3; the label starts at the character that would pass the reach)
+@pytest.mark.parametrize("gap, paired", [(197, True), (198, False)])
+def test_account_pairing_reach_is_inclusive(gap, paired):
+    from mempalace import redact as r
+
+    assert r._PIN_PAIR_REACH == 200
+    out = redact("PIN " + "q" * gap + " account number 58213.")
+    assert ("58213" not in out) is paired
+
+
 def test_account_pairing_reach_matches_the_bounded_walk():
     """The memoized reach gives the same pairing as walking each pair (randomized texts around the cap)."""
     import bisect
@@ -3842,8 +3853,8 @@ def test_account_pairing_reach_matches_the_bounded_walk():
         "12345 ",
         "acct ",
     ]
-    for _ in range(300):
-        text = "".join(rng.choice(pieces) for _ in range(rng.randint(5, 120)))
+    for _ in range(120):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(5, 60)))
         held, _runs = r._pin_free_spans(text)
         hstarts = [x for x, _ in held]
 

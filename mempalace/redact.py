@@ -2636,10 +2636,10 @@ def _pin_view(text: str) -> Tuple[str, Dict[int, int]]:
     return text, escapes
 
 
-def _pin_cost(text: str, a: int, b: int, cap: int, held_end) -> int:
-    """The content between a and b as the windows count it (whitespace, line breaks, separators, digits, escapes
-    and held spans cost nothing; an escaped backslash costs two), stopping once it passes cap (xreview r1 on
-    #812: the account pairing counts as the windows do)."""
+def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int | None"]:
+    """Walk the content from a toward b as the windows count it (whitespace, line breaks, separators, digits,
+    escapes and held spans cost nothing; an escaped backslash costs two). Returns the cost and, once it passes cap,
+    the index of the character that passed it (None if it never did before b)."""
     cost, i, n = 0, a, len(text)
     while i < b:
         c = text[i]
@@ -2651,7 +2651,7 @@ def _pin_cost(text: str, a: int, b: int, cap: int, held_end) -> int:
             if e == "\\":
                 cost += 2
                 if cost > cap:
-                    return cost
+                    return cost, i
                 i += 2
                 continue
         if c in "\\[":
@@ -2670,9 +2670,24 @@ def _pin_cost(text: str, a: int, b: int, cap: int, held_end) -> int:
             continue
         cost += 1
         if cost > cap:
-            return cost
+            return cost, i
         i += 1
-    return cost
+    return cost, None
+
+
+def _pin_cost(text: str, a: int, b: int, cap: int, held_end) -> int:
+    """The content between a and b as the windows count it, stopping once it passes cap (xreview r1 on #812: the
+    account pairing counts as the windows do)."""
+    return _pin_walk(text, a, b, cap, held_end)[0]
+
+
+def _pin_reach(text: str, a: int, cap: int, held_end) -> int:
+    """How far the content from a stays within cap: ``_pin_cost(text, a, b, cap, held_end) <= cap`` exactly when
+    ``b <= _pin_reach(text, a, cap, held_end)``. The walk from a is the same for every b (b only ends it), so one
+    walk answers every b; the account pairing keeps one per cue instead of walking each account back through the
+    same free run (CI on e36a517c: 4000 accounts after 100,000 spaces took 58 s)."""
+    over = _pin_walk(text, a, len(text), cap, held_end)[1]
+    return len(text) if over is None else over
 
 
 # a JSONL line: one that starts with an object and ends with its close (prose that starts with "[" is prose)
@@ -2752,14 +2767,18 @@ def _redact_pin_prose(original: str) -> str:
                 accounts.append((a, a, e, m.end()))
     # an account pairs with the nearest PIN word on either side within _PIN_PAIR_REACH of content, counted as the
     # windows count it (xreview r1 on #812: whitespace between them is free)
+    reach: Dict[int, int] = {}
+
+    def reach_from(cue: int) -> int:
+        if cue not in reach:
+            reach[cue] = _pin_reach(text, cue, _PIN_PAIR_REACH, held_end)
+        return reach[cue]
+
     for ms, a, e, me in accounts:
         k = bisect.bisect_left(cues, ms)
         if (
             (k < len(cues) and cues[k] < me)
-            or (
-                k > 0
-                and _pin_cost(text, cues[k - 1], ms, _PIN_PAIR_REACH, held_end) <= _PIN_PAIR_REACH
-            )
+            or (k > 0 and ms <= reach_from(cues[k - 1]))
             or (
                 k < len(cues)
                 and _pin_cost(text, me, cues[k], _PIN_PAIR_REACH, held_end) <= _PIN_PAIR_REACH
