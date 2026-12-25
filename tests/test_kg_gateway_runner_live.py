@@ -503,3 +503,31 @@ def test_live_a_rollback_during_the_run_fences_completions_and_counts_every_edge
             await store.close()
 
     asyncio.run(go())
+
+
+def test_live_a_rollback_stamp_always_moves_forward(scratch, tmp_path):
+    """r3 #3: the fence compares the stamp a run read with the tag's stamp now, so a later rollback must
+    never record a stamp equal to an earlier one, even when the database clock reads earlier (stepped
+    back): the stamp is strictly increasing per tag."""
+    from mempalace import kg_gateway_runner as G
+
+    from test_kg_gateway_runner import make_cfg
+
+    cfg = make_cfg(tmp_path)
+    tag = G.extractor_tag(cfg.model, G.vocab_prompt_template())
+    G.rollback(DSN, tag, commit=True)  # creates the table and a first stamp
+    future = "2099-01-01 00:00:00.000001+00"
+    _sql(
+        scratch,
+        "UPDATE public.mempalace_kg_gateway_rollbacks SET rolled_back_at = %s::timestamptz "
+        "WHERE tag = %s",
+        (future, tag),
+    )
+    G.rollback(DSN, tag, commit=True)
+    got = _sql(
+        scratch,
+        "SELECT rolled_back_at > %s::timestamptz FROM public.mempalace_kg_gateway_rollbacks "
+        "WHERE tag = %s",
+        (future, tag),
+    )
+    assert got == [(True,)], "a rollback recorded a stamp at or before an earlier one"

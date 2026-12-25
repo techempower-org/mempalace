@@ -2610,3 +2610,20 @@ def test_a_committed_rollback_counts_every_edge_it_deleted(monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg.sql", fake.sql)
     got = G.rollback("postgresql://u@127.0.0.1:1/none", "m/vocab-1234abcd", commit=True)
     assert got["edges"] == 4 and got["drawers"] == 2 and got["requeued"] == 2
+
+
+# ── xreview r3 on 1ea9b2f9, red first ─────────────────────────────────
+
+
+def test_a_fatal_is_not_masked_by_another_workers_stop(tmp_path):
+    """r3 #1: A sends; B's admission then finds the total cap reached (StopRun); A's reply is billed
+    above its reservation (Fatal). gather returns [Fatal, StopRun]: the run stops on the Fatal (exit 3,
+    its reason recorded), never on B's stop (exit 0)."""
+    h = Harness(tmp_path, [drawer(1), drawer(2)], script=[ok(TWO, pin=10**6)], concurrency=2)
+    doc = h.store.drawers["d0001"][0]
+    worst = h.runner.gate.worst_case(G.build_messages(h.runner.template, doc)[0]["content"])
+    h.cfg.total_cap_usd = worst * 1.5  # A's reservation fits; B's on top of it does not
+    h.store.queue = ["d0001", "d0002"]
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+    assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
+    assert len(h.http.calls) == 1
