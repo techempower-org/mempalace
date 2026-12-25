@@ -2295,19 +2295,28 @@ def test_process_file_cleans_partial_drawers_after_a_batch_upsert_failure(tmp_pa
                     for record in records
                     if record["metadata"]["source_file"] == where["source_file"]
                 ]
+            if where and "source_key" in where:
+                records = [
+                    record
+                    for record in records
+                    if record["metadata"].get("source_key") == where["source_key"]
+                ]
             page = records[offset : offset + (limit or len(records))]
             return {
                 "ids": [record["id"] for record in page],
                 "metadatas": [record["metadata"] for record in page],
             }
 
-        def delete(self, where=None):
-            source_file = where.get("source_file") if where else None
-            self.deleted_sources.append(source_file)
+        def delete(self, where=None, ids=None):
+            # the purge deletes by the source's key, then its keyless rows by id (row c06dd30a); this stand-in has
+            # no write boundary, so its rows carry no key and go by id
+            if ids is not None:
+                self.records = [record for record in self.records if record["id"] not in ids]
+                return
+            key = where.get("source_key") if where else None
+            self.deleted_sources.append(key)
             self.records = [
-                record
-                for record in self.records
-                if record["metadata"]["source_file"] != source_file
+                record for record in self.records if record["metadata"].get("source_key") != key
             ]
 
         def upsert(self, documents, ids, metadatas):
@@ -2347,7 +2356,9 @@ def test_process_file_cleans_partial_drawers_after_a_batch_upsert_failure(tmp_pa
             closets_col=closets,
         )
 
-    assert collection.deleted_sources == [str(source), str(source)]
+    from mempalace.ids import source_key
+
+    assert collection.deleted_sources == [source_key(str(source)), source_key(str(source))]
     assert collection.records == []
     assert closets.deleted_sources == [str(source)]
     assert file_already_mined(collection, str(source), check_mtime=True) is False

@@ -5,6 +5,12 @@ is stored with the PIN replaced. Every operation that then selected by the path 
 missed those rows: the failed-mine compensation left an incomplete file searchable, a re-mine did not
 see the file as mined, and a purge by path deleted nothing. Pre-existing (CodeRabbit on #812, review
 6502978925); red first.
+
+The model (Sen 02:41, after xreview r2 on #815): every drawer stores ``source_key``, the sha256 of the path as
+the miner knew it, which the write boundary keeps verbatim; every rebuild, purge and failure delete and the mined
+check go by literal ``source_key`` equality. A row without one (written before it existed) is found by its literal
+``source_file`` only, as main does. A legacy row stored under a redacted form with no key could be any file's
+whose path redacts the same: it is counted and reported, never deleted by guess.
 """
 
 from __future__ import annotations
@@ -130,16 +136,13 @@ def test_the_compensation_keeps_a_row_that_was_stored_before_its_batch(tmp_path,
     before = sorted(col.get(include=[])["ids"])
     assert len(before) == 3
     monkeypatch.setattr(miner, "file_already_mined", lambda *a, **k: False, raising=False)
-    real = miner.owned_source_ids
     calls = []
 
-    def owned_then_unavailable(collection, source_file, *a, **k):
+    def cleanup_unavailable(collection, source_file):
         calls.append(source_file)
-        if len(calls) > 1:
-            raise RuntimeError("source cleanup unavailable")
-        return real(collection, source_file, *a, **k)
+        raise RuntimeError("source cleanup unavailable")
 
-    monkeypatch.setattr(miner, "owned_source_ids", owned_then_unavailable)
+    monkeypatch.setattr(miner, "_purge_source", cleanup_unavailable)
 
     class FailFirstUpsert(CarriesJudged):
         def upsert(self, *, documents, ids, metadatas):
@@ -147,33 +150,10 @@ def test_the_compensation_keeps_a_row_that_was_stored_before_its_batch(tmp_path,
 
     with pytest.raises(RuntimeError, match="first-batch failure"):
         miner.process_file(src, tmp_path, FailFirstUpsert(col), "wing", ROOMS, "agent", False)
-    assert len(calls) == 2, "the source cleanup did not run after the compensation"
+    assert len(calls) == 1, "the source cleanup did not run after the compensation"
     assert sorted(col.get(include=[])["ids"]) == before, (
         "the compensation deleted a row stored before its batch"
     )
-
-
-def test_the_where_rewrite_covers_every_operator_and_is_idempotent():
-    from mempalace.backends.base import widen_path_where
-    from mempalace.redact import stored_identity
-
-    p = "/home/u/PIN 1234 notes.md"
-    s = stored_identity("source_file", p)
-    assert s != p
-    assert widen_path_where({"source_file": p}) == {"source_file": {"$in": [p, s]}}
-    assert widen_path_where({"source_file": {"$eq": p}}) == {"source_file": {"$in": [p, s]}}
-    assert widen_path_where({"source_file": {"$ne": p}}) == {"source_file": {"$nin": [p, s]}}
-    assert widen_path_where({"source_path": {"$in": [p, "/a/b.md"]}}) == {
-        "source_path": {"$in": [p, s, "/a/b.md"]}
-    }
-    nested = {"$and": [{"wing": "w"}, {"$or": [{"source_file": p}, {"room": "r"}]}]}
-    assert widen_path_where(nested) == {
-        "$and": [{"wing": "w"}, {"$or": [{"source_file": {"$in": [p, s]}}, {"room": "r"}]}]
-    }
-    once = widen_path_where({"source_file": p})
-    assert widen_path_where(once) == once
-    plain = {"source_file": "/a/b.md", "wing": "PIN 1234"}
-    assert widen_path_where(plain) is not None and widen_path_where(plain) == plain
 
 
 class PathDeleteFails(FailSecondUpsert):
@@ -301,21 +281,154 @@ def test_another_file_with_the_same_stored_form_does_not_make_this_one_mined(tmp
     assert file_already_mined(col, str(a), check_mtime=True) is False
 
 
-# stored_form_only names only the rows not stored under the path itself: the purge deletes those literally first,
-# and the id delete after it must not count on them (perturbation on the 01:5x fix)
-def test_stored_form_only_leaves_out_rows_stored_under_the_path(tmp_path, monkeypatch):
-    from mempalace.backends.judged import owned_source_ids
+def _key(path) -> str:
+    import hashlib
 
+    return hashlib.sha256(str(path).encode("utf-8")).hexdigest()
+
+
+# Sen 02:41 (model A): every drawer carries the key of the path the miner knew, and the write boundary keeps it
+def test_every_drawer_stores_the_key_of_its_path(tmp_path, monkeypatch):
     col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
     plain = tmp_path / "notes.md"
     plain.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
     _chunks(monkeypatch, 2)
-    miner.process_file(plain, tmp_path, col, "wing", ROOMS, "agent", False)
-    ids = sorted(col.get(include=[])["ids"])
-    assert len(ids) == 2
-    assert sorted(owned_source_ids(col, str(plain))) == ids
-    assert owned_source_ids(col, str(plain), stored_form_only=True) == []
+    for f in (src, plain):
+        miner.process_file(f, tmp_path, col, "wing", ROOMS, "agent", False)
+    got = col.get(include=["metadatas"])
+    keys = {m["source_key"] for m in got["metadatas"]}
+    assert keys == {_key(src), _key(plain)}
+
+
+def test_the_write_boundary_keys_a_row_from_the_path_it_is_given(tmp_path):
+    """The key is the boundary's, from source_file before redaction: a caller's own value is replaced."""
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    p = "/x/PIN 1234 notes.md"
+    col.upsert(
+        documents=["a garden note"],
+        ids=["d1"],
+        metadatas=[{"source_file": p, "wing": "w", "room": "r", "source_key": "0" * 64}],
+    )
+    assert col.get(ids=["d1"], include=["metadatas"])["metadatas"][0]["source_key"] == _key(p)
+
+
+def test_redaction_keeps_a_source_key_and_only_a_source_key():
+    from mempalace.redact import redact_metadatas
+
+    k = _key("/x/PIN 1234 notes.md")
+    assert redact_metadatas([{"source_key": k}])[0]["source_key"] == k
+    assert redact_metadatas([{"note": k}])[0]["note"] != k
+    assert redact_metadatas([{"source_key": "PIN 1234"}])[0]["source_key"] != "PIN 1234"
+
+
+# xreview r2 on #815 (finding 2): a real file named as another's redacted form ("PIN [redacted code] notes.md") is a
+# different source: neither one's rebuild deletes the other's rows, and neither is mined by the other's
+@pytest.mark.parametrize("judged", [False, True])
+def test_a_file_named_as_anothers_stored_form_is_another_source(tmp_path, monkeypatch, judged):
+    import os
+
+    from mempalace.palace import file_already_mined
+    from mempalace.redact import stored_identity
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = _source(tmp_path)
+    b = tmp_path / os.path.basename(stored_identity("source_file", str(a)))
+    assert b != a and stored_identity("source_file", str(b)) == str(b)
+    b.write_text("Other notes.\n" * 40, encoding="utf-8")
+    st = os.stat(a)
+    os.utime(b, (st.st_atime, st.st_mtime))
+    _chunks(monkeypatch, 2)
+    target = CarriesJudged(col) if judged else col
+    miner.process_file(a, tmp_path, target, "wing", ROOMS, "agent", False)
+    a_ids = sorted(col.get(include=[])["ids"])
+    assert file_already_mined(col, str(b), check_mtime=True) is False
+    miner.process_file(b, tmp_path, target, "wing", ROOMS, "agent", False)
+    assert sorted(col.get(ids=a_ids, include=[])["ids"]) == a_ids, "B's rebuild deleted A's rows"
+    b_ids = sorted(set(col.get(include=[])["ids"]) - set(a_ids))
+    os.utime(a, (st.st_atime + 60, st.st_mtime + 60))
+    miner.process_file(a, tmp_path, target, "wing", ROOMS, "agent", False)
+    assert sorted(col.get(ids=b_ids, include=[])["ids"]) == b_ids, "A's rebuild deleted B's rows"
+    assert col.count() == 4
+
+
+# xreview r2 on #815 (finding 3): a redacted wing makes the id un-rebuildable from metadata; the key does not care
+@pytest.mark.parametrize("judged", [False, True])
+def test_a_shrunk_file_in_a_redacted_wing_loses_its_tail(tmp_path, monkeypatch, judged):
+    import os
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
     src = _source(tmp_path)
+    _chunks(monkeypatch, 3)
+    miner.process_file(src, tmp_path, col, "PIN 2468", ROOMS, "agent", False)
+    assert col.count() == 3
+    assert {m["wing"] for m in col.get(include=["metadatas"])["metadatas"]} != {"PIN 2468"}
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    _chunks(monkeypatch, 2)
+    target = CarriesJudged(col) if judged else col
+    miner.process_file(src, tmp_path, target, "PIN 2468", ROOMS, "agent", False)
+    assert col.count() == 2, "the obsolete chunk is still stored"
+
+
+# xreview r2 on #815 (finding 4): a row of the source without chunk_index still goes with its source
+@pytest.mark.parametrize("judged", [False, True])
+def test_a_row_without_chunk_index_goes_with_its_source(tmp_path, monkeypatch, judged):
+    import os
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    _chunks(monkeypatch, 2)
     miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
-    rewritten = sorted(set(col.get(include=[])["ids"]) - set(ids))
-    assert sorted(owned_source_ids(col, str(src), stored_form_only=True)) == rewritten
+    col.upsert(
+        documents=["an old summary of the garden notes"],
+        ids=["legacy-summary"],
+        metadatas=[{"source_file": str(src), "wing": "wing", "room": "general"}],
+    )
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    target = CarriesJudged(col) if judged else col
+    miner.process_file(src, tmp_path, target, "wing", ROOMS, "agent", False)
+    assert col.get(ids=["legacy-summary"], include=[])["ids"] == []
+    assert col.count() == 2
+
+
+# Sen 02:41: a legacy row under a redacted form with no key could be any file's; it is counted and reported, and
+# never deleted by guess. Rows written before source_key are simulated by writing with the keying turned off
+@pytest.mark.parametrize("judged", [False, True])
+def test_legacy_rows_under_a_redacted_form_are_counted_never_deleted(
+    tmp_path, monkeypatch, judged, caplog
+):
+    import logging
+    import os
+
+    from mempalace.backends import base
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    _chunks(monkeypatch, 3)
+    monkeypatch.setattr(base, "_with_source_keys", lambda metadatas, replace=True: metadatas)
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
+    monkeypatch.undo()
+    legacy = sorted(col.get(include=[])["ids"])
+    assert len(legacy) == 3
+    assert not any("source_key" in m for m in col.get(include=["metadatas"])["metadatas"])
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    _chunks(monkeypatch, 2)
+    target = CarriesJudged(col) if judged else col
+    with caplog.at_level(logging.WARNING):
+        miner.process_file(src, tmp_path, target, "wing", ROOMS, "agent", False)
+    assert sorted(col.get(ids=legacy, include=[])["ids"]) == legacy, (
+        "a legacy row was deleted by guess"
+    )
+    reports = [r.getMessage() for r in caplog.records if "legacy row(s)" in r.getMessage()]
+    assert any("3 legacy row(s)" in m for m in reports), [r.getMessage() for r in caplog.records]
+    # the report names the key's prefix, never the path (main's room-taxonomy warning logs the path on its own)
+    assert not any(str(src) in m or src.name in m for m in reports), "the report names the path"
+
+
+def test_postgres_indexes_the_source_key():
+    from mempalace.backends import postgres
+
+    assert "source_key" in postgres.LOOKUP_INDEX_KEYS
