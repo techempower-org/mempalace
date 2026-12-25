@@ -8,33 +8,34 @@ area: Security
 summary: a PIN word or account label written with an escaped letter in a raw JSONL line is found, and no placeholder is made from decoded escapes
 body: |
   Split from #812 (Flow 2b8610af: the gap is on main). In a raw JSONL line the
-  prose PIN pass (redact-pin-every-digit) read only an escape of a decimal
-  digit as its character; any other "\uXXXX" escape was held whole, so a PIN
+  prose PIN pass (redact-pin-every-digit) reads only an escape of a decimal
+  digit as its character; any other "\uXXXX" escape is held whole, so a PIN
   word or an account label with an escaped letter ("\u0050IN: 4821",
   "Account \u004Eo. 123456") was not found and its PIN and account stayed.
-  Every escape is now decoded to its character for the cue and the walks
-  (one that would change how the line reads, a quote, backslash, control
-  character or lone surrogate, stays a held escape), so the label is found
-  and its numbers are taken. Decoding must not make a
-  held span: a placeholder whose brackets or letters came from escapes
-  ("\u005bredacted code 4821\u005d", "[\u0072edacted code 4821]") would hold
-  the PIN inside it. A "[" is read as a plain character, at the same
-  position, when the span from it through the first "]" after it holds a
-  decoded character; a placeholder match is such a span, so none holding a
-  decoded character is left, and none is made by the change: an outer "["
-  reaching the same "]" holds the same decoded character, so it changes too
-  ("\u005bredacted x \u005bredacted code 4821]", xreview r6 on #812). A
-  placeholder written as itself is still held, its digits kept. Nor is an
-  identifier made by decoding: a token holding a decoded character is none,
-  so a PIN glued through escapes into hex is taken, and neither is a drawer
-  reference whose prefix holds one ("drawer_a_b\u005f4821abcdefab", xreview
-  r1 on #818). A decoded character costs the windows and the account pairing
-  nothing, as the held escape did before (a decoded digit is still taken), so
-  escaped letters never use up a PIN's window (xreview r2 on #818: 10,000
-  "\u0078" before a PIN). The escapes the pass still holds keep their cost
-  (161 escaped quotes, backslashes or controls before a PIN). The bracket scan
-  is linear: the brackets and the decoded positions are walked once each.
-tests: test_redact.py (red first at #812's reverted head bc13e22d: an escaped letter in a PIN word and in an account label, escaped uppercase PIN, an escaped bracket or letter forging a placeholder, an escaped closing bracket, a written placeholder beside decoded escapes kept held, decoded tokens never identifiers, the held-escape cost checks; the nested placeholder, escaped outer and literal outer, which pass at the base as on main and go red against the match-only rule of #812's f8fe36d3; xreview r1 on #818: a decoded escape in a drawer reference's prefix, with a written-reference control; xreview r2 on #818: decoded escapes before and after a PIN, 10,000 of them, and an account two paragraphs past the window that only the pairing reaches, with a written-letters control)
+  The pass now reads each line twice and takes every span either reading
+  takes. The first reading is #812's, unchanged. The second, only for a line
+  with an escape, reads every escape as the character it spells (one that
+  would change how the line reads, a quote, backslash, control character or
+  lone surrogate, stays held), so the label is found and its numbers are
+  taken; it reads the line as the plain text it spells, a decoded letter
+  costing a window what a letter does. So the pass takes everything #812's
+  takes, by construction (xreview r1-r3 on #818 found decoded escapes that
+  made an identifier, used up a window and hid a PIN word glued to a decoded
+  letter; each is taken by the first reading). The second reading makes no
+  held span from decoded escapes: a "[" is read as a plain character, at the
+  same position, when the span from it through the first "]" after it holds
+  a decoded character, so no placeholder whose brackets or letters came from
+  escapes holds a PIN ("\u005bredacted code 4821\u005d", "[\u0072edacted
+  code 4821]"), an outer "[" reaching the same "]" changes too
+  ("\u005bredacted x \u005bredacted code 4821]", xreview r6 on #812), and a
+  placeholder written as itself is still held, its digits kept; a token
+  holding a decoded character is no identifier, nor is a drawer reference
+  whose prefix holds one ("drawer_a_b\u005f4821abcdefab"). Bound: a PIN word
+  found only by the second reading (an escaped letter in it) has the window
+  plain text would give it, so decoded letters between it and its PIN count
+  as letters. The bracket scan is linear, and each reading is as linear as
+  #812's pass; a line with an escape is read twice.
+tests: test_redact.py (red first at #812's reverted head bc13e22d: an escaped letter in a PIN word and in an account label, escaped uppercase PIN, an escaped bracket or letter forging a placeholder, an escaped closing bracket, a written placeholder beside decoded escapes kept held, decoded tokens never identifiers, the held-escape cost checks; the nested placeholder, escaped outer and literal outer, which pass at the base as on main and go red against the match-only rule of #812's f8fe36d3; xreview r1 on #818: a decoded escape in a drawer reference's prefix, with a written-reference control; xreview r2 on #818: decoded escapes before and after a PIN, 10,000 of them, and an account two paragraphs past the window that only the pairing reaches, with a written-letters control; xreview r3 on #818: a decoded letter glued to a PIN word or label, and decoded account labels before a PIN scaling linearly)
 files:
 - mempalace/redact.py
 - tests/test_redact.py
