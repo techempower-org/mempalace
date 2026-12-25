@@ -63,11 +63,12 @@ moment. A call whose slot was taken meanwhile is removed unsent and admitted aga
 calls are started by the runner in one 60 s window. That bounds when the runner starts a request, not when its
 bytes reach the gateway: the HTTP client may still wait for a connection after the start. Prices and caps must be
 finite and above 0. A 429 or another 4xx settles at 0. Because of the reservation, the caps
-hold with calls in flight and across restarts.
+hold with calls in flight and across restarts, within the bounds below.
 
 - **Bound: the settled cost is what `usage` reports.** A call settles to `prompt_tokens` and
-  `completion_tokens` at the configured prices. Billed tokens the response shows outside them keep the
-  reservation (above); tokens a gateway bills and reports nowhere in `usage` are not seen, so the
+  `completion_tokens` at the configured prices. Billed tokens shown in the fields named above
+  (`total_tokens`, `reasoning_tokens`, `cached_tokens`, the cache-write counts) keep the reservation; any
+  other field in `usage` is not read, and tokens a gateway bills and reports nowhere are not seen, so the
   gateway key's own budget stays the outer cap.
 - **Bound: spend counts against the day the call was admitted** (in `DAY_TZ`). A call admitted just
   before midnight and billed after it counts against the earlier day, so the spend a gateway bills on one
@@ -125,6 +126,10 @@ systemctl --user daemon-reload
 The CLI reads its settings from the environment, as the unit does from its `EnvironmentFile`. To
 run it by hand with the same settings, load the file in a subshell:
 
+This sources the file as shell code, while systemd's `EnvironmentFile` has its own parser: the two
+read `$`, backslashes, backticks and quotes differently. Keep values plain (no `$`, backslash, backtick or
+quote), or check `kg --check` and `systemctl --user show -p Environment` agree, before trusting the by-hand run.
+
 ```bash
 kg() { ( set -a; . ~/.config/mempalace/kg-gateway.env; set +a; mempalace-kg-gateway "$@" ); }
 kg --check        # reads config + ledger; makes no call
@@ -163,4 +168,6 @@ kg --rollback-edges --commit   # refused (exit 2) while any runner still holds t
 The rollback deletes edges whose `extractor` equals the current tag, and nothing else. Entities
 stay, because other edges may share them. Queue rows keep their marks. It also clears every
 unchanged-text record the ledger holds under that tag (parse failures included), so any re-queued
-drawer is extracted again instead of skipped.
+drawer is extracted again instead of skipped. The edge delete commits in the graph before the ledger is
+cleared; if the command stops between the two, run it again: it finds no edges left and clears the
+records.

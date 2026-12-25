@@ -34,7 +34,9 @@ The spend ledger (SQLite) reserves each call's worst case before it is sent. The
 every prompt byte as one input token plus ``max_tokens`` out, at the configured price. When the
 response comes back, the call settles at the price applied to the response's ``usage``. A
 timeout, a transport error, a 5xx or a missing ``usage`` settles at the reservation, because the
-call may have been billed. The caps therefore hold with calls in flight and across restarts.
+call may have been billed. The caps therefore hold with calls in flight and across restarts, within two
+bounds: usage a gateway bills but does not report in the fields checked is not seen, and a call counts on the
+day it was confirmed (see docs/kg-gateway-runner.md). The gateway key's own budget stays the outer cap.
 
 A reply that does not parse as a JSON array is retried once. A second failure marks the row done
 with ``error='gw:parse_failed'`` and writes no triples. Excluded drawers are never sent; they are
@@ -425,7 +427,8 @@ def __init__(self, cfg: Config, store: Any, client: GatewayClient, ledger: Ledge
 async def call(self, messages: List[dict], fp: str, recheck: Optional[Callable[[], Awaitable[Optional[str]]]] = None) -> Reply
 ```
 
-One guarded call: admit (guards + reservation), check the drawer again, send, settle.
+One guarded call: admit (guards + reservation), check the drawer again when the caller passes
+``recheck`` (``process`` always does; without it the call sends the text it was given), send, settle.
 
 ``recheck`` runs after the admission (the pacer wait included) and right before the send, so a
 drawer judged secret, moved to a skip wing or private path, or edited while it waited is not sent

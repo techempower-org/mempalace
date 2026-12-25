@@ -1663,7 +1663,9 @@ def test_a_private_prefix_through_a_symlink_then_dotdot_resolves_the_link_first(
     (tmp_path / "conf").mkdir()
     (tmp_path / "conf" / "link").symlink_to(target)
     env = full_env(tmp_path)
-    env["MEMPALACE_KG_GW_PRIVATE_PATH_PREFIXES"] = str(tmp_path / "conf" / "link" / ".." / "private")
+    env["MEMPALACE_KG_GW_PRIVATE_PATH_PREFIXES"] = str(
+        tmp_path / "conf" / "link" / ".." / "private"
+    )
     cfg = G.Config.from_env(env)
     stored = str(tmp_path / "target" / "private" / "notes.md")  # where the link's ".." really leads
     assert G.exclusion("t", {"source_file": stored}, "work", cfg) == "private_path"

@@ -41,7 +41,7 @@ body: |
   relations are written (a predicate mapping to other is dropped and
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
-tests: 143 (test_kg_gateway_runner.py 142, test_kg_gateway_runner_live.py 1)
+tests: 153 (test_kg_gateway_runner.py 152, test_kg_gateway_runner_live.py 1)
 files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_triple_worker.py

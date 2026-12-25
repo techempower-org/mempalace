@@ -30,7 +30,9 @@ The spend ledger (SQLite) reserves each call's worst case before it is sent. The
 every prompt byte as one input token plus ``max_tokens`` out, at the configured price. When the
 response comes back, the call settles at the price applied to the response's ``usage``. A
 timeout, a transport error, a 5xx or a missing ``usage`` settles at the reservation, because the
-call may have been billed. The caps therefore hold with calls in flight and across restarts.
+call may have been billed. The caps therefore hold with calls in flight and across restarts, within two
+bounds: usage a gateway bills but does not report in the fields checked is not seen, and a call counts on the
+day it was confirmed (see docs/kg-gateway-runner.md). The gateway key's own budget stays the outer cap.
 
 A reply that does not parse as a JSON array is retried once. A second failure marks the row done
 with ``error='gw:parse_failed'`` and writes no triples. Excluded drawers are never sent; they are
@@ -253,6 +255,13 @@ class Config:
             except ValueError as e:
                 raise ConfigError(f"{ENV_PREFIX}{name} is not a number") from e
 
+        def whole(name: str) -> int:
+            # int() of inf or nan raises outside num() (CodeRabbit on #722): a config error like any other
+            v = num(name)
+            if not math.isfinite(v):
+                raise ConfigError(f"{ENV_PREFIX}{name} must be a finite number")
+            return int(v)
+
         state_dir, stop_file = state_paths(env)
         # Private wings are deployment config, never built in. At least one source is required, and a
         # named file must exist: exclusions fail closed.
@@ -284,10 +293,8 @@ class Config:
             state_dir=state_dir,
             stop_file=stop_file,
             day_tz=get("DAY_TZ", False, "UTC"),  # type: ignore[arg-type]
-            rate_per_min=int(num("RATE_PER_MIN"))
-            if get("RATE_PER_MIN", False)
-            else MAX_RATE_PER_MIN,
-            concurrency=int(num("CONCURRENCY")) if get("CONCURRENCY", False) else MAX_CONCURRENCY,
+            rate_per_min=whole("RATE_PER_MIN") if get("RATE_PER_MIN", False) else MAX_RATE_PER_MIN,
+            concurrency=whole("CONCURRENCY") if get("CONCURRENCY", False) else MAX_CONCURRENCY,
             skip_wings=frozenset(skip),
             private_path_prefixes=prefixes,
             disable_thinking=(get("DISABLE_THINKING", False, "1") not in ("0", "false", "no")),
@@ -297,13 +304,15 @@ class Config:
 
 def _private_prefixes(spec: str) -> Tuple[str, ...]:
     """Each prefix as given (``~`` expanded, normalised) and resolved through symlinks: the miner
-    stores resolved paths, so a symlinked or ``..`` prefix must still match them."""
+    stores resolved paths, so a symlinked or ``..`` prefix must still match them. The link is resolved
+    before ``..`` is applied, as the kernel does: normalising first would drop ``link/..`` and name a
+    directory the link does not lead to (CodeRabbit on #722)."""
     out: List[str] = []
     for p in spec.split(":"):
         if not p.strip():
             continue
-        given = os.path.normpath(os.path.expanduser(p.strip()))
-        for form in (given, os.path.realpath(given)):
+        given = os.path.expanduser(p.strip())
+        for form in (os.path.normpath(given), os.path.realpath(given)):
             if form not in out:
                 out.append(form)
     return tuple(out)
@@ -955,8 +964,8 @@ def exclusion(doc: str, meta: dict, wing: Optional[str], cfg: Config) -> Optiona
         return "judged_secret"
     src = str(meta.get("source_file") or "")
     if src:
-        expanded = os.path.normpath(os.path.expanduser(src))
-        forms = {expanded, os.path.realpath(expanded)}
+        expanded = os.path.expanduser(src)  # resolved before ".." is applied, as for the prefixes
+        forms = {os.path.normpath(expanded), os.path.realpath(expanded)}
         for prefix in cfg.private_path_prefixes:
             root = prefix.rstrip("/") or "/"
             for form in forms:
@@ -1080,7 +1089,8 @@ class Runner:
         fp: str,
         recheck: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
     ) -> Reply:
-        """One guarded call: admit (guards + reservation), check the drawer again, send, settle.
+        """One guarded call: admit (guards + reservation), check the drawer again when the caller passes
+        ``recheck`` (``process`` always does; without it the call sends the text it was given), send, settle.
 
         ``recheck`` runs after the admission (the pacer wait included) and right before the send, so a
         drawer judged secret, moved to a skip wing or private path, or edited while it waited is not sent

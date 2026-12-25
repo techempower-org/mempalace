@@ -782,7 +782,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
 
-  *Tests:* 143 (test_kg_gateway_runner.py 142, test_kg_gateway_runner_live.py 1)
+  *Tests:* 153 (test_kg_gateway_runner.py 152, test_kg_gateway_runner_live.py 1)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 
