@@ -237,17 +237,28 @@ def file_already_mined(
         # Tracks, per matching stored_mtime group, how many drawers have
         # been seen so far toward that group's own chunk_total (#21).
         group_counts: dict = {}
+        # A project file whose path the write boundary rewrote (a PIN cue in its name) is stored under the
+        # redacted form: the read widens to it, and keeps only the rows this path owns, since another file can
+        # share the form (row c06dd30a; CodeRabbit on 7fad8e4d). Conversation scopes keep the literal read.
+        from mempalace.backends.base import widen_path_where
+        from mempalace.ids import drawer_owned_by
+
+        where = {"source_file": source_file}
+        if extract_mode is None:
+            where = widen_path_where(where)
         while True:
             results = collection.get(
-                where={"source_file": source_file},
+                where=where,
                 limit=1000,
                 offset=offset,
                 include=["metadatas"],
             )
             ids = results.get("ids") or []
             metadatas = results.get("metadatas") or []
-            for meta in metadatas:
+            for rid, meta in zip(ids, metadatas):
                 meta = meta or {}
+                if extract_mode is None and not drawer_owned_by(source_file, rid, meta):
+                    continue
                 # extract_mode scoping (was the existing ``else`` branch):
                 if extract_mode is not None and not _metadata_matches_extract_mode(
                     meta, extract_mode

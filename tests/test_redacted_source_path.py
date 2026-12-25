@@ -118,23 +118,39 @@ def test_a_changed_file_whose_path_was_rewritten_mines_again(tmp_path, monkeypat
     assert col.count() == 2
 
 
-# Sen 00:15: the failed-mine cleanup removes only the ids that were absent before their batch, so a row an
-# earlier run stored under one of this run's ids is never deleted by it
-def test_a_failed_mine_keeps_a_row_that_was_stored_before_its_batch(tmp_path, monkeypatch):
+# Sen 00:15 (xreview r1 on #815, finding 2): the by-id compensation removes only the ids that were absent before
+# their batch, so an upsert that raised before writing never deletes a row an earlier run stored under one of its
+# ids. Isolated here: the rebuild keeps the reused ids (as on postgres), and the source's own cleanup, which runs
+# after the compensation and removes every row of the source as for any path, is unavailable
+def test_the_compensation_keeps_a_row_that_was_stored_before_its_batch(tmp_path, monkeypatch):
     col = get_collection(str(tmp_path / "palace"), create=True)
     src = _source(tmp_path)
     _chunks(monkeypatch, 3)
     miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
-    before = col.get(include=[])["ids"]
+    before = sorted(col.get(include=[])["ids"])
     assert len(before) == 3
-    monkeypatch.setattr(miner, "DRAWER_UPSERT_BATCH_SIZE", 2)
     monkeypatch.setattr(miner, "file_already_mined", lambda *a, **k: False, raising=False)
-    proxy = FailSecondUpsert(col)
-    with pytest.raises(RuntimeError, match="second-batch failure"):
-        miner.process_file(src, tmp_path, proxy, "wing", ROOMS, "agent", False)
-    assert set(proxy.written) <= set(before)
-    left = col.get(ids=proxy.written, include=[])["ids"]
-    assert sorted(left) == sorted(proxy.written), "a row stored before its batch was deleted"
+    real = miner.owned_source_ids
+    calls = []
+
+    def owned_then_unavailable(collection, source_file, *a, **k):
+        calls.append(source_file)
+        if len(calls) > 1:
+            raise RuntimeError("source cleanup unavailable")
+        return real(collection, source_file, *a, **k)
+
+    monkeypatch.setattr(miner, "owned_source_ids", owned_then_unavailable)
+
+    class FailFirstUpsert(CarriesJudged):
+        def upsert(self, *, documents, ids, metadatas):
+            raise RuntimeError("simulated first-batch failure, nothing written")
+
+    with pytest.raises(RuntimeError, match="first-batch failure"):
+        miner.process_file(src, tmp_path, FailFirstUpsert(col), "wing", ROOMS, "agent", False)
+    assert len(calls) == 2, "the source cleanup did not run after the compensation"
+    assert sorted(col.get(include=[])["ids"]) == before, (
+        "the compensation deleted a row stored before its batch"
+    )
 
 
 def test_the_where_rewrite_covers_every_operator_and_is_idempotent():
@@ -267,9 +283,7 @@ def test_a_failed_re_mine_whose_path_was_rewritten_leaves_no_mixed_rows(tmp_path
 
 # a widened read that decides a skip is owned too: another file with the same stored form and the same mtime does
 # not make this one look mined
-def test_another_file_with_the_same_stored_form_does_not_make_this_one_mined(
-    tmp_path, monkeypatch
-):
+def test_another_file_with_the_same_stored_form_does_not_make_this_one_mined(tmp_path, monkeypatch):
     import os
 
     from mempalace.palace import file_already_mined
@@ -285,3 +299,23 @@ def test_another_file_with_the_same_stored_form_does_not_make_this_one_mined(
     os.utime(a, (st.st_atime, st.st_mtime))
     assert file_already_mined(col, str(b), check_mtime=True) is True
     assert file_already_mined(col, str(a), check_mtime=True) is False
+
+
+# stored_form_only names only the rows not stored under the path itself: the purge deletes those literally first,
+# and the id delete after it must not count on them (perturbation on the 01:5x fix)
+def test_stored_form_only_leaves_out_rows_stored_under_the_path(tmp_path, monkeypatch):
+    from mempalace.backends.judged import owned_source_ids
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    plain = tmp_path / "notes.md"
+    plain.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    _chunks(monkeypatch, 2)
+    miner.process_file(plain, tmp_path, col, "wing", ROOMS, "agent", False)
+    ids = sorted(col.get(include=[])["ids"])
+    assert len(ids) == 2
+    assert sorted(owned_source_ids(col, str(plain))) == ids
+    assert owned_source_ids(col, str(plain), stored_form_only=True) == []
+    src = _source(tmp_path)
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
+    rewritten = sorted(set(col.get(include=[])["ids"]) - set(ids))
+    assert sorted(owned_source_ids(col, str(src), stored_form_only=True)) == rewritten

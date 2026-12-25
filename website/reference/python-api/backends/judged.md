@@ -69,6 +69,19 @@ def source_ids(collection: Any, where: dict, page: int = 1000) -> list
 
 Every id matching ``where``, read page by page; raises when an answer does not line up.
 
+### `owned_source_ids`
+
+```python
+def owned_source_ids(collection: Any, source_file: str, page: int = 1000, stored_form_only: bool = False) -> list
+```
+
+Every id of ``source_file``'s own drawers, read page by page: the rows stored under the path and under
+its redacted stored form (:func:`mempalace.backends.base.widen_path_where`), kept only where
+:func:`mempalace.ids.drawer_owned_by` holds, so a delete by these ids never reaches another file whose
+path redacts to the same form (row c06dd30a; Sen 01:12). With ``stored_form_only``, only the rows not
+stored under the path itself (for a caller that has deleted those literally). Raises when an answer does
+not line up.
+
 ### `carry_from_snapshot`
 
 ```python

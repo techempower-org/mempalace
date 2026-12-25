@@ -24,30 +24,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **reads, re-mine and failed-mine cleanup reach a source file whose stored path was redacted; deletes stay literal** (`HEAD` — pending resolution)
+- **a re-mine, a shrinking or failed re-mine and the mined check reach a source file whose stored path was redacted; reads by path stay literal and deletes never reach another file** (`HEAD` — pending resolution)
   The write boundary redacts metadata, source_file included, so a path whose
   name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
   operation that then selected by the path as the miner knows it missed those
   rows: a failed mine left its first batches searchable, file_already_mined
-  never saw the file as mined (it was mined again every run), and the
-  collision guard refused a re-mine of the file (row c06dd30a; CodeRabbit on
-  #812). Three changes: the failed-mine cleanup deletes the ids that run
-  created (those absent before their batch), then the path as before; every
-  read method taking a where (get, query, count_where, get_all_metadata,
-  get_all_rows, get_recent, facet_counts, lexical_search) matches a
-  source_file or source_path condition against the given path and its stored
-  form (mempalace.redact.stored_identity), across $eq, $ne, $in, $nin, $and
-  and $or; and the collision guard compares source_file in its stored form
-  (the drawer id is a hash of the real path, so two files never meet there).
-  Deletes are never widened: two paths can share one stored form ("PIN 1234
-  notes.md" and "PIN 5678 notes.md"), so a delete by one must never reach the
-  other (xreview r1 on #815, Sen 00:15). A purge by path therefore still
-  misses a redacted file's rows; the 12 quarantined drawers re-mine from
-  #812's output. A row stored before the rule still matches the given path.
-  The rewrite is idempotent.
+  never saw the file as mined (it was mined again every run), a re-mine kept
+  a shrunk file's obsolete tail, and the collision guard refused a re-mine of
+  the file (row c06dd30a; CodeRabbit on #812). Two paths can share one stored
+  form ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a stored form is no
+  identity: reads by path stay literal by default, and any read whose result
+  feeds a delete must not reach another file (xreview r1 on #815; Sen 00:15
+  and 01:12; CodeRabbit on 7fad8e4d). A source's own rows are those stored
+  under its path, and those stored under its redacted form whose drawer id its
+  path gives for the row's wing, room and chunk_index
+  (mempalace.ids.drawer_owned_by; mempalace.backends.judged.owned_source_ids,
+  which widens one read with mempalace.backends.base.widen_path_where and
+  keeps only those). The rebuild purge and the failed-mine cleanup delete the
+  path literally as before, then the source's own stored-form rows by id; the
+  postgres rebuild deletes the source's own ids the fresh chunks do not
+  reuse. The failed-mine compensation first deletes the ids that run created
+  (those absent before their batch). file_already_mined widens its read for a
+  project file and counts only the rows the path owns; conversation scopes
+  keep the literal read. The collision guard compares source_file in its
+  stored form (the drawer id is a hash of the real path, so two files never
+  meet there). A purge by path, a delete by path and every other read stay
+  literal: a purge's preview counts only what its delete removes, so a
+  redacted file's rows are purged by their stored path; the 12 quarantined
+  drawers re-mine from #812's output.
 
-  *Tests:* test_redacted_source_path.py (8 tests — the stored path differs; a failed mine removes every drawer it wrote, also when the path delete fails, and keeps a row stored before its batch; a mined file is seen as mined; a delete by one path never reaches another with the same stored form; a changed file whose path was rewritten mines again; the where rewrite over every operator and idempotent); test_miner.py (the batch-failure fake takes ids, as the real get does)
-  *Files:* `mempalace/backends/base.py`, `mempalace/collision_scan.py`, `mempalace/miner.py`, `mempalace/redact.py`, `tests/test_miner.py`, `tests/test_redacted_source_path.py`
+  *Tests:* test_redacted_source_path.py (15 tests — the stored path differs; a failed mine removes every drawer it wrote, also when the path delete fails; the compensation keeps a row stored before its batch; a mined file is seen as mined, and another file with the same stored form does not make it so; a delete or a read by one path never reaches another with the same stored form; a rebuild never deletes another file's rows; a changed file whose path was rewritten mines again, and a shrunk one loses its obsolete tail on both rebuild paths; a failed re-mine leaves no mixed rows; the where rewrite over every operator and idempotent; the stored-form-only ids leave out rows stored under the path); test_miner.py (the batch-failure fake takes ids, as the real get does)
+  *Files:* `mempalace/backends/base.py`, `mempalace/backends/judged.py`, `mempalace/collision_scan.py`, `mempalace/ids.py`, `mempalace/miner.py`, `mempalace/palace/mined.py`, `mempalace/redact.py`, `tests/test_miner.py`, `tests/test_redacted_source_path.py`
 
 
 - **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))

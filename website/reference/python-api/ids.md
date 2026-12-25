@@ -32,6 +32,17 @@ prevents the classic ``"/a1" + "23" == "/a" + "123"`` collision.
 Returns ``drawer_&#123;wing}_&#123;room}_&#123;hash24}`` where hash24 is the first
 24 hex chars of SHA-256 over the delimited input.
 
+### `drawer_owned_by`
+
+```python
+def drawer_owned_by(source_file: str, drawer_id: str, meta: dict | None) -> bool
+```
+
+Whether a drawer is ``source_file``'s own (row c06dd30a; Sen 01:12): its stored ``source_file`` is the
+path itself, or its id is the one :func:`make_drawer_id_from_chunk` gives this path for the row's own
+wing, room and chunk_index. A row found by a path's redacted stored form alone is not proof: two paths
+can share that form ("PIN 1234 notes.md", "PIN 5678 notes.md"), and their ids differ.
+
 ### `make_drawer_id_from_content`
 
 ```python

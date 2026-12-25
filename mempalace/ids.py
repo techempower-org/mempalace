@@ -68,6 +68,22 @@ def make_drawer_id_from_chunk(wing: str, room: str, source_file: str, chunk_inde
     )
 
 
+def drawer_owned_by(source_file: str, drawer_id: str, meta: dict | None) -> bool:
+    """Whether a drawer is ``source_file``'s own (row c06dd30a; Sen 01:12): its stored ``source_file`` is the
+    path itself, or its id is the one :func:`make_drawer_id_from_chunk` gives this path for the row's own
+    wing, room and chunk_index. A row found by a path's redacted stored form alone is not proof: two paths
+    can share that form ("PIN 1234 notes.md", "PIN 5678 notes.md"), and their ids differ."""
+    meta = meta or {}
+    if meta.get("source_file") == source_file:
+        return True
+    wing, room, chunk_index = meta.get("wing"), meta.get("room"), meta.get("chunk_index")
+    if not (isinstance(wing, str) and isinstance(room, str)):
+        return False
+    if isinstance(chunk_index, bool) or not isinstance(chunk_index, int):
+        return False
+    return drawer_id == make_drawer_id_from_chunk(wing, room, source_file, chunk_index)
+
+
 def make_drawer_id_from_content(wing: str, room: str, content: str) -> str:
     """Drawer ID for the MCP ``add_drawer`` tool path.
 

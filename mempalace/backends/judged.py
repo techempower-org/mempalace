@@ -131,6 +131,38 @@ def source_ids(collection: Any, where: dict, page: int = 1000) -> list:
         offset += page
 
 
+def owned_source_ids(
+    collection: Any, source_file: str, page: int = 1000, stored_form_only: bool = False
+) -> list:
+    """Every id of ``source_file``'s own drawers, read page by page: the rows stored under the path and under
+    its redacted stored form (:func:`mempalace.backends.base.widen_path_where`), kept only where
+    :func:`mempalace.ids.drawer_owned_by` holds, so a delete by these ids never reaches another file whose
+    path redacts to the same form (row c06dd30a; Sen 01:12). With ``stored_form_only``, only the rows not
+    stored under the path itself (for a caller that has deleted those literally). Raises when an answer does
+    not line up."""
+    from ..ids import drawer_owned_by
+    from .base import widen_path_where
+
+    where = widen_path_where({"source_file": source_file})
+    out: list = []
+    offset = 0
+    while True:
+        ids, _docs, metas = _rows(
+            collection.get(where=where, include=["metadatas"], limit=page, offset=offset)
+        )
+        if len(metas) != len(ids):
+            raise ValueError("owned source ids: metadata does not line up with ids")
+        out.extend(
+            i
+            for i, m in zip(ids, metas)
+            if drawer_owned_by(source_file, i, m)
+            and not (stored_form_only and (m or {}).get("source_file") == source_file)
+        )
+        if len(ids) < page:
+            return out
+        offset += page
+
+
 def carry_from_snapshot(snapshot: dict, ids: list, documents: list, metadatas: list) -> list:
     """Apply :func:`carry_judged` to fresh rows whose id is in a :func:`snapshot_judged` answer.
 

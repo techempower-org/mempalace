@@ -642,4 +642,6 @@ Initialize last_modified from filed_at without mutating caller data.
 def widen_path_where(where)
 ```
 
-``where`` with each source_file/source_path condition matching the stored form too.
+``where`` with each source_file/source_path condition matching the stored form too. For a read whose
+rows the caller then filters to the ones a source owns; never for a delete, or a read that feeds one
+unfiltered.

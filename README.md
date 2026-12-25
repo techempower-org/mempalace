@@ -297,7 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
-| reads, re-mine and failed-mine cleanup reach a source file whose stored path was redacted; deletes stay literal | — | `HEAD` — pending resolution |
+| a re-mine, a shrinking or failed re-mine and the mined check reach a source file whose stored path was redacted; reads by path stay literal and deletes never reach another file | — | `HEAD` — pending resolution |
 | a PIN written in prose, and an account number beside it, are redacted | — | [`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb) |
 | sync refuses a missing or database-less palace with exit 2, like purge, prune and mined | — | [`7b8d0c0`](https://github.com/techempower-org/mempalace/commit/7b8d0c0) |
 | mine --dry-run on a convo .jsonl no longer creates, locks or prunes in the checkpoint store | — | [`f36e0ed`](https://github.com/techempower-org/mempalace/commit/f36e0ed) |

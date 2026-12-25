@@ -514,24 +514,12 @@ def _redacting_write(fn):
 
 # Path identity at reads (row c06dd30a). A write stores source_file as the write boundary redacts it,
 # so a path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and a select by the path as
-# the caller knows it found none of its rows: a re-mine and the collision guard missed them. Every
-# ``where`` a read method receives now matches the given path and its stored form; a row stored
-# before the rule (unrewritten) still matches the given one. Rewriting is idempotent (a stored form
-# redacts to itself), so a method that calls another is safe. Deletes are never widened: two paths can
-# share one stored form ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a stored form is no identity
-# to delete by (xreview r1 on #815, Sen 00:15); a backend's delete finds its rows through its own
-# helpers, never through a widened read.
+# the caller knows it finds none of those rows. Reads stay literal: two paths can share one stored form
+# ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a widened match is no identity, and any read whose
+# result feeds a delete must not reach another file's rows (xreview r1 on #815, Sen 00:15 and 01:12;
+# CodeRabbit on 7fad8e4d). A caller that needs a source's stored rows widens its ``where`` on purpose
+# with :func:`widen_path_where` and keeps only the rows the source owns (``mempalace.ids.drawer_owned_by``).
 _PATH_KEYS = ("source_file", "source_path")
-_WHERE_METHODS = (
-    "query",
-    "get",
-    "count_where",
-    "get_all_metadata",
-    "get_all_rows",
-    "get_recent",
-    "facet_counts",
-    "lexical_search",
-)
 
 
 def _path_forms(key: str, value):
@@ -565,7 +553,9 @@ def _widen_path_value(key: str, value):
 
 
 def widen_path_where(where):
-    """``where`` with each source_file/source_path condition matching the stored form too."""
+    """``where`` with each source_file/source_path condition matching the stored form too. For a read whose
+    rows the caller then filters to the ones a source owns; never for a delete, or a read that feeds one
+    unfiltered."""
     if not isinstance(where, dict):
         return where
     out = {}
@@ -577,25 +567,6 @@ def widen_path_where(where):
         else:
             out[k] = v
     return out
-
-
-def _path_widening(fn):
-    """Wrap a method taking ``where`` so its path conditions match the stored form too."""
-    if getattr(fn, "__widens_paths__", False):
-        return fn
-    signature = inspect.signature(fn)
-    if "where" not in signature.parameters:
-        return fn
-
-    @functools.wraps(fn)
-    def call(self, *args, **kwargs):
-        bound = signature.bind(self, *args, **kwargs)
-        if bound.arguments.get("where"):
-            bound.arguments["where"] = widen_path_where(bound.arguments["where"])
-        return fn(*bound.args, **bound.kwargs)
-
-    call.__widens_paths__ = True
-    return call
 
 
 class BaseCollection(ABC):
@@ -616,10 +587,6 @@ class BaseCollection(ABC):
             fn = getattr(cls, name, None)
             if callable(fn) and not getattr(fn, "__isabstractmethod__", False):
                 setattr(cls, name, _redacting_write(fn))
-        for name in _WHERE_METHODS:
-            fn = getattr(cls, name, None)
-            if callable(fn) and not getattr(fn, "__isabstractmethod__", False):
-                setattr(cls, name, _path_widening(fn))
 
     @abstractmethod
     def add(

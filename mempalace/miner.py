@@ -51,7 +51,8 @@ from .palace import (
 # ``_compute_topic_tunnels_for_wing`` post-mine block.
 from .collision_scan import assert_no_collisions
 from .hallways import compute_hallways_for_wing
-from .backends.judged import carry_from_snapshot, snapshot_judged, source_ids
+from .backends.base import widen_path_where
+from .backends.judged import carry_from_snapshot, owned_source_ids, snapshot_judged
 from .ids import ID_RECIPE, make_drawer_id_from_chunk
 
 # Re-exported: callers and tests import these from the miner (#2676).
@@ -2282,8 +2283,8 @@ def process_file(
             # deleting another miner's work for the same file. (#2122)
             if written_ids:
                 # By the ids this run created (row c06dd30a): they are exact, whatever path the write
-                # boundary stored. The path delete below stays for rows of earlier runs; it is literal, so
-                # it never reaches another file whose path redacts to the same stored form.
+                # boundary stored. The source's other rows (earlier runs') go next, by the ids its path
+                # gives them, never by a widened match that could reach another file.
                 try:
                     collection.delete(ids=written_ids)
                 except Exception:
@@ -2293,7 +2294,13 @@ def process_file(
                         exc_info=True,
                     )
             try:
+                # the source's own rows: those under its path literally, as before, then those under its
+                # stored form that its path owns (CodeRabbit 5053879692: they were missed, leaving old and
+                # new rows mixed)
                 collection.delete(where={"source_file": source_file})
+                _delete_ids(
+                    collection, owned_source_ids(collection, source_file, stored_form_only=True)
+                )
             except Exception:
                 logger.warning(
                     "Failed to clean partial drawers after upsert error for %s",
@@ -2363,6 +2370,12 @@ def process_file(
 # its CPU on a multi-core box.
 
 
+def _delete_ids(collection, ids: list, chunk: int = 500) -> None:
+    """Delete ``ids`` in bounded batches (a source can hold many drawers)."""
+    for start in range(0, len(ids), chunk):
+        collection.delete(ids=ids[start : start + chunk])
+
+
 def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunks: list) -> dict:
     """Clear a changed source's stale drawers before its fresh chunks go in; the judged snapshot to carry.
 
@@ -2373,17 +2386,25 @@ def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunk
     the source is deleted, as before, after its judged rows are read (:func:`snapshot_judged`) to be
     carried onto the fresh chunks; a verdict written between that read and the insert is the stated
     bound of those backends' non-atomic carry. Any failed or incomplete read raises before anything is
-    deleted."""
+    deleted.
+
+    The source's drawers are its own (:func:`mempalace.backends.judged.owned_source_ids`): those stored
+    under its path, and those stored under its redacted form whose id its path gives, so a file whose path
+    the write boundary rewrote loses its obsolete rows too, and no file sharing that form loses any
+    (CodeRabbit on 7fad8e4d; Sen 01:12)."""
     if getattr(collection, "_upsert_carries_judged", False):
         keep = {
             make_drawer_id_from_chunk(wing, room, source_file, c["chunk_index"]) for c in chunks
         }
-        stale = [i for i in source_ids(collection, {"source_file": source_file}) if i not in keep]
-        if stale:
-            collection.delete(ids=stale)
+        _delete_ids(
+            collection, [i for i in owned_source_ids(collection, source_file) if i not in keep]
+        )
         return {}
-    judged = snapshot_judged(collection, {"source_file": source_file})
+    # keyed by id: only the source's fresh ids read it, so a row of another file found here carries nothing
+    judged = snapshot_judged(collection, widen_path_where({"source_file": source_file}))
+    stored_form = owned_source_ids(collection, source_file, stored_form_only=True)
     collection.delete(where={"source_file": source_file})
+    _delete_ids(collection, stored_form)
     return judged
 
 
