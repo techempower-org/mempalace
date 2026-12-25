@@ -2214,8 +2214,9 @@ def _redact_codes(text: str) -> str:
 # xreview r1-r6 found the same secret on either side, in tables, after a notice line, after an account
 # number): before it, back to the start of its paragraph; after it, through its paragraph and the next
 # one ("Your PIN is shown below.", a blank line, "**4821**"). Each side reads at most _PIN_GAP characters
-# of content; whitespace (real or escaped in a raw JSONL line), table punctuation, digits and
-# placeholders already written ("[redacted code]") cost nothing, so a second pass sees the same windows.
+# of content; whitespace (real or escaped in a raw JSONL line), table punctuation, the characters a separator is
+# made of, digits and placeholders already written ("[redacted code]") cost nothing, the same on both sides
+# (CodeRabbit on #812), so a second pass sees the same windows.
 # A run is 4+ digits in all, one separator between groups (see _PIN_SEP). An account number, after its
 # label or before "is your account number", is taken only beside a PIN word (within _PIN_PAIR_REACH
 # characters of content either side): alone it is an order or bill number and stays. Only the digits are
@@ -2268,8 +2269,9 @@ _PIN_SEP = (
     + _PIN_GLUE
     + "{0,4})"
 )
-# the characters a separator is made of: free in the backward walk, so a run costs the same before and
-# after it is replaced (xreview r2 on #811; its line breaks are free there already)
+# the characters a separator is made of: free in both walks, so a run costs the same before and after it is
+# replaced (xreview r2 on #811; its line breaks are free there already), and a window reads as far after a PIN
+# word as before it (CodeRabbit on #812)
 _PIN_SEP_CHARS = frozenset(_PIN_SPACE_CHARS + _PIN_MARK_CHARS + _PIN_WRAP_CHARS)
 # whitespace in both walks; a line of only these is blank
 _PIN_HSPACE = frozenset(_PIN_SPACE_CHARS + "\t\r")
@@ -2289,8 +2291,13 @@ _PIN_TAKE_AT = re.compile(
 # body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted" (xreview r4)
 _PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\[\]\n]{0,80}\]")
 # held: a placeholder, or a JSON escape in a raw JSONL line ("\u2014", CodeRabbit on #809, Flow 8b70019a): free
-# everywhere, never cut into, and never a run (its hex digits stay)
-_PIN_HELD = re.compile(_PIN_PLACEHOLDER.pattern + r"|\\u[0-9A-Fa-f]{4}")
+# everywhere, never cut into, and never a run (its hex digits stay). A backslash before "u" may itself be escaped:
+# "\\u4821" is a literal backslash, then "u4821", whose digits are digits (CodeRabbit on #812). _PIN_HELD is matched
+# only where a token starts (the forward walk reads escaped backslashes in pairs); _PIN_HELD_SCAN finds the held
+# spans from the start of the text, taking escaped backslashes in pairs so parity decides
+_PIN_ESCAPE = r"\\u[0-9A-Fa-f]{4}"
+_PIN_HELD = re.compile(_PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
+_PIN_HELD_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|" + _PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
 # an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
 # "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
@@ -2302,8 +2309,10 @@ _ACCOUNT_LABEL = re.compile(
     + _PIN_END
     + ")?"
     # a period only after an abbreviation ("(Customer No.)", "Acct. No.", xreview r5): a sentence end stays; a JSON
-    # escape in a raw JSONL line is one step ("Account number:\u00a0123456")
-    + r"(?:\\u[0-9A-Fa-f]{4}|[^0-9.\[]|(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt])|(?<=[Cc][Uu][Ss][Tt]))\.){0,%d}?(?=[0-9])"
+    # escape in a raw JSONL line is one step ("Account number:\u00a0123456"), and an escaped backslash is a pair, so
+    # "\\u12345678" is a backslash, then "u", then the number (CodeRabbit on #812)
+    + r"(?:\\\\|\\u[0-9A-Fa-f]{4}|\\(?!\\|u[0-9A-Fa-f]{4})|[^0-9.\[\\]|"
+    + r"(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt])|(?<=[Cc][Uu][Ss][Tt]))\.){0,%d}?(?=[0-9])"
     % _ACCOUNT_GAP
 )
 # the reverse form, read at a run's end: "123456 is your account number"
@@ -2364,7 +2373,12 @@ def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
                 i += 1 if not esc else 2
                 continue
             blank = in_break = False
-            if c in _PIN_FREE:
+            if esc == "\\":  # an escaped backslash: two characters of content, and the next one starts a token
+                spent.append(i)
+                spent.append(i + 1)
+                i += 2
+                continue
+            if c in _PIN_FREE or c in _PIN_SEP_CHARS:
                 i += 1
                 continue
             if "0" <= c <= "9":
@@ -2385,17 +2399,28 @@ def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
     return spans
 
 
-def _pin_before_runs(text: str, cue_starts: List[int]) -> List[Tuple[int, int]]:
+def _pin_escaped(text: str, k: int) -> bool:
+    """Whether text[k] follows an odd run of backslashes: an escape's letter, not a literal backslash's neighbour."""
+    b = k
+    while b > 0 and text[b - 1] == "\\":
+        b -= 1
+    return (k - b) % 2 == 1
+
+
+def _pin_before_runs(text: str, cue_starts: List[int], held: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
     """The runs before each PIN word, back to the start of its paragraph, at most _PIN_GAP characters of
     content, and never past the previous PIN word (whose own windows cover what lies after it): each
-    character is walked back at most once."""
+    character is walked back at most once. held is _pin_free_spans' list, found from the start of the text, so
+    an escape's parity never depends on where a window starts."""
     spans: List[Tuple[int, int]] = []
+    hstarts = [a for a, _ in held]
+    escape_at = {b: a for a, b in held if text[a] == "\\"}
     lo = 0
     for s in cue_starts:
         j, spent, nl = s, 0, False
         while j > lo and spent < _PIN_GAP:
             c = text[j - 1]
-            esc = c in "nrt" and j - 2 >= lo and text[j - 2] == "\\"
+            esc = c in "nrt" and j - 2 >= lo and text[j - 2] == "\\" and _pin_escaped(text, j - 1)
             if c == "\n" or (esc and c == "n"):
                 if nl:  # a paragraph break
                     break
@@ -2406,8 +2431,9 @@ def _pin_before_runs(text: str, cue_starts: List[int]) -> List[Tuple[int, int]]:
                 j -= 2 if esc else 1
                 continue
             nl = False
-            if j - 6 >= lo and text[j - 6] == "\\" and _PIN_HELD.fullmatch(text, j - 6, j):
-                j -= 6
+            k = escape_at.get(j)
+            if k is not None and k >= lo:
+                j = k
                 continue
             if c in _PIN_FREE or c in _PIN_SEP_CHARS or "0" <= c <= "9":
                 j -= 1
@@ -2419,8 +2445,12 @@ def _pin_before_runs(text: str, cue_starts: List[int]) -> List[Tuple[int, int]]:
                     continue
             spent += 1
             j -= 1
-        # digit groups in the window, none inside a placeholder ("[redacted vault acct-4821]") or an escape
-        spans += _pin_takes(text, j, s, [m.span() for m in _PIN_HELD.finditer(text, j, s)])
+        # digit groups in the window, none inside a placeholder ("[redacted vault acct-4821]") or an escape; a held
+        # span that starts before the window and ends inside it is still held
+        i0 = bisect.bisect_right(hstarts, j) - 1
+        if i0 < 0 or held[i0][1] <= j:
+            i0 += 1
+        spans += _pin_takes(text, j, s, held[i0 : bisect.bisect_left(hstarts, s)])
         lo = s
     return spans
 
@@ -2439,7 +2469,7 @@ def _pin_takes(text: str, lo: int, hi: int, held: List[Tuple[int, int]]) -> List
 def _pin_free_spans(text: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
     """The held spans (placeholders, JSON escapes), and the takes outside them, each in one left-to-right scan:
     what costs nothing anywhere in the pass."""
-    held = [m.span() for m in _PIN_HELD.finditer(text)]
+    held = [m.span() for m in _PIN_HELD_SCAN.finditer(text) if m.group("pairs") is None]
     return held, _pin_takes(text, 0, len(text), held)
 
 
@@ -2457,7 +2487,7 @@ def _redact_pin_prose(text: str) -> str:
         return text
     cues = [m.start() for m in cue_matches]
     spans = _pin_after_runs(text, [m.end() for m in cue_matches])
-    spans += _pin_before_runs(text, cues)
+    spans += _pin_before_runs(text, cues, held)
     # distances in content: a run or a placeholder is one point, so replacing a run moves nothing
     free = sorted(held + runs)
     fstarts = [a for a, _ in free]
@@ -2479,6 +2509,8 @@ def _redact_pin_prose(text: str) -> str:
     run_end = dict(runs)
     accounts: List[Tuple[int, int, int, int]] = []  # (match start, run start, run end, match end)
     for m in _ACCOUNT_LABEL.finditer(text):
+        if inside_held(m.start()):  # "[redacted vault client]" is a placeholder, not a label (CodeRabbit on #812)
+            continue
         e = run_end.get(m.end())
         if e is not None and digits(m.end(), e) >= _ACCOUNT_DIGITS:
             accounts.append((m.start(), m.end(), e, e))
