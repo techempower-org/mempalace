@@ -1557,10 +1557,10 @@ class Runner:
         self, rows: Sequence[Claimed], results: Sequence[Any]
     ) -> Optional[BaseException]:
         """Release every row whose ``process`` raised (the guards fire before the row is marked), each
-        tried even when one fails (xreview r4 on #813). Then the latched Fatal is raised first,
-        whatever another worker returned beside it (r3); else the first release error (a row may stay
-        claimed until its lease lapses: the run stops); else the batch's pause, a StopRun or Fatal
-        before any other, is returned (None: none)."""
+        tried even when one fails (xreview r4 on #813). Then the first release error is raised (a row
+        may stay claimed until its lease lapses: the run stops); else the batch's pause, a StopRun or
+        Fatal before any other, is returned (None: none). Whatever ends the run, a latched Fatal
+        decides its exit and reason (``run``'s finally; xreview r3 and r5)."""
         pause: Optional[BaseException] = None
         release_error: Optional[Exception] = None
         for row, res in zip(rows, results):
@@ -1576,8 +1576,6 @@ class Runner:
                     )
                 if pause is None or isinstance(res, (StopRun, Fatal)):
                     pause = res
-        if self.gate.fatal is not None:
-            raise self.gate.fatal
         if release_error is not None:
             raise release_error
         return pause
