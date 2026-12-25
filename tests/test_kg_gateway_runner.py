@@ -1682,3 +1682,202 @@ def test_a_source_path_through_a_symlink_then_dotdot_resolves_the_link_first(tmp
     cfg = G.Config.from_env(env)
     src = str(tmp_path / "conf" / "link" / ".." / "private" / "notes.md")
     assert G.exclusion("t", {"source_file": src}, "work", cfg) == "private_path"
+
+
+# ── xreview r6 on #722: a failed triple write is retried, never marked done ──
+
+TWO = (
+    '[{"subject": "Alice", "predicate": "works_on", "object": "Palace"},'
+    ' {"subject": "Bob", "predicate": "works_on", "object": "Gateway"}]'
+)
+
+
+class FlakyStore(FakeStore):
+    """Writes that fail on demand, and the hold and take-back the runner answers them with. A held
+    row keeps its claim until the lease runs out; ``lease_out`` lets the lease run out that many
+    times (the next claim retries the row), after which the row stays held."""
+
+    def __init__(self, drawers, fail=None, refuse=(), take_back_fails=False, lease_out=5):
+        super().__init__(drawers)
+        self.fail = dict(fail or {})  # subject -> failures left (-1: always)
+        self.refuse = set(refuse)  # subjects the validator refuses (ValueError, before any write)
+        self.take_back_fails = take_back_fails
+        self.lease_out = lease_out
+        self.held: List[tuple] = []
+        self.taken_back: List[tuple] = []
+
+    async def write_triple(self, t, drawer_id, valid_from, tag):
+        if t.subject in self.refuse:
+            raise ValueError("refused value")
+        left = self.fail.get(t.subject, 0)
+        if left:
+            if left > 0:
+                self.fail[t.subject] = left - 1
+            raise ConnectionError("the database went away")
+        return await super().write_triple(t, drawer_id, valid_from, tag)
+
+    async def take_back(self, t, drawer_id, valid_from, tag):
+        if self.take_back_fails:
+            raise ConnectionError("the database went away")
+        edge = (drawer_id, t.subject, t.predicate, t.object, tag)
+        self.taken_back.append(edge)
+        self.writes.remove(edge)
+
+    async def hold_for_retry(self, drawer_id, error):
+        self.held.append((drawer_id, error))
+        if self.lease_out > 0:
+            self.lease_out -= 1
+            self.claimed.discard(drawer_id)
+
+
+def flaky(tmp_path, **kw_store):
+    h = Harness(tmp_path, [drawer(1)], default=lambda: ok(TWO))
+    h.store = FlakyStore(h.store.drawers, **kw_store)
+    h.runner.store = h.store
+    return h
+
+
+def _seen(h, drawer_id="d0001"):
+    id_sha = hashlib.sha256(drawer_id.encode()).hexdigest()
+    return h.ledger.db.execute("SELECT triples FROM seen WHERE id_sha = ?", (id_sha,)).fetchone()
+
+
+def test_a_failed_write_holds_the_row_takes_back_what_landed_and_the_retry_completes(tmp_path):
+    """r6: one failed write marked the row done, so the failed triple was never retried. Now the
+    attempt's landed edges are taken back, the row is held (not done), and the retry writes both
+    once."""
+    h = flaky(tmp_path, fail={"Bob": 1})
+    assert h.run() == 0
+    assert h.store.held == [("d0001", G.ERROR_PREFIX + "write_retry")]
+    assert [e[1] for e in h.store.taken_back] == ["Alice"]
+    assert sorted(e[1] for e in h.store.writes) == ["Alice", "Bob"]  # net: each edge once
+    assert h.store.done["d0001"] == (2, None)
+    assert len(h.http.calls) == 2
+    assert _seen(h) == (2,)
+
+
+def test_a_write_that_keeps_failing_ends_as_write_failed_and_is_not_remembered(tmp_path):
+    h = flaky(tmp_path, fail={"Bob": -1}, lease_out=10)
+    assert h.run() == 0
+    assert len(h.http.calls) == G.MAX_WRITE_ATTEMPTS
+    assert len(h.store.held) == G.MAX_WRITE_ATTEMPTS - 1
+    assert h.store.done["d0001"] == (0, G.ERROR_PREFIX + "write_failed")
+    assert h.store.writes == []  # every landed edge was taken back
+    assert _seen(h) is None  # a re-queue extracts again
+    assert h.runner.stats.drawers.get("write_failed") == 1
+
+
+def test_a_value_the_validator_refuses_is_dropped_and_the_row_completes(tmp_path):
+    """A ValueError comes from the literal check before anything is sent: retrying cannot help."""
+    h = flaky(tmp_path, refuse={"Bob"})
+    assert h.run() == 0
+    assert h.store.held == [] and h.store.taken_back == []
+    assert h.store.done["d0001"] == (1, None)
+    assert h.ledger.get_meta("dropped_invalid") == "1"
+    assert _seen(h) == (1,)
+
+
+def test_a_failed_take_back_is_counted_and_the_row_is_still_held(tmp_path):
+    h = flaky(tmp_path, fail={"Bob": -1}, take_back_fails=True, lease_out=0)
+    assert h.run() == 0
+    assert h.store.held == [("d0001", G.ERROR_PREFIX + "write_retry")]
+    assert "d0001" not in h.store.done
+    assert h.ledger.get_meta("take_back_failed") == "1"
+    assert _seen(h) is None
+
+
+def test_the_last_attempt_with_a_failed_take_back_completes_with_the_edges_that_stand(tmp_path):
+    h = flaky(tmp_path, fail={"Bob": -1}, take_back_fails=True, lease_out=10)
+    assert h.run() == 0
+    stood = len(h.store.writes)
+    assert stood == G.MAX_WRITE_ATTEMPTS  # one Alice per attempt, none taken back
+    assert h.store.done["d0001"] == (stood, G.ERROR_PREFIX + "write_failed")
+    assert h.ledger.get_meta("take_back_failed") == str(G.MAX_WRITE_ATTEMPTS)
+
+
+def _kwargs(**over):
+    k = {
+        "subject": "Alice",
+        "predicate": "works_on",
+        "object_": "Palace",
+        "source": "drawer:d1",
+        "valid_from": "2026-12-16",
+        "confidence": 0.8,
+        "raw_relation_type": None,
+        "context": "drawer:d1",
+        "extractor": "test-model@abc",
+    }
+    k.update(over)
+    return k
+
+
+def test_the_take_back_cypher_deletes_one_matching_edge_of_this_drawer_and_extractor():
+    c = G.take_back_cypher(_kwargs())
+    assert "MATCH ()" not in c  # never the unbounded pattern
+    for part in (
+        "(s:Entity {name: 'Alice'})",
+        "(o:Entity {name: 'Palace'})",
+        "r.relation_type = 'works_on'",
+        "r.context = 'drawer:d1'",
+        "r.extractor = 'test-model@abc'",
+        "LIMIT 1",
+        "DELETE r",
+    ):
+        assert part in c, part
+    with pytest.raises(ValueError):
+        G.take_back_cypher(_kwargs(subject="x $mp_age_q$ y"))
+
+
+class _RecPool:
+    """A pool whose one connection records each statement and its parameters."""
+
+    def __init__(self, row=("d0001",)):
+        self.sql: List[tuple] = []
+        self.row = row
+        pool = self
+
+        class Cur:
+            async def execute(self, sql, params=None):
+                pool.sql.append((sql, params))
+
+            async def fetchone(self):
+                return pool.row
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+        class Conn:
+            def cursor(self):
+                return Cur()
+
+            async def commit(self):
+                return None
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+        self._conn = Conn
+
+    def conn(self):
+        return self._conn()
+
+
+def test_pgstore_hold_keeps_the_claim_and_take_back_runs_the_cypher(tmp_path):
+    pool = _RecPool()
+    store = G.PgStore("postgresql://u@127.0.0.1:1/none", make_cfg(tmp_path), "gw:w1", pool=pool)
+    t = G.Triple("Alice", "works_on", "Palace")
+    assert asyncio.run(store.hold_for_retry("d0001", G.ERROR_PREFIX + "write_retry")) is True
+    sql, params = pool.sql[-1]
+    assert sql.lstrip().startswith("UPDATE mempalace_kg_extraction_queue SET error = %s")
+    assert "completed_at = NOW()" not in sql and "started_at = NULL" not in sql
+    assert "worker_id = %s AND completed_at IS NULL" in sql
+    assert params == (G.ERROR_PREFIX + "write_retry", "d0001", "gw:w1")
+    asyncio.run(store.take_back(t, "d0001", None, "test-model@abc"))
+    sql, _ = pool.sql[-1]
+    assert "cypher(" in sql and "DELETE r" in sql and "drawer:d0001" in sql
