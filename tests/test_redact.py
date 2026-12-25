@@ -4752,3 +4752,110 @@ def test_many_takes_among_many_identifiers_scale_linearly(scales_linearly):
     from mempalace.redact import _redact_pin_prose
 
     scales_linearly(lambda n: "PIN 4821 abc123def456 " * n, _redact_pin_prose, n=1_000)
+
+
+# ── xreview r1 on #812 (3108e5bc), red first ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        # finding 1: a PIN glued into a hex token that only looks like an identifier
+        ("Your PIN is shown as 4821abcdefab2.", "4821"),
+        ("Your PIN is shown as 4821abcdefabcdef.", "4821"),
+        ("Account 123456abcdef2; your PIN is shown below.", "123456"),
+        ("Your PIN is 48214821aaaabbbb.", "48214821"),
+    ],
+)
+def test_a_pin_glued_into_a_hex_token_that_is_no_hash_is_taken(text, gone):
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    assert gone not in out
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # a drawer reference keeps its hash whatever its digits and letters look like
+        "PIN reset call|money|\u2192drawer_money_calls_00112233445566778899aabb",
+        "PIN reset call|money|drawer_money_calls_aaaaaaaaaaaa48214821",
+        # a hash with digits and letters mixed as a hash's are
+        "the PIN changed in commit 3108e5bc13f89b82b756efbfe5f174847f204a82",
+    ],
+)
+def test_a_drawer_reference_and_a_mixed_hash_stay(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == text
+
+
+def test_account_pairing_counts_content_as_the_windows_do():
+    """Finding 2: whitespace is free in the windows, so it is free in the account pairing too."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose("Account 123456\n\n" + (" " * 201) + "Your PIN is shown below.")
+    assert "123456" not in out
+    assert _redact_pin_prose(out) == out
+    # a real distance still keeps an order number apart from a PIN word
+    far = "Account 123456\n\n" + ("word " * 60) + "\n\nYour PIN is shown below."
+    assert "123456" in _redact_pin_prose(far)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is shown below.","value":4821}',
+        '{"text":"Your PIN is shown below.","values":[4821, 5678]}',
+        '{"text":"Your PIN is shown below.","value": -4821.5}',
+        '{"text":"Your PIN is shown below.","value":4821e2,"n":7}',
+    ],
+)
+def test_a_bare_json_number_in_a_raw_jsonl_line_keeps_the_line_valid(line):
+    """Finding 3: a take outside every JSON string is replaced by a quoted placeholder, so the line still parses."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    json.loads(out)
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # finding 4: digits written as JSON escapes are digits
+        '{"text":"Your PIN is shown as \\u0034\\u0038\\u0032\\u0031."}',
+        '{"text":"Your PIN is \\u0034821."}',
+        '{"text":"Your PIN is \\uFF14\\uFF18\\uFF12\\uFF11."}',
+        # and so are other decimal digits, written plainly
+        "Your PIN is \uff14\uff18\uff12\uff11.",
+        "Your PIN is \u0664\u0668\u0662\u0661.",
+    ],
+)
+def test_a_pin_written_in_escaped_or_non_ascii_digits_is_taken(text):
+    import json
+    import unicodedata
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    decoded = json.loads(out)["text"] if out.startswith("{") else out
+    left = "".join(str(unicodedata.decimal(c)) for c in decoded if c.isdecimal())
+    assert left == "", f"digits survive: {left}"
+    assert _redact_pin_prose(out) == out
+
+
+def test_an_escaped_backslash_before_a_digit_escape_is_text():
+    """A literal backslash, then "u0034": its digits are ASCII digits and are taken; nothing is cut into."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Your PIN is \\\\u0034821 \\u00a0ok"}'
+    out = _redact_pin_prose(line)
+    json.loads(out)
+    assert "4821" not in out and "34821" not in out and "\\u00a0" in out
