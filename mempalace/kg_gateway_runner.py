@@ -628,8 +628,10 @@ class Gate:
         self.fatal: Optional["Fatal"] = None
 
     def latch(self, e: "Fatal") -> "Fatal":
-        """Set the latch (the first Fatal wins) and return ``e`` for raising."""
-        if self.fatal is None:
+        """Set the latch and return ``e`` for raising. The first Fatal wins, except that one the unit
+        must not restart after (any code but EXIT_TRANSIENT) replaces a restartable one (CR 5055280018
+        on #813): a stop that stays down is never masked by one that restarts."""
+        if self.fatal is None or (self.fatal.code == EXIT_TRANSIENT and e.code != EXIT_TRANSIENT):
             self.fatal = e
         return e
 
@@ -868,6 +870,7 @@ _CLAIM_SQL = """
           AND (started_at IS NULL OR started_at < NOW() - make_interval(secs => %s))
           AND queued_at >= %s
           AND (wing IS NULL OR NOT (wing = ANY(%s)))
+          AND (error IS NULL OR error LIKE 'gw:%%')
         ORDER BY queued_at DESC
         LIMIT %s
         FOR UPDATE SKIP LOCKED
@@ -879,7 +882,12 @@ _CLAIM_SQL = """
 _PENDING_SQL = """
     SELECT COUNT(*) FROM mempalace_kg_extraction_queue
     WHERE completed_at IS NULL AND queued_at >= %s AND (wing IS NULL OR NOT (wing = ANY(%s)))
+      AND (error IS NULL OR error LIKE 'gw:%%')
 """
+# A row with another worker's error is not this runner's: the local worker's retry
+# (kg_triple_worker._mark_error) sets its error and queued_at = NOW() on a row it failed, which would
+# make an old backlog row look newer than the cutoff (CodeRabbit review 6508056446 on #813). A
+# re-mine clears the error, so a re-mined row is claimed again.
 
 
 class RolledBackDuringRun(Exception):
@@ -1394,12 +1402,16 @@ class Runner:
             if cost is not None and cost > worst * (1 + 1e-9):
                 # The caps hold only while a call costs at most its reservation. A gateway that bills more
                 # (its own prompt, max_tokens ignored) is recorded at the real cost and stops the runner:
-                # the caps can be passed by at most what the calls then in flight cost (xreview r1 on #813)
-                self.ledger.settle(call_id, cost, "over_reservation", pin, pout)
-                raise Fatal(
-                    f"usage above the reservation (${cost:.6f} > ${worst:.6f}): the gateway billed more "
-                    "than the request allows"
+                # the caps can be passed by at most what the calls then in flight cost (xreview r1 on #813).
+                # Latched before the settle, so a settle that fails cannot lose the stop (CR 5055280023).
+                fatal = self.gate.latch(
+                    Fatal(
+                        f"usage above the reservation (${cost:.6f} > ${worst:.6f}): the gateway billed "
+                        "more than the request allows"
+                    )
                 )
+                self.ledger.settle(call_id, cost, "over_reservation", pin, pout)
+                raise fatal
             parsed, triples = parse_reply(content)
             self.ledger.settle(call_id, cost, "ok" if parsed else "parse_failed", pin, pout)
             self.consecutive_transient = self.consecutive_rejected = 0
@@ -1408,23 +1420,34 @@ class Runner:
             self.ledger.settle(call_id, 0.0, "http_429")
             raise Transient("http_429", BACKOFF_429_S)
         if 400 <= status < 500:
-            self.ledger.settle(call_id, 0.0, f"http_{status}")
+            stop: Optional[Fatal] = None
             if _is_budget_error(payload):
-                raise Fatal(f"http_{status} budget")
-            if status in (401, 403):
-                raise Fatal(f"http_{status}")
-            self.consecutive_rejected += 1
-            if self.consecutive_rejected >= MAX_CONSECUTIVE_REJECTED:
-                raise Fatal(
-                    f"{self.consecutive_rejected} rejected requests in a row (http_{status})"
-                )
+                stop = Fatal(f"http_{status} budget")
+            elif status in (401, 403):
+                stop = Fatal(f"http_{status}")
+            else:
+                self.consecutive_rejected += 1
+                if self.consecutive_rejected >= MAX_CONSECUTIVE_REJECTED:
+                    stop = Fatal(
+                        f"{self.consecutive_rejected} rejected requests in a row (http_{status})"
+                    )
+            if stop is not None:
+                self.gate.latch(stop)  # before the settle (CR 5055280023)
+            self.ledger.settle(call_id, 0.0, f"http_{status}")
+            if stop is not None:
+                raise stop
             raise Rejected(f"http_{status}")
         # 5xx, transport errors and timeouts: the call may have been billed, keep the reservation.
         label = f"http_{status}" if status > 0 else f"transport_{_transport_label(payload)}"
-        self.ledger.settle(call_id, None, label)
         self.consecutive_transient += 1
+        stop = None
         if self.consecutive_transient >= MAX_CONSECUTIVE_TRANSIENT:
-            raise Fatal(f"{self.consecutive_transient} transient failures in a row", EXIT_TRANSIENT)
+            stop = self.gate.latch(
+                Fatal(f"{self.consecutive_transient} transient failures in a row", EXIT_TRANSIENT)
+            )
+        self.ledger.settle(call_id, None, label)
+        if stop is not None:
+            raise stop
         raise Transient(f"http_{status}" if status > 0 else "transport", BACKOFF_TRANSIENT_S)
 
     def _done(self, fp: str, outcome: str, triples: int = 0) -> None:

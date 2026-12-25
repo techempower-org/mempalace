@@ -10,7 +10,10 @@ changes that path.
 
 - **What it claims.** It takes rows from `mempalace_kg_extraction_queue` that were queued at or after
   `MEMPALACE_KG_GW_QUEUED_SINCE`, **newest first**. Rows queued earlier (an old backlog) are never
-  claimed. Rows in skip wings are not claimed either. The write-through hook fills the queue when
+  claimed. Rows in skip wings are not claimed either, nor rows another worker marked with its own
+  error: the local worker's retry sets its error and moves `queued_at` to now, which would otherwise
+  make a backlog row look new. A re-mine clears the error. Run one of the two workers on a queue, not
+  both: the local worker completes rows by id alone, whatever the runner's claim. The write-through hook fills the queue when
   `MEMPALACE_KG_EXTRACTION_QUEUE=1`.
 - **The call.** One chat call per drawer, using the write-through prompt with one change: the
   predicate rule is closed to the 39 canonical relations (`kg_canonical_vocab`). It uses the same
@@ -32,7 +35,9 @@ changes that path.
   and its edges are added to the old ones (spec open question 4). If a re-mine re-queues a row
   while its call is out, the stale result is not written (`claim_lost`) and the new row is
   extracted on its own claim. The skip is scoped to the extractor tag, so a new model or prompt
-  extracts again. A drawer a rollback emptied comes back as `gw:rolled_back` and is never skipped,
+  extracts again. The ledger's records belong to one database: point a runner at another database
+  (a rebuild, or a switch) with a new `STATE_DIR`, or its skips would trust edges that database lacks.
+  A drawer a rollback emptied comes back as `gw:rolled_back` and is never skipped,
   whatever a ledger remembers (see Rolling back).
 
 ## Guards (checked before every call, retries included)
@@ -122,8 +127,8 @@ hold with calls in flight and across restarts, within the bounds below.
   landed, edges and all, and the text is remembered. Not completed: nothing landed; the row is
   released (`completion_failed`), to be extracted again. If the row cannot be read either, the runner
   claims nothing until it reads (so no second attempt at that drawer starts), then settles it the
-  same way. A runner stopped first needs no record of it: the row is done with its edges or
-  unfinished with none, and is extracted again once its claim lapses. If the read-back finds the row
+  same way. A runner stopped first needs no record of it: unless a re-mine re-queued it meanwhile,
+  the row is done with its edges or unfinished with none, and is extracted again once its claim lapses. If the read-back finds the row
   re-queued (a re-mine), the attempt is logged as superseded with its commit unknown, never as
   "nothing written": a re-mine can clear a completion that landed, so the newer row is no receipt for
   the attempt. Its edges, if any landed, stay beside those of the new extraction.
@@ -172,8 +177,8 @@ The CLI reads its settings from the environment, as the unit does from its `Envi
 run it by hand with the same settings, load the file in a subshell:
 
 This sources the file as shell code, while systemd's `EnvironmentFile` has its own parser: the two
-read `$`, backslashes, backticks and quotes differently. Keep values plain (no `$`, backslash, backtick or
-quote), or check `kg --check` and `systemctl --user show -p Environment` agree, before trusting the by-hand run.
+read `$`, backslashes, backticks and quotes differently, and no command here shows the values the unit
+parsed. Keep values plain (no `$`, backslash, backtick or quote): then both read the same values.
 
 ```bash
 kg() { ( set -a; . ~/.config/mempalace/kg-gateway.env; set +a; mempalace-kg-gateway "$@" ); }
@@ -217,6 +222,10 @@ touch ~/.local/state/mempalace/kg-gateway/STOP
 systemctl --user stop mempalace-kg-gateway     # returns once the process has exited
 kg --rollback-edges --commit   # refused (exit 2) while any runner on the tag runs, anywhere
 ```
+
+Roll back only while no runner of any tag runs on the queue: the re-queue clears the claim and the
+completion of each drawer it emptied, whatever tag last extracted it, and only a runner on the same tag
+refuses the rollback.
 
 The rollback deletes edges whose `extractor` equals the current tag, and nothing else. Entities
 stay, because other edges may share them. The delete is database-wide: every runner on the tag wrote

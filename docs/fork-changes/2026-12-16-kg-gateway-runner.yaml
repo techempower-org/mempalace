@@ -29,7 +29,8 @@ body: |
   across restarts. A parse failure is retried once, then the drawer is
   skipped and counted, with nothing written. Each attempt's edges and the
   queue row's completion (conditional on the claim) commit in one
-  transaction, so an edge never stands without its completion. A failed
+  transaction, so an attempt's edges never commit without its completion
+  (a later re-mine can clear the completion while the edges stay). A failed
   triple write (a database error) rolls the attempt back and never completes
   the row: it is held for the claim lease, then claimed again; the third
   failed attempt completes it as gw:write_failed, not remembered, so a
@@ -53,8 +54,9 @@ body: |
   a call.
   The retry count rides on the queue row. A commit whose outcome is unknown
   is read back and settled, and the runner claims nothing until it is; a
-  restart needs no record of it (the row is done with its edges or
-  unfinished with none).
+  restart needs no record of it (unless a re-mine re-queued it meanwhile,
+  the row is done with its edges or unfinished with none from that
+  attempt).
   A rollback commit is database-wide: it takes the extractor tag's advisory
   lock exclusive (every runner holds it shared), re-queues the drawers it
   emptied as gw:rolled_back (never skipped as unchanged) and records its time
@@ -71,8 +73,12 @@ body: |
   release (every row's release is tried), an interrupt after it, an
   unwritable stop record or a failing close. A tag's
   rollback time only moves forward, so the fence never mistakes a new
-  rollback for the one a runner read.
-tests: 209 (test_kg_gateway_runner.py 205, test_kg_gateway_runner_live.py 4)
+  rollback for the one a runner read. A stop the unit must not restart
+  after replaces a restartable one on the latch, and every stop is latched
+  before its ledger settle. The runner claims, and counts as pending, only
+  rows with no error or one of its own (gw:), so the local worker's retry
+  (which moves queued_at to now) never makes a backlog row claimable.
+tests: 214 (test_kg_gateway_runner.py 209, test_kg_gateway_runner_live.py 5)
 files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_triple_worker.py
