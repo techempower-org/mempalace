@@ -181,3 +181,42 @@ def test_the_help_documents_it():
     flat = " ".join(proc.stdout.split())
     assert "--budget-ms N" in flat
     assert "budget_ms" in flat and "50..600000" in flat and "degraded" in flat
+
+
+def test_the_help_says_the_budget_is_per_hybrid_request_not_a_cli_deadline():
+    proc = subprocess.run(
+        [sys.executable, "-m", "mempalace.cli", "search", "--help"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    flat = " ".join(proc.stdout.split())
+    assert "per hybrid request" in flat
+    assert "not a deadline for the whole command" in flat
+    # auto spends time on the fast route first; the deeper re-fetch gets its own budget.
+    assert "deeper re-fetch" in flat and "its own" in flat
+
+
+def test_the_stand_in_records_every_get_not_only_the_fast_route(daemon):
+    import urllib.request
+
+    srv, standin = daemon
+    urllib.request.urlopen("http://127.0.0.1:%d/stray" % srv.server_address[1]).read()
+    assert [path for path, _ in standin.posts] == ["/stray"]
+
+
+def test_the_stand_in_closes_its_socket():
+    with _serve() as (srv, _standin):
+        assert srv.socket.fileno() != -1
+    assert srv.socket.fileno() == -1
+
+
+def test_the_repo_root_check_refuses_an_installed_copy(tmp_path):
+    stub = tmp_path / "site-packages" / "mempalace" / "cli" / "__init__.py"
+    stub.parent.mkdir(parents=True)
+    stub.write_text("")
+    with pytest.raises(AssertionError, match="not under"):
+        _repo_root_of(str(stub))
+    # and the real one passes
+    assert _repo_root_of(cli.__file__) == _REPO_ROOT
