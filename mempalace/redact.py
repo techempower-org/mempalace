@@ -2540,8 +2540,10 @@ def _pin_free_spans(text: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, i
 # whole (CodeRabbit on #812, review 6502978925; Sen 19:53). A PIN glued into hex text that is neither
 # ("4821abcdefab2", "4821abcdefabcdef", "123456abcdef2", xreview r1 on #812) is taken. Bound: a PIN glued into a
 # 16+ character hex token that alternates as a hash does ("4821a1b2c3d4e5f6") is kept as an identifier. Tokens are
-# read with every escape blanked ("\n", "\t", "\\", "\u00a0"), so an escape's characters never join the token after
-# it: "\n98006c..." is a line break and a hash, "\u00a048214821" an escape and a PIN. A PIN glued to a word ("PIN
+# read on the view with every escape it holds blanked ("\n", "\t", "\\", "\u00a0"), so those never join the token
+# after them: "\n98006c..." is a line break and a hash, "\u00a048214821" an escape and a PIN. An escaped digit is read
+# as its digit and does join its token, so a PIN glued through one into a hash-like token ("4821\u0031a1b2c3d4e5f6")
+# is kept, the same bound (xreview r4 on #812; Flow 2b8610af). A PIN glued to a word ("PIN
 # 4821abc", "PIN4821thankyou2") has letters that are not hex and is taken (CodeRabbit on #812 at 87ea9f73)
 _PIN_ID_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{12,}(?![A-Za-z0-9])")
 _PIN_ID_ESCAPE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|.)", re.S)
@@ -2610,7 +2612,6 @@ _PIN_DIGIT_ESCAPE_SCAN = re.compile(
 # line break, so two of them never end a paragraph: a window runs on past them, which takes more, never less
 _PIN_OTHER_BREAKS = "\u2028\u2029\x85\v\f\x1c\x1d\x1e"
 _PIN_ASCII_BREAK = re.compile("[\v\f\x1c-\x1e]")
-# what fills the rest of an escape's six characters in the view: a space the walks and runs treat as glue
 
 
 def _pin_view(text: str) -> Tuple[str, List[int], List[int]]:
