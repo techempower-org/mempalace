@@ -78,7 +78,7 @@ body: |
   before its ledger settle. The runner claims, and counts as pending, only
   rows with no error or one of its own (gw:), so the local worker's retry
   (which moves queued_at to now) never makes a backlog row claimable.
-tests: 214 (test_kg_gateway_runner.py 209, test_kg_gateway_runner_live.py 5)
+tests: 215 (test_kg_gateway_runner.py 210, test_kg_gateway_runner_live.py 5)
 files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_triple_worker.py

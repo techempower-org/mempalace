@@ -1574,7 +1574,7 @@ class Runner:
         of the attempt was written; the run stops (exit 3, the unit stays down) and the row is released.
         The next start reads the new stamp and forgets this ledger's records under the tag."""
         logger.warning("drawer %s not completed: %s; stopping", fp, e)
-        return Fatal(f"rollback fence: {e}")
+        return self.gate.latch(Fatal(f"rollback fence: {e}"))
 
     async def _release_batch(
         self, rows: Sequence[Claimed], results: Sequence[Any]
@@ -1602,15 +1602,6 @@ class Runner:
         if release_error is not None:
             raise release_error
         return pause
-
-    async def _process_latched(self, row: Claimed) -> None:
-        """``process``, with any Fatal it raises set on the shared latch. A Fatal reaches here from
-        ``call`` (or the fence) with no await on its way, so no other worker runs before it is set."""
-        try:
-            await self.process(row)
-        except Fatal as e:
-            self.gate.latch(e)
-            raise
 
     async def _settle_or_keep(self, u: Unsettled) -> None:
         try:
@@ -1772,7 +1763,7 @@ class Runner:
                     await self._sleep_guarded(self.cfg.poll_interval_s)
                     continue
                 results = await asyncio.gather(
-                    *(self._process_latched(r) for r in rows), return_exceptions=True
+                    *(self.process(r) for r in rows), return_exceptions=True
                 )
                 pause = await self._release_batch(rows, results)
                 if pause is None:

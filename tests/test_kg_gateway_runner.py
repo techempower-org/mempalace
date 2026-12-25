@@ -2837,3 +2837,22 @@ def test_the_claim_and_the_pending_count_leave_rows_another_worker_marked(tmp_pa
     rows with no error or one of its own (gw:)."""
     for sql in (G._CLAIM_SQL, G._PENDING_SQL):
         assert "(error IS NULL OR error LIKE 'gw:%%')" in sql, sql
+
+
+def test_a_fence_stop_stops_another_workers_parse_retry(tmp_path):
+    """The rollback fence's Fatal is latched like any other: A's commit is refused (a rollback committed
+    while its call was out) while B's first reply is unparseable; B's parse retry is never sent."""
+    h = Harness(
+        tmp_path,
+        [drawer(1), drawer(2)],
+        script=[ok(TWO), ok("not json")],
+        default=lambda: ok("not json"),
+        concurrency=2,
+    )
+    h.store.queue = ["d0001", "d0002"]
+    tag = h.runner.tag
+    h.http.hook = lambda n: h.store.stamps.__setitem__(tag, "2026-12-25 09:00:00.000001+00")
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+    assert "rollback fence" in (h.ledger.get_meta("stop_reason") or "")
+    assert len(h.http.calls) == 2, "a call was sent after the fence stopped the run"
+    assert h.store.writes == []
