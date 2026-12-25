@@ -1193,14 +1193,8 @@ def test_cmd_mine_convos_mode(mock_config_cls):
         )
 
 
-@pytest.mark.parametrize("mode", ["projects", "extract"])
-@patch("mempalace.cli.MempalaceConfig")
-def test_cmd_mine_rejects_a_file_in_directory_modes(mock_config_cls, mode, tmp_path, capsys):
-    """projects and extract walk a tree; a file mines nothing, so say so (#3018)."""
-    mock_config_cls.return_value.palace_path = str(tmp_path / "palace")
-    src = tmp_path / "notes.md"
-    src.write_text("# notes\n", encoding="utf-8")
-    args = argparse.Namespace(
+def _single_file_mine_args(src, mode):
+    return argparse.Namespace(
         dir=str(src),
         palace=None,
         mode=mode,
@@ -1211,42 +1205,53 @@ def test_cmd_mine_rejects_a_file_in_directory_modes(mock_config_cls, mode, tmp_p
         no_gitignore=False,
         include_ignored=[],
         extract="exchange",
+        include_subagents=False,
     )
+
+
+@patch("mempalace.cli._forward_mine_to_hub", return_value=False)
+@patch("mempalace.cli._daemon_strict", return_value=False)
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_mine_rejects_a_file_in_extract_mode(
+    mock_config_cls, _strict, _hub, tmp_path, capsys
+):
+    """extract walks a tree (scan_formats), so a file mines nothing: say so (#3018)."""
+    mock_config_cls.return_value.palace_path = str(tmp_path / "palace")
+    src = tmp_path / "notes.md"
+    src.write_text("# notes\n", encoding="utf-8")
     with (
-        patch("mempalace.miner.mine") as mock_mine,
         patch("mempalace.format_miner.mine_formats") as mock_formats,
         pytest.raises(SystemExit) as exc_info,
     ):
-        cmd_mine(args)
+        cmd_mine(_single_file_mine_args(src, "extract"))
     assert exc_info.value.code == 1
-    mock_mine.assert_not_called()
     mock_formats.assert_not_called()
     err = capsys.readouterr().err
-    assert f"{mode} mode mines directories" in err
+    assert "extract mode mines directories" in err
     assert "--mode convos" in err
 
 
+@pytest.mark.parametrize(
+    "mode,target,kwarg",
+    [
+        ("convos", "mempalace.convo_miner.mine_convos", "convo_dir"),
+        ("session", "mempalace.convo_miner.mine_sessions", "convo_dir"),
+        ("projects", "mempalace.miner.mine", "project_dir"),
+    ],
+)
+@patch("mempalace.cli._forward_mine_to_hub", return_value=False)
+@patch("mempalace.cli._daemon_strict", return_value=False)
 @patch("mempalace.cli.MempalaceConfig")
-def test_cmd_mine_convos_mode_accepts_a_single_file(mock_config_cls, tmp_path):
+def test_cmd_mine_modes_that_take_a_file_still_get_it(
+    mock_config_cls, _strict, _hub, mode, target, kwarg, tmp_path
+):
+    """The fork's projects mode (#451) and session mode take one file; only extract is refused."""
     mock_config_cls.return_value.palace_path = str(tmp_path / "palace")
     src = tmp_path / "session.jsonl"
     src.write_text("{}\n", encoding="utf-8")
-    args = argparse.Namespace(
-        dir=str(src),
-        palace=None,
-        mode="convos",
-        wing=None,
-        agent="mempalace",
-        limit=0,
-        dry_run=False,
-        no_gitignore=False,
-        include_ignored=[],
-        extract="exchange",
-        include_subagents=False,
-    )
-    with patch("mempalace.convo_miner.mine_convos") as mock_mine:
-        cmd_mine(args)
-    assert mock_mine.call_args.kwargs["convo_dir"] == str(src)
+    with patch(target) as mock_mine:
+        cmd_mine(_single_file_mine_args(src, mode))
+    assert mock_mine.call_args.kwargs[kwarg] == str(src)
 
 
 @patch("mempalace.cli.MempalaceConfig")
