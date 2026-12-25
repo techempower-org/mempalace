@@ -600,23 +600,25 @@ _SOURCE_KEYED: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar
 
 
 def _stored_source_keys(collection, ids) -> dict:
-    """``id -> source_key`` the store holds, for those of ``ids`` it holds with one. A failed read fails the write:
-    a row is never re-keyed by guess."""
+    """``id -> source_key`` the store holds, for those of ``ids`` it holds: None for a row it holds with no key (a
+    legacy row). A failed read fails the write: a row is never re-keyed by guess."""
     if not ids:
         return {}
     got = collection.get(ids=list(ids), include=["metadatas"])
     found_ids, metas = got["ids"], got["metadatas"] or []
     return {
-        rid: meta["source_key"]
+        rid: meta.get("source_key") if isinstance(meta.get("source_key"), str) else None
         for rid, meta in zip(found_ids, metas)
-        if isinstance(meta, dict) and isinstance(meta.get("source_key"), str)
+        if isinstance(meta, dict)
     }
 
 
 def _with_source_keys(metadatas, ids=None, stored=None, forced=None, keys=None):
     """The metadatas with each row's source_key set from ``stored``, ``forced`` or its own source_file, in that
-    order; a row with none of the three carries no key. ``keys`` (when given) collects ``id -> key`` per row."""
+    order; a row with none of the three carries no key, and so does a row ``stored`` holds with no key (None there)
+    whose source_file holds a redaction placeholder. ``keys`` (when given) collects ``id -> key`` per row."""
     from ..ids import source_key
+    from ..redact import holds_redaction
 
     stored, forced = stored or {}, forced or {}
 
@@ -624,8 +626,14 @@ def _with_source_keys(metadatas, ids=None, stored=None, forced=None, keys=None):
         if not isinstance(meta, dict):
             return meta
         rid = ids[index] if ids is not None and index < len(ids) else None
-        if rid is not None and rid in stored:
+        held = rid is not None and rid in stored
+        path = meta.get("source_file")
+        if held and stored[rid] is not None:
             key = stored[rid]
+        elif held and isinstance(path, str) and holds_redaction(path):
+            # a legacy row (held, no key) written again under a placeholder path stays an unknown file's: its key
+            # is never made from that path, which a file literally named so would then own (xreview r6 on #815)
+            key = None
         elif rid is not None and rid in forced:
             key = forced[rid]
         elif isinstance(meta.get("source_file"), str):

@@ -3032,8 +3032,9 @@ def _redact_metadata(meta):
 
 
 def stored_identity(key: str, value: str) -> str:
-    """The value a write stores for metadata ``key`` (row c06dd30a): what a select by that key must
-    look for. A path the boundary rewrote (a PIN cue in a file name) is found by its stored form."""
+    """The value a write stores for metadata ``key`` (row c06dd30a): a path the boundary rewrites (a PIN cue in a
+    file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
+    reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815)."""
     patterns()
     return _redact_metadata({key: value})[key]
 
