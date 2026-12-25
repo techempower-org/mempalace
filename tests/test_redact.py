@@ -4670,7 +4670,9 @@ def test_a_word_start_after_a_json_escape_needs_four_hex_digits():
         "PIN reset call|money|→drawer_money_calls_98006c156ef81a007a0eb333",
         "PIN reset call|money|→drawer_money_calls_1234abcd5678ef901234abcd,drawer_money_calls_00112233445566778899aabb",
         "the PIN changed in commit 502e0aee5f4a5655e44c29eec95e4286daf01b76",
-        '{"text":"my PIN note\\nsee sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}',
+        '{"text":"my PIN note\\nsee hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}',
+        # after an escaped line break the token reads "n98006c...": not all hex, but several digit groups
+        '{"text":"PIN reset\\n98006c156ef81a007a0eb333"}',
     ],
 )
 def test_a_digit_group_inside_an_identifier_stays(text):
@@ -4695,3 +4697,12 @@ def test_a_pin_beside_an_identifier_is_still_taken(text):
     out = _redact_pin_prose(text)
     assert "4821" not in out
     assert "98006c156ef81a007a0eb333" in out or "98006c" not in text
+
+
+# a run that reaches into an identifier ("4821 9f86...": the run is "4821 9") is cut back to what lies outside it:
+# the PIN is still taken and the hash stays whole
+def test_a_run_reaching_into_an_identifier_still_takes_the_pin():
+    from mempalace.redact import _redact_pin_prose
+
+    text = "PIN 4821 9f86d081884c7d659a2feaa0c55ad015"
+    assert _redact_pin_prose(text) == "PIN [redacted code] 9f86d081884c7d659a2feaa0c55ad015"

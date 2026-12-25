@@ -50,7 +50,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   explicit matcher before this change took it. Sync never prunes a drawer
   whose stored source_file holds a redaction placeholder: the write boundary
   redacts that path, so its absence on disk proves nothing, and the drawer is
-  kept and reported as unresolved. A PIN word or an account label inside a
+  kept and reported as unresolved. A digit group inside an identifier (a
+  token of 12+ letters and digits that is all hex or holds several digit
+  groups: a drawer id's hash, a commit sha, a content hash) is part of it and
+  stays, so an AAAK closet line's drawer reference and a hash near a PIN word
+  are not cut into pieces; a run that reaches into one is cut back to the
+  part outside it. A PIN word or an account label inside a
   placeholder is part of it. The pass is its own fixed point: every check
   reads the same before and after a group becomes a placeholder. Bound in
   the safe direction: numbers in the paragraph after the PIN's go too

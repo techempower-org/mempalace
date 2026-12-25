@@ -2531,6 +2531,48 @@ def _pin_free_spans(text: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, i
     return held, _pin_takes(text, 0, len(text), held)
 
 
+# an identifier: a token of 12+ ASCII letters and digits, with both, that is all hex or holds 2+ digit groups (a
+# drawer id's hash, a commit sha, a content hash). Its digits are part of it, never a PIN: a take is cut back to
+# what lies outside one, so an AAAK closet line's "→drawer_..." reference and a hash in prose near a PIN word stay
+# whole (CodeRabbit on #812, review 6502978925; Sen 19:53). A PIN glued to a word ("PIN 4821abc",
+# "4821thankyou") is short or has one digit group and no hex shape, and is taken
+_PIN_ID_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{12,}(?![A-Za-z0-9])")
+_PIN_HEX = frozenset("0123456789abcdefABCDEF")
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+
+
+def _pin_identifiers(text: str) -> List[Tuple[int, int]]:
+    out = []
+    for m in _PIN_ID_TOKEN.finditer(text):
+        token = m.group()
+        if not any(c.isalpha() for c in token):
+            continue
+        groups = len(_DIGIT_GROUP.findall(token))
+        if groups and (groups >= 2 or all(c in _PIN_HEX for c in token)):
+            out.append(m.span())
+    return out
+
+
+def _pin_outside(text: str, a: int, e: int, ids: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """The parts of the take text[a:e] outside every identifier, each cut to its first and last digit."""
+    pieces, pos = [], a
+    for lo, hi in ids:
+        if hi <= pos or lo >= e:
+            continue
+        pieces.append((pos, max(pos, lo)))
+        pos = max(pos, hi)
+    pieces.append((pos, e))
+    out = []
+    for x, y in pieces:
+        while x < y and not "0" <= text[x] <= "9":
+            x += 1
+        while y > x and not "0" <= text[y - 1] <= "9":
+            y -= 1
+        if x < y:
+            out.append((x, y))
+    return out
+
+
 def _redact_pin_prose(text: str) -> str:
     held, runs = _pin_free_spans(text)
     # a PIN word inside a placeholder ("[redacted vault my-passcode]") is part of it
@@ -2582,6 +2624,9 @@ def _redact_pin_prose(text: str) -> str:
         i = bisect.bisect_left(ccues, content(ms) - _PIN_PAIR_REACH)
         if i < len(ccues) and ccues[i] <= content(me) + _PIN_PAIR_REACH:
             spans.append((a, e))
+    ids = _pin_identifiers(text)
+    if ids:
+        spans = [piece for a, e in spans for piece in _pin_outside(text, a, e, ids)]
     if not spans:
         return text
     # overlapping spans are one, to the furthest end (CodeRabbit on #809)
