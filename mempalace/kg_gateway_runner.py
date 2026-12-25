@@ -623,13 +623,24 @@ class Gate:
 
     def __init__(self, cfg: Config, ledger: Ledger, clock: Clock):
         self.cfg, self.ledger, self.clock = cfg, ledger, clock
+        # One latch for every worker (xreview r2 on #813): the first Fatal any worker raises. Checked
+        # before every admission and every confirmation, so once it is set no call is admitted or sent.
+        self.fatal: Optional["Fatal"] = None
+
+    def latch(self, e: "Fatal") -> "Fatal":
+        """Set the latch (the first Fatal wins) and return ``e`` for raising."""
+        if self.fatal is None:
+            self.fatal = e
+        return e
 
     def worst_case(self, prompt: str) -> float:
         pin = len(prompt.encode("utf-8")) + TOKEN_OVERHEAD
         return (pin * self.cfg.price_in_per_mtok + MAX_TOKENS * self.cfg.price_out_per_mtok) / 1e6
 
     def check_stop(self) -> None:
-        """Guards 1 and 2. Also used between drawers and while sleeping."""
+        """The latch, then guards 1 and 2. Also used between drawers and while sleeping."""
+        if self.fatal is not None:
+            raise Fatal(self.fatal.reason, self.fatal.code)
         if self.cfg.stop_file.exists():
             raise StopRun("kill_switch")
         if self.clock.now() >= self.cfg.deadline.timestamp():
@@ -871,6 +882,19 @@ _PENDING_SQL = """
 """
 
 
+class RolledBackDuringRun(Exception):
+    """The completing transaction's fence refused it: a rollback of the tag committed since this run read
+    its stamp, or holds the tag's lock now, or no stamp was read. The transaction was rolled back:
+    nothing of it was written (xreview r2 on #813)."""
+
+
+_SKIP_SQL = (
+    "UPDATE mempalace_kg_extraction_queue SET completed_at = NOW(), triples_extracted = %s, error = %s "
+    "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL AND error IS DISTINCT FROM %s "
+    "RETURNING drawer_id"
+)
+
+
 class _CommitUnknown(Exception):
     """The commit itself raised: the transaction may or may not have landed."""
 
@@ -893,6 +917,9 @@ class PgStore:
         self.cfg = cfg
         self.worker_id = worker_id
         self._tag_conn: Any = None
+        # (tag, stamp): the tag's rollback stamp as this run read it at its start (None: no rollback had
+        # run); every completion that relies on earlier edges or writes new ones is fenced on it
+        self._fence: Optional[Tuple[str, Optional[str]]] = None
         self.pool = pool or kw._SyncConnPool(dsn, min_size=1, max_size=cfg.concurrency + 2)
         self.kg = kg or kw._KGHandle(pool=self.pool, log_safe=True)
 
@@ -912,9 +939,11 @@ class PgStore:
             await closer()
 
     async def hold_tag(self, tag: str) -> bool:
-        """Hold the extractor tag's advisory lock, shared, on a connection of its own for the run's life
-        (xreview r1 on #813). Every runner on the tag holds it, whatever its host or state dir; a rollback
-        commit takes it exclusive, so it never runs beside one. False: a rollback holds it now."""
+        """Take the extractor tag's advisory lock, shared, on a connection of its own, held while that
+        connection lives (xreview r1 on #813). Every runner on the tag takes it at its start, whatever its
+        host or state dir; a rollback commit takes it exclusive, so it is refused while the lock is
+        held. If this connection alone is lost, the lock goes with it: each completing transaction is
+        fenced on its own (``_check_fence``, xreview r2). False: a rollback holds it now."""
         import psycopg
 
         def take():
@@ -947,6 +976,70 @@ class PgStore:
             f"SELECT rolled_back_at::text FROM {ROLLBACKS_TABLE} WHERE tag = %s", (tag,), "one"
         )
         return row[0] if row else None
+
+    def set_fence(self, tag: str, stamp: Optional[str]) -> None:
+        """The stamp this run read for ``tag`` at its start, after its tag lock was held."""
+        self._fence = (tag, stamp)
+
+    async def _check_fence(self, cur: Any) -> None:
+        """Inside the completing transaction, before any of its writes (xreview r2 on #813): the tag's
+        lock, shared, for this transaction (a rollback holds it exclusive for its own), then the tag's
+        stamp, which must still be the one this run read. Held to the commit, the lock orders the two:
+        a rollback either committed before this check (its stamp is seen and the transaction refused)
+        or cannot start until this one ends. It does not rely on the run's own lock connection, which
+        may have been lost. Raises RolledBackDuringRun; the caller rolls the transaction back."""
+        if self._fence is None:
+            raise RolledBackDuringRun("no rollback stamp read for this run")
+        tag, seen = self._fence
+        await cur.execute("SELECT pg_try_advisory_xact_lock_shared(%s)", (tag_lock_key(tag),))
+        got = await cur.fetchone()
+        if not got or got[0] is not True:
+            raise RolledBackDuringRun("a rollback of the tag holds its lock")
+        await cur.execute("SELECT to_regclass(%s) IS NOT NULL", (ROLLBACKS_TABLE,))
+        exists = await cur.fetchone()
+        if not exists or exists[0] is not True:
+            if seen is not None:
+                raise RolledBackDuringRun("the rollback stamps this run read are gone")
+            return
+        await cur.execute(
+            f"SELECT rolled_back_at = %s::timestamptz FROM {ROLLBACKS_TABLE} WHERE tag = %s",
+            (seen, tag),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            if seen is not None:
+                raise RolledBackDuringRun("the rollback stamp this run read is gone")
+            return
+        if row[0] is not True:  # a later stamp, or one where this run read none (NULL)
+            raise RolledBackDuringRun("a rollback of the tag committed during this run")
+
+    async def skip_unchanged(self, drawer_id: str, triples: int) -> bool:
+        """Complete a re-queued row whose text this ledger extracted before, without a call, in one
+        fenced transaction: refused (RolledBackDuringRun) after a rollback this run did not see, and
+        not completed when the row is not this worker's claim or is marked rolled back. True: done."""
+        async with self.pool.conn() as conn:
+            try:
+                async with conn.cursor() as cur:
+                    await self._check_fence(cur)
+                    await cur.execute(
+                        _SKIP_SQL,
+                        (
+                            triples,
+                            ERROR_PREFIX + "skipped_unchanged",
+                            drawer_id,
+                            self.worker_id,
+                            ERROR_PREFIX + ROLLED_BACK,
+                        ),
+                    )
+                    row = await cur.fetchone()
+            except BaseException:
+                await _quiet_rollback(conn)
+                raise
+            if row is None:
+                await conn.rollback()
+                return False
+            await conn.commit()
+            return True
 
     async def _exec(self, sql: str, params: tuple, fetch: str = "") -> Any:
         async with self.pool.conn() as conn:
@@ -1040,11 +1133,12 @@ class PgStore:
         )
 
     async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool:
-        """One transaction: every write, then the completion, conditional on this worker's claim.
-        True: committed (the edges and the completion). False: the claim was not ours; rolled back,
-        nothing written. WriteFailed: a statement failed; rolled back, nothing written (a transient
-        failure retries the whole transaction first). Any other exception comes from the commit
-        itself: whether it landed is unknown, and the row must be read."""
+        """One transaction: the rollback fence, every write, then the completion, conditional on this
+        worker's claim. True: committed (the edges and the completion). False: the claim was not ours;
+        rolled back, nothing written. RolledBackDuringRun: the fence refused it; rolled back, nothing
+        written. WriteFailed: a statement failed; rolled back, nothing written (a transient failure
+        retries the whole transaction first). Any other exception comes from the commit itself:
+        whether it landed is unknown, and the row must be read."""
         psycopg = self.kw._load_psycopg2()
         transient = (psycopg.OperationalError, psycopg.InterfaceError)
         tries = max(1, self.kw._ADD_TRIPLE_MAX_ATTEMPTS)
@@ -1054,6 +1148,7 @@ class PgStore:
                 async with self.pool.conn() as conn:
                     try:
                         async with conn.cursor() as cur:
+                            await self._check_fence(cur)
                             for sql in items:
                                 await cur.execute(sql)
                             await cur.execute(
@@ -1071,7 +1166,7 @@ class PgStore:
                     except Exception as e:  # noqa: BLE001 — the outcome is unknown
                         raise _CommitUnknown(type(e).__name__) from None
                     return True
-            except _CommitUnknown:
+            except (_CommitUnknown, RolledBackDuringRun):
                 raise
             except transient as e:
                 if i == tries - 1:
@@ -1278,7 +1373,7 @@ class Runner:
             try:
                 if self.gate.confirm_start(call_id):
                     break
-            except StopRun:
+            except (StopRun, Fatal):  # Fatal: another worker's, from the latch
                 self.ledger.settle(call_id, 0.0, "not_sent")
                 raise
         status, payload = await self.client.chat(messages)
@@ -1358,9 +1453,13 @@ class Runner:
         prior = self.ledger.seen_unchanged(id_sha, text_sha, self.tag)
         # a row a rollback emptied is extracted again, whatever this ledger remembers (xreview r1 on #813)
         if prior is not None and row.error != ERROR_PREFIX + ROLLED_BACK:
-            # re-queued (a re-mine) with the same text: its triples are already in the graph
-            await self.store.mark_done(row.drawer_id, prior, ERROR_PREFIX + "skipped_unchanged")
-            self._done(fp, "skipped_unchanged")
+            # re-queued (a re-mine) with the same text: its triples are already in the graph, unless a
+            # rollback this run did not see removed them: the store's fence refuses that (r2 on #813)
+            try:
+                skipped = await self.store.skip_unchanged(row.drawer_id, prior)
+            except RolledBackDuringRun as e:
+                raise self._rolled_back(fp, e) from None
+            self._done(fp, "skipped_unchanged" if skipped else "claim_lost")
             return
         messages = build_messages(self.template, doc)
 
@@ -1439,11 +1538,29 @@ class Runner:
             logger.warning("drawer %s writes failed (%s); nothing written", fp, e)
             await self._write_failed(row, fp)
             return
+        except RolledBackDuringRun as e:
+            raise self._rolled_back(fp, e) from None
         except Exception as e:  # noqa: BLE001 — class name only
             logger.warning("drawer %s commit unknown (%s); reading the row", fp, type(e).__name__)
             await self._settle_or_keep(u)
             return
         await self._settle(u, "done" if committed else "lost")
+
+    def _rolled_back(self, fp: str, e: RolledBackDuringRun) -> "Fatal":
+        """The fence refused a completion: this run's ledger may trust edges a rollback removed. Nothing
+        of the attempt was written; the run stops (exit 3, the unit stays down) and the row is released.
+        The next start reads the new stamp and forgets this ledger's records under the tag."""
+        logger.warning("drawer %s not completed: %s; stopping", fp, e)
+        return Fatal(f"rollback fence: {e}")
+
+    async def _process_latched(self, row: Claimed) -> None:
+        """``process``, with any Fatal it raises set on the shared latch. A Fatal reaches here from
+        ``call`` (or the fence) with no await on its way, so no other worker runs before it is set."""
+        try:
+            await self.process(row)
+        except Fatal as e:
+            self.gate.latch(e)
+            raise
 
     async def _settle_or_keep(self, u: Unsettled) -> None:
         try:
@@ -1528,6 +1645,8 @@ class Runner:
         lock is held, so no rollback runs beside this one (xreview r1 on #813)."""
         reader = getattr(self.store, "rollback_stamp", None)
         stamp = await reader(self.tag) if reader else None
+        # the stamp this run's completions are fenced on, in the database (xreview r2 on #813)
+        self.store.set_fence(self.tag, stamp)
         key = f"rollback_seen:{self.tag}"
         if stamp and stamp != self.ledger.get_meta(key):
             n = self.ledger.forget_written(self.tag)
@@ -1539,6 +1658,7 @@ class Runner:
             )
 
     async def run(self) -> int:
+        self.gate.fatal = None  # the latch is per run
         # The previous stop is history now; --check reads this run's state.
         prev = self.ledger.get_meta("stop_reason")
         if prev and prev != "running":
@@ -1602,7 +1722,7 @@ class Runner:
                     await self._sleep_guarded(self.cfg.poll_interval_s)
                     continue
                 results = await asyncio.gather(
-                    *(self.process(r) for r in rows), return_exceptions=True
+                    *(self._process_latched(r) for r in rows), return_exceptions=True
                 )
                 # Anything not marked done is released (the guards fire before the row is marked).
                 pause: Optional[BaseException] = None
@@ -1671,14 +1791,15 @@ def tag_lock_key(tag: str) -> int:
 
 def rollback_cypher(tag: str, commit: bool) -> str:
     """Count (or delete) exactly the edges written under ``tag``, and the drawers they came from: a
-    committed one returns each emptied drawer's source once."""
+    committed one returns one row per deleted edge (its source), so the rows count the edges and their
+    distinct sources the drawers (xreview r2 on #813)."""
     from .knowledge_graph_age import _cypher_literal
 
     lit = _cypher_literal(tag)
     if commit:
         return (
             f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} "
-            "WITH r, r.source AS src DELETE r RETURN DISTINCT src"
+            "WITH r, r.source AS src DELETE r RETURN src"
         )
     return f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} RETURN count(r), count(DISTINCT r.source)"
 
@@ -1699,7 +1820,9 @@ def rollback(dsn: str, tag: str, commit: bool) -> dict:
     other edges may share them.
 
     A commit is database-wide (xreview r1 on #813): it takes the tag's advisory lock exclusive, so it is
-    refused (``TagBusy``) while any runner on the tag runs, on any host and with any state dir. In one
+    refused (``TagBusy``) while any runner on the tag holds it, on any host and with any state dir, or
+    while a runner's completing transaction holds it. A runner that lost its lock connection is not
+    seen here; its next completion is refused by its fence (xreview r2). In one
     transaction it deletes the edges, re-queues the drawers they came from with error
     ``gw:rolled_back`` (which no ledger skips as unchanged), and records the time per tag in
     ``mempalace_kg_gateway_rollbacks``, so a runner whose ledger this command never touched forgets its
@@ -1738,7 +1861,7 @@ def rollback(dsn: str, tag: str, commit: bool) -> dict:
                 n, d = (int(str(row[0])), int(str(row[1]))) if row else (0, 0)
                 return {"tag": tag, "edges": n, "drawers": d, "deleted": False}
             cur.execute(query)
-            sources = [r[0] for r in cur.fetchall()]
+            sources = [r[0] for r in cur.fetchall()]  # one per deleted edge
             drawers = sorted({x for x in map(_drawer_of, sources) if x})
             queue = psql.Identifier(schema, "mempalace_kg_extraction_queue")
             stamps = psql.Identifier(schema, ROLLBACKS_TABLE)

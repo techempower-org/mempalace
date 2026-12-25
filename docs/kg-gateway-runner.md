@@ -79,8 +79,12 @@ hold with calls in flight and across restarts, within the bounds below.
 - **Bound: a call billed above its reservation stops the runner.** The caps hold only while each call
   costs at most its worst case. A reply whose `usage` prices above it (a gateway that adds its own
   prompt, or ignores `max_tokens`) is recorded at that cost (`over_reservation`), its triples are not
-  written, and the runner exits 3 and stays down. The caps can then be passed by what that call and the
-  others in flight cost (at most `CONCURRENCY` calls, each priced as its gateway billed it). A gateway
+  written, and the runner exits 3 and stays down. The stop is one latch shared by the workers, set the
+  moment any of them stops the run, and checked before every admission and again right before every
+  send: from then on no call is admitted or sent, a parse retry included. The calls already sent when
+  it is set finish and settle at what they report: at most `CONCURRENCY` calls in all, the one that
+  stopped the run included. So the caps can be passed by what those calls cost above their
+  reservations; the runner does not bound how far above, since the gateway sets the price. A gateway
   that bills more than it reports in `usage` is not seen; the key's own budget stays the outer cap.
 
 **Outcomes** (queue `error` column; all prefixed `gw:`):
@@ -212,8 +216,16 @@ kg --rollback-edges --commit   # refused (exit 2) while any runner on the tag ru
 The rollback deletes edges whose `extractor` equals the current tag, and nothing else. Entities
 stay, because other edges may share them. The delete is database-wide: every runner on the tag wrote
 under it, on any host and with any `STATE_DIR`. So a committed rollback takes the tag's advisory lock
-exclusive, which every runner on the tag holds shared for its whole run; while any of them runs the
-rollback is refused (exit 2), and a runner does not start while a rollback runs. In the same transaction
+exclusive and is refused (exit 2) while anyone holds it shared, and a runner does not start while a
+rollback holds it. A runner takes it shared when it starts, on a connection of its own, and holds it
+while that connection lives: if only that connection is lost (a terminated backend), the lock goes
+with it and a rollback can run beside the runner. The database fences that case, not the lock
+connection: the runner reads the tag's rollback time when it starts, and each transaction that
+completes a row with edges (an extraction) or on earlier edges (an unchanged-text skip) first takes the
+tag's lock shared for that transaction and checks the time is still the one it read. A rollback
+either committed before (the transaction is rolled back, nothing of it is written, and the runner
+exits 3 and stays down: start it again, and it forgets its records under the tag) or cannot start
+until the transaction ends. A skip also completes only a row not marked `gw:rolled_back`. In the same transaction
 as the delete it re-queues each drawer whose edges it removed (`gw:rolled_back`, claim and completion
 cleared; a drawer with no edge under the tag keeps its mark) and records its time for the tag in
 `mempalace_kg_gateway_rollbacks` (created on first use, beside the queue table). A `gw:rolled_back` row
