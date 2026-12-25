@@ -1020,7 +1020,9 @@ def test_a_palace_with_only_the_single_column_source_file_index_builds_the_order
                 f'CREATE INDEX "{old}" ON "{col.table_name}" ((metadata->>\'source_file\'))'
             )
         dry = col.ensure_lookup_indexes(dry_run=True)
-        assert [r["state"] for r in dry] == ["missing", "present", "present"], dry
+        assert [r["state"] for r in dry] == ["missing"] + ["present"] * (
+            len(pg.LOOKUP_INDEX_KEYS) - 1
+        ), dry
         report = col.ensure_lookup_indexes(plan_check_min_pages=0)
         assert report[0]["state"] == "built" and report[0]["index"] == name, report[0]
         assert report[0]["marked"], report[0]
