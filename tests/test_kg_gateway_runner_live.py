@@ -51,7 +51,7 @@ def scratch(tmp_path, request):
     graph = _sql(conn, "SELECT count(*) FROM ag_catalog.ag_graph WHERE name = %s", (GRAPH,))[0][0]
     tables = [
         t
-        for t in ("mempalace_drawers", "mempalace_kg_extraction_queue")
+        for t in ("mempalace_drawers", "mempalace_kg_extraction_queue", "mempalace_kg_gateway_rollbacks")
         if _sql(conn, "SELECT to_regclass(%s)", (f"public.{t}",))[0][0] is not None
     ]
     if graph or tables:
@@ -68,6 +68,10 @@ def scratch(tmp_path, request):
     _sql(conn, 'SET search_path = public, ag_catalog, "$user"')  # the queue table lives in public
     request.addfinalizer(
         lambda: _sql(conn, "DROP TABLE IF EXISTS public.mempalace_kg_extraction_queue")
+    )
+    # a committed rollback creates it (xreview r1 on #813): dropped with the rest
+    request.addfinalizer(
+        lambda: _sql(conn, "DROP TABLE IF EXISTS public.mempalace_kg_gateway_rollbacks")
     )
     _ensure_extraction_queue_table(conn)
     _sql(conn, 'SET search_path = ag_catalog, "$user", public')
@@ -190,15 +194,51 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
     asyncio.run(local_write())
 
     tag = G.extractor_tag(cfg.model, G.vocab_prompt_template())
-    assert G.rollback(DSN, tag, commit=False) == {"tag": tag, "edges": 2, "deleted": False}
+    assert G.rollback(DSN, tag, commit=False) == {"tag": tag, "edges": 2, "drawers": 2, "deleted": False}
     ctx = _sql(
         scratch,
         f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() WHERE r.extractor = '{tag}' "
         "RETURN r.context $$) AS (c agtype)",
     )
     assert sorted(str(c[0]) for c in ctx) == ['"drawer:new-1"', '"drawer:new-5"']
-    assert G.rollback(DSN, tag, commit=True)["edges"] == 2
+    # xreview r1 on #813 (H1): a runner on the tag holds its advisory lock (shared), on any host and
+    # with any state dir; a rollback commit is refused while one does
+    async def hold_then_try():
+        store = G.PgStore(DSN, cfg, "gw:test:hold")
+        await store.open()
+        try:
+            assert await store.hold_tag(tag)
+            with pytest.raises(G.TagBusy):
+                G.rollback(DSN, tag, commit=True)
+        finally:
+            await store.close()
+
+    asyncio.run(hold_then_try())
+    done = G.rollback(DSN, tag, commit=True)
+    assert (done["edges"], done["drawers"], done["requeued"]) == (2, 2, 2)
     assert G.rollback(DSN, tag, commit=False)["edges"] == 0
+    # the drawers it emptied are re-queued, marked so no ledger skips them as unchanged
+    rq = dict(
+        (r[0], (r[1], r[2], r[3]))
+        for r in _sql(
+            scratch,
+            "SELECT drawer_id, completed_at IS NULL, worker_id IS NULL, error FROM "
+            "public.mempalace_kg_extraction_queue WHERE drawer_id IN ('new-1', 'new-5', 'new-2')",
+        )
+    )
+    assert rq["new-1"] == (True, True, "gw:rolled_back") and rq["new-5"] == (True, True, "gw:rolled_back")
+    assert rq["new-2"] == (False, False, "gw:parse_failed")  # no edge of its own: untouched
+    # and the rollback's time is kept per tag, for runners whose ledgers it never touched
+    async def stamp():
+        store = G.PgStore(DSN, cfg, "gw:test:stamp")
+        await store.open()
+        try:
+            return await store.rollback_stamp(tag), await store.rollback_stamp("other/vocab-0")
+        finally:
+            await store.close()
+
+    got, other = asyncio.run(stamp())
+    assert got and other is None
     left = _sql(
         scratch,
         f"SELECT * FROM cypher('{GRAPH}', $$ MATCH ()-[r:RELATION]->() RETURN count(r) $$) AS (n agtype)",
@@ -210,7 +250,7 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
         store = G.PgStore(DSN, cfg, "gw:test:2")
         await store.open()
         try:
-            await store.release("new-1")  # completed, owned by another id: untouched
+            await store.release("new-1")  # re-queued by the rollback, owned by no one: untouched
         finally:
             await store.close()
 
@@ -218,10 +258,9 @@ def test_live_claim_write_and_rollback(scratch, tmp_path, monkeypatch):
     assert (
         _sql(
             scratch,
-            "SELECT completed_at IS NOT NULL FROM public.mempalace_kg_extraction_queue "
-            "WHERE drawer_id = 'new-1'",
+            "SELECT error FROM public.mempalace_kg_extraction_queue WHERE drawer_id = 'new-1'",
         )[0][0]
-        is True
+        == "gw:rolled_back"
     )
 
     # A re-mine re-queues a claimed row (the write-through upsert clears worker_id): the claim is

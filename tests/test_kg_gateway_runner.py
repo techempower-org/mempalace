@@ -103,13 +103,15 @@ class FakeStore:
         # one-shot re-queues (a re-mine): the row loses its claim once and is claimable again
         self.lost_before_write: set = set()  # while the call was out
         self.lost_before_mark: set = set()  # between the check and the mark
+        self.errors: dict = {}  # drawer_id -> the queue row's error as claimed (gw:rolled_back, holds)
+        self.stamps: dict = {}  # tag -> the DB's last rollback time for it (any ledger, any host)
 
     async def claim(self, limit: int):
         out = []
         for d in self.queue:
             if d in self.done or d in self.claimed:
                 continue
-            out.append(G.Claimed(d, self.drawers[d][2]))
+            out.append(G.Claimed(d, self.drawers[d][2], self.errors.get(d)))
             self.claimed.add(d)
             if len(out) == limit:
                 break
@@ -118,6 +120,9 @@ class FakeStore:
     async def fetch(self, drawer_id):
         doc, meta, wing = self.drawers[drawer_id]
         return doc, meta, wing
+
+    async def rollback_stamp(self, tag):
+        return self.stamps.get(tag)
 
     async def mark_done(self, drawer_id, triples, error):
         self.claimed.discard(drawer_id)
@@ -2217,3 +2222,102 @@ def test_a_claim_lost_at_the_completion_writes_nothing(tmp_path):
     assert h.run() == 0
     assert len(h.http.calls) == 2
     assert sorted(e[1] for e in h.store.writes) == ["Alice", "Bob"]  # once each
+
+
+# ── xreview r1 on 5b342cc9 (Sen 00:30), red first ──────────────────────
+
+
+def _requeue(h, d="d0001", error=None):
+    """A re-queue as the queue sees it: the row is unfinished again, with ``error`` (a re-mine clears it)."""
+    h.cfg.stop_file.unlink(missing_ok=True)
+    h.store.done.pop(d, None)
+    if error is not None:
+        h.store.errors[d] = error
+
+
+def test_a_rolled_back_row_is_extracted_again_never_skipped(tmp_path):
+    """H1: a rollback deletes every edge under the tag, wherever they were written, and re-queues those
+    drawers with error gw:rolled_back. A ledger that still remembers the text (another state dir, or
+    one whose records a rollback elsewhere never reached) must not skip them as unchanged."""
+    h = Harness(tmp_path, [drawer(1)])
+    assert h.run() == 0 and len(h.http.calls) == 1
+    _requeue(h, error=G.ERROR_PREFIX + "rolled_back")
+    assert h.run() == 0
+    assert len(h.http.calls) == 2, "a rolled-back drawer was skipped as unchanged"
+    assert h.store.done["d0001"] == (1, None)
+
+
+def test_a_rollback_recorded_in_the_database_clears_this_ledgers_records_at_start(tmp_path):
+    """H1: the rollback's time is kept in the database per tag. A runner whose ledger the rollback never
+    touched forgets its records under that tag when it starts, so a later re-mine of unchanged text (which
+    clears the row's error) is extracted again; the same stamp clears nothing a second time."""
+    h = Harness(tmp_path, [drawer(1)])
+    assert h.run() == 0 and len(h.http.calls) == 1
+    h.store.stamps[h.runner.tag] = "2026-12-25 08:31:00.000001+00"
+    _requeue(h)  # a re-mine: the row's error is cleared
+    assert h.run() == 0
+    assert len(h.http.calls) == 2, "records older than a rollback were trusted"
+    _requeue(h)
+    assert h.run() == 0
+    assert len(h.http.calls) == 2, "the same rollback cleared the new records again"
+    assert h.store.done["d0001"] == (1, "gw:skipped_unchanged")
+
+
+def test_the_tag_lock_key_is_a_stable_signed_64_bit_integer():
+    k = G.tag_lock_key("m/vocab-1234abcd")
+    assert k == G.tag_lock_key("m/vocab-1234abcd") and k != G.tag_lock_key("m/vocab-1234abce")
+    assert -(2**63) <= k < 2**63
+
+
+def test_a_committed_rollback_returns_the_drawers_it_emptied():
+    q = G.rollback_cypher("m/vocab-1234abcd", commit=True)
+    assert "DELETE r" in q and "r.source" in q and "DISTINCT" in q
+
+
+def test_a_rollback_commit_is_refused_while_a_runner_on_the_tag_runs_anywhere(tmp_path, monkeypatch, capsys):
+    """H1: the ledger lock is local to one state dir. A runner holds the tag's advisory lock (shared) in
+    the database; a rollback commit takes it exclusive or is refused."""
+    _cli_env(tmp_path, monkeypatch)
+
+    def busy(*a):
+        raise G.TagBusy("a runner on this extractor tag holds it")
+
+    monkeypatch.setattr(G, "rollback", busy)
+    assert G.cli_main(["--rollback-edges", "--commit"]) == G.EXIT_CONFIG
+    assert "extractor tag" in capsys.readouterr().err
+
+
+def test_usage_above_the_reservation_stops_the_runner(tmp_path):
+    """H2: the caps hold only while each call costs at most its reservation. A reply whose reported usage
+    is above it (a gateway adding its own prompt, or ignoring max_tokens) is recorded at its real cost and
+    stops the runner (Fatal), its triples unwritten and the row released."""
+    h = Harness(tmp_path, [drawer(1), drawer(2)], script=[ok(TWO, pin=10**6)], concurrency=1)
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+    assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
+    assert h.store.writes == []
+    assert len(h.http.calls) == 1
+    assert h.ledger.spent_total() >= 10**6 * h.cfg.price_in_per_mtok / 1e6
+
+
+def test_a_lost_claim_after_an_unknown_commit_does_not_say_nothing_was_written(tmp_path, caplog):
+    """M3: the commit raised (it may have landed), and before the read-back a re-mine re-queued the row.
+    The later queue state is no receipt for this attempt: it is logged as superseded, outcome unknown."""
+    h = _done_fails(tmp_path, committed=True)
+    orig = h.store.claim_state
+
+    async def requeued(drawer_id, worker_id=None):
+        h.store.done.pop(drawer_id, None)
+        h.store.claimed.discard(drawer_id)
+        return "lost"
+
+    h.store.claim_state = requeued
+    h.store.claimed.add("d0001")
+    with caplog.at_level("INFO", logger=G.logger.name):
+        asyncio.run(h.runner.process(G.Claimed("d0001", "work")))
+    lines = [r.getMessage() for r in caplog.records if "d0001" not in r.getMessage()]
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "superseded" in text and "unknown" in text
+    assert "claim lost before the commit; nothing written" not in text
+    h.store.claim_state = orig
+    del lines
+
