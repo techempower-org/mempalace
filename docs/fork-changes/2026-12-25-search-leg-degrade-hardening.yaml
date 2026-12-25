@@ -1,0 +1,31 @@
+seq: 250
+id: search-leg-degrade-hardening
+date: '2026-12-25'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: hybrid search legs keep a MemoryError, edit hits atomically, name a closet open failure, and copy only the head the reranker reads
+body: |
+  Follow-ups from the #800-#802 reviews of the optional search legs:
+  - `_run_search_leg` lets a `MemoryError` propagate from an optional leg (it is the
+    process out of memory, not the leg failing); the catch policy is in its docstring
+    (row 05e89657);
+  - closet enrichment runs on copies of the hits and commits only on success, so a
+    leg that fails after editing some hits leaves every hit as it was (row 4ad5eda3);
+  - only a not-found closets collection is a plain drawer-only search; an open that
+    fails for another reason (a PermissionError) is named as a degraded
+    `closet_boost` leg, and a `MemoryError` there propagates (row fa53370b);
+  - the reranker is given a deep copy of the top_n hits it reads and the tail as it
+    is, not a deep copy of the whole pool: measured on synthetic 2 KB hits, 14 ms at
+    500 hits and 68 ms at 2000 against 1.5 ms for the slice (default top_n 25), peak
+    1.0 and 4.2 MB against 0.08 MB (row 1a1d41df); the nested-`also_in` test proves
+    why the copy of the head must be deep (row fe15e3e7);
+  - the `degraded` key's union of values is written next to the leg table: `True`
+    from this module (with `degraded_legs`), `"bm25-fast"` from palace-daemon's
+    /search/hybrid budget fallback; a healthy search carries no `degraded` key at
+    all, and the healthy tests now assert that (row 9ec8893f, mempalace half; one
+    shape across both repos stays open in palace-daemon).
+tests: test_search_degraded_legs.py (MemoryError from a leg and from the closet open; an enrichment that edits two hits then raises; a PermissionError on the closet open; no closets is not degraded; the head-only copy; nested also_in; the healthy tests assert no key)
+files:
+- mempalace/searcher/query.py
+- tests/test_search_degraded_legs.py

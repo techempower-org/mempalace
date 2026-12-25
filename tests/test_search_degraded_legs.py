@@ -40,7 +40,7 @@ def with_closets(palace_path, seeded_collection):
 def test_healthy_search_is_not_degraded(palace_path, seeded_collection):
     result = search_memories("JWT authentication", palace_path)
     assert result["results"]
-    assert not result.get("degraded")
+    assert "degraded" not in result
     assert "degraded_legs" not in result
 
 
@@ -48,7 +48,7 @@ def test_healthy_search_with_closets_is_not_degraded(with_closets):
     result = search_memories("JWT authentication", with_closets)
     assert result["results"]
     assert any(h.get("matched_via") == "drawer+closet" for h in result["results"])
-    assert not result.get("degraded")
+    assert "degraded" not in result
     assert "degraded_legs" not in result
 
 
@@ -244,7 +244,9 @@ def test_the_reranker_is_given_a_copy_of_the_head_it_reads_and_the_tail_as_is(
         seen["hits"] = list(hits)
         return hits
 
-    monkeypatch.setattr(searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 1})
+    monkeypatch.setattr(
+        searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 1}
+    )
     monkeypatch.setattr(cer, "rerank", _spy)
     search_memories("JWT authentication", palace_path, n_results=5)
     fused, given = rec["fused"], seen["hits"]
@@ -268,10 +270,21 @@ def test_a_rerank_that_mutates_nested_also_in_then_raises_leaves_it_untouched(
             h["also_in"].append({"drawer_id": "injected"})
         raise RuntimeError("leg exploded half-way")
 
-    monkeypatch.setattr(searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 1})
+    monkeypatch.setattr(
+        searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 1}
+    )
     monkeypatch.setattr(cer, "rerank", _mutate_nested_then_boom)
     result = search_memories("JWT authentication", palace_path)
     assert result["degraded_legs"] == ["cross_encoder_rerank"]
     for h in result["results"]:
         assert [c["drawer_id"] for c in h["also_in"]] == ["copy_of_" + str(h.get("drawer_id"))]
     assert rec["fused"][0]["also_in"][0]["drawer_id"].startswith("copy_of_")
+
+
+def test_memory_error_opening_the_closets_propagates(palace_path, seeded_collection, monkeypatch):
+    def _oom(*_a, **_k):
+        raise MemoryError
+
+    monkeypatch.setattr(searcher, "get_closets_collection", _oom)
+    with pytest.raises(MemoryError):
+        search_memories("JWT authentication", palace_path)
