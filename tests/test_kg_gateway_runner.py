@@ -139,8 +139,8 @@ class FakeStore:
             self.claimed.discard(drawer_id)
             self.released.append(drawer_id)
 
-    async def write_triple(self, t, drawer_id, valid_from, tag):
-        self.writes.append((drawer_id, t.subject, t.predicate, t.object, tag))
+    async def write_triple(self, t, drawer_id, valid_from, tag, attempt=None):
+        self.writes.append((drawer_id, t.subject, t.predicate, t.object, tag, attempt))
         return "write"
 
 
@@ -806,7 +806,7 @@ class PlanStore(FakeStore):
         self.planned = []
         self.outcomes = []
 
-    async def write_triple(self, t, drawer_id, valid_from, tag):
+    async def write_triple(self, t, drawer_id, valid_from, tag, attempt=None):
         outcome, kwargs = G.plan_write(t, drawer_id, valid_from, tag)
         self.outcomes.append(outcome)
         if kwargs is not None:
@@ -1709,8 +1709,9 @@ class FlakyStore(FakeStore):
         self.lease_out = lease_out
         self.held: List[tuple] = []
         self.taken_back: List[tuple] = []
+        self.errors: dict = {}  # drawer_id -> the queue row's error (a re-queue clears it)
 
-    async def write_triple(self, t, drawer_id, valid_from, tag):
+    async def write_triple(self, t, drawer_id, valid_from, tag, attempt=None):
         if t.subject in self.refuse:
             raise ValueError("refused value")
         left = self.fail.get(t.subject, 0)
@@ -1718,16 +1719,26 @@ class FlakyStore(FakeStore):
             if left > 0:
                 self.fail[t.subject] = left - 1
             raise ConnectionError("the database went away")
-        return await super().write_triple(t, drawer_id, valid_from, tag)
+        return await super().write_triple(t, drawer_id, valid_from, tag, attempt)
 
-    async def take_back(self, t, drawer_id, valid_from, tag):
+    async def take_back(self, t, drawer_id, valid_from, tag, attempt=None):
+        """As the cypher does: the FIRST edge with these entities, relation, drawer and extractor,
+        and this attempt id when one is given."""
         if self.take_back_fails:
             raise ConnectionError("the database went away")
-        edge = (drawer_id, t.subject, t.predicate, t.object, tag)
+        key = (drawer_id, t.subject, t.predicate, t.object, tag)
+        edge = next(e for e in self.writes if e[:5] == key and (attempt is None or e[5] == attempt))
         self.taken_back.append(edge)
         self.writes.remove(edge)
 
+    async def claim(self, limit):
+        rows = await super().claim(limit)
+        for r in rows:
+            r.error = self.errors.get(r.drawer_id)  # the queue row's error column, as claimed
+        return rows
+
     async def hold_for_retry(self, drawer_id, error):
+        self.errors[drawer_id] = error
         self.held.append((drawer_id, error))
         if self.lease_out > 0:
             self.lease_out -= 1
@@ -1932,3 +1943,183 @@ def test_an_interrupted_rollback_commit_blocks_the_runner_until_it_is_run_again(
     assert seen_mark and seen_mark[0]  # marked before the graph delete
     led = G.Ledger(sd / "ledger.sqlite3", "America/Los_Angeles")
     assert not led.get_meta("rollback_pending")  # cleared once the records are forgotten
+
+
+# ── CodeRabbit review of 4f78a0a9 (8 findings), red first ──────────────
+
+
+def test_a_take_back_deletes_this_attempts_edge_not_an_earlier_identical_one(tmp_path):
+    """CR 5053066545: a changed-text extraction can repeat an earlier triple under the same drawer
+    and tag; the take-back must delete the failed attempt's edge, never the earlier one."""
+    h = flaky(tmp_path, fail={"Bob": 1})
+    earlier = ("d0001", "Alice", "works_on", "Palace", h.runner.tag, "an-earlier-attempt")
+    h.store.writes.append(earlier)
+    assert h.run() == 0
+    assert earlier in h.store.writes  # the earlier edge stands
+    assert [e[1] for e in h.store.writes].count("Alice") == 2  # the earlier one + this run's
+    assert all(e[5] != "an-earlier-attempt" for e in h.store.taken_back)
+
+
+def test_each_write_carries_an_attempt_id_and_the_take_back_cypher_matches_it():
+    k = _kwargs(attempt="att-123")
+    assert "r.attempt = 'att-123'" in G.take_back_cypher(k)
+    _o, planned = G.plan_write(G.Triple("Alice", "works_on", "Palace"), "d1", None, "tag", "att-9")
+    assert planned["attempt"] == "att-9"
+    from mempalace import kg_triple_worker as KW
+
+    c = KW._add_triple_cypher("Alice", "works_on", "Palace", source="drawer:d1", attempt="att-9")
+    assert "attempt: 'att-9'" in c
+
+
+def test_one_run_gives_every_write_of_an_attempt_the_same_new_attempt_id(tmp_path):
+    h = flaky(tmp_path, fail={"Bob": 1})
+    assert h.run() == 0
+    ids = {e[5] for e in h.store.writes}
+    assert len(ids) == 1 and None not in ids  # the retry's two edges share one id
+    assert h.store.taken_back[0][5] not in ids  # the failed attempt had its own
+
+
+@pytest.mark.parametrize("n", ["0", "-1"])
+def test_a_non_positive_write_attempt_limit_refuses_the_run_before_any_claim(
+    tmp_path, monkeypatch, n
+):
+    """CR 5053066549: with PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS <= 0 the shared retry helper returns
+    without running its SQL, so a write (and a take-back) would count as done with nothing written."""
+    from mempalace import kg_triple_worker as KW
+
+    monkeypatch.setattr(KW, "_ADD_TRIPLE_MAX_ATTEMPTS", int(n))
+    h = Harness(tmp_path, [drawer(1)], default=lambda: ok(TWO))
+    assert h.run() == G.EXIT_CONFIG
+    assert h.http.calls == [] and h.store.writes == [] and h.store.claimed == set()
+
+
+class DoneFails(FlakyStore):
+    """mark_done raises after (``committed``) or before its commit; ``state_fails`` read-backs of
+    the row fail first."""
+
+    def __init__(self, drawers, committed, state_fails=0, **kw):
+        super().__init__(drawers, **kw)
+        self.committed = committed
+        self.raised = 0
+        self.state_fails = state_fails
+
+    async def mark_done(self, drawer_id, triples, error):
+        if not self.raised:
+            self.raised += 1
+            if self.committed:
+                await super().mark_done(drawer_id, triples, error)
+                self.claimed.add(drawer_id)  # mark_done keeps worker_id; only completed_at moved
+            raise ConnectionError("the connection dropped during the commit")
+        return await super().mark_done(drawer_id, triples, error)
+
+    async def claim_state(self, drawer_id):
+        if self.state_fails:
+            self.state_fails -= 1
+            raise ConnectionError("still down")
+        if drawer_id in self.done:
+            return "done"
+        return "ours" if drawer_id in self.claimed else "lost"
+
+
+def _done_fails(tmp_path, **kw):
+    h = Harness(tmp_path, [drawer(1)], default=lambda: ok(TWO))
+    h.store = DoneFails(h.store.drawers, **kw)
+    h.runner.store = h.store
+    return h
+
+
+def test_a_completion_that_committed_before_its_error_keeps_the_edges_and_is_remembered(tmp_path):
+    """CR 5053066552: mark_done raised after its commit. The row is complete: its edges stay, it is
+    remembered, and nothing is extracted again."""
+    h = _done_fails(tmp_path, committed=True)
+    assert h.run() == 0
+    assert len(h.http.calls) == 1
+    assert sorted(e[1] for e in h.store.writes) == ["Alice", "Bob"]
+    assert h.store.taken_back == [] and h.store.released == []
+    assert _seen(h) == (2,)
+
+
+def test_a_completion_that_did_not_commit_takes_back_the_edges_before_the_row_is_extracted_again(
+    tmp_path,
+):
+    """CR 5053066552: mark_done raised before its commit. The edges this attempt wrote are taken
+    back, so the next extraction leaves each edge once (the write is a CREATE)."""
+    h = _done_fails(tmp_path, committed=False)
+    assert h.run() == 0
+    assert len(h.http.calls) == 2
+    assert sorted(e[1] for e in h.store.writes) == ["Alice", "Bob"]  # once each
+    assert h.store.done["d0001"] == (2, None)
+
+
+def test_an_unreadable_completion_keeps_the_claim_and_settles_when_the_row_reads_again(tmp_path):
+    """CR 5053066552: neither the mark nor the read-back answered. The claim is kept (no other
+    worker extracts it meanwhile) and the edges stay until the row reads again; then the attempt is
+    settled (here: not committed, so taken back) before the row is extracted again."""
+    h = _done_fails(tmp_path, committed=False, state_fails=1)
+    assert h.run() == 0
+    assert sorted(e[1] for e in h.store.writes) == ["Alice", "Bob"]  # once each
+    assert h.store.done["d0001"] == (2, None)
+    assert len(h.store.taken_back) == 2
+
+
+def test_write_retries_count_only_the_current_queue_row(tmp_path):
+    """CR 5053066554: two write_retry outcomes from an earlier queue generation (a re-queue clears
+    the row's error) must not make this row's first failure its last attempt."""
+    h = flaky(tmp_path, fail={"Bob": 1})
+    fp = G.fingerprint("d0001")
+    for _ in range(G.MAX_WRITE_ATTEMPTS - 1):
+        h.ledger.record_drawer(T0, fp, "write_retry", 0)
+    assert h.run() == 0
+    assert len(h.store.held) == 1  # held for a retry, not completed as write_failed
+    assert h.store.done["d0001"] == (2, None)
+
+
+def test_the_retry_count_and_the_standing_edges_ride_on_the_queue_row(tmp_path):
+    h = flaky(tmp_path, fail={"Bob": -1}, take_back_fails=True, lease_out=10)
+    assert h.run() == 0
+    errs = [e for _d, e in h.store.held]
+    assert errs == [G.ERROR_PREFIX + f"write_retry:{i}:{i}" for i in range(1, G.MAX_WRITE_ATTEMPTS)]
+    assert h.store.done["d0001"] == (G.MAX_WRITE_ATTEMPTS, G.ERROR_PREFIX + "write_failed")
+
+
+def test_a_rollback_for_another_tag_is_refused_while_an_earlier_one_is_unfinished(
+    tmp_path, monkeypatch, capsys
+):
+    """CR 5053066558: an interrupted rollback for tag A must not be replaced by tag B's (which
+    would clear only B's records and drop the mark, leaving A's skip records for deleted edges)."""
+    sd = _cli_env(tmp_path, monkeypatch)
+    led = G.Ledger(sd / "ledger.sqlite3", "America/Los_Angeles")
+    led.set_meta("rollback_pending", "another-model/vocab-00000000")
+    called = []
+    monkeypatch.setattr(G, "rollback", lambda *a: called.append(a) or {"edges": 0})
+    assert G.cli_main(["--rollback-edges", "--commit"]) == G.EXIT_CONFIG
+    assert called == []
+    assert led.get_meta("rollback_pending") == "another-model/vocab-00000000"
+    assert "another-model/vocab-00000000" in capsys.readouterr().err
+
+
+def test_the_runner_reads_the_rollback_mark_after_it_holds_the_ledger_lock(
+    tmp_path, monkeypatch, capsys
+):
+    """CR 5053066561: a rollback interrupted between the runner's mark check and its lock left a
+    mark the runner never saw. The mark is now read under the lock, and the lock is let go."""
+    sd = _cli_env(tmp_path, monkeypatch)
+    key = tmp_path / "key"
+    key.write_text("k")
+    key.chmod(0o600)
+    real_acquire = G.LedgerLock.acquire
+
+    def acquire_after_a_rollback(self):
+        # a rollback ran, set the mark, and stopped before clearing it; then this lock is free
+        G.Ledger(sd / "ledger.sqlite3", "America/Los_Angeles").set_meta("rollback_pending", "t")
+        return real_acquire(self)
+
+    monkeypatch.setattr(G.LedgerLock, "acquire", acquire_after_a_rollback)
+    started = []
+    monkeypatch.setattr(G.Runner, "run", lambda self: started.append(1) or asyncio.sleep(0, 0))
+    monkeypatch.setattr(G.PgStore, "open", lambda self: asyncio.sleep(0))
+    monkeypatch.setattr(G.PgStore, "close", lambda self: asyncio.sleep(0))
+    assert G.cli_main([]) == G.EXIT_CONFIG
+    assert started == []
+    assert "interrupted rollback" in capsys.readouterr().err
+    assert not G.LedgerLock(sd).held_elsewhere()
