@@ -4955,9 +4955,9 @@ def test_escaped_digits_are_one_character_to_every_matcher(line):
         '{"text":"Account number: 123456; \\u0050IN: 4821"}',
         '{"text":"\\u0041ccount number: 123456; PIN: 4821"}',
         '{"text":"Your P\\u0049N\\u003a\\u00204821"}',
-        '{"text":"Your \\u0070\\u0069\\u006e is 4821"}',
+        '{"text":"Your \\u0050\\u0049\\u004e is 4821"}',
     ],
-    ids=["escaped-P", "escaped-account-A", "escaped-I-colon-space", "escaped-lowercase-word"],
+    ids=["escaped-P", "escaped-account-A", "escaped-I-colon-space", "every-letter-escaped"],
 )
 def test_escaped_letters_of_a_cue_are_letters(line):
     import json
@@ -4969,6 +4969,38 @@ def test_escaped_letters_of_a_cue_are_letters(line):
     left = "".join(str(unicodedata.decimal(c)) for c in json.loads(out)["text"] if c.isdecimal())
     assert left == "", f"digits survive: {left}"
     assert _redact_pin_prose(out) == out
+
+
+def test_an_escaped_line_separator_is_a_separator():
+    """An escaped U+2028 spells a line separator, which costs nothing in the windows, as a raw one does."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Your PIN is ' + "\\u2028" * 161 + '4821."}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+# a held escape costs nothing in the windows; read as a quote, a backslash or a control character it would cost
+# content, or (an escaped backslash and "n") end a paragraph, and the PIN past it would stay
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is ' + "\\u0022" * 161 + '4821."}',
+        '{"text":"Your PIN is ' + "\\u005c" * 161 + '4821."}',
+        '{"text":"Your PIN is ' + "\\u0001" * 161 + '4821."}',
+        '{"text":"Your PIN is below\\u005cn\\u005cnnote\\u005cn\\u005cn4821."}',
+    ],
+    ids=["quotes", "backslashes", "controls", "backslash-n-paragraphs"],
+)
+def test_held_escapes_cost_nothing_and_end_no_paragraph(line):
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    json.loads(out)
 
 
 def test_an_escaped_quote_backslash_or_control_stays_held():
