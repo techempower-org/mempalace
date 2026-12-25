@@ -4498,3 +4498,60 @@ def test_json_escapes_cost_the_backward_window_nothing():
 def test_digits_glued_after_a_json_escape_are_taken():
     # the scan stops at the escape, so the digits after it start their own take
     assert redact('{"text":"PIN \\u20148821"}') == '{"text":"PIN \\u2014[redacted code]"}'
+
+
+# CodeRabbit on #812 (5051243425): a backslash before "\u" may itself be escaped. In a raw JSONL line "\\u4821" is a
+# literal backslash, then "u4821": its digits are digits, never an escape's hex. Parity decides, in both walks.
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ('{"text":"PIN \\\\u4821"}', '{"text":"PIN \\\\u[redacted code]"}'),
+        ('{"text":"\\\\u4821 is your PIN"}', '{"text":"\\\\u[redacted code] is your PIN"}'),
+        ('{"text":"PIN \\\\\\\\u4821"}', '{"text":"PIN \\\\\\\\u[redacted code]"}'),
+        ('{"text":"PIN \\\\\\u4821"}', '{"text":"PIN \\\\\\u4821"}'),
+        ('{"text":"PIN \\\\\\u2014 4821"}', '{"text":"PIN \\\\\\u2014 [redacted code]"}'),
+    ],
+    ids=["after", "before", "two-pairs", "pair-then-escape-held", "pair-then-escape-free"],
+)
+def test_an_escaped_backslash_before_u_is_not_an_escape(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+    assert redact(text) == want
+
+
+def test_an_escaped_backslash_before_u_does_not_hide_an_account_number():
+    # outside the PIN word's windows (170 characters of content), inside the pair reach: only the label takes it
+    tail = " " + "x" * 170 + " PIN"
+    text = '{"text":"Account number:\\\\u12345678' + tail + '"}'
+    want = '{"text":"Account number:\\\\u[redacted code]' + tail + '"}'
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (5051243430): the characters a separator is made of cost nothing after a PIN word, as before one
+@pytest.mark.parametrize("sep", [",", ".", "/", "*", "`", "_", "\u2013"])
+def test_separator_characters_cost_the_forward_window_nothing(sep):
+    from mempalace.redact import _redact_pin_prose
+
+    fill = " " + sep * 161 + " "
+    for text, want in (
+        ("PIN" + fill + "4821", "PIN" + fill + "[redacted code]"),
+        ("4821" + fill + "PIN", "[redacted code]" + fill + "PIN"),
+    ):
+        assert _redact_pin_prose(text) == want
+        assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (5051243435): an account label inside a placeholder ("[redacted vault client]") is part of it
+def test_an_account_label_inside_a_placeholder_is_not_a_label():
+    from mempalace.redact import _redact_pin_prose
+
+    tail = "\n\n" + "x" * 170 + " PIN"
+    held = "[redacted vault client] 12345" + tail
+    assert _redact_pin_prose(held) == held
+    # a real label outside a placeholder still pairs with the PIN word
+    assert _redact_pin_prose("Client 12345" + tail) == "Client [redacted code]" + tail
