@@ -773,6 +773,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   row is held for the claim lease, then claimed again; the third failed
   attempt completes it as gw:write_failed, not remembered, so a re-queue
   extracts again. A value the literal check refuses is dropped and counted.
+  A claim lost during the writes takes its edges back. A committed rollback
+  marks the ledger before its graph delete and a runner refuses to start
+  until the ledger clear has finished.
   Exclusions:
   skip wings, a secret judgement, private source paths, secret-pattern hits
   and text that redaction changes. These drawers are never sent; the
@@ -788,7 +791,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
 
-  *Tests:* 160 (test_kg_gateway_runner.py 159, test_kg_gateway_runner_live.py 1)
+  *Tests:* 161 (test_kg_gateway_runner.py 160, test_kg_gateway_runner_live.py 1)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 

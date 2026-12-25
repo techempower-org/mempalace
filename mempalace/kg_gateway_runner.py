@@ -1322,20 +1322,20 @@ class Runner:
             return
         marked = await self.store.mark_done(row.drawer_id, written, None)
         if not marked:
-            # Re-queued between the check and the writes. The edges stand (they are tagged, so
-            # --rollback-edges reaches them); nothing is remembered, so the new row extracts again.
-            self._done(fp, "claim_lost", written)
-            logger.info("drawer %s re-queued during the writes; %d edges stand", fp, written)
+            # Re-queued between the check and the writes: this claim's edges are taken back, as a
+            # claim lost before the writes writes nothing. Nothing is remembered, so the new row
+            # extracts again. An edge no take-back reaches stands, tagged (--rollback-edges).
+            stood = await self._take_back(row, fp, landed, valid_from)
+            self._done(fp, "claim_lost", stood)
+            logger.info("drawer %s re-queued during the writes; %d edges stand", fp, stood)
             return
         self.ledger.remember(id_sha, text_sha, written, self.clock.now(), self.tag)
         self._done(fp, "ok", written)
 
-    async def _write_failed(
+    async def _take_back(
         self, row: Claimed, fp: str, landed: List[Triple], valid_from: Optional[str]
-    ) -> None:
-        """Some writes failed. Take back the ones that landed (the write is a CREATE: a retry would
-        double them), then hold the row for the claim lease, or on the last attempt complete it as
-        ``write_failed``. Never remembered, so a re-queue extracts again."""
+    ) -> int:
+        """Delete the edges this attempt wrote; the count no take-back reached (they stand)."""
         stood = 0
         for t in landed:
             try:
@@ -1345,6 +1345,15 @@ class Runner:
                 logger.warning("drawer %s take-back failed (%s)", fp, type(e).__name__)
         if stood:
             self.ledger.bump_meta("take_back_failed", stood)
+        return stood
+
+    async def _write_failed(
+        self, row: Claimed, fp: str, landed: List[Triple], valid_from: Optional[str]
+    ) -> None:
+        """Some writes failed. Take back the ones that landed (the write is a CREATE: a retry would
+        double them), then hold the row for the claim lease, or on the last attempt complete it as
+        ``write_failed``. Never remembered, so a re-queue extracts again."""
+        stood = await self._take_back(row, fp, landed, valid_from)
         tries, stood_before = self.ledger.drawer_outcomes(fp, "write_retry")
         attempt = tries + 1
         if attempt < MAX_WRITE_ATTEMPTS:
@@ -1657,12 +1666,25 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             )
             return EXIT_CONFIG
         try:
+            # Marked first: the graph delete and the ledger clear are two commits, and a stop
+            # between them leaves skip records for edges that are gone. A runner refuses to start
+            # while the mark stands; running this again finishes the job (it is idempotent).
+            ledger.set_meta("rollback_pending", tag)
             result = rollback(dsn, tag, True)
             result["seen_cleared"] = ledger.forget_written(tag)
+            ledger.set_meta("rollback_pending", "")
         finally:
             lock.release()
         print(json.dumps(result))
         return 0
+
+    if ledger.get_meta("rollback_pending"):
+        print(
+            "config: an interrupted rollback (--rollback-edges --commit) for "
+            f"{ledger.get_meta('rollback_pending')}: run it again before starting the runner",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
 
     try:
         key = read_key(cfg.key_file)

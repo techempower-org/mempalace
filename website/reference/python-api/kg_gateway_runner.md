@@ -207,6 +207,15 @@ def settle(self, call_id: int, cost: Optional[float], outcome: str, pin: int = 0
 def record_drawer(self, ts: float, drawer_fp: str, outcome: str, triples: int = 0) -> None
 ```
 
+#### `drawer_outcomes`
+
+```python
+def drawer_outcomes(self, drawer_fp: str, outcome: str) -> Tuple[int, int]
+```
+
+(times, triples): how often this drawer ended with ``outcome``, and the triples recorded
+with those ends. Keyed by the fingerprint, never the id.
+
 #### `seen_unchanged`
 
 ```python
@@ -399,6 +408,24 @@ async def write_triple(self, t: Triple, drawer_id: str, valid_from: Optional[str
 
 The ``plan_write`` outcome; the triple is written only for ``write``. Raises on a write failure.
 
+#### `hold_for_retry`
+
+```python
+async def hold_for_retry(self, drawer_id: str, error: str) -> bool
+```
+
+Keep the claim and leave the row unfinished, with a reason; the claim lease (not this call)
+sets when it is claimed again. False when the claim was no longer ours.
+
+#### `take_back`
+
+```python
+async def take_back(self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str) -> None
+```
+
+Delete one edge that ``write_triple`` wrote for this triple, drawer and extractor. The write
+is a CREATE, so a retry without this would write the edge twice. Raises on a failure.
+
 #### `pending`
 
 ```python
@@ -552,6 +579,16 @@ def plan_write(t: Triple, drawer_id: str, valid_from: Optional[str], tag: str) -
 (outcome, add_triple kwargs). Outcomes: ``write``; ``dropped`` (the mapper calls it a code token or
 junk); ``noncanonical`` (it maps only to the ``other`` bucket). Only the 39 canonical relations are
 written, with the raw predicate kept as ``raw_relation_type`` when it differs.
+
+### `take_back_cypher`
+
+```python
+def take_back_cypher(kwargs: dict) -> str
+```
+
+Cypher deleting ONE edge matching an ``add_triple`` write: the same entities, relation, drawer
+anchor and extractor. ``LIMIT 1`` so the same triple twice in a reply is taken back twice, once
+each. Raises ValueError on a value carrying the outer dollar-quote tag.
 
 ### `exclusion`
 

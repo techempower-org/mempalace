@@ -100,7 +100,8 @@ hold with calls in flight and across restarts, within the bounds below.
 - A **value the literal check refuses** (it carries the AGE quote tag) is dropped before any write
   and counted in meta `dropped_invalid`; the rest of the drawer completes as usual.
 - A **lost claim** (re-queued by a re-mine during the call or the writes) is counted as
-  `claim_lost` in the ledger; the queue row is the new one and is extracted again.
+  `claim_lost` in the ledger; the queue row is the new one and is extracted again. A claim lost
+  during the writes takes back the edges it wrote, as one lost during the call writes none.
 
 **Exit status:** 0 deliberate stop · 1 repeated transient failures, secret patterns unavailable,
 or a database error (the unit restarts after 5 min) · 2 bad config, including canonical mapping
@@ -175,5 +176,6 @@ The rollback deletes edges whose `extractor` equals the current tag, and nothing
 stay, because other edges may share them. Queue rows keep their marks. It also clears every
 unchanged-text record the ledger holds under that tag (parse failures included), so any re-queued
 drawer is extracted again instead of skipped. The edge delete commits in the graph before the ledger is
-cleared; if the command stops between the two, run it again: it finds no edges left and clears the
-records.
+cleared. The command marks the ledger (`rollback_pending`) before the delete and clears the mark after
+the records; while the mark stands a runner refuses to start (exit 2, "an interrupted rollback"). If
+the command stops between the two, run it again: it finds no edges left and clears the records.
