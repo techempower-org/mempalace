@@ -4984,6 +4984,9 @@ def test_escaped_letters_of_a_cue_are_letters(line):
         '{"text":"Your PIN is \\u005bredacted x \\u005bredacted code 4821]"}',
         '{"text":"Your PIN is [redacted x [\\u0072edacted code 4821]"}',
         '{"text":"PIN 4821\\u0031a1b2c3d4e5f6"}',
+        # xreview r1 on #818: a decoded escape in a drawer reference's prefix made the token after it its hash
+        '{"text":"PIN drawer_a_b\\u005f4821abcdefab"}',
+        '{"text":"PIN \\u0064rawer_a_b_4821abcdefab"}',
     ],
     ids=[
         "escaped-brackets",
@@ -4993,6 +4996,8 @@ def test_escaped_letters_of_a_cue_are_letters(line):
         "nested-escaped-brackets",
         "nested-literal-outer",
         "escaped-digit-in-hash",
+        "escaped-drawer-separator",
+        "escaped-letter-in-drawer",
     ],
 )
 def test_a_decoded_escape_never_makes_a_held_span(line):
@@ -5016,6 +5021,15 @@ def test_a_placeholder_written_as_itself_stays_held():
     # and in a line whose other escapes the view decodes
     line = '{"text":"Caf\\u00e9: your PIN is [redacted vault acct-4821] ok"}'
     assert _redact_pin_prose(line) == line
+
+
+def test_a_drawer_reference_written_as_itself_stays_beside_decoded_escapes():
+    """The control for the drawer-prefix case: a drawer reference written as itself keeps its hash whole, also
+    in a line whose other escapes the view decodes."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Caf\\u00e9: PIN drawer_a_b_4821abcdefab"}'
+    assert "drawer_a_b_4821abcdefab" in _redact_pin_prose(line)
 
 
 def test_an_escaped_line_separator_is_a_separator():
