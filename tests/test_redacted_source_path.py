@@ -80,14 +80,44 @@ def test_a_mined_file_is_seen_as_mined_by_its_own_path(tmp_path, monkeypatch):
     assert file_already_mined(col, str(src), check_mtime=True) is True
 
 
-def test_a_purge_by_the_mined_path_reaches_the_stored_rows(tmp_path, monkeypatch):
+# xreview r1 on #815 (Critical) and Sen 00:15: two paths can share one stored form ("PIN 1234 notes.md" and
+# "PIN 5678 notes.md"), so a redacted path is no identity to delete by. Deletes stay literal: a delete by A never
+# reaches B's rows (reads may widen; deletes never)
+def test_a_delete_by_one_path_never_reaches_another_with_the_same_stored_form(tmp_path, monkeypatch):
+    from mempalace.redact import stored_identity
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    a = tmp_path / "PIN 1234 notes.md"
+    b = tmp_path / "PIN 5678 notes.md"
+    assert stored_identity("source_file", str(a)) == stored_identity("source_file", str(b))
+    b.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    _chunks(monkeypatch, 2)
+    miner.process_file(b, tmp_path, col, "wing", ROOMS, "agent", False)
+    assert col.count() == 2
+    col.delete(where={"source_file": str(a)})
+    col.delete(where={"source_file": {"$eq": str(a)}})
+    col.delete(where={"source_file": {"$in": [str(a)]}})
+    col.delete(where={"$and": [{"wing": "wing"}, {"source_file": str(a)}]})
+    assert col.count() == 2
+
+
+# Sen 00:15: the failed-mine cleanup removes only the ids that were absent before their batch, so a row an
+# earlier run stored under one of this run's ids is never deleted by it
+def test_a_failed_mine_keeps_a_row_that_was_stored_before_its_batch(tmp_path, monkeypatch):
     col = get_collection(str(tmp_path / "palace"), create=True)
     src = _source(tmp_path)
-    _chunks(monkeypatch, 2)
+    _chunks(monkeypatch, 3)
     miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
-    assert col.count() == 2
-    col.delete(where={"source_file": str(src)})
-    assert col.count() == 0
+    before = col.get(include=[])["ids"]
+    assert len(before) == 3
+    monkeypatch.setattr(miner, "DRAWER_UPSERT_BATCH_SIZE", 2)
+    monkeypatch.setattr(miner, "file_already_mined", lambda *a, **k: False, raising=False)
+    proxy = FailSecondUpsert(col)
+    with pytest.raises(RuntimeError, match="second-batch failure"):
+        miner.process_file(src, tmp_path, proxy, "wing", ROOMS, "agent", False)
+    assert set(proxy.written) <= set(before)
+    left = col.get(ids=proxy.written, include=[])["ids"]
+    assert sorted(left) == sorted(proxy.written), "a row stored before its batch was deleted"
 
 
 def test_the_where_rewrite_covers_every_operator_and_is_idempotent():
