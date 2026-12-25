@@ -32,16 +32,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   space-padded cells). A PIN word now takes what lies on both sides of it:
   back to the start of its paragraph, and through its paragraph and the
   next. Each side reads at most 160 characters of content (whitespace,
-  Unicode spaces included, table punctuation, digits, placeholders up to a
-  63-character vault label, and JSON escapes in a raw JSONL line cost
-  nothing). Inside those windows every digit group is replaced, a single
+  Unicode spaces included, table punctuation, the characters a separator is
+  made of, digits, placeholders up to a 63-character vault label, and JSON
+  escapes in a raw JSONL line cost nothing, the same on both sides). Inside those windows every digit group is replaced, a single
   digit included, so no layout between the digits matters. An account
   number, a run of 5+ digits after an account, customer or client label
   ("Account number:", "(Customer No.)", "Client ID") or before "is your
   account number", is replaced only within 200 characters of content of a
   PIN word; alone it is an order or bill number and stays. A "\uXXXX" escape
   is held whole: never replaced, never cut into, and one step between an
-  account label and its number. A PIN word or an account label inside a
+  account label and its number; an escaped backslash before it ("\\u4821")
+  makes it a backslash and text, whose digits are taken (parity decides, in
+  both walks and the account label). A PIN word or an account label inside a
   placeholder is part of it. The pass is its own fixed point: every check
   reads the same before and after a group becomes a placeholder. Bound in
   the safe direction: numbers in the paragraph after the PIN's go too

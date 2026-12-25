@@ -14,16 +14,18 @@ body: |
   space-padded cells). A PIN word now takes what lies on both sides of it:
   back to the start of its paragraph, and through its paragraph and the
   next. Each side reads at most 160 characters of content (whitespace,
-  Unicode spaces included, table punctuation, digits, placeholders up to a
-  63-character vault label, and JSON escapes in a raw JSONL line cost
-  nothing). Inside those windows every digit group is replaced, a single
+  Unicode spaces included, table punctuation, the characters a separator is
+  made of, digits, placeholders up to a 63-character vault label, and JSON
+  escapes in a raw JSONL line cost nothing, the same on both sides). Inside those windows every digit group is replaced, a single
   digit included, so no layout between the digits matters. An account
   number, a run of 5+ digits after an account, customer or client label
   ("Account number:", "(Customer No.)", "Client ID") or before "is your
   account number", is replaced only within 200 characters of content of a
   PIN word; alone it is an order or bill number and stays. A "\uXXXX" escape
   is held whole: never replaced, never cut into, and one step between an
-  account label and its number. A PIN word or an account label inside a
+  account label and its number; an escaped backslash before it ("\\u4821")
+  makes it a backslash and text, whose digits are taken (parity decides, in
+  both walks and the account label). A PIN word or an account label inside a
   placeholder is part of it. The pass is its own fixed point: every check
   reads the same before and after a group becomes a placeholder. Bound in
   the safe direction: numbers in the paragraph after the PIN's go too
@@ -31,7 +33,7 @@ body: |
   the header"); the paragraph after that, and a single digit outside every
   window, stay. Linear: the forward windows are one walk, and each backward
   window stops at the previous PIN word.
-tests: test_redact.py (every finding of #811's six review rounds and #809's CodeRabbit review, red first: an account number before a paragraph break, the reverse form with commas, Unicode spaces and tabs, long vault placeholders, a PIN word or account label inside a placeholder, runs glued to letters, one digit per table cell, backtick, bold mark, line or table row, a bullet or numbered list, space-padded cells, customer and client labels, JSON escapes on both sides and between a label and its number; the fixed point on each; a blank line ending the window; a single digit outside every window and a single digit as an account number staying; the earlier expectations updated to the new bound)
+tests: test_redact.py (every finding of #811's six review rounds and #809's CodeRabbit review, red first: an account number before a paragraph break, the reverse form with commas, Unicode spaces and tabs, long vault placeholders, a PIN word or account label inside a placeholder, runs glued to letters, one digit per table cell, backtick, bold mark, line or table row, a bullet or numbered list, space-padded cells, customer and client labels, JSON escapes on both sides and between a label and its number; CodeRabbit's three findings on #812: an escaped backslash before u or t in both walks and before an account number, separator characters free after a PIN word as before it, an account label inside a placeholder; the fixed point on each; a blank line ending the window; a single digit outside every window and a single digit as an account number staying; the earlier expectations updated to the new bound)
 files:
 - mempalace/redact.py
 - tests/test_redact.py
