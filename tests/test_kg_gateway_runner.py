@@ -2627,3 +2627,53 @@ def test_a_fatal_is_not_masked_by_another_workers_stop(tmp_path):
     assert h.run(until_empty=False) == G.EXIT_FATAL
     assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
     assert len(h.http.calls) == 1
+
+
+# ── xreview r4 on ef8a0acf, red first ─────────────────────────────────
+
+
+def test_a_failed_release_neither_masks_the_fatal_nor_skips_the_other_releases(tmp_path):
+    """r4 #1: as above ([Fatal, StopRun]), and the first row's release raises (the database went away).
+    Every gathered row's release is still tried, and the latched Fatal decides the stop (exit 3, its
+    reason), not the release's error (exit 1, which the unit would restart)."""
+    h = Harness(tmp_path, [drawer(1), drawer(2)], script=[ok(TWO, pin=10**6)], concurrency=2)
+    doc = h.store.drawers["d0001"][0]
+    worst = h.runner.gate.worst_case(G.build_messages(h.runner.template, doc)[0]["content"])
+    h.cfg.total_cap_usd = worst * 1.5
+    h.store.queue = ["d0001", "d0002"]
+    tried: List[str] = []
+    orig = h.store.release
+
+    async def release(drawer_id, worker_id=None):
+        tried.append(drawer_id)
+        if len(tried) == 1:
+            raise ConnectionError("the database went away")
+        return await orig(drawer_id)
+
+    h.store.release = release
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+    assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
+    assert tried == ["d0001", "d0002"]
+
+
+def test_a_failed_release_without_a_fatal_still_stops_the_run_after_every_release(tmp_path):
+    """Without a Fatal, a release that raises still ends the run as an error (exit 1, as before), but
+    only after every gathered row's release was tried."""
+    h = Harness(tmp_path, [drawer(1), drawer(2)], concurrency=2)
+    h.store.queue = ["d0001", "d0002"]
+    doc = h.store.drawers["d0001"][0]
+    worst = h.runner.gate.worst_case(G.build_messages(h.runner.template, doc)[0]["content"])
+    h.cfg.total_cap_usd = worst * 0.5  # both admissions stop: [StopRun, StopRun]
+    tried: List[str] = []
+    orig = h.store.release
+
+    async def release(drawer_id, worker_id=None):
+        tried.append(drawer_id)
+        if len(tried) == 1:
+            raise ConnectionError("the database went away")
+        return await orig(drawer_id)
+
+    h.store.release = release
+    assert h.run(until_empty=False) == G.EXIT_TRANSIENT
+    assert h.ledger.get_meta("stop_reason") == "error:ConnectionError"
+    assert tried == ["d0001", "d0002"]
