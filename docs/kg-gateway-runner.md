@@ -85,7 +85,10 @@ hold with calls in flight and across restarts, within the bounds below.
   it is set finish and settle at what they report: at most `CONCURRENCY` calls in all, the one that
   stopped the run included. The latched stop decides the exit (3) and the recorded reason, even when
   another worker stopped for a cap or the deadline beside it, or a row's release failed (every
-  gathered row's release is tried first). So the caps can be passed by what those calls cost above their
+  gathered row's release is tried first), or the run was interrupted (Ctrl-C) after the stop; rows an
+  interrupt leaves unreleased are claimed again when their lease lapses. The stop reason is recorded
+  best effort: if the ledger cannot be written, the exit code still stands. A failing close of the
+  HTTP client or the database pool does not change the exit code either. So the caps can be passed by what those calls cost above their
   reservations; the runner does not bound how far above, since the gateway sets the price. A gateway
   that bills more than it reports in `usage` is not seen; the key's own budget stays the outer cap.
 

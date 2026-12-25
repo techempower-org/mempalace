@@ -1553,6 +1553,35 @@ class Runner:
         logger.warning("drawer %s not completed: %s; stopping", fp, e)
         return Fatal(f"rollback fence: {e}")
 
+    async def _release_batch(
+        self, rows: Sequence[Claimed], results: Sequence[Any]
+    ) -> Optional[BaseException]:
+        """Release every row whose ``process`` raised (the guards fire before the row is marked), each
+        tried even when one fails (xreview r4 on #813). Then the latched Fatal is raised first,
+        whatever another worker returned beside it (r3); else the first release error (a row may stay
+        claimed until its lease lapses: the run stops); else the batch's pause, a StopRun or Fatal
+        before any other, is returned (None: none)."""
+        pause: Optional[BaseException] = None
+        release_error: Optional[Exception] = None
+        for row, res in zip(rows, results):
+            if isinstance(res, BaseException):
+                try:
+                    await self.store.release(row.drawer_id)
+                except Exception as e:  # noqa: BLE001 — class name only
+                    release_error = release_error or e
+                    logger.warning(
+                        "drawer %s release failed (%s)",
+                        fingerprint(row.drawer_id),
+                        type(e).__name__,
+                    )
+                if pause is None or isinstance(res, (StopRun, Fatal)):
+                    pause = res
+        if self.gate.fatal is not None:
+            raise self.gate.fatal
+        if release_error is not None:
+            raise release_error
+        return pause
+
     async def _process_latched(self, row: Claimed) -> None:
         """``process``, with any Fatal it raises set on the shared latch. A Fatal reaches here from
         ``call`` (or the fence) with no await on its way, so no other worker runs before it is set."""
@@ -1724,28 +1753,7 @@ class Runner:
                 results = await asyncio.gather(
                     *(self._process_latched(r) for r in rows), return_exceptions=True
                 )
-                # Anything not marked done is released (the guards fire before the row is marked).
-                pause: Optional[BaseException] = None
-                release_error: Optional[Exception] = None
-                for row, res in zip(rows, results):
-                    if isinstance(res, BaseException):
-                        try:
-                            await self.store.release(row.drawer_id)
-                        except Exception as e:  # noqa: BLE001 — every row is tried (xreview r4 on #813)
-                            release_error = release_error or e
-                            logger.warning(
-                                "drawer %s release failed (%s)",
-                                fingerprint(row.drawer_id),
-                                type(e).__name__,
-                            )
-                        if pause is None or isinstance(res, (StopRun, Fatal)):
-                            pause = res
-                if self.gate.fatal is not None:
-                    # the latched Fatal decides the stop, whatever another worker returned beside it
-                    # (a StopRun gathered after it would exit 0 over it: xreview r3 on #813)
-                    raise self.gate.fatal
-                if release_error is not None:
-                    raise release_error  # a row may stay claimed until its lease lapses: stop
+                pause = await self._release_batch(rows, results)
                 if pause is None:
                     continue
                 if isinstance(pause, (StopRun, Fatal)):
@@ -1770,10 +1778,17 @@ class Runner:
         except Exception as e:  # noqa: BLE001 — e.g. the database is down; class name only
             reason, code = f"error:{type(e).__name__}", EXIT_TRANSIENT
         finally:
-            self.ledger.set_meta("stop_reason", reason)
-            self.ledger.set_meta(
-                "stop_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
-            )
+            if self.gate.fatal is not None:
+                # the latched Fatal decides the stop on every path, a cancellation's included
+                # (xreview r5 on #813)
+                reason, code = self.gate.fatal.reason, self.gate.fatal.code
+            try:
+                self.ledger.set_meta("stop_reason", reason)
+                self.ledger.set_meta(
+                    "stop_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
+                )
+            except Exception as e:  # noqa: BLE001 — best effort: the exit code stands (r5 on #813)
+                logger.warning("stop reason not recorded (%s)", type(e).__name__)
             logger.info(
                 "stop: %s (exit %d) drawers=%s triples=%d dropped_noncanonical=%d dropped=%d",
                 reason,
@@ -2120,6 +2135,8 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         )
         return EXIT_CONFIG
 
+    runners: List[Runner] = []
+
     async def go() -> int:
         worker_id = f"gw:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         store = PgStore(dsn, cfg, worker_id)
@@ -2132,15 +2149,22 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
                     file=sys.stderr,
                 )
                 return EXIT_CONFIG
-            return await Runner(cfg, store, client, ledger).run()
+            runners.append(Runner(cfg, store, client, ledger))
+            return await runners[0].run()
         finally:
-            await client.aclose()
-            await store.close()
+            # each closed on its own; a close that fails never replaces the run's exit (r5 on #813)
+            for close in (client.aclose, store.close):
+                try:
+                    await close()
+                except Exception as e:  # noqa: BLE001 — class name only
+                    logger.warning("close failed (%s)", type(e).__name__)
 
     try:
         return asyncio.run(go())
     except KeyboardInterrupt:
-        return 130
+        # a Fatal latched before the interrupt keeps its code, so the unit stays down (r5 on #813)
+        fatal = runners[0].gate.fatal if runners else None
+        return fatal.code if fatal is not None else 130
     finally:
         lock.release()
 
