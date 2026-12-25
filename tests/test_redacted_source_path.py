@@ -810,3 +810,32 @@ def test_legacy_rows_under_a_placeholder_path_do_not_make_a_file_named_as_it_min
     assert file_already_mined(col, str(b), check_mtime=True) is False
     got = prefetch_complete_mtimes(col, [str(b)])
     assert got is not None and str(b) not in got, "legacy rows proved the file mined"
+
+
+# xreview r6 on #815 (finding 1): a legacy row read back and written again with its stored placeholder path stays an
+# unknown file's row: the write gives it no key from that path, so a file literally named so neither purges it nor
+# is taken as mined by it
+@pytest.mark.parametrize("how", ["update", "upsert"])
+def test_a_rewritten_legacy_row_under_a_placeholder_path_stays_unowned(tmp_path, monkeypatch, how):
+    from mempalace.palace import file_already_mined
+
+    col, b, legacy = _legacy_rows_and_a_file_named_as_their_path(tmp_path, monkeypatch, True)
+    got = col.get(ids=legacy, include=["documents", "metadatas"])
+    metas = [{**m, "wing": "w2"} for m in got["metadatas"]]
+    if how == "update":
+        col.update(ids=got["ids"], metadatas=metas)
+    else:
+        col.upsert(ids=got["ids"], documents=got["documents"], metadatas=metas)
+    after = col.get(ids=legacy, include=["metadatas"])["metadatas"]
+    assert all(m["wing"] == "w2" and "source_key" not in m for m in after), (
+        f"the {how} keyed a legacy row from its placeholder path"
+    )
+    assert file_already_mined(col, str(b), check_mtime=True) is False
+    import os
+
+    st = os.stat(b)
+    os.utime(b, (st.st_atime + 60, st.st_mtime + 60))
+    miner.process_file(b, tmp_path, col, "wing", ROOMS, "agent", False)
+    assert sorted(col.get(ids=legacy, include=[])["ids"]) == legacy, (
+        "a file named as the placeholder path purged a rewritten legacy row"
+    )
