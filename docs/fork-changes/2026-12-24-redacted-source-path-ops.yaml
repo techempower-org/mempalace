@@ -4,24 +4,33 @@ date: '2026-12-24'
 bucket: Fixed
 commit: HEAD
 area: Storage
-summary: purge, re-mine and failed-mine cleanup reach a source file whose stored path was redacted
+summary: reads, re-mine and failed-mine cleanup reach a source file whose stored path was redacted; deletes stay literal
 body: |
   The write boundary redacts metadata, source_file included, so a path whose
   name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
   operation that then selected by the path as the miner knows it missed those
   rows: a failed mine left its first batches searchable, file_already_mined
-  never saw the file as mined (it was mined again every run), and a delete by
-  path deleted nothing (row c06dd30a; CodeRabbit on #812). Two changes:
-  the failed-mine cleanup now deletes the ids that run wrote, then the path
-  as before; and every collection method taking a where (get, delete, query,
-  count_where, get_all_metadata, get_all_rows, get_recent, facet_counts,
-  lexical_search) matches a source_file or source_path condition against the
-  given path and its stored form (mempalace.redact.stored_identity), across
-  $eq, $ne, $in, $nin, $and and $or. A row stored before the rule still
-  matches the given path. The rewrite is idempotent.
-tests: test_redacted_source_path.py (6 tests — the stored path differs; a failed mine removes every drawer it wrote, also when the path delete fails; a mined file is seen as mined; a purge by path reaches the stored rows; the where rewrite over every operator and idempotent)
+  never saw the file as mined (it was mined again every run), and the
+  collision guard refused a re-mine of the file (row c06dd30a; CodeRabbit on
+  #812). Three changes: the failed-mine cleanup deletes the ids that run
+  created (those absent before their batch), then the path as before; every
+  read method taking a where (get, query, count_where, get_all_metadata,
+  get_all_rows, get_recent, facet_counts, lexical_search) matches a
+  source_file or source_path condition against the given path and its stored
+  form (mempalace.redact.stored_identity), across $eq, $ne, $in, $nin, $and
+  and $or; and the collision guard compares source_file in its stored form
+  (the drawer id is a hash of the real path, so two files never meet there).
+  Deletes are never widened: two paths can share one stored form ("PIN 1234
+  notes.md" and "PIN 5678 notes.md"), so a delete by one must never reach the
+  other (xreview r1 on #815, Sen 00:15). A purge by path therefore still
+  misses a redacted file's rows; the 12 quarantined drawers re-mine from
+  #812's output. A row stored before the rule still matches the given path.
+  The rewrite is idempotent.
+tests: test_redacted_source_path.py (8 tests — the stored path differs; a failed mine removes every drawer it wrote, also when the path delete fails, and keeps a row stored before its batch; a mined file is seen as mined; a delete by one path never reaches another with the same stored form; a changed file whose path was rewritten mines again; the where rewrite over every operator and idempotent); test_miner.py (the batch-failure fake takes ids, as the real get does)
 files:
 - mempalace/backends/base.py
+- mempalace/collision_scan.py
 - mempalace/miner.py
 - mempalace/redact.py
+- tests/test_miner.py
 - tests/test_redacted_source_path.py
