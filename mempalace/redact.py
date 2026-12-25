@@ -2647,8 +2647,8 @@ def _pin_view(text: str, letters: bool = True) -> Tuple[str, List[int], List[int
     ``i`` is text index ``i + shift[k]`` for the last ``k`` with ``at[k] <= i`` (none: ``i``), so a span found in
     the view is cut from the text, and one ending on an escaped digit takes the whole escape (xreview r1 on #812:
     "\u0034\u0038\u0032\u0031" and "４８２１" are a PIN). With ``letters`` false only an escape of a decimal digit is
-    decoded and nothing is unforged: #812's view, every other escape held whole (:func:`_redact_pin_prose` reads
-    both)."""
+    decoded and only #812's length rule unforges (a bracket span too long as written): #812's view, every other
+    escape held whole (:func:`_redact_pin_prose` reads both)."""
     if text.isascii() and "\\u" not in text and not _PIN_ASCII_BREAK.search(text):
         return text, [], []
     table = {ord(c): " " for c in _PIN_OTHER_BREAKS if c in text}

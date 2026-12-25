@@ -35,9 +35,12 @@ body: |
   plain text would give it, so decoded letters between it and its PIN count
   as letters. Every control character stays held as its escape (C0, DEL and
   C1, "\u0080" through "\u009f"), as in #812's view (xreview r4 on #818).
-  The bracket scan is linear, the drawer prefixes and the tokens each walk
-  the decoded positions with one cursor (xreview r4 on #818), and each
-  reading is as linear as #812's pass; a line with an escape is read twice.
+  The drawer prefixes and the tokens each walk the decoded positions with
+  one cursor (xreview r4 on #818). Each reading costs what #812's pass
+  costs, n log n at worst: the first reading's bracket scan runs two binary
+  searches over the decoded positions per opening bracket that reaches a
+  closing one, as #812's does (xreview r5 on #818); a line with an escape is
+  read twice.
 tests: test_redact.py (red first at #812's reverted head bc13e22d: an escaped letter in a PIN word and in an account label, escaped uppercase PIN, an escaped bracket or letter forging a placeholder, an escaped closing bracket, a written placeholder beside decoded escapes kept held, decoded tokens never identifiers, the held-escape cost checks; the nested placeholder, escaped outer and literal outer, which pass at the base as on main and go red against the match-only rule of #812's f8fe36d3; xreview r1 on #818: a decoded escape in a drawer reference's prefix, with a written-reference control; xreview r2 on #818: decoded escapes before and after a PIN, 10,000 of them, and an account two paragraphs past the window that only the pairing reaches, with a written-letters control; xreview r3 on #818: a decoded letter glued to a PIN word or label, and decoded account labels before a PIN scaling linearly)
 files:
 - mempalace/redact.py
