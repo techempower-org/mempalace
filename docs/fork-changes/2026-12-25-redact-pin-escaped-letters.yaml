@@ -24,11 +24,17 @@ body: |
   decoded character is left, and none is made by the change: an outer "["
   reaching the same "]" holds the same decoded character, so it changes too
   ("\u005bredacted x \u005bredacted code 4821]", xreview r6 on #812). A
-  placeholder written as itself is still held, its digits kept, and a token
-  decoded from escapes is never an identifier, so a PIN glued through
-  escapes into hex is taken. One scan of the brackets; the held-escape walks
-  keep their cost (161 escaped quotes, backslashes or controls before a PIN).
-tests: test_redact.py (red first at #812's reverted head bc13e22d: an escaped letter in a PIN word and in an account label, escaped uppercase PIN, an escaped bracket or letter forging a placeholder, an escaped closing bracket, a written placeholder beside decoded escapes kept held, decoded tokens never identifiers, the held-escape cost checks; the nested placeholder, escaped outer and literal outer, which pass at the base as on main and go red against the match-only rule of #812's f8fe36d3)
+  placeholder written as itself is still held, its digits kept. Nor is an
+  identifier made by decoding: a token holding a decoded character is none,
+  so a PIN glued through escapes into hex is taken, and neither is a drawer
+  reference whose prefix holds one ("drawer_a_b\u005f4821abcdefab", xreview
+  r1 on #818). A decoded character costs the windows and the account pairing
+  nothing, as the held escape did before (a decoded digit is still taken), so
+  escaped letters never use up a PIN's window (xreview r2 on #818: 10,000
+  "\u0078" before a PIN). The escapes the pass still holds keep their cost
+  (161 escaped quotes, backslashes or controls before a PIN). The bracket scan
+  is linear: the brackets and the decoded positions are walked once each.
+tests: test_redact.py (red first at #812's reverted head bc13e22d: an escaped letter in a PIN word and in an account label, escaped uppercase PIN, an escaped bracket or letter forging a placeholder, an escaped closing bracket, a written placeholder beside decoded escapes kept held, decoded tokens never identifiers, the held-escape cost checks; the nested placeholder, escaped outer and literal outer, which pass at the base as on main and go red against the match-only rule of #812's f8fe36d3; xreview r1 on #818: a decoded escape in a drawer reference's prefix, with a written-reference control; xreview r2 on #818: decoded escapes before and after a PIN, 10,000 of them, and an account two paragraphs past the window that only the pairing reaches, with a written-letters control)
 files:
 - mempalace/redact.py
 - tests/test_redact.py
