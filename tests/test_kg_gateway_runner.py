@@ -2677,3 +2677,97 @@ def test_a_failed_release_without_a_fatal_still_stops_the_run_after_every_releas
     assert h.run(until_empty=False) == G.EXIT_TRANSIENT
     assert h.ledger.get_meta("stop_reason") == "error:ConnectionError"
     assert tried == ["d0001", "d0002"]
+
+
+# ── xreview r5 on 62f7fb85, red first: shutdown paths ─────────────────
+
+
+def _fatal_beside_a_stop(tmp_path):
+    """[Fatal, StopRun]: A's reply is billed above its reservation after B's admission hit the cap."""
+    h = Harness(tmp_path, [drawer(1), drawer(2)], script=[ok(TWO, pin=10**6)], concurrency=2)
+    doc = h.store.drawers["d0001"][0]
+    worst = h.runner.gate.worst_case(G.build_messages(h.runner.template, doc)[0]["content"])
+    h.cfg.total_cap_usd = worst * 1.5
+    h.store.queue = ["d0001", "d0002"]
+    return h
+
+
+def test_an_interrupt_during_cleanup_still_records_the_latched_fatal(tmp_path):
+    """r5 #1: the run is cancelled (Ctrl-C) while it releases the batch after a Fatal was latched: the
+    recorded stop is the Fatal's, never the default "stopped"."""
+    h = _fatal_beside_a_stop(tmp_path)
+
+    async def cancelled(drawer_id, worker_id=None):
+        raise asyncio.CancelledError()
+
+    h.store.release = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        h.run(until_empty=False)
+    assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
+
+
+def test_an_interrupt_after_a_latched_fatal_exits_with_the_fatals_code(tmp_path, monkeypatch):
+    """r5 #1: the CLI's Ctrl-C exit (130) does not replace a latched Fatal's code: the unit stays down."""
+    _cli_env(tmp_path, monkeypatch)
+    key = tmp_path / "key"
+    key.write_text("k")
+    key.chmod(0o600)
+
+    async def run(self):
+        self.gate.latch(G.Fatal("usage above the reservation"))
+        raise KeyboardInterrupt
+
+    async def hold(self, tag):
+        return True
+
+    monkeypatch.setattr(G.Runner, "run", run)
+    monkeypatch.setattr(G.PgStore, "open", lambda self: asyncio.sleep(0))
+    monkeypatch.setattr(G.PgStore, "close", lambda self: asyncio.sleep(0))
+    monkeypatch.setattr(G.PgStore, "hold_tag", hold)
+    assert G.cli_main([]) == G.EXIT_FATAL
+
+
+def test_a_stop_record_that_cannot_be_written_keeps_the_fatals_exit(tmp_path):
+    """r5 #2: the ledger cannot record the stop (disk full): run() still returns the Fatal's code."""
+    import sqlite3
+
+    h = Harness(tmp_path, [drawer(1)], script=[ok(TWO, pin=10**6)], concurrency=1)
+    orig = h.ledger.set_meta
+
+    def set_meta(k, v):
+        if k in ("stop_reason", "stop_at") and v not in ("running", ""):
+            raise sqlite3.OperationalError("database or disk is full")
+        return orig(k, v)
+
+    h.ledger.set_meta = set_meta
+    assert h.run(until_empty=False) == G.EXIT_FATAL
+
+
+def test_a_failing_close_keeps_the_runs_exit_and_closes_the_store(tmp_path, monkeypatch):
+    """r5 #3: the HTTP client's close raises after the run returned exit 3: the CLI still exits 3, and
+    the store (its tag lock and pool) is closed too."""
+    _cli_env(tmp_path, monkeypatch)
+    key = tmp_path / "key"
+    key.write_text("k")
+    key.chmod(0o600)
+    closed = []
+
+    async def run(self):
+        return G.EXIT_FATAL
+
+    async def hold(self, tag):
+        return True
+
+    async def aclose(self):
+        raise OSError("stream close failed")
+
+    async def close(self):
+        closed.append(1)
+
+    monkeypatch.setattr(G.Runner, "run", run)
+    monkeypatch.setattr(G.PgStore, "open", lambda self: asyncio.sleep(0))
+    monkeypatch.setattr(G.PgStore, "close", close)
+    monkeypatch.setattr(G.PgStore, "hold_tag", hold)
+    monkeypatch.setattr(G.GatewayClient, "aclose", aclose)
+    assert G.cli_main([]) == G.EXIT_FATAL
+    assert closed == [1]
