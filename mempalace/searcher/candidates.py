@@ -116,6 +116,16 @@ def _merge_hybrid_candidates(
 
     seen = {_dedup_key(h) for h in hits}
     seen_ids = {h.get("id") for h in hits if h.get("id")}
+    # A hit that names no drawer id keys on (path, chunk); a graph row for
+    # the same chunk carries a resolved id and so a different key. Its path
+    # blocks the row, as on the union arm (xreview 731 r2 2).
+    paths_no_id = {
+        (h.get("_source_file_full"), h.get("_chunk_index"))
+        for h in hits
+        if not h.get("drawer_id")
+        and h.get("_source_file_full")
+        and h.get("_chunk_index") is not None
+    }
 
     # Step 2: vector-seeded graph expansion. Use top-5 vector hits (those
     # with a real distance, not distance=None BM25-only entries).
@@ -186,7 +196,11 @@ def _merge_hybrid_candidates(
                 "_chunk_index": chunk_index,
             }
         ) or (full_source, chunk_index)
-        if entry_key in seen or drawer_id in seen_ids:
+        if (
+            entry_key in seen
+            or drawer_id in seen_ids
+            or (full_source, chunk_index) in paths_no_id
+        ):
             continue
         # Determine which graph channel surfaced this for trace purposes
         via = "graph_seeded" if drawer_id in seed_expanded else "graph_ner"
