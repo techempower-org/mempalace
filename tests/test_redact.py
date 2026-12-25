@@ -4947,6 +4947,43 @@ def test_escaped_digits_are_one_character_to_every_matcher(line):
     assert _redact_pin_prose(out) == out
 
 
+# xreview r4 on #812 (finding 1): an escaped letter, space or punctuation in a PIN word or an account label is that
+# character, so the cue and the label are found
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Account number: 123456; \\u0050IN: 4821"}',
+        '{"text":"\\u0041ccount number: 123456; PIN: 4821"}',
+        '{"text":"Your P\\u0049N\\u003a\\u00204821"}',
+        '{"text":"Your \\u0070\\u0069\\u006e is 4821"}',
+    ],
+    ids=["escaped-P", "escaped-account-A", "escaped-I-colon-space", "escaped-lowercase-word"],
+)
+def test_escaped_letters_of_a_cue_are_letters(line):
+    import json
+    import unicodedata
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    left = "".join(str(unicodedata.decimal(c)) for c in json.loads(out)["text"] if c.isdecimal())
+    assert left == "", f"digits survive: {left}"
+    assert _redact_pin_prose(out) == out
+
+
+def test_an_escaped_quote_backslash_or_control_stays_held():
+    """Decoding stops at what would change how the line reads: an escaped quote, backslash or control character
+    stays an escape, so the line still parses and nothing is cut into."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"PIN\\u0022 4821 \\u005c \\u000a ok"}'
+    out = _redact_pin_prose(line)
+    json.loads(out)
+    assert "4821" not in out and "\\u0022" in out and "\\u005c" in out and "\\u000a" in out
+
+
 # xreview r3 on #812 (finding 3): each take widened to its number walked the whole numeric-looking run again, so an
 # object-shaped line of many dotted ones cost n x run
 def test_number_widening_walks_a_numeric_run_once():
