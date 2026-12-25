@@ -297,7 +297,6 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
-| a PIN word takes every digit group on both sides of it, through the next paragraph | — | `HEAD` — pending resolution |
 | a PIN written in prose, and an account number beside it, are redacted | — | [`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb) |
 | sync refuses a missing or database-less palace with exit 2, like purge, prune and mined | — | [`7b8d0c0`](https://github.com/techempower-org/mempalace/commit/7b8d0c0) |
 | mine --dry-run on a convo .jsonl no longer creates, locks or prunes in the checkpoint store | — | [`f36e0ed`](https://github.com/techempower-org/mempalace/commit/f36e0ed) |
