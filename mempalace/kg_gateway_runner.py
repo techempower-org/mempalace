@@ -1731,6 +1731,10 @@ class Runner:
                         await self.store.release(row.drawer_id)
                         if pause is None or isinstance(res, (StopRun, Fatal)):
                             pause = res
+                if self.gate.fatal is not None:
+                    # the latched Fatal decides the stop, whatever another worker returned beside it
+                    # (a StopRun gathered after it would exit 0 over it: xreview r3 on #813)
+                    raise self.gate.fatal
                 if pause is None:
                     continue
                 if isinstance(pause, (StopRun, Fatal)):
@@ -1825,7 +1829,7 @@ def rollback(dsn: str, tag: str, commit: bool) -> dict:
     seen here; its next completion is refused by its fence (xreview r2). In one
     transaction it deletes the edges, re-queues the drawers they came from with error
     ``gw:rolled_back`` (which no ledger skips as unchanged), and records the time per tag in
-    ``mempalace_kg_gateway_rollbacks``, so a runner whose ledger this command never touched forgets its
+    ``mempalace_kg_gateway_rollbacks`` (strictly increasing per tag: never at or before the last), so a runner whose ledger this command never touched forgets its
     records under the tag when it starts."""
     import psycopg
     from psycopg import sql as psql
@@ -1881,9 +1885,12 @@ def rollback(dsn: str, tag: str, commit: bool) -> dict:
                 ).format(stamps)
             )
             cur.execute(
+                # strictly increasing per tag, so a run's fence never mistakes a later rollback for
+                # the one it read, even if the clock reads earlier (xreview r3 on #813)
                 psql.SQL(
-                    "INSERT INTO {} (tag, rolled_back_at) VALUES (%s, clock_timestamp()) "
-                    "ON CONFLICT (tag) DO UPDATE SET rolled_back_at = EXCLUDED.rolled_back_at"
+                    "INSERT INTO {} AS s (tag, rolled_back_at) VALUES (%s, clock_timestamp()) "
+                    "ON CONFLICT (tag) DO UPDATE SET rolled_back_at = GREATEST("
+                    "EXCLUDED.rolled_back_at, s.rolled_back_at + interval '1 microsecond')"
                 ).format(stamps),
                 (tag,),
             )

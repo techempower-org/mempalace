@@ -66,8 +66,11 @@ body: |
   nothing and exits 3. A committed rollback reports the edges it deleted, not
   the drawers. A call billed above its reservation stops the runner (exit 3)
   through one latch shared by the workers, checked before every admission
-  and send, so no call (a parse retry included) goes out after it.
-tests: 200 (test_kg_gateway_runner.py 197, test_kg_gateway_runner_live.py 3)
+  and send, so no call (a parse retry included) goes out after it, and
+  it decides the exit even beside another worker's cap stop. A tag's
+  rollback time only moves forward, so the fence never mistakes a new
+  rollback for the one a runner read.
+tests: 203 (test_kg_gateway_runner.py 199, test_kg_gateway_runner_live.py 4)
 files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_triple_worker.py

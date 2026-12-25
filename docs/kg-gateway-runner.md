@@ -83,7 +83,8 @@ hold with calls in flight and across restarts, within the bounds below.
   moment any of them stops the run, and checked before every admission and again right before every
   send: from then on no call is admitted or sent, a parse retry included. The calls already sent when
   it is set finish and settle at what they report: at most `CONCURRENCY` calls in all, the one that
-  stopped the run included. So the caps can be passed by what those calls cost above their
+  stopped the run included. The latched stop decides the exit (3) and the recorded reason, even when
+  another worker stopped for a cap or the deadline beside it. So the caps can be passed by what those calls cost above their
   reservations; the runner does not bound how far above, since the gateway sets the price. A gateway
   that bills more than it reports in `usage` is not seen; the key's own budget stays the outer cap.
 
@@ -228,7 +229,9 @@ exits 3 and stays down: start it again, and it forgets its records under the tag
 until the transaction ends. A skip also completes only a row not marked `gw:rolled_back`. In the same transaction
 as the delete it re-queues each drawer whose edges it removed (`gw:rolled_back`, claim and completion
 cleared; a drawer with no edge under the tag keeps its mark) and records its time for the tag in
-`mempalace_kg_gateway_rollbacks` (created on first use, beside the queue table). A `gw:rolled_back` row
+`mempalace_kg_gateway_rollbacks` (created on first use, beside the queue table; each rollback's time is
+later than the tag's last one, even if the database clock reads earlier, so the fence never mistakes a
+new rollback for the one a runner read). A `gw:rolled_back` row
 is never skipped as unchanged. A runner whose ledger the command never touched (another `STATE_DIR`)
 reads that time when it starts and, once per rollback, forgets its records under the tag, so a later
 re-mine of unchanged text is extracted again. The command also clears every unchanged-text record its
