@@ -2261,8 +2261,11 @@ def process_file(
                     )
                 assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
                 batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
-                # recorded before the call: a batch that raised may have written part of itself
-                written_ids.extend(batch_ids)
+                # recorded before the call (a batch that raised may have written part of itself), and only
+                # the ids absent before it: a row an earlier run stored under one of them is not this run's to
+                # delete (Sen 00:15, xreview r1 on #815)
+                present = set(collection.get(ids=batch_ids, include=[])["ids"])
+                written_ids.extend(i for i in batch_ids if i not in present)
                 collection.upsert(
                     documents=batch_docs,
                     ids=batch_ids,
@@ -2278,8 +2281,9 @@ def process_file(
             # the next mine. The source lock prevents this cleanup from
             # deleting another miner's work for the same file. (#2122)
             if written_ids:
-                # By the ids this run wrote (row c06dd30a): they are exact, whatever path the write
-                # boundary stored. The path delete below stays for rows of earlier runs.
+                # By the ids this run created (row c06dd30a): they are exact, whatever path the write
+                # boundary stored. The path delete below stays for rows of earlier runs; it is literal, so
+                # it never reaches another file whose path redacts to the same stored form.
                 try:
                     collection.delete(ids=written_ids)
                 except Exception:

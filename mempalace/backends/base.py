@@ -512,18 +512,19 @@ def _redacting_write(fn):
     return write
 
 
-# Path identity at reads and deletes (row c06dd30a). A write stores source_file as the write boundary
-# redacts it, so a path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and a select by
-# the path as the caller knows it found none of its rows: the failed-mine compensation, purge,
-# re-mine and the collision guard all missed them. Every ``where`` a collection method receives now
-# matches the given path and its stored form; a row stored before the rule (unrewritten) still
-# matches the given one. Rewriting is idempotent (a stored form redacts to itself), so a method that
-# calls another is safe.
+# Path identity at reads (row c06dd30a). A write stores source_file as the write boundary redacts it,
+# so a path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and a select by the path as
+# the caller knows it found none of its rows: a re-mine and the collision guard missed them. Every
+# ``where`` a read method receives now matches the given path and its stored form; a row stored
+# before the rule (unrewritten) still matches the given one. Rewriting is idempotent (a stored form
+# redacts to itself), so a method that calls another is safe. Deletes are never widened: two paths can
+# share one stored form ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a stored form is no identity
+# to delete by (xreview r1 on #815, Sen 00:15); a backend's delete finds its rows through its own
+# helpers, never through a widened read.
 _PATH_KEYS = ("source_file", "source_path")
 _WHERE_METHODS = (
     "query",
     "get",
-    "delete",
     "count_where",
     "get_all_metadata",
     "get_all_rows",

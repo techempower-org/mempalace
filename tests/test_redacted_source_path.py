@@ -83,7 +83,9 @@ def test_a_mined_file_is_seen_as_mined_by_its_own_path(tmp_path, monkeypatch):
 # xreview r1 on #815 (Critical) and Sen 00:15: two paths can share one stored form ("PIN 1234 notes.md" and
 # "PIN 5678 notes.md"), so a redacted path is no identity to delete by. Deletes stay literal: a delete by A never
 # reaches B's rows (reads may widen; deletes never)
-def test_a_delete_by_one_path_never_reaches_another_with_the_same_stored_form(tmp_path, monkeypatch):
+def test_a_delete_by_one_path_never_reaches_another_with_the_same_stored_form(
+    tmp_path, monkeypatch
+):
     from mempalace.redact import stored_identity
 
     col = get_collection(str(tmp_path / "palace"), create=True)
@@ -98,6 +100,21 @@ def test_a_delete_by_one_path_never_reaches_another_with_the_same_stored_form(tm
     col.delete(where={"source_file": {"$eq": str(a)}})
     col.delete(where={"source_file": {"$in": [str(a)]}})
     col.delete(where={"$and": [{"wing": "wing"}, {"source_file": str(a)}]})
+    assert col.count() == 2
+
+
+# with deletes literal, a re-mine of a PIN-named file meets the rows it stored before under their stored path:
+# the collision guard compares stored forms, so that is the same chunk, not a collision
+def test_a_changed_file_whose_path_was_rewritten_mines_again(tmp_path, monkeypatch):
+    import os
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    _chunks(monkeypatch, 2)
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
+    st = os.stat(src)
+    os.utime(src, (st.st_atime + 60, st.st_mtime + 60))
+    miner.process_file(src, tmp_path, col, "wing", ROOMS, "agent", False)
     assert col.count() == 2
 
 

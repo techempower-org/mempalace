@@ -42,8 +42,17 @@ def _metadata_key(meta: dict) -> tuple:
     """Reduce a drawer metadata dict to the tuple used for collision
     discrimination. Two metadata dicts are 'the same chunk' iff their
     key tuples match. Falls back to ``(source_file,)`` when
-    ``chunk_index`` is absent (diary entries, sentinels)."""
+    ``chunk_index`` is absent (diary entries, sentinels).
+
+    source_file is compared in its stored form (row c06dd30a): the write boundary stores a path holding a
+    PIN cue rewritten, so a re-mine's "PIN 1234 notes.md" and the row it stored before, "PIN [redacted
+    code] notes.md", are the same chunk. The drawer id is a hash of the real path, so two files sharing a
+    stored form still have different ids and never meet here (xreview r1 on #815)."""
     source_file = meta.get("source_file")
+    if isinstance(source_file, str):
+        from .redact import stored_identity
+
+        source_file = stored_identity("source_file", source_file)
     chunk_index = meta.get("chunk_index")
     if chunk_index is None:
         return (source_file,)
