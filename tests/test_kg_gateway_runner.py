@@ -1764,7 +1764,7 @@ def test_a_failed_write_holds_the_row_takes_back_what_landed_and_the_retry_compl
     once."""
     h = flaky(tmp_path, fail={"Bob": 1})
     assert h.run() == 0
-    assert h.store.held == [("d0001", G.ERROR_PREFIX + "write_retry")]
+    assert h.store.held == [("d0001", G.ERROR_PREFIX + "write_retry:1:0")]
     assert [e[1] for e in h.store.taken_back] == ["Alice"]
     assert sorted(e[1] for e in h.store.writes) == ["Alice", "Bob"]  # net: each edge once
     assert h.store.done["d0001"] == (2, None)
@@ -1796,7 +1796,7 @@ def test_a_value_the_validator_refuses_is_dropped_and_the_row_completes(tmp_path
 def test_a_failed_take_back_is_counted_and_the_row_is_still_held(tmp_path):
     h = flaky(tmp_path, fail={"Bob": -1}, take_back_fails=True, lease_out=0)
     assert h.run() == 0
-    assert h.store.held == [("d0001", G.ERROR_PREFIX + "write_retry")]
+    assert h.store.held == [("d0001", G.ERROR_PREFIX + "write_retry:1:1")]
     assert "d0001" not in h.store.done
     assert h.ledger.get_meta("take_back_failed") == "1"
     assert _seen(h) is None
@@ -1967,7 +1967,15 @@ def test_each_write_carries_an_attempt_id_and_the_take_back_cypher_matches_it():
     assert planned["attempt"] == "att-9"
     from mempalace import kg_triple_worker as KW
 
-    c = KW._add_triple_cypher("Alice", "works_on", "Palace", source="drawer:d1", attempt="att-9")
+    c = KW._add_triple_cypher(
+        "Alice",
+        "works_on",
+        "Palace",
+        source="drawer:d1",
+        valid_from=None,
+        confidence=0.8,
+        attempt="att-9",
+    )
     assert "attempt: 'att-9'" in c
 
 

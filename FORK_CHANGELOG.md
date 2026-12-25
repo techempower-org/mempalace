@@ -790,8 +790,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   relations are written (a predicate mapping to other is dropped and
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
+  A failed write takes back that attempt's edges (each carries the attempt's
+  id) and holds the row, with the retry count on the queue row; a completion
+  whose outcome is unknown is read back and settled before the row is
+  extracted again.
 
-  *Tests:* 161 (test_kg_gateway_runner.py 160, test_kg_gateway_runner_live.py 1)
+  *Tests:* 173 (test_kg_gateway_runner.py 172, test_kg_gateway_runner_live.py 1)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 

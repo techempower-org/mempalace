@@ -547,16 +547,6 @@ class Ledger:
             (ts, drawer_fp, outcome, triples),
         )
 
-    def drawer_outcomes(self, drawer_fp: str, outcome: str) -> Tuple[int, int]:
-        """(times, triples): how often this drawer ended with ``outcome``, and the triples recorded
-        with those ends. Keyed by the fingerprint, never the id."""
-        row = self.db.execute(
-            "SELECT COUNT(*), COALESCE(SUM(triples), 0) FROM drawers "
-            "WHERE drawer_fp = ? AND outcome = ?",
-            (drawer_fp, outcome),
-        ).fetchone()
-        return int(row[0]), int(row[1])
-
     def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[int]:
         """The triple count from the last extraction of this exact text under this extractor tag
         (model and prompt), or None. A new tag extracts again."""
@@ -778,11 +768,12 @@ class GatewayClient:
 
 
 def plan_write(
-    t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
+    t: Triple, drawer_id: str, valid_from: Optional[str], tag: str, attempt: Optional[str] = None
 ) -> Tuple[str, Optional[dict]]:
     """(outcome, add_triple kwargs). Outcomes: ``write``; ``dropped`` (the mapper calls it a code token or
     junk); ``noncanonical`` (it maps only to the ``other`` bucket). Only the 39 canonical relations are
-    written, with the raw predicate kept as ``raw_relation_type`` when it differs."""
+    written, with the raw predicate kept as ``raw_relation_type`` when it differs. ``attempt`` names
+    this extraction attempt on the edge, so a take-back reaches only this attempt's edges."""
     from . import kg_triple_worker as kw
     from .kg_canonical_vocab import CANONICAL_RELATIONS
 
@@ -793,7 +784,7 @@ def plan_write(
     if rel not in {c.name for c in CANONICAL_RELATIONS}:
         return "noncanonical", None
     ctx = f"drawer:{drawer_id}"
-    return "write", {
+    planned = {
         "subject": t.subject,
         "predicate": rel,
         "object_": t.object,
@@ -805,20 +796,26 @@ def plan_write(
         "context": ctx,
         "extractor": tag,
     }
+    if attempt is not None:
+        planned["attempt"] = attempt
+    return "write", planned
 
 
 def take_back_cypher(kwargs: dict) -> str:
     """Cypher deleting ONE edge matching an ``add_triple`` write: the same entities, relation, drawer
-    anchor and extractor. ``LIMIT 1`` so the same triple twice in a reply is taken back twice, once
-    each. Raises ValueError on a value carrying the outer dollar-quote tag."""
+    anchor and extractor, and the write's attempt id when it has one (so an earlier identical edge
+    is never the one deleted). ``LIMIT 1`` so the same triple twice in one attempt is taken back
+    twice, once each. Raises ValueError on a value carrying the outer dollar-quote tag."""
     from .knowledge_graph_age import _cypher_literal
 
     s, o = _cypher_literal(kwargs["subject"]), _cypher_literal(kwargs["object_"])
     rt = _cypher_literal(kwargs["predicate"])
     ctx, ext = _cypher_literal(kwargs["context"]), _cypher_literal(kwargs["extractor"])
+    att = kwargs.get("attempt")
+    by_attempt = f" AND r.attempt = {_cypher_literal(att)}" if att is not None else ""
     return (
         f"MATCH (s:Entity {{name: {s}}})-[r:RELATION]->(o:Entity {{name: {o}}}) "
-        f"WHERE r.relation_type = {rt} AND r.context = {ctx} AND r.extractor = {ext} "
+        f"WHERE r.relation_type = {rt} AND r.context = {ctx} AND r.extractor = {ext}{by_attempt} "
         "WITH r LIMIT 1 DELETE r"
     )
 
@@ -830,6 +827,36 @@ def take_back_cypher(kwargs: dict) -> str:
 class Claimed:
     drawer_id: str
     wing: Optional[str]
+    # the queue row's error as claimed: a held row carries its write-retry count here, and a
+    # re-queue (a re-mine) clears it, so the count is this queue generation's
+    error: Optional[str] = None
+
+
+@dataclass
+class Unsettled:
+    """An attempt whose edges are written and whose completion neither committed visibly nor
+    failed visibly (mark_done raised, and the row could not be read back). The claim is kept, so
+    no other worker extracts the row, until the row reads again and the attempt is settled."""
+
+    row: Claimed
+    fp: str
+    landed: List[Triple]
+    valid_from: Optional[str]
+    attempt: str
+    id_sha: str
+    text_sha: str
+    written: int
+
+
+def retry_state(error: Optional[str]) -> Tuple[int, int]:
+    """(attempts so far, edges standing over them) from a held queue row's error,
+    ``gw:write_retry:<n>:<standing>``. A row without that error is a new queue generation: (0, 0).
+    A bare ``gw:write_retry`` (a hold written before the count rode on the row) counts as one."""
+    prefix = ERROR_PREFIX + "write_retry"
+    if not error or not error.startswith(prefix):
+        return 0, 0
+    m = re.fullmatch(r":(\d+):(\d+)", error[len(prefix) :])
+    return (int(m.group(1)), int(m.group(2))) if m else (1, 0)
 
 
 _CLAIM_SQL = """
@@ -846,7 +873,7 @@ _CLAIM_SQL = """
         FOR UPDATE SKIP LOCKED
     ) sub
     WHERE q.drawer_id = sub.drawer_id
-    RETURNING q.drawer_id, q.wing
+    RETURNING q.drawer_id, q.wing, q.error
 """
 
 _PENDING_SQL = """
@@ -903,7 +930,7 @@ class PgStore:
             ),
             "all",
         )
-        return [Claimed(r[0], r[1]) for r in rows]
+        return [Claimed(r[0], r[1], r[2] if len(r) > 2 else None) for r in rows]
 
     async def fetch(self, drawer_id: str) -> Tuple[Optional[str], dict, Optional[str]]:
         row = await self._exec(
@@ -941,6 +968,20 @@ class PgStore:
         )
         return row is not None
 
+    async def claim_state(self, drawer_id: str) -> str:
+        """The row as it is now, for a completion whose outcome is unknown: ``done`` (completed under
+        this claim: mark_done keeps worker_id), ``ours`` (still claimed and unfinished) or ``lost``
+        (re-queued, another worker's, or gone). Raises when the row cannot be read."""
+        row = await self._exec(
+            "SELECT completed_at IS NOT NULL, worker_id FROM mempalace_kg_extraction_queue "
+            "WHERE drawer_id = %s",
+            (drawer_id,),
+            "one",
+        )
+        if row is None or row[1] != self.worker_id:
+            return "lost"
+        return "done" if row[0] else "ours"
+
     async def release(self, drawer_id: str) -> None:
         await self._exec(
             "UPDATE mempalace_kg_extraction_queue SET started_at = NULL, worker_id = NULL "
@@ -949,10 +990,15 @@ class PgStore:
         )
 
     async def write_triple(
-        self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
+        self,
+        t: Triple,
+        drawer_id: str,
+        valid_from: Optional[str],
+        tag: str,
+        attempt: Optional[str] = None,
     ) -> str:
         """The ``plan_write`` outcome; the triple is written only for ``write``. Raises on a write failure."""
-        outcome, kwargs = plan_write(t, drawer_id, valid_from, tag)
+        outcome, kwargs = plan_write(t, drawer_id, valid_from, tag, attempt)
         if kwargs is not None:
             k = dict(kwargs)
             await self.kg.add_triple(k.pop("subject"), k.pop("predicate"), k.pop("object_"), **k)
@@ -970,13 +1016,18 @@ class PgStore:
         return row is not None
 
     async def take_back(
-        self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
+        self,
+        t: Triple,
+        drawer_id: str,
+        valid_from: Optional[str],
+        tag: str,
+        attempt: Optional[str] = None,
     ) -> None:
-        """Delete one edge that ``write_triple`` wrote for this triple, drawer and extractor. The write
-        is a CREATE, so a retry without this would write the edge twice. Raises on a failure."""
+        """Delete one edge that ``write_triple`` wrote for this triple, drawer, extractor and attempt.
+        The write is a CREATE, so a retry without this would write the edge twice. Raises on a failure."""
         from .kg_triple_worker import _AGE_DQ_CLOSE, _AGE_DQ_OPEN, AGE_GRAPH_NAME
 
-        outcome, kwargs = plan_write(t, drawer_id, valid_from, tag)
+        outcome, kwargs = plan_write(t, drawer_id, valid_from, tag, attempt)
         if kwargs is None:
             return
         sql = (
@@ -1141,6 +1192,7 @@ class Runner:
         self.stats = RunStats()
         self.consecutive_transient = 0
         self.consecutive_rejected = 0
+        self.unsettled: Dict[str, Unsettled] = {}
 
     async def call(
         self,
@@ -1291,9 +1343,13 @@ class Runner:
             return
         written = failed = noncanon = dropped = invalid = 0
         landed: List[Triple] = []
+        # every edge of this attempt carries this id: a take-back reaches only this attempt's edges
+        attempt = uuid.uuid4().hex
         for t in reply.triples:
             try:
-                outcome = await self.store.write_triple(t, row.drawer_id, valid_from, self.tag)
+                outcome = await self.store.write_triple(
+                    t, row.drawer_id, valid_from, self.tag, attempt
+                )
             except ValueError:
                 # the literal check refused a value before anything was sent: a retry cannot help
                 invalid += 1
@@ -1318,28 +1374,79 @@ class Runner:
         if invalid:
             self.ledger.bump_meta("dropped_invalid", invalid)
         if failed:
-            await self._write_failed(row, fp, landed, valid_from)
+            await self._write_failed(row, fp, landed, valid_from, attempt)
             return
-        marked = await self.store.mark_done(row.drawer_id, written, None)
+        u = Unsettled(row, fp, landed, valid_from, attempt, id_sha, text_sha, written)
+        try:
+            marked = await self.store.mark_done(row.drawer_id, written, None)
+        except Exception as e:  # noqa: BLE001 — class name only
+            # The edges are committed and the completion's outcome is unknown: it may have committed
+            # before the error. Read the row back and settle on what it says.
+            logger.warning(
+                "drawer %s completion failed (%s); reading the row", fp, type(e).__name__
+            )
+            await self._settle_or_keep(u)
+            return
         if not marked:
-            # Re-queued between the check and the writes: this claim's edges are taken back, as a
-            # claim lost before the writes writes nothing. Nothing is remembered, so the new row
-            # extracts again. An edge no take-back reaches stands, tagged (--rollback-edges).
-            stood = await self._take_back(row, fp, landed, valid_from)
-            self._done(fp, "claim_lost", stood)
-            logger.info("drawer %s re-queued during the writes; %d edges stand", fp, stood)
+            await self._settle(u, "lost")
             return
-        self.ledger.remember(id_sha, text_sha, written, self.clock.now(), self.tag)
-        self._done(fp, "ok", written)
+        await self._settle(u, "done")
+
+    async def _settle_or_keep(self, u: Unsettled) -> None:
+        try:
+            state = await self.store.claim_state(u.row.drawer_id)
+        except Exception as e:  # noqa: BLE001 — class name only
+            # Neither answered: keep the claim and the edges until the row reads again.
+            self.unsettled[u.row.drawer_id] = u
+            logger.warning(
+                "drawer %s completion unknown (%s); claim kept until it reads again",
+                u.fp,
+                type(e).__name__,
+            )
+            return
+        await self._settle(u, state)
+
+    async def _settle(self, u: Unsettled, state: str) -> None:
+        """``done``: complete; the edges stay and the text is remembered. ``ours``: the completion
+        did not commit; the edges are taken back and the row released, to be extracted again.
+        ``lost``: re-queued or another worker's; the edges are taken back and nothing is remembered,
+        so the new row extracts again (an edge no take-back reaches stands, tagged: --rollback-edges)."""
+        self.unsettled.pop(u.row.drawer_id, None)
+        if state == "done":
+            self.ledger.remember(u.id_sha, u.text_sha, u.written, self.clock.now(), self.tag)
+            self._done(u.fp, "ok", u.written)
+            return
+        stood = await self._take_back(u.row, u.fp, u.landed, u.valid_from, u.attempt)
+        if state == "ours":
+            await self.store.release(u.row.drawer_id)
+            self._done(u.fp, "completion_failed", stood)
+            logger.info("drawer %s completion did not commit; %d edges stand", u.fp, stood)
+            return
+        self._done(u.fp, "claim_lost", stood)
+        logger.info("drawer %s re-queued during the writes; %d edges stand", u.fp, stood)
+
+    async def _settle_pending(self) -> None:
+        """Settle each kept attempt whose row reads again; the others stay kept."""
+        for u in list(self.unsettled.values()):
+            try:
+                state = await self.store.claim_state(u.row.drawer_id)
+            except Exception:  # noqa: BLE001 — still unreadable; kept
+                continue
+            await self._settle(u, state)
 
     async def _take_back(
-        self, row: Claimed, fp: str, landed: List[Triple], valid_from: Optional[str]
+        self,
+        row: Claimed,
+        fp: str,
+        landed: List[Triple],
+        valid_from: Optional[str],
+        attempt: Optional[str] = None,
     ) -> int:
         """Delete the edges this attempt wrote; the count no take-back reached (they stand)."""
         stood = 0
         for t in landed:
             try:
-                await self.store.take_back(t, row.drawer_id, valid_from, self.tag)
+                await self.store.take_back(t, row.drawer_id, valid_from, self.tag, attempt)
             except Exception as e:  # noqa: BLE001 — class name only
                 stood += 1
                 logger.warning("drawer %s take-back failed (%s)", fp, type(e).__name__)
@@ -1348,16 +1455,25 @@ class Runner:
         return stood
 
     async def _write_failed(
-        self, row: Claimed, fp: str, landed: List[Triple], valid_from: Optional[str]
+        self,
+        row: Claimed,
+        fp: str,
+        landed: List[Triple],
+        valid_from: Optional[str],
+        attempt_id: Optional[str] = None,
     ) -> None:
         """Some writes failed. Take back the ones that landed (the write is a CREATE: a retry would
         double them), then hold the row for the claim lease, or on the last attempt complete it as
-        ``write_failed``. Never remembered, so a re-queue extracts again."""
-        stood = await self._take_back(row, fp, landed, valid_from)
-        tries, stood_before = self.ledger.drawer_outcomes(fp, "write_retry")
+        ``write_failed``. Never remembered, so a re-queue extracts again. The attempt count and the
+        edges standing over the attempts ride on the queue row (``retry_state``), so a re-queue,
+        which clears the row's error, starts the count again."""
+        stood = await self._take_back(row, fp, landed, valid_from, attempt_id)
+        tries, stood_before = retry_state(row.error)
         attempt = tries + 1
         if attempt < MAX_WRITE_ATTEMPTS:
-            held = await self.store.hold_for_retry(row.drawer_id, ERROR_PREFIX + "write_retry")
+            held = await self.store.hold_for_retry(
+                row.drawer_id, f"{ERROR_PREFIX}write_retry:{attempt}:{stood + stood_before}"
+            )
             self._done(fp, "write_retry" if held else "claim_lost", stood)
             logger.info("drawer %s writes failed (attempt %d); held for a retry", fp, attempt)
             return
@@ -1409,6 +1525,12 @@ class Runner:
 
             if not mapping_enabled():
                 raise Fatal("PALACE_KG_CANONICAL_MAPPING must be on", EXIT_CONFIG)
+            # A non-positive attempt limit makes the shared retry helper return without running its
+            # SQL: every write and take-back would count as done with nothing sent.
+            from . import kg_triple_worker as kw
+
+            if kw._ADD_TRIPLE_MAX_ATTEMPTS < 1:
+                raise Fatal("PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS must be at least 1", EXIT_CONFIG)
             # Fail fast, before any claim, if the secret patterns cannot load here (fail closed).
             from . import redact as R
 
@@ -1420,6 +1542,8 @@ class Runner:
                 ) from None
             while True:
                 self.gate.check_stop()
+                if self.unsettled:
+                    await self._settle_pending()
                 if self.ledger.spent_total() >= self.cfg.total_cap_usd:
                     raise StopRun("total_cap")
                 rows = await self.store.claim(self.cfg.concurrency)
@@ -1666,6 +1790,16 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             )
             return EXIT_CONFIG
         try:
+            pending = ledger.get_meta("rollback_pending")
+            if pending and pending != tag:
+                # Replacing it would clear only this tag's records and drop the mark, leaving the
+                # other tag's skip records for edges that are gone.
+                print(
+                    f"rollback: an interrupted rollback for {pending} is unfinished: run it with "
+                    "that model and prompt first",
+                    file=sys.stderr,
+                )
+                return EXIT_CONFIG
             # Marked first: the graph delete and the ledger clear are two commits, and a stop
             # between them leaves skip records for edges that are gone. A runner refuses to start
             # while the mark stands; running this again finishes the job (it is idempotent).
@@ -1678,14 +1812,6 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(result))
         return 0
 
-    if ledger.get_meta("rollback_pending"):
-        print(
-            "config: an interrupted rollback (--rollback-edges --commit) for "
-            f"{ledger.get_meta('rollback_pending')}: run it again before starting the runner",
-            file=sys.stderr,
-        )
-        return EXIT_CONFIG
-
     try:
         key = read_key(cfg.key_file)
     except ConfigError as e:
@@ -1696,6 +1822,17 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         lock = LedgerLock(cfg.state_dir).acquire()
     except LedgerBusy as e:
         print(f"config: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    # Read under the lock: a rollback sets the mark only while it holds this lock, so a mark it left
+    # when it stopped is visible here, and none can appear while the runner holds it.
+    if ledger.get_meta("rollback_pending"):
+        lock.release()
+        print(
+            "config: an interrupted rollback (--rollback-edges --commit) for "
+            f"{ledger.get_meta('rollback_pending')}: run it again before starting the runner",
+            file=sys.stderr,
+        )
         return EXIT_CONFIG
 
     async def go() -> int:

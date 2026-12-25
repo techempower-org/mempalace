@@ -50,7 +50,11 @@ body: |
   relations are written (a predicate mapping to other is dropped and
   counted), and a re-queued drawer whose text is unchanged is skipped without
   a call.
-tests: 161 (test_kg_gateway_runner.py 160, test_kg_gateway_runner_live.py 1)
+  A failed write takes back that attempt's edges (each carries the attempt's
+  id) and holds the row, with the retry count on the queue row; a completion
+  whose outcome is unknown is read back and settled before the row is
+  extracted again.
+tests: 173 (test_kg_gateway_runner.py 172, test_kg_gateway_runner_live.py 1)
 files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_triple_worker.py

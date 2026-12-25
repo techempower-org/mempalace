@@ -3,6 +3,7 @@
 #   mkdir -p ~/.config/systemd/user ~/.config/mempalace
 #   install -m 0644 mempalace-kg-gateway.service ~/.config/systemd/user/
 #   install -m 0600 kg-gateway.env.example ~/.config/mempalace/kg-gateway.env   # then edit
+#   ln -sf <the env mempalace is installed in>/bin/mempalace-kg-gateway ~/.local/bin/   # both commands below run it
 #   systemctl --user daemon-reload          # do NOT enable until the operator has signed off
 # Stop at once, without systemctl: touch the STOP file (STOP_FILE, else STATE_DIR/STOP, else
 # ~/.local/state/mempalace/kg-gateway/STOP).

@@ -70,10 +70,11 @@ hold with calls in flight and across restarts, within the bounds below.
   (`total_tokens`, `reasoning_tokens`, `cached_tokens`, the cache-write counts) keep the reservation; any
   other field in `usage` is not read, and tokens a gateway bills and reports nowhere are not seen, so the
   gateway key's own budget stays the outer cap.
-- **Bound: spend counts against the day the call was admitted** (in `DAY_TZ`). A call admitted just
-  before midnight and billed after it counts against the earlier day, so the spend a gateway bills on one
-  calendar day can exceed `DAY_CAP_USD` by the calls in flight at midnight (at most `CONCURRENCY`, each
-  at most its worst case). `TOTAL_CAP_USD` is not affected.
+- **Bound: spend counts against the day the call is confirmed** (in `DAY_TZ`), right before it is
+  sent. A call admitted before midnight and confirmed after it is admitted again against the new day's
+  cap. A call confirmed just before midnight can still connect and be billed after it, so the spend a
+  gateway bills on one calendar day can exceed `DAY_CAP_USD` by the calls in flight at midnight (at most
+  `CONCURRENCY`, each at most its worst case). `TOTAL_CAP_USD` is not affected.
 
 **Outcomes** (queue `error` column; all prefixed `gw:`):
 
@@ -94,9 +95,19 @@ hold with calls in flight and across restarts, within the bounds below.
 - **Unchanged text** on a re-queued drawer gives `gw:skipped_unchanged`.
 - A **failed write** (a database error) never completes the row. The edges that attempt wrote
   are taken back, since the write is a `CREATE` and a retry would double them, and the row is
-  held with `gw:write_retry` until the claim lease (15 min) lets it be claimed again. The third
-  failed attempt completes it as `gw:write_failed`, with the count of edges no take-back reached
-  (meta `take_back_failed`); it is not remembered, so a re-queue extracts again.
+  held with `gw:write_retry:<attempt>:<standing>` until the claim lease (15 min) lets it be claimed
+  again. The count rides on the queue row, so a re-queue (which clears `error`) starts it again. The
+  third failed attempt completes it as `gw:write_failed`, with the count of edges no take-back reached
+  over the attempts (meta `take_back_failed`); it is not remembered, so a re-queue extracts again.
+- Every edge an attempt writes carries that attempt's id (`attempt`), and a take-back matches it,
+  so an earlier identical edge (the same triple from an earlier extraction) is never the one deleted.
+- A **completion whose outcome is unknown** (the queue update raised after the edges committed) is
+  read back. Completed: the edges stay and the text is remembered. Not completed: the edges are taken
+  back and the row is released (`completion_failed`), to be extracted again. If the row cannot be read
+  either, the claim is kept and the edges stay until it reads again; then the attempt is settled the
+  same way. A runner stopped first leaves that attempt's edges in place, tagged (`--rollback-edges`).
+- `PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS` (shared with the local worker) must be at least 1, or the
+  runner refuses to start (exit 2): below that the shared write helper returns without writing.
 - A **value the literal check refuses** (it carries the AGE quote tag) is dropped before any write
   and counted in meta `dropped_invalid`; the rest of the drawer completes as usual.
 - A **lost claim** (re-queued by a re-mine during the call or the writes) is counted as
@@ -127,6 +138,11 @@ off, or another runner holding the ledger · 3 auth or budget refused by the gat
 mkdir -p ~/.config/systemd/user ~/.config/mempalace
 install -m 0644 deploy/systemd/mempalace-kg-gateway.service ~/.config/systemd/user/
 install -m 0600 deploy/systemd/kg-gateway.env.example ~/.config/mempalace/kg-gateway.env  # edit every CHANGE_ME
+# The unit runs ~/.local/bin/mempalace-kg-gateway: link the console script from the environment
+# mempalace is installed in (here a project venv; a pipx or uv tool install puts it there already).
+mkdir -p ~/.local/bin
+ln -sf "$PWD/.venv/bin/mempalace-kg-gateway" ~/.local/bin/mempalace-kg-gateway
+~/.local/bin/mempalace-kg-gateway --help >/dev/null && echo linked
 systemctl --user daemon-reload
 ```
 
@@ -178,4 +194,6 @@ unchanged-text record the ledger holds under that tag (parse failures included),
 drawer is extracted again instead of skipped. The edge delete commits in the graph before the ledger is
 cleared. The command marks the ledger (`rollback_pending`) before the delete and clears the mark after
 the records; while the mark stands a runner refuses to start (exit 2, "an interrupted rollback"). If
-the command stops between the two, run it again: it finds no edges left and clears the records.
+the command stops between the two, run it again: it finds no edges left and clears the records. Both
+the runner and the command read the mark while holding the ledger lock. A rollback for another tag is
+refused while the mark names an unfinished one: finish that one first, with its model and prompt.
