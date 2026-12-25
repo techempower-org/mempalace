@@ -4706,3 +4706,48 @@ def test_a_run_reaching_into_an_identifier_still_takes_the_pin():
 
     text = "PIN 4821 9f86d081884c7d659a2feaa0c55ad015"
     assert _redact_pin_prose(text) == "PIN [redacted code] 9f86d081884c7d659a2feaa0c55ad015"
+
+
+# CodeRabbit on #812 at 87ea9f73 (5052630609, 5052630614): an identifier is a hex token (a drawer id's hash, a sha, a
+# content hash) of 12+ characters with a letter and 2+ digit groups, read with every escape as a boundary. An
+# escape's characters never join the token after it ("\u00a048214821" is an escape, then the PIN), and a token with
+# letters that are not hex is no identifier, so a PIN glued into one is taken ("PIN4821thankyou2")
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"text":"PIN \\u00a048214821"}',
+        '{"text":"PIN\\t48214821x"}',
+        "PIN 48214821",
+        "PIN4821thankyou2",
+        "PIN is 4821thankyou2",
+        "my PIN: 4821thanks2you3",
+        "PIN 4821abcdefab",
+    ],
+)
+def test_a_pin_inside_a_token_that_is_no_identifier_is_taken(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert "4821" not in _redact_pin_prose(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # a real hash after a JSON escape, a tab escape and an escaped backslash stays whole
+        '{"text":"PIN reset \\u00a098006c156ef81a007a0eb333"}',
+        '{"text":"PIN reset\\t98006c156ef81a007a0eb333"}',
+        '{"text":"PIN reset \\\\98006c156ef81a007a0eb333"}',
+    ],
+)
+def test_an_identifier_after_an_escape_stays(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == text
+
+
+# CodeRabbit on #812 at 87ea9f73 (5052630618): each take looks only at the identifiers it overlaps, so many PIN words
+# among many identifiers cost linear time
+def test_many_takes_among_many_identifiers_scale_linearly(scales_linearly):
+    from mempalace.redact import _redact_pin_prose
+
+    scales_linearly(lambda n: "PIN 4821 abc123def456 " * n, _redact_pin_prose, n=1_000)
