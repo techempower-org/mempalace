@@ -5052,12 +5052,21 @@ def test_a_decoded_escape_costs_the_window_nothing(line):
 
 
 def test_an_account_pairs_across_decoded_escapes():
-    """The pairing walk counts decoded escapes as the windows do: free."""
+    """The pairing walk counts decoded escapes as the windows do: free. The account is two paragraphs past the
+    PIN's window, so only the pairing reaches it; with the escapes charged it would be 250 characters of content
+    away, past the pairing's 200."""
     from mempalace.redact import _redact_pin_prose
 
-    line = '{"text":"Your PIN is 4821. ' + "\\u0078 " * 300 + 'Account number: 123456789"}'
+    line = (
+        '{"text":"Your PIN is 4821.\\n\\nA\\n\\nB\\n\\n'
+        + "\\u0078" * 250
+        + ' Account number: 123456789"}'
+    )
     out = _redact_pin_prose(line)
     assert "123456789" not in out
+    # the control: the same line with the escapes written as letters keeps the account (it is no PIN's)
+    written = line.replace("\\u0078", "x")
+    assert "123456789" in _redact_pin_prose(written)
 
 
 def test_an_escaped_line_separator_is_a_separator():

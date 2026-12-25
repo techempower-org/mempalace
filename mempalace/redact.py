@@ -2349,7 +2349,9 @@ _PIN_AFTER = re.compile(
 _ACCOUNT_DIGITS = 5
 
 
-def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
+def _pin_after_runs(
+    text: str, cue_ends: List[int], decoded: "frozenset[int]" = frozenset()
+) -> List[Tuple[int, int]]:
     """The runs after each PIN word: through its paragraph and the next (a paragraph break is two or
     more line breaks, real or escaped, with only whitespace between), at most _PIN_GAP characters of
     content. One left-to-right walk: the content positions spent and the breaks passed are kept in queues
@@ -2397,7 +2399,7 @@ def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
                 spent.append(i + 1)
                 i += 2
                 continue
-            if c in _PIN_FREE or c in _PIN_SEP_CHARS:
+            if c in _PIN_FREE or c in _PIN_SEP_CHARS or (i in decoded and not "0" <= c <= "9"):
                 i += 1
                 continue
             if "0" <= c <= "9":
@@ -2427,7 +2429,10 @@ def _pin_escaped(text: str, k: int) -> bool:
 
 
 def _pin_before_runs(
-    text: str, cue_starts: List[int], held: List[Tuple[int, int]]
+    text: str,
+    cue_starts: List[int],
+    held: List[Tuple[int, int]],
+    decoded: "frozenset[int]" = frozenset(),
 ) -> List[Tuple[int, int]]:
     """The runs before each PIN word, back to the start of its paragraph, at most _PIN_GAP characters of
     content, and never past the previous PIN word (whose own windows cover what lies after it): each
@@ -2456,7 +2461,7 @@ def _pin_before_runs(
             if k is not None and k >= lo:
                 j = k
                 continue
-            if c in _PIN_FREE or c in _PIN_SEP_CHARS or "0" <= c <= "9":
+            if c in _PIN_FREE or c in _PIN_SEP_CHARS or "0" <= c <= "9" or j - 1 in decoded:
                 j -= 1
                 continue
             if c == "]":
@@ -2704,15 +2709,24 @@ def _pin_unforge(text: str, at: List[int]) -> str:
     bracket), so none that holds a decoded character is left; and none is made by the change: a "[" before this one
     whose span reaches the same "]" holds the same decoded character, so it changes too (xreview r6 on #812: with
     only the matches changed, "\\u005bredacted x \\u005bredacted code 4821]" lost its inner match and its outer one
-    then held the PIN). One scan of the brackets."""
+    then held the PIN). Linear: the "[" positions, the "]" positions and the decoded positions are each walked
+    once, in order (xreview r2 on #818)."""
     closes = [m.start() for m in _PIN_CLOSE.finditer(text)]
     if not closes:
         return text
     starts = []
+    k = d = 0
     for m in _PIN_OPEN.finditer(text):
-        k = bisect.bisect_right(closes, m.start())
-        if k < len(closes) and _pin_decoded(at, m.start(), closes[k] + 1):
-            starts.append(m.start())
+        o = m.start()
+        while k < len(closes) and closes[k] <= o:
+            k += 1
+        if k == len(closes):
+            break
+        # the first decoded character at or after this "[" (one sits at at[d] - 1)
+        while d < len(at) and at[d] - 1 < o:
+            d += 1
+        if d < len(at) and at[d] - 1 <= closes[k]:
+            starts.append(o)
     if not starts:
         return text
     chars = list(text)
@@ -2721,10 +2735,12 @@ def _pin_unforge(text: str, at: List[int]) -> str:
     return "".join(chars)
 
 
-def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int | None"]:
+def _pin_walk(
+    text: str, a: int, b: int, cap: int, held_end, decoded: "frozenset[int]" = frozenset()
+) -> Tuple[int, "int | None"]:
     """Walk the content from a toward b as the windows count it (whitespace, line breaks, separators, digits,
-    the escapes the view holds and held spans cost nothing; an escaped backslash costs two). Returns the cost and, once it passes cap,
-    the index of the character that passed it (None if it never did before b)."""
+    the escapes the view holds or decoded and held spans cost nothing; an escaped backslash costs two). Returns the
+    cost and, once it passes cap, the index of the character that passed it (None if it never did before b)."""
     cost, i, n = 0, a, len(text)
     while i < b:
         c = text[i]
@@ -2750,6 +2766,7 @@ def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int 
             or c in _PIN_FREE
             or c in _PIN_SEP_CHARS
             or "0" <= c <= "9"
+            or i in decoded
         ):
             i += 1
             continue
@@ -2760,18 +2777,22 @@ def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int 
     return cost, None
 
 
-def _pin_cost(text: str, a: int, b: int, cap: int, held_end) -> int:
+def _pin_cost(
+    text: str, a: int, b: int, cap: int, held_end, decoded: "frozenset[int]" = frozenset()
+) -> int:
     """The content between a and b as the windows count it, stopping once it passes cap (xreview r1 on #812: the
     account pairing counts as the windows do)."""
-    return _pin_walk(text, a, b, cap, held_end)[0]
+    return _pin_walk(text, a, b, cap, held_end, decoded)[0]
 
 
-def _pin_reach(text: str, a: int, cap: int, held_end) -> int:
+def _pin_reach(
+    text: str, a: int, cap: int, held_end, decoded: "frozenset[int]" = frozenset()
+) -> int:
     """How far the content from a stays within cap: ``_pin_cost(text, a, b, cap, held_end) <= cap`` exactly when
     ``b <= _pin_reach(text, a, cap, held_end)``. The walk from a is the same for every b (b only ends it), so one
     walk answers every b; the account pairing keeps one per cue instead of walking each account back through the
     same free run (CI on e36a517c: 4000 accounts after 100,000 spaces took 58 s)."""
-    over = _pin_walk(text, a, len(text), cap, held_end)[1]
+    over = _pin_walk(text, a, len(text), cap, held_end, decoded)[1]
     return len(text) if over is None else over
 
 
@@ -2825,6 +2846,9 @@ def _pin_replacements(text: str, merged: List[List[int]]) -> List[Tuple[int, int
 
 def _redact_pin_prose(original: str) -> str:
     text, at, shift = _pin_view(original)
+    # where the view holds a character decoded from an escape: free to every walk, as the held escape was (xreview
+    # r2 on #818: 10,000 escaped letters before a PIN must not use up its window)
+    decoded = frozenset(x - 1 for x in at)
     held, runs = _pin_free_spans(text)
     # a PIN word inside a placeholder ("[redacted vault my-passcode]") is part of it
     hstarts = [a for a, _ in held]
@@ -2837,8 +2861,8 @@ def _redact_pin_prose(original: str) -> str:
     if not cue_matches:
         return original
     cues = [m.start() for m in cue_matches]
-    spans = _pin_after_runs(text, [m.end() for m in cue_matches])
-    spans += _pin_before_runs(text, cues, held)
+    spans = _pin_after_runs(text, [m.end() for m in cue_matches], decoded)
+    spans += _pin_before_runs(text, cues, held, decoded)
     spans += [(a, e) for a, e in runs if _PIN_AFTER.match(text, e)]
 
     def digits(a: int, b: int) -> int:
@@ -2862,7 +2886,7 @@ def _redact_pin_prose(original: str) -> str:
 
     def reach_from(cue: int) -> int:
         if cue not in reach:
-            reach[cue] = _pin_reach(text, cue, _PIN_PAIR_REACH, held_end)
+            reach[cue] = _pin_reach(text, cue, _PIN_PAIR_REACH, held_end, decoded)
         return reach[cue]
 
     for ms, a, e, me in accounts:
@@ -2872,7 +2896,8 @@ def _redact_pin_prose(original: str) -> str:
             or (k > 0 and ms <= reach_from(cues[k - 1]))
             or (
                 k < len(cues)
-                and _pin_cost(text, me, cues[k], _PIN_PAIR_REACH, held_end) <= _PIN_PAIR_REACH
+                and _pin_cost(text, me, cues[k], _PIN_PAIR_REACH, held_end, decoded)
+                <= _PIN_PAIR_REACH
             )
         ):
             spans.append((a, e))
