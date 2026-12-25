@@ -2611,18 +2611,19 @@ _PIN_DIGIT_ESCAPE_SCAN = re.compile(
 _PIN_OTHER_BREAKS = "\u2028\u2029\x85\v\f\x1c\x1d\x1e"
 _PIN_ASCII_BREAK = re.compile("[\v\f\x1c-\x1e]")
 # what fills the rest of an escape's six characters in the view: a space the walks and runs treat as glue
-_PIN_VIEW_FILL = "\u205f"
 
 
-def _pin_view(text: str) -> Tuple[str, Dict[int, int]]:
+def _pin_view(text: str) -> Tuple[str, List[int], List[int]]:
     """The text the PIN pass reads: every decimal digit as its ASCII digit, at the same position (a fullwidth or
     Arabic-Indic digit is one character either way), every line or paragraph separator but "\\n" as a space, and
-    every escape of a decimal digit (any block; an astral one as its surrogate pair) as its digit and glue;
-    with each such escape's start mapped to its end, so a replacement takes the whole escape. Same length, same
-    positions: spans found in the view are cut from the text (xreview r1 on #812: "\u0034\u0038\u0032\u0031" and
-    "４８２１" are a PIN)."""
+    every escape of a decimal digit (any block; an astral one as its surrogate pair) as that one digit, so every
+    matcher sees the digits an escape spells as it sees plain ones (xreview r3 on #812: a digit and glue was a
+    digit and a gap to the account run and the reverse form). Returns the view and where it shifts: view index
+    ``i`` is text index ``i + shift[k]`` for the last ``k`` with ``at[k] <= i`` (none: ``i``), so a span found in
+    the view is cut from the text, and one ending on an escaped digit takes the whole escape (xreview r1 on #812:
+    "\u0034\u0038\u0032\u0031" and "４８２１" are a PIN)."""
     if text.isascii() and "\\u" not in text and not _PIN_ASCII_BREAK.search(text):
-        return text, {}
+        return text, [], []
     table = {ord(c): " " for c in _PIN_OTHER_BREAKS if c in text}
     if not text.isascii():
         table.update(
@@ -2634,7 +2635,8 @@ def _pin_view(text: str) -> Tuple[str, Dict[int, int]]:
         )
     if table:
         text = text.translate(table)
-    escapes: Dict[int, int] = {}
+    at: List[int] = []
+    shift: List[int] = []
     if "\\u" in text:
         parts, pos = [], 0
         for m in _PIN_DIGIT_ESCAPE_SCAN.finditer(text):
@@ -2648,13 +2650,15 @@ def _pin_view(text: str) -> Tuple[str, Dict[int, int]]:
                 continue  # an escape of anything but a decimal digit is held whole, as before
             a, b = m.span()
             parts.append(text[pos:a])
-            parts.append(str(digit) + _PIN_VIEW_FILL * (b - a - 1))
-            escapes[a] = b
+            parts.append(str(digit))
+            gone = (shift[-1] if shift else 0) + b - a - 1
+            at.append(a - (shift[-1] if shift else 0) + 1)
+            shift.append(gone)
             pos = b
-        if escapes:
+        if at:
             parts.append(text[pos:])
             text = "".join(parts)
-    return text, escapes
+    return text, at, shift
 
 
 def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int | None"]:
@@ -2739,14 +2743,20 @@ def _pin_replacements(text: str, merged: List[List[int]]) -> List[Tuple[int, int
                     in_string = not in_string
             pos = end
             if not in_string:
-                while start > 0 and text[start - 1] in _PIN_JSON_NUMBER_CHARS:
-                    start -= 1
+                # a span inside the last replacement joins it without walking the number again: each character
+                # is walked once, however many takes a number-looking run holds (xreview r3 on #812)
+                if out and start < out[-1][1]:
+                    start = out[-1][0]
+                    end = max(end, out[-1][1])
+                    out.pop()
+                else:
+                    # the last replacement ends at a character that is not part of a number (its own number's end,
+                    # or its string's closing quote), so this walk never enters it
+                    while start > 0 and text[start - 1] in _PIN_JSON_NUMBER_CHARS:
+                        start -= 1
                 while end < line_end and text[end] in _PIN_JSON_NUMBER_CHARS:
                     end += 1
                 pos = end
-                if out and start < out[-1][1]:
-                    start = out[-1][0]
-                    out.pop()
                 out.append((start, end, '"' + CODE_PLACEHOLDER + '"'))
                 continue
         out.append((start, end, CODE_PLACEHOLDER))
@@ -2754,7 +2764,7 @@ def _pin_replacements(text: str, merged: List[List[int]]) -> List[Tuple[int, int
 
 
 def _redact_pin_prose(original: str) -> str:
-    text, escapes = _pin_view(original)
+    text, at, shift = _pin_view(original)
     held, runs = _pin_free_spans(text)
     # a PIN word inside a placeholder ("[redacted vault my-passcode]") is part of it
     hstarts = [a for a, _ in held]
@@ -2812,15 +2822,21 @@ def _redact_pin_prose(original: str) -> str:
         spans = [piece for a, e in spans for piece in _pin_outside(text, a, e, ids, ends)]
     if not spans:
         return original
-    # overlapping spans are one, to the furthest end (CodeRabbit on #809); a span ending on an escaped digit takes the
-    # whole escape
+    # overlapping spans are one, to the furthest end (CodeRabbit on #809); then back to the text's positions, where
+    # a span ending on an escaped digit ends after the whole escape
     merged: List[List[int]] = []
     for start, end in sorted(spans):
-        end = escapes.get(end - 1, end)
         if merged and start < merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
+    if at:
+
+        def to_text(i: int) -> int:
+            k = bisect.bisect_right(at, i) - 1
+            return i if k < 0 else i + shift[k]
+
+        merged = [[to_text(a), to_text(e)] for a, e in merged]
     out, pos = [], 0
     for start, end, placeholder in _pin_replacements(original, merged):
         out.append(original[pos:start])
