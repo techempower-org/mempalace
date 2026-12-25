@@ -2706,6 +2706,24 @@ def test_an_interrupt_during_cleanup_still_records_the_latched_fatal(tmp_path):
     assert "reservation" in (h.ledger.get_meta("stop_reason") or "")
 
 
+class _CliStore:
+    """The CLI's store with no database driver (CI's ".[dev]" install has none): the run is stubbed."""
+
+    closed: List[int] = []
+
+    def __init__(self, dsn, cfg, worker_id):
+        pass
+
+    async def open(self):
+        return None
+
+    async def hold_tag(self, tag):
+        return True
+
+    async def close(self):
+        _CliStore.closed.append(1)
+
+
 def test_an_interrupt_after_a_latched_fatal_exits_with_the_fatals_code(tmp_path, monkeypatch):
     """r5 #1: the CLI's Ctrl-C exit (130) does not replace a latched Fatal's code: the unit stays down."""
     _cli_env(tmp_path, monkeypatch)
@@ -2717,13 +2735,8 @@ def test_an_interrupt_after_a_latched_fatal_exits_with_the_fatals_code(tmp_path,
         self.gate.latch(G.Fatal("usage above the reservation"))
         raise KeyboardInterrupt
 
-    async def hold(self, tag):
-        return True
-
     monkeypatch.setattr(G.Runner, "run", run)
-    monkeypatch.setattr(G.PgStore, "open", lambda self: asyncio.sleep(0))
-    monkeypatch.setattr(G.PgStore, "close", lambda self: asyncio.sleep(0))
-    monkeypatch.setattr(G.PgStore, "hold_tag", hold)
+    monkeypatch.setattr(G, "PgStore", _CliStore)
     assert G.cli_main([]) == G.EXIT_FATAL
 
 
@@ -2750,24 +2763,16 @@ def test_a_failing_close_keeps_the_runs_exit_and_closes_the_store(tmp_path, monk
     key = tmp_path / "key"
     key.write_text("k")
     key.chmod(0o600)
-    closed = []
 
     async def run(self):
         return G.EXIT_FATAL
 
-    async def hold(self, tag):
-        return True
-
     async def aclose(self):
         raise OSError("stream close failed")
 
-    async def close(self):
-        closed.append(1)
-
     monkeypatch.setattr(G.Runner, "run", run)
-    monkeypatch.setattr(G.PgStore, "open", lambda self: asyncio.sleep(0))
-    monkeypatch.setattr(G.PgStore, "close", close)
-    monkeypatch.setattr(G.PgStore, "hold_tag", hold)
+    monkeypatch.setattr(G, "PgStore", _CliStore)
+    monkeypatch.setattr(_CliStore, "closed", [])
     monkeypatch.setattr(G.GatewayClient, "aclose", aclose)
     assert G.cli_main([]) == G.EXIT_FATAL
-    assert closed == [1]
+    assert _CliStore.closed == [1]
