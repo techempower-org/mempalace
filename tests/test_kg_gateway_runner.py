@@ -1131,11 +1131,15 @@ def test_a_claim_lost_during_the_call_writes_nothing(tmp_path):
 
 def test_a_claim_lost_before_the_mark_is_not_remembered(tmp_path):
     h = Harness(tmp_path, [drawer(1)])
+    h.store = FlakyStore(h.store.drawers)
+    h.runner.store = h.store
     h.store.lost_before_mark.add("d0001")
     assert h.run() == 0
-    # the first claim's edge stands (tagged, so rollback reaches it) and was not remembered, so the
-    # re-queued row was extracted again: changed text appends, as the spec's open question 4 says
-    assert len(h.http.calls) == 2 and len(h.store.writes) == 2
+    # CodeRabbit 4953576008 (the race left open): the lost claim's edge is taken back, as a claim
+    # lost before the writes writes nothing; nothing was remembered, so the re-queued row was
+    # extracted again and its edge is the one that stands
+    assert len(h.http.calls) == 2 and len(h.store.writes) == 1
+    assert [e[1] for e in h.store.taken_back] == ["Alice"]
     drawers = h.ledger.summary(h.clock.t)["drawers"]
     assert drawers["claim_lost"] == 1 and drawers["ok"] == 1
     assert h.store.done["d0001"] == (1, None)
@@ -1884,3 +1888,36 @@ def test_pgstore_hold_keeps_the_claim_and_take_back_runs_the_cypher(tmp_path):
     asyncio.run(store.take_back(t, "d0001", None, "test-model@abc"))
     sql, _ = pool.sql[-1]
     assert "cypher(" in sql and "DELETE r" in sql and "drawer:d0001" in sql
+
+
+def test_an_interrupted_rollback_commit_blocks_the_runner_until_it_is_run_again(
+    tmp_path, monkeypatch, capsys
+):
+    """CodeRabbit 5029100100: the edge delete commits before the ledger forgets the skip records; a
+    stop between the two left records that made a later re-mine of unchanged text write nothing.
+    The commit now marks the ledger first, and a runner refuses to start while the mark stands."""
+    sd = _cli_env(tmp_path, monkeypatch)
+    key = tmp_path / "key"
+    key.write_text("k")
+    key.chmod(0o600)
+
+    def killed(*a):
+        raise RuntimeError("stopped between the two commits")
+
+    monkeypatch.setattr(G, "rollback", killed)
+    with pytest.raises(RuntimeError):
+        G.cli_main(["--rollback-edges", "--commit"])
+    assert G.cli_main([]) == G.EXIT_CONFIG
+    assert "interrupted rollback" in capsys.readouterr().err
+    seen_mark = []
+
+    def done(*a):
+        led = G.Ledger(sd / "ledger.sqlite3", "America/Los_Angeles")
+        seen_mark.append(led.get_meta("rollback_pending"))
+        return {"edges": 0}
+
+    monkeypatch.setattr(G, "rollback", done)
+    assert G.cli_main(["--rollback-edges", "--commit"]) == 0
+    assert seen_mark and seen_mark[0]  # marked before the graph delete
+    led = G.Ledger(sd / "ledger.sqlite3", "America/Los_Angeles")
+    assert not led.get_meta("rollback_pending")  # cleared once the records are forgotten
