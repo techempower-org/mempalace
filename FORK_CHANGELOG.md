@@ -43,7 +43,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is held whole: never replaced, never cut into, and one step between an
   account label and its number; an escaped backslash before it ("\\u4821")
   makes it a backslash and text, whose digits are taken (parity decides, in
-  both walks and the account label). A PIN word or an account label inside a
+  both walks and the account label). A PIN word or an account label starts a
+  word right after a JSON escape ("\u201cPIN: 4821"), never after a literal
+  backslash ("\\u201cPIN", "a\\nPIN"). A PIN word or an account label inside a
   placeholder is part of it. The pass is its own fixed point: every check
   reads the same before and after a group becomes a placeholder. Bound in
   the safe direction: numbers in the paragraph after the PIN's go too
