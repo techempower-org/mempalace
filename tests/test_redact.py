@@ -5069,6 +5069,36 @@ def test_an_account_pairs_across_decoded_escapes():
     assert "123456789" in _redact_pin_prose(written)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"PIN\\u0078: 4821"}',
+        '{"text":"Your PIN\\u0073 4821"}',
+        '{"text":"Account number\\u0078: 123456789, PIN 4821"}',
+    ],
+    ids=["glued-after-pin", "glued-plural", "glued-after-label"],
+)
+def test_a_decoded_letter_never_hides_what_the_held_escape_showed(line):
+    """xreview r3 on #818: at #812's head a letter escape glued to a PIN word is held, and the word ends there; read
+    as its letter ("PINx") it would hide the word. The pass reads the line both ways and takes what either takes."""
+    import re
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert not re.search(r"4821|123456789", out), out
+    assert _redact_pin_prose(out) == out
+
+
+def test_decoded_account_labels_before_a_pin_scale_linearly(scales_linearly):
+    """xreview r3 on #818: many account labels written in escapes before one PIN word; each label's pairing walk to
+    the PIN must stay bounded."""
+    from mempalace.redact import _redact_pin_prose
+
+    label = "\\u0041\\u0063\\u0063\\u006f\\u0075\\u006e\\u0074 \\u006e\\u0075\\u006d\\u0062\\u0065\\u0072: 123456 "
+    scales_linearly(lambda n: '{"text":"' + label * n + 'PIN"}', _redact_pin_prose, n=1_000)
+
+
 def test_an_escaped_line_separator_is_a_separator():
     """An escaped U+2028 spells a line separator, which costs nothing in the windows, as a raw one does."""
     from mempalace.redact import _redact_pin_prose
