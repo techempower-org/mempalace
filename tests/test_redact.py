@@ -5099,6 +5099,28 @@ def test_decoded_account_labels_before_a_pin_scale_linearly(scales_linearly):
     scales_linearly(lambda n: '{"text":"' + label * n + 'PIN"}', _redact_pin_prose, n=1_000)
 
 
+@pytest.mark.parametrize("control", ["\\u0080", "\\u009f", "\\u0085"])
+def test_an_escaped_c1_control_stays_held(control):
+    """xreview r4 on #818: every control character stays a held escape in the reading that decodes escapes, C1
+    (U+0080-U+009F) as well as C0, so it costs the window nothing and the PIN after an escaped PIN word goes."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"\\u0050IN: ' + control * 1000 + ' 4821"}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+def test_hash_like_tokens_with_decoded_escapes_scale_linearly(scales_linearly):
+    """xreview r4 on #818: many hex-like tokens holding a decoded escape after a PIN word; the identifier scan walks
+    the decoded positions once."""
+    from mempalace.redact import _redact_pin_prose
+
+    scales_linearly(
+        lambda n: '{"text":"PIN ' + "4821\\u00611b2c3d4e5f6 " * n + '"}', _redact_pin_prose, n=2_000
+    )
+
+
 def test_an_escaped_line_separator_is_a_separator():
     """An escaped U+2028 spells a line separator, which costs nothing in the windows, as a raw one does."""
     from mempalace.redact import _redact_pin_prose
