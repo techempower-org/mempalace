@@ -520,3 +520,13 @@ def test_a_failed_checkpoint_save_reads_again_and_stamps_the_second_reads_fstat(
     assert metas and _stamped(metas, os.path.getmtime(path)), (
         "stamped with the second read's fstat mtime"
     )
+
+
+def test_the_stub_check_refuses_any_lambda_that_is_not_conftests_stub(monkeypatch):
+    """The check names conftest's own stub object, not the ``<lambda>`` name any lambda shares."""
+    import mempalace.backends.embedding_wrapper as embedding_wrapper
+
+    _assert_embedding_stub_kept()  # the real stub passes
+    monkeypatch.setattr(embedding_wrapper, "_embed_texts", lambda texts, **_: [[0.0]] * len(texts))
+    with pytest.raises(AssertionError, match="embedding stub was undone"):
+        _assert_embedding_stub_kept()
