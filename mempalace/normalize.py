@@ -1226,6 +1226,7 @@ def _render_piece(kind: str, text: str, fix) -> str:
 
 def _render_pieces(pieces, spellcheck: bool = True) -> str:
     """Join pieces (:func:`_transcript_pieces`) into transcript text."""
+    _mark_roles_seen()
     fix = _user_text_fixer(spellcheck)
     return "".join(_render_piece(kind, text, fix) for kind, text in pieces)
 
@@ -1236,6 +1237,7 @@ def _render_pieces_draining(pieces: list, spellcheck: bool = True) -> str:
     the read holds the rendered pieces and then the joined transcript, never
     the stored text as well. The caller must hold no other reference to the
     pieces' text for that to free anything."""
+    _mark_roles_seen()
     fix = _user_text_fixer(spellcheck)
     pieces.reverse()
     out = []
@@ -1258,6 +1260,22 @@ USER_MESSAGE_SINK: "contextvars.ContextVar[Optional[list]]" = contextvars.Contex
 )
 
 
+class _UserMessages(list):
+    """The collected user texts, plus ``had_roles``: whether any transcript
+    with role records was rendered inside the block. An empty list with
+    ``had_roles`` set means the conversation had no user turn (a model-only
+    Gemini export), not that roles were unknown; the flagger must not fall
+    back to ``>`` lines then (CodeRabbit on mp#658)."""
+
+    had_roles = False
+
+
+def _mark_roles_seen() -> None:
+    sink = USER_MESSAGE_SINK.get()
+    if sink is not None:
+        sink.had_roles = True
+
+
 @contextmanager
 def collect_user_messages():
     """Collect every user message text that :func:`_messages_to_transcript`
@@ -1265,9 +1283,9 @@ def collect_user_messages():
     transcript minus the leading ``> `` marker.
 
     A format with no role record (a plain ``>``-quoted text file) leaves the
-    list empty.
+    list empty with ``had_roles`` False.
     """
-    messages: list = []
+    messages = _UserMessages()
     token = USER_MESSAGE_SINK.set(messages)
     try:
         yield messages
@@ -1288,6 +1306,7 @@ def _messages_to_transcript(messages: list, spellcheck: bool = True) -> str:
         _fix = None
 
     sink = USER_MESSAGE_SINK.get()
+    _mark_roles_seen()
     lines = []
     i = 0
     while i < len(messages):

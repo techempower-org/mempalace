@@ -95,18 +95,53 @@ def candidate_lines(content: str) -> list:
     ]
 
 
+_OPEN_TAG_RE = re.compile(r"^<([A-Za-z][\w:-]*)[^>]*>")
+
+
+def _injected_line_indexes(lines: list) -> set:
+    """Indexes of the lines inside complete harness-injected blocks.
+
+    A block opens on a line that starts with ``<tag ...>`` and closes on the
+    first later (or the same) line holding ``</tag>``. Every line from the
+    opener through the closer is harness text (``<task-notification>``,
+    ``<system-reminder>``). An opener with no closer in the message is not a
+    complete block: only its own line is skipped, by :func:`_reads_as_rule`.
+    """
+    skip: set = set()
+    i, n = 0, len(lines)
+    while i < n:
+        m = _OPEN_TAG_RE.match(lines[i].strip())
+        if m:
+            closer = f"</{m.group(1)}>"
+            end = next((j for j in range(i, n) if closer in lines[j]), None)
+            if end is not None:
+                skip.update(range(i, end + 1))
+                i = end + 1
+                continue
+        i += 1
+    return skip
+
+
 def rule_lines(user_messages: Iterable[str]) -> list:
     """Return every line of the user's messages that reads as a standing rule.
 
     Each line is returned as it stands in the transcript: the first line of a
-    message carries the ``> `` marker, the later lines are bare.
+    message carries the ``> `` marker, the later lines are bare. Lines inside
+    a complete harness-injected block are not the user's and are skipped.
     """
     out = []
     for text in user_messages:
-        for i, raw in enumerate(str(text).splitlines()):
-            if _reads_as_rule(raw):
+        lines = str(text).splitlines()
+        skip = _injected_line_indexes(lines)
+        for i, raw in enumerate(lines):
+            if i not in skip and _reads_as_rule(raw):
                 out.append(f"> {raw}" if i == 0 else raw)
     return out
+
+
+# A chunk line at least this long that appears inside a rule line is part of
+# it: the chunker cut the line and this chunk holds a piece.
+_MIN_PIECE = 20
 
 
 def _locate(line: str, items) -> Optional[tuple]:
@@ -114,14 +149,21 @@ def _locate(line: str, items) -> Optional[tuple]:
 
     A chunk holds the line when it is one of the chunk's lines, or (a line
     the chunker joined onto another) when its text appears in the chunk.
-    ``None`` when no chunk holds it: the drawer is unchanged this pass, was
-    planned out as sensitive, or the chunker cut the line in two.
+    When no chunk holds the whole line (the chunker cut it), the first chunk
+    holding a piece of it, at least ``_MIN_PIECE`` characters, is used.
+    ``None`` when no chunk holds any of it: the drawer is unchanged this
+    pass, or was planned out as sensitive.
     """
     text = line.strip()
     for chunk, room, drawer_id in items:
         content = chunk.get("content") or ""
         if line in content.splitlines() or text in content:
             return room, drawer_id
+    for chunk, room, drawer_id in items:
+        for piece in (chunk.get("content") or "").splitlines():
+            piece = piece.strip()
+            if len(piece) >= _MIN_PIECE and piece in text:
+                return room, drawer_id
     return None
 
 
@@ -183,8 +225,9 @@ def flag_chunks(
     message is checked and an assistant blockquote is never taken for the
     user's; a candidate is listed only when one of ``items`` holds it, so an
     unchanged drawer, or a sensitive chunk planned out of the pass, is never
-    listed. Empty or ``None`` (a format with no role record) falls back to
-    the ``>`` lines of the chunks.
+    listed. ``None``, or an empty list whose ``had_roles`` is unset (a format
+    with no role record), falls back to the ``>`` lines of the chunks; an
+    empty list with ``had_roles`` set (no user turn at all) lists nothing.
 
     Returns the number of entries written. Never raises.
     """
@@ -193,7 +236,7 @@ def flag_chunks(
             # A subagent's user turns are its orchestrator's prompt, not the user's.
             return 0
         found = []
-        if user_messages:
+        if user_messages or getattr(user_messages, "had_roles", False):
             items = list(items)
             for line in rule_lines(user_messages):
                 where = _locate(line, items)
