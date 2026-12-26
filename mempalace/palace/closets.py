@@ -250,6 +250,36 @@ def purge_file_closets(closets_col, source_file: str, source_key: str = None) ->
         logger.debug("Closet purge failed for %s", source_file, exc_info=True)
 
 
+def purge_closet_tail(closets_col, closet_id_base, written: int, source_file: str) -> None:
+    """Delete the numbered closets past ``written`` at ``closet_id_base``, the tail a shorter rewrite at these
+    deterministic ids leaves, while each next one is held and stored under ``source_file``.
+
+    For a caller whose closets are keyed from the stored path, not the path as mined: closet regeneration writes
+    them under a drawer's stored source_file, so on a redacted path :func:`purge_file_closets` by the drawers' key
+    does not select them (CodeRabbit 5058911973 on #822). Only the ids this write numbers are read, one at a time,
+    from ``written + 1``; the first id not held, or held under another stored path, ends the purge. The stored path
+    alone, which other paths can share, never selects a row here.
+    """
+    from mempalace.backends.judged import _rows
+
+    n = written + 1
+    try:
+        while True:
+            closet_id = f"{closet_id_base}_{n:02d}"
+            ids, _docs, metas = _rows(closets_col.get(ids=[closet_id], include=["metadatas"]))
+            if (
+                not ids
+                or ids[0] != closet_id
+                or not metas
+                or (metas[0] or {}).get("source_file") != source_file
+            ):
+                return
+            closets_col.delete(ids=[closet_id])
+            n += 1
+    except Exception:
+        logger.debug("Closet tail purge failed for %s", source_file, exc_info=True)
+
+
 def upsert_closet_lines(closets_col, closet_id_base, lines, metadata):
     """Write topic lines to closets, packed greedily without splitting a line.
 

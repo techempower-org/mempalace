@@ -654,6 +654,7 @@ with mine_palace_lock(sys.argv[1]):
             patch.object(closet_llm_mod, "get_closets_collection", return_value=FakeClosetsCol()),
             patch.object(closet_llm_mod, "purge_file_closets", return_value=None),
             patch.object(closet_llm_mod, "upsert_closet_lines", return_value=None),
+            patch.object(closet_llm_mod, "purge_closet_tail", return_value=None),
             patch.object(closet_llm_mod, "_call_llm", side_effect=spying_call_llm),
         ):
             regenerate_closets(palace, cfg=cfg)

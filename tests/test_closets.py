@@ -45,6 +45,7 @@ from mempalace.palace import (
     get_closets_collection,
     get_collection,
     mine_lock,
+    purge_closet_tail,
     purge_file_closets,
     upsert_closet_lines,
 )
@@ -404,6 +405,41 @@ class TestPurgeFileClosets:
         remaining_ids = set(col.get()["ids"])
         assert "closet_a_01" in remaining_ids
         assert "closet_b_01" not in remaining_ids
+
+
+class TestPurgeClosetTail:
+    """CodeRabbit 5058911973 on #822: the numbered closets past a shorter rewrite go, by their ids at this base and
+    only while each is stored under the same path."""
+
+    def _seed(self, col, rows):
+        col.upsert(
+            ids=[i for i, _ in rows],
+            documents=[f"{i}|;|\u2192d1" for i, _ in rows],
+            metadatas=[{"source_file": path, "wing": "w", "room": "r"} for _, path in rows],
+        )
+
+    def test_deletes_the_tail_past_the_written_count(self, palace_path):
+        col = get_closets_collection(palace_path)
+        self._seed(col, [(f"closet_w_r_story_{n:02d}", "/p/story.md") for n in (1, 2, 3)])
+        purge_closet_tail(col, "closet_w_r_story", 1, "/p/story.md")
+        assert set(col.get()["ids"]) == {"closet_w_r_story_01"}
+
+    def test_stops_at_a_closet_stored_under_another_path(self, palace_path):
+        col = get_closets_collection(palace_path)
+        self._seed(
+            col,
+            [
+                ("closet_w_r_story_01", "/p/story.md"),
+                ("closet_w_r_story_02", "/q/story.md"),
+                ("closet_w_r_story_03", "/p/story.md"),
+            ],
+        )
+        purge_closet_tail(col, "closet_w_r_story", 1, "/p/story.md")
+        assert set(col.get()["ids"]) == {
+            "closet_w_r_story_01",
+            "closet_w_r_story_02",
+            "closet_w_r_story_03",
+        }, "another path's closet at the next number, or one past it, was deleted"
 
 
 # ── project miner: closet rebuild end-to-end ──────────────────────────
