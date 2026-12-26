@@ -13,9 +13,11 @@ registry-ready ABC. Embedder injection, maintenance hooks, and the full
 conformance suite land in follow-up PRs.
 """
 
+import contextlib
 import contextvars
 import functools
 import inspect
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import ClassVar, Optional, Protocol, runtime_checkable
@@ -552,7 +554,28 @@ def _redacting_write(fn):
                 and isinstance(meta.get("source_file"), str)
             ]
             stored = _stored_source_keys(self, need)
-            out = redact_metadatas(_with_source_keys(metadatas, ids, stored, passed_down))
+            restoring = _RESTORING_SOURCE_KEYS.get()
+            restored = (
+                {
+                    rid: meta["source_key"]
+                    for rid, meta in zip(ids or [], rows)
+                    if isinstance(meta, dict) and _is_source_key(meta.get("source_key"))
+                }
+                if restoring
+                else {}
+            )
+            # the rows read above, never the caller's object again: a one-shot iterator is spent by now
+            # (CodeRabbit on #815, 5055843965); a single dict stays a dict
+            out = redact_metadatas(
+                _with_source_keys(
+                    metadatas if isinstance(metadatas, dict) else rows,
+                    ids,
+                    stored,
+                    passed_down,
+                    restored=restored,
+                    restoring=restoring,
+                )
+            )
             read = set(need) | settled
             for rid, meta in zip(ids or [], [out] if isinstance(out, dict) else list(out)):
                 if isinstance(meta, dict):
@@ -598,6 +621,41 @@ _SOURCE_KEYED: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar
     "mempalace_source_keyed", default=None
 )
 
+# Repair's trusted route (CodeRabbit on #815, 5056172720). A rebuild writes every row again from its own snapshot
+# into a new collection, which holds no keys, so the ordinary rule would key a row from its stored (redacted)
+# source_file and lose the key of the path it was mined under. Inside this route only, a row's own well-formed
+# snapshot key is kept when the store holds none for it, and a keyless row under a path holding a redaction
+# placeholder stays unkeyed (a legacy row of an unknown file). Ordinary writes never take a caller's key; only
+# mempalace.repair enters this route, through _restores_source_keys.
+_RESTORING_SOURCE_KEYS: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "mempalace_restoring_source_keys", default=False
+)
+_SOURCE_KEY_FORM = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_source_key(value) -> bool:
+    return isinstance(value, str) and _SOURCE_KEY_FORM.fullmatch(value) is not None
+
+
+@contextlib.contextmanager
+def _restoring_source_keys():
+    token = _RESTORING_SOURCE_KEYS.set(True)
+    try:
+        yield
+    finally:
+        _RESTORING_SOURCE_KEYS.reset(token)
+
+
+def _restores_source_keys(fn):
+    """Run ``fn`` (a repair rebuild that writes rows again from their snapshot) inside the trusted route."""
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _restoring_source_keys():
+            return fn(*args, **kwargs)
+
+    return run
+
 
 def _stored_source_keys(collection, ids) -> dict:
     """``id -> source_key`` the store holds, for those of ``ids`` it holds: None for a row it holds with no key (a
@@ -617,14 +675,18 @@ def _stored_source_keys(collection, ids) -> dict:
     }
 
 
-def _with_source_keys(metadatas, ids=None, stored=None, forced=None, keys=None):
-    """The metadatas with each row's source_key set from ``stored``, ``forced`` or its own source_file, in that
-    order; a row with none of the three carries no key, and so does a row ``stored`` holds with no key (None there)
-    whose source_file holds a redaction placeholder. ``keys`` (when given) collects ``id -> key`` per row."""
+def _with_source_keys(
+    metadatas, ids=None, stored=None, forced=None, keys=None, *, restored=None, restoring=False
+):
+    """The metadatas with each row's source_key set from ``stored``, ``restored``, ``forced`` or its own
+    source_file, in that order; a row with none of these carries no key, and so does a row ``stored`` holds with no
+    key (None there), or any row while ``restoring`` (repair's trusted route), whose source_file holds a redaction
+    placeholder. ``restored`` is ``id -> key`` from the rows' own snapshot, given only on that route. ``keys``
+    (when given) collects ``id -> key`` per row."""
     from ..ids import source_key
     from ..redact import holds_redaction
 
-    stored, forced = stored or {}, forced or {}
+    stored, forced, restored = stored or {}, forced or {}, restored or {}
 
     def keyed(index, meta):
         if not isinstance(meta, dict):
@@ -634,7 +696,9 @@ def _with_source_keys(metadatas, ids=None, stored=None, forced=None, keys=None):
         path = meta.get("source_file")
         if held and stored[rid] is not None:
             key = stored[rid]
-        elif held and isinstance(path, str) and holds_redaction(path):
+        elif rid is not None and rid in restored:
+            key = restored[rid]
+        elif (held or restoring) and isinstance(path, str) and holds_redaction(path):
             # a legacy row (held, no key) written again under a placeholder path stays an unknown file's: its key
             # is never made from that path, which a file literally named so would then own (xreview r6 on #815)
             key = None

@@ -960,3 +960,26 @@ def test_a_rebuild_from_sqlite_keeps_the_key_of_a_rewritten_path(tmp_path):
     dest = str(tmp_path / "rebuilt")
     repair.rebuild_from_sqlite(palace, dest)
     assert _found_after(dest) == (["r1"], ["r2"])
+
+
+# The same route leaves a legacy row alone: a row under a path holding a redaction placeholder with no key in its
+# snapshot is an unknown file's, and a rebuild gives it no key made from that placeholder path
+def test_a_rebuild_leaves_a_keyless_placeholder_row_unkeyed(tmp_path):
+    from mempalace import repair
+    from mempalace.backends.chroma import ChromaBackend
+
+    palace, got = _palace_with_a_redacted_path_row(tmp_path)
+    stored_form = got["metadatas"][0]["source_file"]
+    legacy = {k: v for k, v in got["metadatas"][0].items() if k != "source_key"}
+    assert legacy["source_file"] == stored_form, "precondition"
+    repair._rebuild_collection_via_temp(
+        ChromaBackend(),
+        palace,
+        ["r9"],
+        ["an old note"],
+        [legacy],
+        batch_size=10,
+        progress=lambda *_a: None,
+    )
+    meta = get_collection(palace).get(ids=["r9"], include=["metadatas"])["metadatas"][0]
+    assert meta["source_file"] == stored_form and "source_key" not in meta
