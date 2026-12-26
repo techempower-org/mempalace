@@ -860,3 +860,103 @@ def test_a_partial_update_through_a_merging_self_upsert_keeps_the_key():
     store.upsert(documents=["a"], ids=["r1"], metadatas=[{"source_file": a, "wing": "w"}])
     store.update(ids=["r1"], metadatas=[{"wing": "w2"}])
     assert (store.rows["r1"]["wing"], store.rows["r1"].get("source_key")) == ("w2", _key(a))
+
+
+# CodeRabbit on 18074227 (5055843965): a one-shot iterator of metadatas is consumed once to read the rows' owners;
+# the rows written are those same rows, keyed, never the spent iterator (which wrote none)
+@pytest.mark.parametrize("how", ["add", "upsert", "update"])
+def test_metadatas_given_as_an_iterator_are_keyed_and_written(how):
+    Store = _boundary_store()
+    store = Store()
+    a = "/x/garden notes.md"
+    kwargs = {"ids": ["r1"], "metadatas": iter([{"source_file": a, "wing": "w"}])}
+    if how != "update":
+        kwargs["documents"] = ["a"]
+    getattr(store, how)(**kwargs)
+    row = store.rows.get("r1") or {}
+    assert (row.get("wing"), row.get("source_key")) == ("w", _key(a))
+
+
+# CodeRabbit on 7a063871 (5056172720): repair writes every row again into a new collection, which holds no keys; a
+# row first mined under a path the boundary rewrote must come back with the key of that path, from its snapshot,
+# not one made from the stored (redacted) form, or the file's purges and mined check no longer find it
+_PIN_PATH = "/x/PIN 1234 notes.md"
+
+
+def _palace_with_a_redacted_path_row(tmp_path):
+    from mempalace.backends.judged import source_row_ids
+
+    palace = str(tmp_path / "palace")
+    col = get_collection(palace, create=True)
+    col.upsert(
+        documents=["a garden note", "a plain note"],
+        ids=["r1", "r2"],
+        metadatas=[
+            {"source_file": _PIN_PATH, "wing": "w", "room": "r"},
+            {"source_file": "/x/garden notes.md", "wing": "w", "room": "r"},
+        ],
+    )
+    got = col.get(ids=["r1", "r2"], include=["documents", "metadatas"])
+    assert got["metadatas"][0]["source_file"] != _PIN_PATH, "precondition: the path was rewritten"
+    assert source_row_ids(col, _PIN_PATH) == ["r1"], "precondition"
+    return palace, got
+
+
+def _found_after(palace):
+    from mempalace.backends.judged import source_row_ids
+
+    col = get_collection(palace)
+    return source_row_ids(col, _PIN_PATH), source_row_ids(col, "/x/garden notes.md")
+
+
+def test_a_rebuild_via_temp_keeps_the_key_of_a_rewritten_path(tmp_path):
+    from mempalace import repair
+    from mempalace.backends.chroma import ChromaBackend
+
+    palace, got = _palace_with_a_redacted_path_row(tmp_path)
+    repair._rebuild_collection_via_temp(
+        ChromaBackend(),
+        palace,
+        got["ids"],
+        got["documents"],
+        got["metadatas"],
+        batch_size=10,
+        progress=lambda *_a: None,
+    )
+    assert _found_after(palace) == (["r1"], ["r2"])
+
+
+def test_promoting_the_temp_copy_keeps_the_key_of_a_rewritten_path(tmp_path):
+    from mempalace import repair
+    from mempalace.backends.chroma import ChromaBackend
+
+    palace, got = _palace_with_a_redacted_path_row(tmp_path)
+    backend = ChromaBackend()
+    name = repair._drawers_collection_name()
+    temp = backend.create_collection(palace, f"{name}__repair_tmp")
+    # the verified temp copy as a rebuild stages it, each row with its snapshot key: written to chroma directly,
+    # below the write boundary, so only the promotion's own writes are under test
+    raw = getattr(temp, "_collection", temp)
+    raw = getattr(raw, "_collection", raw)
+    raw.upsert(documents=got["documents"], ids=got["ids"], metadatas=got["metadatas"])
+    held = temp.get(ids=["r1"], include=["metadatas"])["metadatas"][0]["source_key"]
+    assert held == got["metadatas"][0]["source_key"] == _key(_PIN_PATH), "precondition"
+    repair._promote_temp_collection(
+        backend,
+        palace,
+        f"{name}__repair_tmp",
+        name,
+        expected=2,
+        batch_size=10,
+        progress=lambda *_a: None,
+    )
+    assert _found_after(palace) == (["r1"], ["r2"])
+
+
+def test_a_rebuild_from_sqlite_keeps_the_key_of_a_rewritten_path(tmp_path):
+    from mempalace import repair
+
+    palace, _got = _palace_with_a_redacted_path_row(tmp_path)
+    dest = str(tmp_path / "rebuilt")
+    repair.rebuild_from_sqlite(palace, dest)
+    assert _found_after(dest) == (["r1"], ["r2"])
