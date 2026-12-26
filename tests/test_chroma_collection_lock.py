@@ -31,6 +31,7 @@ import time
 
 import pytest
 
+from _holder_wait import hold_until, wait_ready
 from mempalace.backends.chroma import ChromaCollection
 from mempalace.palace import MineAlreadyRunning, mine_palace_lock
 
@@ -208,37 +209,63 @@ def test_reentrant_inside_mine_passes_through(tmp_path, monkeypatch):
     assert len(fake.deletes) == 1
 
 
-class _SlowFakeChromaCollection(_FakeChromaCollection):
-    """Fake whose write methods hold the caller for ``hold_seconds``.
+class _GatedFakeChromaCollection(_FakeChromaCollection):
+    """Fake whose upsert says it is inside the lock (``ready``) and stays there until ``release`` exists.
 
-    Used to keep ``mine_palace_lock`` acquired long enough for a sibling
-    process to contend deterministically.
-    """
+    The first writer holds the lock for exactly as long as the parent wants: ordering comes from files, not from
+    a stagger and a sleep (Flow bfee31e2: under load the second child could run to its end before the first one
+    had even started)."""
 
-    def __init__(self, hold_seconds: float = 0.3):
+    def __init__(self, ready: str, release: str):
         super().__init__()
-        self._hold = hold_seconds
+        self._ready, self._release = ready, release
 
     def upsert(self, **kwargs):
-        time.sleep(self._hold)
+        open(self._ready, "w").close()
+        hold_until(self._release)
         super().upsert(**kwargs)
 
 
-def _slow_writer_target(palace_path, tmp_path_str, pid, result_q, start_delay=0.0):
-    """Subprocess target: try a slow upsert, report ok/busy."""
+def _gated_writer_target(palace_path, tmp_path_str, pid, result_q, ready, release, start_delay=0.0):
+    """Subprocess target: try a gated upsert, report ok/busy."""
     os.environ["HOME"] = tmp_path_str
     time.sleep(start_delay)  # a child that is slow to start (a loaded host re-importing mempalace)
     # Fresh import inside child so HOME monkeypatch routes the lock dir.
     from mempalace.backends.chroma import ChromaCollection as _CC
     from mempalace.palace import MineAlreadyRunning as _MAR
 
-    fake = _SlowFakeChromaCollection(hold_seconds=0.3)
-    col = _CC(fake, palace_path=palace_path)
+    col = _CC(_GatedFakeChromaCollection(ready, release), palace_path=palace_path)
     try:
         col.upsert(documents=[f"d{pid}"], ids=[f"i{pid}"])
         result_q.put(("ok", pid))
     except _MAR:
         result_q.put(("busy", pid))
+
+
+def _run_two_writers(tmp_path, first_start_delay):
+    """The first writer takes the lock and holds it; only then does the second start and meet it."""
+    palace = str(tmp_path / "palace")
+    ready, release = str(tmp_path / "ready"), str(tmp_path / "release")
+    ctx = _get_mp_context()
+    result_q = ctx.Queue()
+    p1 = ctx.Process(
+        target=_gated_writer_target,
+        args=(palace, str(tmp_path), 1, result_q, ready, release, first_start_delay),
+    )
+    p2 = ctx.Process(
+        target=_gated_writer_target, args=(palace, str(tmp_path), 2, result_q, ready, release)
+    )
+    p1.start()
+    try:
+        wait_ready(ready, p1)  # the first writer is inside the lock, however late it started
+        p2.start()
+        second = result_q.get(timeout=120)  # busy, at once: the lock is held until we release it
+    finally:
+        open(release, "w").close()
+        p1.join(timeout=120)
+        p2.join(timeout=120)
+    first = result_q.get(timeout=120)
+    return [first, second]
 
 
 def test_concurrent_writers_serialize(tmp_path, monkeypatch):
@@ -251,48 +278,20 @@ def test_concurrent_writers_serialize(tmp_path, monkeypatch):
     writer reaches chromadb and the rest fail loudly instead of corrupting
     the index.
 
-    The slow fake holds the lock for 0.3s per writer, large enough for the
-    second process to contend even on slow CI runners.
+    The first writer holds the lock until the parent has seen the second one
+    refused, so the outcome does not depend on how long either child takes to
+    start (Flow bfee31e2).
     """
     monkeypatch.setenv("HOME", str(tmp_path))
-    palace = str(tmp_path / "palace")
-
-    ctx = _get_mp_context()
-    result_q = ctx.Queue()
-
-    p1 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 1, result_q))
-    p2 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 2, result_q))
-    p1.start()
-    # Tiny stagger so p1 wins the race deterministically; without it the
-    # OS scheduler can pick either, which is also a valid outcome but
-    # makes the assertion brittle on slow CI.
-    time.sleep(0.05)
-    p2.start()
-    p1.join(timeout=5)
-    p2.join(timeout=5)
-
-    outcomes = [result_q.get(timeout=1) for _ in range(2)]
-    statuses = sorted(o[0] for o in outcomes)
-    assert statuses == ["busy", "ok"], f"expected one ok + one busy, got {outcomes}"
+    outcomes = _run_two_writers(tmp_path, 0.0)
+    assert outcomes == [("ok", 1), ("busy", 2)], f"expected one ok + one busy, got {outcomes}"
 
 
 def test_concurrent_writers_serialize_when_the_first_writer_starts_late(tmp_path, monkeypatch):
-    """Flow bfee31e2: the test above orders its writers by a 0.05 s stagger and a 0.3 s hold. On a loaded host the
-    first child starts more than 0.35 s late, the second one has already come and gone, and both report ok.
-    Here the first child is made late on purpose; the pair must still be one ok and one busy."""
+    """The first child is made late on purpose: the second must still be the refused one."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    palace = str(tmp_path / "palace")
-    ctx = _get_mp_context()
-    result_q = ctx.Queue()
-    p1 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 1, result_q, 1.0))
-    p2 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 2, result_q))
-    p1.start()
-    time.sleep(0.05)
-    p2.start()
-    p1.join(timeout=60)
-    p2.join(timeout=60)
-    outcomes = [result_q.get(timeout=1) for _ in range(2)]
-    assert sorted(o[0] for o in outcomes) == ["busy", "ok"], f"expected one ok + one busy, got {outcomes}"
+    outcomes = _run_two_writers(tmp_path, 1.0)
+    assert outcomes == [("ok", 1), ("busy", 2)], f"expected one ok + one busy, got {outcomes}"
 
 
 def test_read_path_does_not_acquire_lock(tmp_path, monkeypatch):
