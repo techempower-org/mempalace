@@ -395,6 +395,58 @@ with mine_palace_lock(sys.argv[1]):
             assert meta.get("generated_by", "").startswith("llm:")
             assert meta.get("normalize_version") == NORMALIZE_VERSION
 
+    def test_regen_purges_a_redacted_paths_regex_closets_by_its_source_key(self, tmp_path):
+        """CodeRabbit 5058812937 on #822: a drawer's source_file is stored redacted ("PIN [redacted code] ..."), and
+        its closets are keyed by the path as mined. Regeneration groups by the stored source_key and purges by it, so
+        the regex closets go; a purge by the stored path computed another key and left them (main's literal-path
+        delete reached them)."""
+        from mempalace.ids import source_key
+        from mempalace.palace import get_closets_collection, get_collection, upsert_closet_lines
+
+        palace = str(tmp_path / "palace")
+        source = "/proj/PIN 1234 story.md"
+        drawers = get_collection(palace, create=True)
+        drawers.upsert(
+            ids=["drawer_01"],
+            documents=["Content about JWT authentication."],
+            metadatas=[{"wing": "project", "room": "auth", "source_file": source, "entities": ""}],
+        )
+        stored = drawers.get(ids=["drawer_01"], include=["metadatas"])["metadatas"][0]
+        assert stored["source_file"] != source and stored["source_key"] == source_key(source), (
+            "precondition: the path is stored redacted and the key is the path's as mined"
+        )
+        closets = get_closets_collection(palace)
+        upsert_closet_lines(
+            closets,
+            closet_id_base="closet_old_regex",
+            lines=["STALE_REGEX_TOPIC|;|\u2192drawer_01"],
+            metadata={
+                "wing": "project",
+                "room": "auth",
+                "source_file": source,
+                "generated_by": "regex",
+            },
+        )
+        cfg = LLMConfig(endpoint="http://127.0.0.1:11434/v1", model="llama3:8b")
+
+        def fake_urlopen(req, timeout=None):
+            body = {"topics": ["jwt auth"], "quotes": [], "summary": "auth"}
+            return _FakeResp(
+                {
+                    "choices": [{"message": {"content": json.dumps(body)}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+            )
+
+        with patch("mempalace._net.urlopen", side_effect=fake_urlopen):
+            result = regenerate_closets(palace, cfg=cfg)
+        assert result["processed"] == 1 and result["failed"] == 0
+        left = closets.get(include=["documents"])["documents"]
+        assert not any("STALE_REGEX_TOPIC" in d for d in left), (
+            "the regex closet survived regeneration"
+        )
+        assert any("jwt auth" in d for d in left)
+
     def test_regen_paginates_drawer_fetch(self, tmp_path):
         """Regression for #1073: drawers_col.get must be paginated at
         batch_size=5000. A single get(limit=total, ...) on a palace with

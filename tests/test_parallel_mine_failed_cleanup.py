@@ -171,8 +171,11 @@ def _judge_last(col, src):
     from mempalace.ids import source_key
 
     got = col.get(where={"source_key": source_key(str(src))}, include=["metadatas"])
-    rid = sorted(got["ids"])[-1]
-    col.update(ids=[rid], metadatas=[{**got["metadatas"][got["ids"].index(rid)], **JUDGED}])
+    # the last chunk, by its own index (CodeRabbit 5058812941 on #822): with two per batch it is in the failing
+    # batch and never rewritten, so every run tests the untouched row (ids are hashes, so a sort picked by chance)
+    at = max(range(len(got["ids"])), key=lambda i: got["metadatas"][i]["chunk_index"])
+    rid = got["ids"][at]
+    col.update(ids=[rid], metadatas=[{**got["metadatas"][at], **JUDGED}])
     return rid
 
 
@@ -249,3 +252,47 @@ def test_a_failed_prepared_re_mine_purges_the_files_closets(tmp_path, two_per_ba
         )
     left = {m.get("source_file") for m in closets.get(include=["metadatas"])["metadatas"]}
     assert left == {str(other)}, f"closets left after the failed re-mine: {len(left)} source(s)"
+
+
+# CodeRabbit 5058812931 on #822 (Oracle round 1 low 3, row 550b28ca): a judged row the failed batch never rewrote
+# stays, and a legacy one has no chunk_total, so file_already_mined (palace/mined.py) trusted it and took the
+# incomplete file as mined. Here the freshness check misses (a transient read error; a --force re-mine) and the
+# mtime is unchanged. The cleanup sets chunk_total on each row it keeps, judgment untouched, so the retry runs.
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_kept_judged_legacy_row_leaves_the_file_eligible_for_retry(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    from mempalace.ids import source_key
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+
+    def write(c, tag):
+        if path == "prepared":
+            return miner._write_prepared(_prepared(src, 3, tag), c, "wing", "agent")
+        chunks = _prepared(src, 3, tag).chunks
+        monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kw: chunks)
+        return miner.process_file(src, tmp_path, c, "wing", ROOMS, "agent", False)
+
+    write(col, "old")
+    # legacy rows: written before chunk_total existed
+    got = col.get(where={"source_key": source_key(str(src))}, include=["metadatas", "documents"])
+    legacy = [{k: v for k, v in m.items() if k != "chunk_total"} for m in got["metadatas"]]
+    col.delete(ids=got["ids"])  # an upsert merges metadata on chroma, so the key would stay
+    col.add(ids=got["ids"], documents=got["documents"], metadatas=legacy)
+    metas = col.get(ids=got["ids"], include=["metadatas"])["metadatas"]
+    assert len(metas) == 3 and all("chunk_total" not in m for m in metas), (
+        "precondition: legacy rows"
+    )
+    rid = _judge_last(col, src)
+    assert file_already_mined(col, str(src), check_mtime=True) is True, "precondition: complete"
+    monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
+    monkeypatch.setattr(miner, "file_already_mined", lambda *a, **kw: False)
+    with pytest.raises(RuntimeError):
+        write(FailSecondUpsert(col), "new")
+    kept = col.get(ids=[rid], include=["metadatas"])
+    assert kept["ids"] == [rid], "the failed re-mine deleted a judged drawer"
+    assert {k: kept["metadatas"][0].get(k) for k in JUDGED} == JUDGED
+    assert file_already_mined(col, str(src), check_mtime=True) is False, (
+        "a kept judged row with no chunk_total made the incomplete file look mined"
+    )
