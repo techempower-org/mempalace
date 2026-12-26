@@ -34,7 +34,11 @@ Delete every closet associated with ``source_file``.
 
 Call this before ``upsert_closet_lines`` on a re-mine so stale topics
 from a prior schema/version don't survive in the closet collection.
-Mirrors the drawer-purge step in process_file().
+Mirrors the drawer-purge step in process_file(): a closet's
+``source_file`` is rewritten at the write boundary as a drawer's is, so
+the closets are found by literal ``source_key``, then keyless rows by the
+literal path (CodeRabbit 5058461651 on #822), never by the stored form,
+which other paths can share.
 
 ### `upsert_closet_lines`
 
