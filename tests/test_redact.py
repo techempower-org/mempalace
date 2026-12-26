@@ -3728,7 +3728,6 @@ def test_an_account_number_beside_a_pin_is_redacted_with_it(text, expected):
     "text",
     [
         "account number 000111222 is on the invoice",  # no PIN near it: an order or bill number
-        "solder PIN 13 to the header",  # too few digits for a PIN
         "the pin 4821 on the header",  # lower-case pin alone is a header pin
         "PIN [redacted code] stays",
         "pinned 4821 items",
@@ -3740,10 +3739,11 @@ def test_pin_prose_rule_leaves_what_is_not_a_pin(text):
 
 
 def test_an_account_number_far_from_a_pin_word_stays():
-    """Only a PIN word within reach (200 characters either side) makes an account number part of a pair."""
+    """Only a PIN word within reach (200 characters of content either side, counted as the windows count it)
+    makes an account number part of a pair."""
     text = (
         "account number 000111222 is on the invoice. "
-        + "Filler words here. " * 12
+        + "Filler words here. " * 13
         + "Your PIN is 9876."
     )
     assert redact(text) == text.replace("9876", "[redacted code]")
@@ -3806,6 +3806,74 @@ def test_pin_prose_is_linear_on_hostile_input(text):
     assert redact(out) == out
 
 
+# CI on e36a517c: each account walked back to its nearest PIN cue through every free character between them, so one
+# cue, a long run of spaces and many accounts cost accounts x run (4000 accounts after 100,000 spaces: 58 s)
+@pytest.mark.parametrize("gap", [" ", "\n", "."])
+def test_account_pairing_walks_a_free_run_once(gap):
+    import time
+
+    text = "PIN.\n" + gap * 100_000 + "account number 12345.\n" * 2000
+    t = time.perf_counter()
+    out = redact(text)
+    assert time.perf_counter() - t < 5.0
+    assert redact(out) == out
+
+
+# the pairing reach is inclusive: content of exactly _PIN_PAIR_REACH between the PIN word's start and the label pairs,
+# one more does not ("PIN" costs 3; the label starts at the character that would pass the reach)
+@pytest.mark.parametrize("gap, paired", [(197, True), (198, False)])
+def test_account_pairing_reach_is_inclusive(gap, paired):
+    from mempalace import redact as r
+
+    assert r._PIN_PAIR_REACH == 200
+    out = redact("PIN " + "q" * gap + " account number 58213.")
+    assert ("58213" not in out) is paired
+
+
+def test_account_pairing_reach_matches_the_bounded_walk():
+    """The memoized reach gives the same pairing as walking each pair (randomized texts around the cap)."""
+    import bisect
+    import random
+
+    from mempalace import redact as r
+
+    rng = random.Random(812)
+    pieces = [
+        "PIN ",
+        "pin: ",
+        "  ",
+        "\n",
+        ".",
+        "-",
+        "x",
+        "word ",
+        "\\\\",
+        "\\n",
+        "[redacted]",
+        "12345 ",
+        "acct ",
+    ]
+    for _ in range(120):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(5, 60)))
+        held, _runs = r._pin_free_spans(text)
+        hstarts = [x for x, _ in held]
+
+        def held_end(x, held=held, hstarts=hstarts):
+            k = bisect.bisect_right(hstarts, x) - 1
+            return held[k][1] if k >= 0 and x < held[k][1] else None
+
+        cap = rng.randint(0, 40)
+        for a in range(0, len(text), 3):
+            reach = r._pin_reach(text, a, cap, held_end)
+            for b in range(a, len(text) + 1):
+                assert (r._pin_cost(text, a, b, cap, held_end) <= cap) == (b <= reach), (
+                    text,
+                    a,
+                    b,
+                    cap,
+                )
+
+
 # xreview r2 on #809: the reviewer's own inputs (numbers made up).
 @pytest.mark.parametrize(
     "text, expected",
@@ -3845,7 +3913,7 @@ def test_an_account_number_before_its_label_stays_without_a_pin_word():
         ),
         (
             "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |",
-            "| Account number | PIN |\n| --- | --- |\n| [redacted code] | [redacted code] |",
+            "| Account number | PIN |\n| --- | --- |\n| [redacted code] |",
         ),
         (
             "Your PIN for account [redacted code] is 4821.",
@@ -3857,7 +3925,7 @@ def test_an_account_number_before_its_label_stays_without_a_pin_word():
         ),
         (
             '{"text":"| Account number | PIN |\\n| --- | --- |\\n| 123456 | 4821 |\\n"}',
-            '{"text":"| Account number | PIN |\\n| --- | --- |\\n| [redacted code] | [redacted code] |\\n"}',
+            '{"text":"| Account number | PIN |\\n| --- | --- |\\n| [redacted code] |\\n"}',
         ),
     ],
 )
@@ -3904,12 +3972,12 @@ def test_dense_pin_words_do_not_stretch_the_window():
         (
             "| Account number | PIN |\n| -------------------- | -------------------- |\n| 123456 | 4821 |",
             "| Account number | PIN |\n| -------------------- | -------------------- |\n"
-            "| [redacted code] | [redacted code] |",
+            "| [redacted code] |",
         ),
         (
             '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n| 123456 | 4821 |"}',
             '{"text":"| Account number | PIN |\\n| :------------------- | :------------------- |\\n'
-            '| [redacted code] | [redacted code] |"}',
+            '| [redacted code] |"}',
         ),
         (
             "Your PIN for your account with the City of Springfield Department of Water and Power,"
@@ -3924,15 +3992,18 @@ def test_pin_prose_r4_bypasses_are_redacted(text, expected):
     assert redact(redact(text)) == redact(text)
 
 
-def test_the_pin_window_ends_at_a_blank_line():
-    """A paragraph break (real, or escaped in a raw JSONL line) ends the window: the next paragraph's
-    numbers stay."""
+def test_the_pin_window_ends_at_the_second_paragraph_break():
+    """The window runs through the PIN word's paragraph and the next (the bound since #809's follow-up):
+    the paragraph after that keeps its numbers, real or escaped in a raw JSONL line."""
     assert (
-        redact("Your PIN is 4821.\n\nRent is 1500.")
-        == "Your PIN is [redacted code].\n\nRent is 1500."
+        redact("Your PIN is 4821.\n\nRent is 1500.\n\nYear 2024.")
+        == "Your PIN is [redacted code].\n\nRent is [redacted code].\n\nYear 2024."
     )
-    raw = '{"text":"Your PIN is 4821.\\n\\nRent is 1500."}'
-    assert redact(raw) == '{"text":"Your PIN is [redacted code].\\n\\nRent is 1500."}'
+    raw = '{"text":"Your PIN is 4821.\\n\\nRent is 1500.\\n\\nYear 2024."}'
+    assert (
+        redact(raw)
+        == '{"text":"Your PIN is [redacted code].\\n\\nRent is [redacted code].\\n\\nYear 2024."}'
+    )
 
 
 def test_the_pin_window_takes_other_numbers_in_its_paragraph():
@@ -3946,10 +4017,11 @@ def test_the_pin_window_takes_other_numbers_in_its_paragraph():
 
 def test_the_pin_window_does_not_spend_on_table_punctuation_or_padding():
     """A separator row of any width and a space-padded column cost the window nothing."""
+    # one row's cells are one run since xreview r5 on #811 (a PIN may be one digit per cell)
     dashes = (
         "| Account number | PIN |\n| " + "-" * 100 + " | " + "-" * 100 + " |\n| 123456 | 4821 |"
     )
-    assert redact(dashes).endswith("| [redacted code] | [redacted code] |")
+    assert redact(dashes).endswith("| [redacted code] |")
     padded = "Account number" + " " * 90 + "PIN\n" + "123456" + " " * 200 + "4821"
     assert redact(padded).endswith("[redacted code]" + " " * 200 + "[redacted code]")
 
@@ -3992,22 +4064,1091 @@ def test_pin_prose_r5_bypasses_are_redacted(text, expected):
     assert redact(redact(text)) == redact(text)
 
 
-def test_the_pin_window_crosses_one_paragraph_break_only_when_it_has_taken_nothing():
-    """A notice whose PIN sits in the next paragraph is taken; a window that took its PIN still ends at
-    the break, and an empty window crosses one break, not two."""
-    assert (
-        redact("Your PIN is 4821.\n\nRent is 1500.")
-        == "Your PIN is [redacted code].\n\nRent is 1500."
-    )
+def test_the_pin_window_crosses_one_paragraph_break_not_two():
+    """A notice whose PIN sits in the next paragraph is taken; the window crosses one break, not two."""
     assert (
         redact("Your PIN is shown below.\n\nSee the card.\n\nRent is 1500.")
         == "Your PIN is shown below.\n\nSee the card.\n\nRent is 1500."
     )
 
 
-def test_comma_separated_thousands_are_not_a_spelled_pin():
-    """The comma form takes single digits only: an amount with thousands separators keeps its digits
-    apart from the 4+ digit rule (1,500 holds no 4-digit run)."""
-    assert redact("Your PIN is 4821. Rent is 1,500 or 12,500.") == (
-        "Your PIN is [redacted code]. Rent is 1,500 or 12,500."
+# The PIN word takes runs on BOTH sides (follow-up to #809, xreview r6): before it within its paragraph,
+# after it through its paragraph and the next, each side within _PIN_GAP characters of content. This
+# replaces the reverse-form pattern and the "cross a break only when empty" rule.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for account 123456 is shown below.\n\n4821",
+            "Your PIN for account [redacted code] is shown below.\n\n[redacted code]",
+        ),
+        ("4, 8, 2, 1 is your PIN.", "[redacted code] is your PIN."),
+        ("4,8,2,1 is your PIN.", "[redacted code] is your PIN."),
+        ("The code 4821 — that's your new PIN.", "The code [redacted code] — that's your new PIN."),
+        (
+            '{"text":"Your PIN for account 123456 is shown below.\\n\\n4821"}',
+            '{"text":"Your PIN for account [redacted code] is shown below.\\n\\n[redacted code]"}',
+        ),
+    ],
+)
+def test_pin_prose_r6_forms_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_the_pin_window_reaches_the_next_paragraph_and_no_further():
+    """The bound after a PIN word: its paragraph and the next one. Numbers two paragraphs on, and numbers
+    before it in an earlier paragraph, stay."""
+    assert (
+        redact("Rent is 1500.\n\nYour PIN is 4821.\n\nCall 5550123.\n\nYear 2024.")
+        == "Rent is 1500.\n\nYour PIN is [redacted code].\n\nCall [redacted code].\n\nYear 2024."
     )
+
+
+def test_the_backward_reach_is_bounded_by_content():
+    """Before the PIN word, at most _PIN_GAP characters of content are looked at."""
+    far = "Order 98765 " + "word " * 60 + "is not your PIN."
+    assert redact(far).startswith("Order 98765 ")
+    near = "Order 98765 is your PIN."
+    assert redact(near) == "Order [redacted code] is your PIN."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1" * 300_000 + " is your PIN",
+        "1111 PIN " * 40_000,
+        ("x " * 100 + "PIN ") * 5_000,
+        "4, " * 100_000 + "is your PIN",
+    ],
+)
+def test_the_two_sided_pin_window_is_linear(text):
+    import time
+
+    t0 = time.monotonic()
+    redact(text)
+    assert time.monotonic() - t0 < 10
+
+
+# xreview r1 on #811: one separator class for every run (spaces incl. no-break, narrow and thin spaces;
+# hyphens and dashes; "." "/" ","), 4+ digits in all. "1,500" is a run like "1500" (in a window both go).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Your PIN for online access is 4\u00a08\u00a02\u00a01.",
+            "Your PIN for online access is [redacted code].",
+        ),
+        ("Your PIN is 48\u202f21.", "Your PIN is [redacted code]."),
+        ("Your PIN is 48\u200921.", "Your PIN is [redacted code]."),
+        ("Your PIN is 48\u201321.", "Your PIN is [redacted code]."),
+        (
+            "Your account number is 123/456/789; your PIN is 4821.",
+            "Your account number is [redacted code]; your PIN is [redacted code].",
+        ),
+        (
+            "Account no. 123\u00a0456\u00a0789, PIN 4821",
+            "Account no. [redacted code], PIN [redacted code]",
+        ),
+        ("PIN 48.21", "PIN [redacted code]"),
+        (
+            "Account number: 123/456/789\n\nYour PIN is 4821.",
+            "Account number: [redacted code]\n\nYour PIN is [redacted code].",
+        ),
+        (
+            "Account number: 123\u00a0456\u00a0789\n\nYour PIN is 4821.",
+            "Account number: [redacted code]\n\nYour PIN is [redacted code].",
+        ),
+    ],
+)
+def test_pin_prose_811_r1_separators_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_a_grouped_amount_in_a_pin_window_goes_like_a_plain_one():
+    """The bound: inside a PIN word's window "1,500" is taken as "1500" is; outside one it stays."""
+    assert redact("Your PIN is 4821. Rent is 1,500 or 1500.") == (
+        "Your PIN is [redacted code]. Rent is [redacted code] or [redacted code]."
+    )
+    assert redact("Rent is 1,500 or 12/24/2026.") == "Rent is 1,500 or 12/24/2026."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN 1. " + "1, " * 150_000 + "x",
+        "PIN 1. " + "1\u00a0" * 200_000 + "x",
+        "PIN 1. " + "1/" * 200_000 + "x",
+        "PIN 1. " + "1 / " * 100_000 + "x",
+        "PIN 1. " + "1  " * 130_000 + "x",
+    ],
+    ids=["comma-space", "no-break-space", "slash", "spaced-slash", "double-space"],
+)
+def test_grouped_runs_are_linear(text):
+    """A long grouped sequence with no account label after it: neither the window nor the account form may
+    restart at every group."""
+    import time
+
+    t0 = time.monotonic()
+    redact(text)
+    assert time.monotonic() - t0 < 10
+
+
+# xreview r2 on #811: a separator is up to three spaces, or one mark with up to two spaces each side; and
+# every separator character costs nothing in either walk, so a run costs the same before and after it is
+# replaced (the fixed point).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Account number: 123 / 456 / 789\n\nYour PIN is 4821.",
+            "Account number: [redacted code]\n\nYour PIN is [redacted code].",
+        ),
+        ("Your PIN is 4  8  2  1.", "Your PIN is [redacted code]."),
+        ("Your PIN is 48 - 21.", "Your PIN is [redacted code]."),
+        ("Your PIN is 4\u00a0\u00a08\u00a0\u00a021.", "Your PIN is [redacted code]."),
+    ],
+)
+def test_pin_prose_811_r2_spaced_separators_are_redacted(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1234,5678,9012 " + "x" * 158 + " PIN",
+        "1234.5678.9012 " + "x" * 158 + " PIN",
+        "1234 / 5678 / 9012 " + "x" * 156 + " PIN",
+        "1234\u00a05678\u00a09012 " + "x" * 158 + " PIN",
+    ],
+    ids=["comma", "dot", "spaced-slash", "no-break-space"],
+)
+def test_a_grouped_run_at_the_edge_of_the_backward_window_settles_in_one_pass(text):
+    """The pass itself, not only redact()'s loop: a second application changes nothing."""
+    from mempalace.redact import _redact_pin_prose
+
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once
+
+
+# CodeRabbit on #809, carried to #811: Unicode spaces are whitespace in both walks; a placeholder as long
+# as a vault one (a 63-character label) is free and never cut into; a run followed by letters is a run.
+_PIN_UNICODE_SPACES = ["\u00a0", "\u2002", "\u2007", "\u2009", "\u202f", "\u3000"]
+
+
+@pytest.mark.parametrize(
+    "sp", _PIN_UNICODE_SPACES, ids=["nbsp", "en", "figure", "thin", "nnbsp", "ideographic"]
+)
+def test_unicode_spaces_cost_nothing_after_a_pin_word(sp):
+    assert redact("PIN " + sp * 170 + "4821") == "PIN " + sp * 170 + "[redacted code]"
+
+
+@pytest.mark.parametrize(
+    "sp", _PIN_UNICODE_SPACES, ids=["nbsp", "en", "figure", "thin", "nnbsp", "ideographic"]
+)
+def test_unicode_spaces_cost_nothing_before_a_pin_word(sp):
+    assert redact("4821" + sp * 170 + "is the PIN") == "[redacted code]" + sp * 170 + "is the PIN"
+
+
+def test_a_unicode_space_line_is_blank_between_paragraphs():
+    """A line of no-break spaces is a blank line, as a line of spaces is: two such breaks end the window."""
+    text = "Your PIN is below.\n\u00a0\nIt is 4821.\n\u00a0\nRent is 1500."
+    assert redact(text) == text.replace("4821", "[redacted code]")
+
+
+_VAULT_63 = "[redacted vault " + "a" * 63 + "]"
+
+
+def test_long_vault_placeholders_cost_nothing_after_a_pin_word():
+    text = "PIN " + (_VAULT_63 + " ") * 3 + "4821"
+    assert redact(text) == "PIN " + (_VAULT_63 + " ") * 3 + "[redacted code]"
+
+
+def test_long_vault_placeholders_cost_nothing_before_a_pin_word():
+    text = "4821 " + (_VAULT_63 + " ") * 3 + "is the PIN"
+    assert redact(text) == "[redacted code] " + (_VAULT_63 + " ") * 3 + "is the PIN"
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["after-word", "before-word"])
+def test_digits_inside_a_long_vault_placeholder_are_kept(before):
+    ph = "[redacted vault " + "a" * 58 + "-4821]"
+    text = ("PIN " + ph) if before else (ph + " is the PIN")
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("PIN 4821abc", "PIN [redacted code]abc"),
+        ("Your PIN is 4821st on the list.", "Your PIN is [redacted code]st on the list."),
+        ("4821abc is the PIN", "[redacted code]abc is the PIN"),
+    ],
+)
+def test_a_run_followed_by_letters_is_taken_in_a_pin_window(text, expected):
+    assert redact(text) == expected
+    assert redact(redact(text)) == redact(text)
+
+
+def test_a_pin_run_wider_than_its_account_number_goes_whole():
+    """The account form stops before a letter-suffixed group; the PIN run (same first digit) takes it too:
+    both spans are one, so no digit of the wider stays."""
+    assert redact("PIN for account 12345 678abc") == "PIN for account [redacted code]abc"
+
+
+# xreview r3 on #811: every check in the pass reads the same before and after a run becomes a placeholder:
+# one space class for separators and walks; distances in content (runs and placeholders cost nothing); a
+# digit or a placeholder beside a PIN or account word alike; the reverse account form found at a run.
+@pytest.mark.parametrize(
+    "sp",
+    ["\u2002", "\u2003", "\u205f", "\u3000", "\u1680"],
+    ids=["en", "em", "math", "ideographic", "ogham"],
+)
+def test_unicode_spaces_group_digits_like_a_space(sp):
+    text = f"Account number: 123{sp}456{sp}789\n\nYour PIN is 48{sp}21."
+    assert redact(text) == "Account number: [redacted code]\n\nYour PIN is [redacted code]."
+
+
+_C = "[redacted code]"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Account number: 123456\n\n" + "1234567890" * 20 + " PIN",
+            "Account number: " + _C + "\n\n" + _C + " PIN",
+        ),
+        (
+            "PIN. " + ("account " + "1" * 190 + ". ") * 5,
+            "PIN. " + ("account " + _C + ". ") * 5,
+        ),
+        (
+            "PIN " + "x" * 150 + " 2222PIN " + "x" * 100 + " 5555",
+            "PIN " + "x" * 150 + " " + _C + "PIN " + "x" * 100 + " " + _C,
+        ),
+        (
+            "PIN " + "x" * 150 + " PIN2222 " + "x" * 100 + " 5555",
+            "PIN " + "x" * 150 + " PIN" + _C + " " + "x" * 100 + " " + _C,
+        ),
+        (
+            "PIN " + "x" * 155 + " 2222account 123456",
+            "PIN " + "x" * 155 + " " + _C + "account " + _C,
+        ),
+        (
+            "PIN " + "x" * 158 + " 1234 // 56789 is your account",
+            "PIN " + "x" * 158 + " " + _C + " // " + _C + " is your account",
+        ),
+    ],
+    ids=[
+        "distance-contraction",
+        "account-cascade",
+        "run-before-pin",
+        "run-after-pin",
+        "run-before-account",
+        "reverse-after-marks",
+    ],
+)
+def test_the_pin_pass_is_its_own_fixed_point(text, expected):
+    from mempalace.redact import _redact_pin_prose
+
+    once = _redact_pin_prose(text)
+    assert once == expected
+    assert _redact_pin_prose(once) == once
+
+
+def test_an_account_label_inside_a_placeholder_is_not_cut_into():
+    text = "[redacted vault bank-account-12345] PIN"
+    assert redact(text) == text
+
+
+def test_a_pin_word_inside_a_placeholder_is_part_of_it():
+    text = "[redacted vault my-passcode-12345] and 4821"
+    assert redact(text) == text
+
+
+def test_an_account_number_has_five_digits_or_more():
+    """Beyond the PIN's own window but within pairing reach: five digits are an account number, four are not."""
+    gap = " " + "x" * 170 + " PIN"
+    assert redact("Account 1234" + gap) == "Account 1234" + gap
+    assert redact("Account 12345" + gap) == "Account [redacted code]" + gap
+
+
+# xreview r4 on #811: a tab (real, or escaped in a raw JSONL line) groups digits as a space does; and a
+# placeholder's body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted".
+@pytest.mark.parametrize(
+    "text",
+    ["Your PIN is 48\t21.", "Your PIN is 4\t8\t2\t1.", "Your PIN is 48\\t21."],
+    ids=["tab", "tabs", "escaped-tab"],
+)
+def test_a_tab_groups_digits_like_a_space(text):
+    assert redact(text) == "Your PIN is [redacted code]."
+
+
+def test_a_replacement_never_completes_a_larger_placeholder():
+    from mempalace.redact import _redact_pin_prose
+
+    # 201 characters of content from the account to the first PIN word, as the windows count it (xreview r1 on #812)
+    text = "Account 123456\n\n" + "x" * 192 + " [redacted PIN 4821 PIN"
+    once = _redact_pin_prose(text)
+    assert once == "Account 123456\n\n" + "x" * 192 + " [redacted PIN [redacted code] PIN"
+    assert _redact_pin_prose(once) == once
+
+
+# xreview r5 on #811: a PIN written one digit per table cell, per backticked or bold digit, or one digit per
+# line or table row is one run; the pass is still its own fixed point on each.
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        (
+            "| Credential | Digit 1 | Digit 2 | Digit 3 | Digit 4 |\n|---|---|---|---|---|\n| PIN | 4 | 8 | 2 | 1 |",
+            # the header's single digits are in the PIN word's window too (every digit group is taken)
+            "| Credential | Digit [redacted code] | Digit [redacted code] | Digit [redacted code] | Digit [redacted code] |\n"
+            "|---|---|---|---|---|\n| PIN | [redacted code] |",
+        ),
+        ("Your PIN is `4` `8` `2` `1`.", "Your PIN is `[redacted code]`."),
+        ("Your PIN is **4** **8** **2** **1**.", "Your PIN is **[redacted code]**."),
+        ("Your PIN is 4|8|2|1.", "Your PIN is [redacted code]."),
+        ("Your PIN:\n4\n8\n2\n1\n\nThanks.", "Your PIN:\n[redacted code]\n\nThanks."),
+        ("| PIN |\n|---|\n| 4 |\n| 8 |\n| 2 |\n| 1 |", "| PIN |\n|---|\n| [redacted code] |"),
+        ("Your PIN:\\n4\\n8\\n2\\n1\\n\\nThanks.", "Your PIN:\\n[redacted code]\\n\\nThanks."),
+    ],
+    ids=[
+        "digit-cells",
+        "backticked-digits",
+        "bold-digits",
+        "bare-pipes",
+        "digit-lines",
+        "digit-rows",
+        "escaped-lines",
+    ],
+)
+def test_a_pin_spread_over_cells_or_lines_is_one_run(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert redact(text) == want
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once
+
+
+def test_a_blank_line_still_ends_a_run():
+    # one line break may join digit groups; a paragraph break never does
+    gap = "x" * 170
+    text = "4\n\n8\n\n2\n\n1 " + gap + " PIN"
+    assert redact(text) == text
+
+
+# xreview r5 on #811: a customer or client number labels an account number as "account" does.
+@pytest.mark.parametrize(
+    "label",
+    ["(Customer No.) ", "Customer number: ", "Cust. No. ", "Client ID ", "Customer # "],
+)
+def test_a_customer_number_beside_a_pin_is_taken(label):
+    text = label + "123456\n\nYour PIN is 4821."
+    assert redact(text) == label + "[redacted code]\n\nYour PIN is [redacted code]."
+
+
+def test_a_customer_number_alone_stays():
+    text = "(Customer No.) 123456\n\nThanks for your order."
+    assert redact(text) == text
+
+
+def test_markup_inside_a_run_costs_the_backward_window_nothing():
+    # the backticks between a run's digits are part of the run: free before it is replaced, as after
+    from mempalace.redact import _redact_pin_prose
+
+    text = "Your code `4` `8` `2` `1` " + "x" * 155 + " PIN"
+    assert redact(text) == "Your code `[redacted code]` " + "x" * 155 + " PIN"
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once
+
+
+# xreview r6 on #811 (closed for this PR): a PIN as a markdown bullet list, or in space-padded table cells, left
+# every digit. The model changes instead of the separators: inside a PIN word's window EVERY digit group is
+# replaced, a single digit included, whatever lies between the digits. Account numbers stay 5+ digit runs.
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        (
+            "Your PIN is:\n- 4\n- 8\n- 2\n- 1",
+            "Your PIN is:\n- [redacted code]\n- [redacted code]\n- [redacted code]\n- [redacted code]",
+        ),
+        (
+            "| PIN | 4        | 8        | 2        | 1 |",
+            "| PIN | [redacted code]        | [redacted code]        | [redacted code]        | [redacted code] |",
+        ),
+        (
+            "PIN: 4 then 8 then 2 then 1.",
+            "PIN: [redacted code] then [redacted code] then [redacted code] then [redacted code].",
+        ),
+        (
+            "Your PIN is:\n1. 4\n2. 8\n3. 2\n4. 1",
+            "Your PIN is:\n[redacted code]",
+        ),
+        (
+            "4 / 8 / 2 / 1 (read out) is your PIN",
+            "[redacted code] (read out) is your PIN",
+        ),
+        (
+            '{"text":"Your PIN is:\\n- 4\\n- 8\\n- 2\\n- 1"}',
+            '{"text":"Your PIN is:\\n- [redacted code]\\n- [redacted code]\\n- [redacted code]\\n- [redacted code]"}',
+        ),
+    ],
+    ids=[
+        "bullet-list",
+        "padded-cells",
+        "spelled-apart",
+        "numbered-list",
+        "reverse-slashes",
+        "escaped-bullets",
+    ],
+)
+def test_every_digit_group_in_a_pin_window_is_taken(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert redact(text) == want
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once
+
+
+def test_a_single_digit_outside_every_window_stays():
+    gap = " " + "x" * 170 + " "
+    text = "Step 1 and step 2" + gap + "PIN"
+    assert redact(text) == text
+
+
+def test_a_single_digit_does_not_make_an_account_number():
+    # an account number is still a 5+ digit run beside its label
+    gap = " " + "x" * 170 + " PIN"
+    assert redact("Account 1 2" + gap) == "Account 1 2" + gap
+
+
+# CodeRabbit on #809 (5050709055, Flow 8b70019a): a JSON escape in a raw JSONL line is left whole; its hex digits
+# are not a run, and it costs nothing in either walk.
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ('{"text":"PIN 4821\\u2014 done"}', '{"text":"PIN [redacted code]\\u2014 done"}'),
+        ('{"text":"Your PIN is\\u00a04821."}', '{"text":"Your PIN is\\u00a0[redacted code]."}'),
+        ('{"text":"4821\\u2014is your PIN"}', '{"text":"[redacted code]\\u2014is your PIN"}'),
+    ],
+    ids=["after", "before-run", "reverse"],
+)
+def test_a_json_escape_is_left_whole(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert redact(text) == want
+    once = _redact_pin_prose(text)
+    assert _redact_pin_prose(once) == once
+
+
+def test_json_escapes_cost_the_window_nothing():
+    # 30 escapes (180 characters) between the word and the run: free, so the run is still in reach
+    text = '{"text":"PIN ' + "\\u2014" * 30 + ' 4821"}'
+    assert redact(text) == '{"text":"PIN ' + "\\u2014" * 30 + ' [redacted code]"}'
+
+
+def test_a_short_number_beside_a_pin_word_goes_too():
+    # accepted over-redaction in the safe direction: a pin number on a board is taken like a PIN
+    assert redact("solder PIN 13 to the header") == "solder PIN [redacted code] to the header"
+
+
+def test_an_account_label_reaches_its_number_across_a_json_escape():
+    text = '{"text":"Account number:\\u00a0123456\\n\\nYour PIN is 4821."}'
+    want = '{"text":"Account number:\\u00a0[redacted code]\\n\\nYour PIN is [redacted code]."}'
+    assert redact(text) == want
+
+
+def test_json_escapes_cost_the_backward_window_nothing():
+    text = '{"text":"4821 ' + "\\u2014" * 100 + ' is your PIN"}'
+    assert redact(text) == '{"text":"[redacted code] ' + "\\u2014" * 100 + ' is your PIN"}'
+
+
+def test_digits_glued_after_a_json_escape_are_taken():
+    # the scan stops at the escape, so the digits after it start their own take
+    assert redact('{"text":"PIN \\u20148821"}') == '{"text":"PIN \\u2014[redacted code]"}'
+
+
+# CodeRabbit on #812 (5051243425): a backslash before "\u" may itself be escaped. In a raw JSONL line "\\u4821" is a
+# literal backslash, then "u4821": its digits are digits, never an escape's hex. Parity decides, in both walks.
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ('{"text":"PIN \\\\u4821"}', '{"text":"PIN \\\\u[redacted code]"}'),
+        ('{"text":"\\\\u4821 is your PIN"}', '{"text":"\\\\u[redacted code] is your PIN"}'),
+        ('{"text":"PIN \\\\\\\\u4821"}', '{"text":"PIN \\\\\\\\u[redacted code]"}'),
+        ('{"text":"PIN \\\\\\u4821"}', '{"text":"PIN \\\\\\u4821"}'),
+        ('{"text":"PIN \\\\\\u2014 4821"}', '{"text":"PIN \\\\\\u2014 [redacted code]"}'),
+    ],
+    ids=["after", "before", "two-pairs", "pair-then-escape-held", "pair-then-escape-free"],
+)
+def test_an_escaped_backslash_before_u_is_not_an_escape(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+    assert redact(text) == want
+
+
+def test_an_escaped_backslash_before_u_does_not_hide_an_account_number():
+    # outside the PIN word's windows (170 characters of content), inside the pair reach: only the label takes it
+    tail = " " + "x" * 170 + " PIN"
+    text = '{"text":"Account number:\\\\u12345678' + tail + '"}'
+    want = '{"text":"Account number:\\\\u[redacted code]' + tail + '"}'
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (5051243430): the characters a separator is made of cost nothing after a PIN word, as before one
+@pytest.mark.parametrize("sep", [",", ".", "/", "*", "`", "_", "\u2013"])
+def test_separator_characters_cost_the_forward_window_nothing(sep):
+    from mempalace.redact import _redact_pin_prose
+
+    fill = " " + sep * 161 + " "
+    for text, want in (
+        ("PIN" + fill + "4821", "PIN" + fill + "[redacted code]"),
+        ("4821" + fill + "PIN", "[redacted code]" + fill + "PIN"),
+    ):
+        assert _redact_pin_prose(text) == want
+        assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (5051243435): an account label inside a placeholder ("[redacted vault client]") is part of it
+def test_an_account_label_inside_a_placeholder_is_not_a_label():
+    from mempalace.redact import _redact_pin_prose
+
+    tail = "\n\n" + "x" * 170 + " PIN"
+    held = "[redacted vault client] 12345" + tail
+    assert _redact_pin_prose(held) == held
+    # a real label outside a placeholder still pairs with the PIN word
+    assert _redact_pin_prose("Client 12345" + tail) == "Client [redacted code]" + tail
+
+
+# an escaped backslash then "t" ("\\\\t" in a raw JSONL line) is a backslash and a letter, three characters of content,
+# never an escaped tab: the window reads as far before a PIN word as after it (CodeRabbit on #812, parity)
+@pytest.mark.parametrize("k, taken", [(40, True), (60, False)], ids=["in-reach", "out-of-reach"])
+def test_an_escaped_backslash_before_t_costs_content_in_both_walks(k, taken):
+    from mempalace.redact import _redact_pin_prose
+
+    fill = " " + "\\\\t" * k + " "
+    for text, want in (
+        ("PIN" + fill + "4821", "PIN" + fill + "[redacted code]"),
+        ("4821" + fill + "is your PIN", "[redacted code]" + fill + "is your PIN"),
+    ):
+        assert _redact_pin_prose(text) == (want if taken else text)
+
+
+# CodeRabbit on #812 (5051676344): a JSON escape ends a word, so a PIN word or an account label right after one
+# ("\u201cPIN") starts a word; a literal backslash before "u" or "n" ("\\u201cPIN", "a\\nPIN") does not (parity)
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ('{"text":"\\u201cPIN: 4821\\u201d"}', '{"text":"\\u201cPIN: [redacted code]\\u201d"}'),
+        ('{"text":"\\u201cpasscode 4821"}', '{"text":"\\u201cpasscode [redacted code]"}'),
+        ('{"text":"\\\\u201cPIN 4821"}', '{"text":"\\\\u201cPIN 4821"}'),
+        ('{"text":"a\\\\nPIN 4821"}', '{"text":"a\\\\nPIN 4821"}'),
+        ('{"text":"a\\nPIN 4821"}', '{"text":"a\\nPIN [redacted code]"}'),
+        ('{"text":"a\\\\\\nPIN 4821"}', '{"text":"a\\\\\\nPIN [redacted code]"}'),
+    ],
+    ids=[
+        "escape-then-pin",
+        "escape-then-passcode",
+        "pair-u-is-text",
+        "pair-n-is-text",
+        "escaped-n",
+        "pair-then-n",
+    ],
+)
+def test_a_word_starts_after_a_json_escape_and_not_after_a_literal_backslash(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+
+
+def test_an_account_label_after_a_json_escape_is_a_label():
+    from mempalace.redact import _redact_pin_prose
+
+    tail = " " + "x" * 170 + " PIN"
+    text = '{"text":"\\u201cAccount 12345678\\u201d' + tail + '"}'
+    want = '{"text":"\\u201cAccount [redacted code]\\u201d' + tail + '"}'
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+    # control: "u201cAccount" after a literal backslash is one word, not a label
+    pair = '{"text":"\\\\u201cAccount 12345678' + tail + '"}'
+    assert _redact_pin_prose(pair) == pair
+
+
+# CodeRabbit on #812 (5051676347): a label match rejected because it starts inside a placeholder must not swallow the
+# real label after it ("client] Account ")
+def test_a_rejected_placeholder_match_does_not_consume_a_real_label():
+    from mempalace.redact import _redact_pin_prose
+
+    tail = "\n\n" + "x" * 170 + " PIN 4821"
+    text = "[redacted vault client] Account 12345" + tail
+    want = (
+        "[redacted vault client] Account [redacted code]"
+        + "\n\n"
+        + "x" * 170
+        + " PIN [redacted code]"
+    )
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (review 6503403503): the reverse form "4821 is your PIN" is taken across a blank line, as the
+# merge base's explicit matcher did, independently of the backward window (which stops at a paragraph break)
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("4821\n\nis your PIN", "[redacted code]\n\nis your PIN"),
+        ("4821\n \nwas the PIN number", "[redacted code]\n \nwas the PIN number"),
+        ('{"text":"4821\\n\\nis your PIN"}', '{"text":"[redacted code]\\n\\nis your PIN"}'),
+        # control: a run before a blank line and a PIN word that is not the reverse form stays
+        ("Order 4821\n\nPIN changed", "Order 4821\n\nPIN changed"),
+    ],
+)
+def test_the_reverse_pin_form_is_taken_across_a_blank_line(text, want):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == want
+    assert _redact_pin_prose(want) == want
+
+
+# CodeRabbit on #812 (5051996336): a word starts after "\\u" only when four hex digits follow the "u"; "\\uA\\\\n"
+# is a backslash, "uA", an escaped backslash and "n", so "PIN" after it is not a word start
+def test_a_word_start_after_a_json_escape_needs_four_hex_digits():
+    from mempalace.redact import _redact_pin_prose
+
+    text = "\\uA\\\\nPIN 4821"
+    assert _redact_pin_prose(text) == text
+    # control: a real JSON escape before the word
+    assert _redact_pin_prose("\\u00e9PIN 4821") == "\\u00e9PIN [redacted code]"
+
+
+# CodeRabbit on #812 (review 6502978925, AAAK pointers) and Sen 19:53: the window takes any digit group near a PIN
+# word, and a digit group inside an identifier (a drawer id, a commit sha, a content hash) is one too, so an AAAK
+# closet line's "→drawer_..." reference and any hash in money prose were cut into pieces at write. A digit group in
+# a long token that mixes letters and several digit groups is part of that identifier and stays; a PIN glued to a
+# word ("PIN 4821abc") is still taken
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN reset call|money|→drawer_money_calls_98006c156ef81a007a0eb333",
+        "PIN reset call|money|→drawer_money_calls_1234abcd5678ef901234abcd,drawer_money_calls_00112233445566778899aabb",
+        "the PIN changed in commit 502e0aee5f4a5655e44c29eec95e4286daf01b76",
+        '{"text":"my PIN note\\nsee hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}',
+        # after an escaped line break the token reads "n98006c...": not all hex, but several digit groups
+        '{"text":"PIN reset\\n98006c156ef81a007a0eb333"}',
+    ],
+)
+def test_a_digit_group_inside_an_identifier_stays(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN 4821abc",
+        "my PIN is 4821",
+        "PIN 4821thankyouverymuch",
+        "PIN: 4821 and drawer_money_calls_98006c156ef81a007a0eb333",
+        '{"text":"PIN\\n4821\\nthanks"}',
+    ],
+)
+def test_a_pin_beside_an_identifier_is_still_taken(text):
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    assert "4821" not in out
+    assert "98006c156ef81a007a0eb333" in out or "98006c" not in text
+
+
+# a run that reaches into an identifier ("4821 9f86...": the run is "4821 9") is cut back to what lies outside it:
+# the PIN is still taken and the hash stays whole
+def test_a_run_reaching_into_an_identifier_still_takes_the_pin():
+    from mempalace.redact import _redact_pin_prose
+
+    text = "PIN 4821 9f86d081884c7d659a2feaa0c55ad015"
+    assert _redact_pin_prose(text) == "PIN [redacted code] 9f86d081884c7d659a2feaa0c55ad015"
+
+
+# CodeRabbit on #812 at 87ea9f73 (5052630609, 5052630614): an identifier is a hex token (a drawer id's hash, a sha, a
+# content hash) of 12+ characters with a letter, and 2+ digit groups or 16+ characters, read with every escape as a
+# boundary. An
+# escape's characters never join the token after it ("\u00a048214821" is an escape, then the PIN), and a token with
+# letters that are not hex is no identifier, so a PIN glued into one is taken ("PIN4821thankyou2")
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"text":"PIN \\u00a048214821"}',
+        '{"text":"PIN\\t48214821x"}',
+        "PIN 48214821",
+        "PIN4821thankyou2",
+        "PIN is 4821thankyou2",
+        "my PIN: 4821thanks2you3",
+        "PIN 4821abcdefab",
+    ],
+)
+def test_a_pin_inside_a_token_that_is_no_identifier_is_taken(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert "4821" not in _redact_pin_prose(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # a real hash after a JSON escape, a tab escape and an escaped backslash stays whole
+        '{"text":"PIN reset \\u00a098006c156ef81a007a0eb333"}',
+        '{"text":"PIN reset\\t98006c156ef81a007a0eb333"}',
+        '{"text":"PIN reset \\\\98006c156ef81a007a0eb333"}',
+    ],
+)
+def test_an_identifier_after_an_escape_stays(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == text
+
+
+# CodeRabbit on #812 at 87ea9f73 (5052630618): each take looks only at the identifiers it overlaps, so many PIN words
+# among many identifiers cost near-linear time (a bisect per take)
+def test_many_takes_among_many_identifiers_scale_linearly(scales_linearly):
+    from mempalace.redact import _redact_pin_prose
+
+    scales_linearly(lambda n: "PIN 4821 abc123def456 " * n, _redact_pin_prose, n=1_000)
+
+
+# ── xreview r1 on #812 (3108e5bc), red first ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        # finding 1: a PIN glued into a hex token that only looks like an identifier
+        ("Your PIN is shown as 4821abcdefab2.", "4821"),
+        ("Your PIN is shown as 4821abcdefabcdef.", "4821"),
+        ("Account 123456abcdef2; your PIN is shown below.", "123456"),
+        ("Your PIN is 48214821aaaabbbb.", "48214821"),
+    ],
+)
+def test_a_pin_glued_into_a_hex_token_that_is_no_hash_is_taken(text, gone):
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    assert gone not in out
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # a drawer reference keeps its hash whatever its digits and letters look like
+        "PIN reset call|money|\u2192drawer_money_calls_00112233445566778899aabb",
+        "PIN reset call|money|drawer_money_calls_aaaaaaaaaaaa48214821",
+        # a hash with digits and letters mixed as a hash's are
+        "the PIN changed in commit 3108e5bc13f89b82b756efbfe5f174847f204a82",
+    ],
+)
+def test_a_drawer_reference_and_a_mixed_hash_stay(text):
+    from mempalace.redact import _redact_pin_prose
+
+    assert _redact_pin_prose(text) == text
+
+
+def test_account_pairing_counts_content_as_the_windows_do():
+    """Finding 2: whitespace is free in the windows, so it is free in the account pairing too."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose("Account 123456\n\n" + (" " * 201) + "Your PIN is shown below.")
+    assert "123456" not in out
+    assert _redact_pin_prose(out) == out
+    # a real distance still keeps an order number apart from a PIN word
+    far = "Account 123456\n\n" + ("word " * 60) + "\n\nYour PIN is shown below."
+    assert "123456" in _redact_pin_prose(far)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is shown below.","value":4821}',
+        '{"text":"Your PIN is shown below.","values":[4821, 5678]}',
+        '{"text":"Your PIN is shown below.","value": -4821.5}',
+        '{"text":"Your PIN is shown below.","value":4821e2,"n":7}',
+    ],
+)
+def test_a_bare_json_number_in_a_raw_jsonl_line_keeps_the_line_valid(line):
+    """Finding 3: a take outside every JSON string is replaced by a quoted placeholder, so the line still parses."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    json.loads(out)
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # finding 4: digits written as JSON escapes are digits
+        '{"text":"Your PIN is shown as \\u0034\\u0038\\u0032\\u0031."}',
+        '{"text":"Your PIN is \\u0034821."}',
+        '{"text":"Your PIN is \\uFF14\\uFF18\\uFF12\\uFF11."}',
+        # and so are other decimal digits, written plainly
+        "Your PIN is \uff14\uff18\uff12\uff11.",
+        "Your PIN is \u0664\u0668\u0662\u0661.",
+        # xreview r2 on #812 (finding 2): escapes of any decimal block are digits, not only 003x and FF1x
+        '{"text":"Your PIN is \\u0664\\u0668\\u0662\\u0661."}',
+        '{"text":"Your PIN is \\u096a\\u096e\\u0968\\u0967."}',
+        # an astral decimal digit (MATHEMATICAL BOLD DIGIT) is a surrogate pair in JSON
+        '{"text":"Your PIN is \\ud835\\udfd2\\ud835\\udfd6\\ud835\\udfd0\\ud835\\udfcf."}',
+    ],
+)
+def test_a_pin_written_in_escaped_or_non_ascii_digits_is_taken(text):
+    import json
+    import unicodedata
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    decoded = json.loads(out)["text"] if out.startswith("{") else out
+    left = "".join(str(unicodedata.decimal(c)) for c in decoded if c.isdecimal())
+    assert left == "", f"digits survive: {left}"
+    assert _redact_pin_prose(out) == out
+
+
+# xreview r3 on #812: an escaped digit is one character to every matcher, so the reverse form crosses an escaped
+# blank line after escaped digits (finding 1) and surrogate-pair digits make an account-number run (finding 2)
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"\\u0034\\u0038\\u0032\\u0031\\n\\nis your PIN"}',
+        '{"text":"Account number: \\ud835\\udfcf\\ud835\\udfd0\\ud835\\udfd1\\ud835\\udfd2\\ud835\\udfd3'
+        "\\ud835\\udfd4 " + "x" * 170 + ' PIN"}',
+    ],
+    ids=["reverse-across-escaped-blank-line", "surrogate-account-run"],
+)
+def test_escaped_digits_are_one_character_to_every_matcher(line):
+    import json
+    import unicodedata
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    left = "".join(str(unicodedata.decimal(c)) for c in json.loads(out)["text"] if c.isdecimal())
+    assert left == "", f"digits survive: {left}"
+    assert _redact_pin_prose(out) == out
+
+
+# xreview r3 on #812 (finding 3): each take widened to its number walked the whole numeric-looking run again, so an
+# object-shaped line of many dotted ones cost n x run
+def test_number_widening_walks_a_numeric_run_once():
+    import time
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"PIN":' + "1.." * 20_000 + "1}"
+    t = time.perf_counter()
+    out = _redact_pin_prose(line)
+    assert time.perf_counter() - t < 5.0
+    assert "1..1" not in out
+
+
+# xreview r2 on #812 (finding 3): a Unicode line or paragraph separator is a line break, not content, so a run of
+# them never pushes a PIN out of its window
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85", "\v", "\f", "\x1c", "\x1d", "\x1e"])
+def test_unicode_line_separators_cost_nothing(sep):
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose("Your PIN is " + sep * 161 + "4821.")
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+def test_paragraph_separators_never_end_a_window():
+    """Two U+2029 are not a blank line: the PIN's window runs on, so a number two "paragraphs" later is still taken (the
+    safe direction; with real blank lines that paragraph stays)."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose("Your PIN is below.\u2029\u2029Note.\u2029\u2029Code 4821.")
+    assert "4821" not in out
+    assert "4821" in _redact_pin_prose("Your PIN is below.\n\nNote.\n\nCode 4821.")
+
+
+def test_a_raw_line_separator_inside_a_json_string_keeps_the_line_jsonl():
+    """A literal U+2028 inside a JSON string is valid JSON: the view reads it as a space, not a line break, so the line
+    is still one JSONL line and a bare number beside a PIN word is replaced by a quoted placeholder."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"your PIN\u2028below","code":4821}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    json.loads(out)
+
+
+def test_a_non_digit_escape_and_a_lone_surrogate_are_held():
+    """Only an escape of a decimal digit is read as a digit: a lone high surrogate, a low one, and a letter stay."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"note \\ud835 and \\udfd2 and \\u0041 stay"}'
+    assert _redact_pin_prose(line) == line
+    json.loads(line)
+
+
+def test_an_escaped_backslash_before_a_digit_escape_is_text():
+    """A literal backslash, then "u0034": its digits are ASCII digits and are taken; nothing is cut into."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Your PIN is \\\\u0034821 \\u00a0ok"}'
+    out = _redact_pin_prose(line)
+    json.loads(out)
+    assert "4821" not in out and "34821" not in out and "\\u00a0" in out
+
+
+def test_a_json_number_cut_by_a_window_edge_is_still_replaced_whole():
+    """A window may end inside a number ("4821e2": the budget runs out at the "e"). The replacement takes the whole
+    number either way, so the line parses at every padding."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    for pad in range(120, 200):
+        line = '{"text":"Your PIN","pad":"' + "x" * pad + '","v":4821e2,"w":-1234.5e3}'
+        out = _redact_pin_prose(line)
+        json.loads(out)
+        assert _redact_pin_prose(out) == out
+
+
+# CodeRabbit on #812 at bc13e22d (review 6507376537): two regressions against main
+def test_a_placeholder_too_long_in_the_text_is_no_placeholder_however_short_its_view():
+    """The 80-character label bound is the text's: a label of 20 escaped digits is 146 characters written and 46 in
+    the view, and main holds no such placeholder, so the PIN word inside it is a PIN word and 4821 goes."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"[redacted ' + "\\u0031" * 20 + ' PIN] 4821"}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+    # the control: a placeholder short enough written, with an escaped digit in its label, is held, as on main
+    held = '{"text":"[redacted vault acct-\\u0034821] ok"}'
+    assert _redact_pin_prose(held) == held
+
+
+# Oracle round 1 on #812 (morpheus-raven, comment 8084216771): nothing pinned _pin_unforge
+def test_a_vault_form_too_long_as_written_holds_no_pin_beside_it():
+    """A vault label of 12 escaped digits is 72 characters as written and 12 in the view. _pin_unforge reads its "["
+    as a plain character because the written form is longer than a placeholder can be (_PIN_PLACEHOLDER_LEN), so it is
+    no placeholder and the PINs beside it go: 4821 and the escaped 7777. Without _pin_unforge, or with the bound raised
+    to 140, both stay."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = (
+        '{"text":"[redacted vault passcode-'
+        + "\\u0031" * 12
+        + '] 4821 \\u0037\\u0037\\u0037\\u0037"}'
+    )
+    out = _redact_pin_prose(line)
+    assert "4821" not in out, out
+    assert "\\u0037\\u0037\\u0037\\u0037" not in out, out
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"PIN \\u005bredacted x \\u005bredacted code 4821] 7777"}',
+        '{"text":"Your PIN is \\u005bredacted code 4821\\u005d and 7777"}',
+        '{"text":"PIN \\u005bredacted vault acct-4821\\u005d 7777"}',
+        '{"text":"PIN \\u005bredacted x \\u005bredacted vault acct-4821] 7777"}',
+    ],
+    ids=[
+        "nested-escaped-bracket",
+        "escaped-brackets",
+        "escaped-vault-form",
+        "nested-escaped-vault-form",
+    ],
+)
+def test_an_escaped_bracket_writes_no_placeholder(line):
+    """xreview r5/r6 on #812: an escaped "[" (\\u005b) is writer text, never a placeholder the redactor wrote, so a
+    PIN inside or after it goes, nested or not, even when the text inside is in the exact vault form (the known hold
+    is the literal form only; Oracle round 1 on #812)."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out, out
+    assert "7777" not in out, out
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        ("PIN reset|money|\u2192drawer_diary_v2_98006c156ef81a007a0eb333", None),
+        ("PIN 4821 \u2192drawer_diary_v2_98006c156ef81a007a0eb333", "4821"),
+        ("Your PIN is 4821, see drawer_jp_v2_room3_98006c156ef81a007a0eb333", "4821"),
+    ],
+    ids=["diary-v2-ref", "pin-beside-diary-ref", "digits-in-wing-and-room"],
+)
+def test_a_drawer_reference_stays_whole_with_digits_in_its_prefix(text, gone):
+    """A drawer reference's prefix is part of it: "drawer_diary_v2_<hash>" (diary_ingest's ids) keeps its "2", and a
+    PIN beside it is still taken."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(text)
+    ref = text[text.index("drawer_") :]
+    assert ref in out, out
+    if gone:
+        assert gone not in out
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize("pad", [0, 30, 55], ids=["body37", "body67", "body92"])
+def test_writer_text_that_starts_like_a_placeholder_is_no_placeholder(pad):
+    """CodeRabbit on #812 (review 6507376537, architecture finding 2): the PIN pass held any "[redacted…]" up to 80
+    characters, so a writer's own bracketed prose that starts "[redacted" kept a PIN (main takes it at every length).
+    Only the forms the redactor itself writes are held."""
+    body = "redacted note from the bank " + "x" * pad + " PIN 4821"
+    out = redact(f"Card notes [{body}] end.")
+    assert "4821" not in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        "[redacted code]",
+        "[redacted custom]",
+        "[redacted assignment]",
+        "[redacted vault listed]",
+        "[redacted github sha256:0a1b2c3d]",
+        "[redacted vault " + "a" * 58 + "-4821]",  # a 63-character label
+    ],
+    ids=["code", "custom", "assignment", "vault-listed", "hashed-kind", "vault-63-char-label"],
+)
+def test_the_forms_the_redactor_writes_stay_whole_beside_a_pin(held):
+    """Every form the redactor writes stays whole beside a PIN word (a vault label is up to 63 characters and may
+    hold digits); the PIN itself is still taken."""
+    out = redact(f"PIN 4821 then {held} done")
+    assert held in out and "4821" not in out.replace(held, ""), out
+    assert redact(out) == out
+
+
+def test_known_hold_writer_text_in_the_exact_vault_form():
+    """Known hold, named on #812 (Sen 18:3x): writer text written exactly in the vault form is a placeholder to the
+    PIN pass, digits and all: "[redacted vault acct-4821]" cannot be told from a vault label the redactor wrote, so its
+    digits stay. A PIN word outside it is still taken."""
+    out = redact("PIN 1357 [redacted vault acct-4821] done")
+    assert "[redacted vault acct-4821]" in out and "1357" not in out, out

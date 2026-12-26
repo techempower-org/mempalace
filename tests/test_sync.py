@@ -1582,6 +1582,27 @@ class TestUnresolvedSources:
         assert report["kept"] == 1, report
         assert report["unresolved"] == 0, report
 
+    def test_a_source_the_redactor_rewrote_is_never_missing(self, tmp_dir, palace_path):
+        """CodeRabbit on mempalace#812: the write boundary redacts source_file, so a rewritten
+        basename names no file on disk while its directory and a mined neighbour answer. That
+        string is no faithful locator: the drawer is kept and reported, never pruned."""
+        from mempalace.sync import sync_palace
+
+        repo = Path(tmp_dir) / "repo"
+        repo.mkdir(parents=True)
+        neighbour = repo / "neighbour.md"
+        neighbour.write_text("still here\n")
+        (repo / "2024-12-24-PIN-reset.md").write_text("still here too\n")
+        rewritten = repo / "[redacted code]-PIN-reset.md"
+
+        self._seed(palace_path, [("d_rewritten", rewritten), ("d_neighbour", neighbour)])
+        report = sync_palace(
+            palace_path=palace_path, project_dirs=[str(repo)], wing="demo", dry_run=True
+        )
+        assert report["missing"] == 0, report
+        assert report["unresolved"] == 1, report
+        assert report["kept"] == 1, report
+
     def test_a_neighbour_that_goes_away_mid_pass_does_not_corroborate(
         self, monkeypatch, tmp_dir, palace_path
     ):

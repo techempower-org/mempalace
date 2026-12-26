@@ -48,6 +48,15 @@ def _source(tmp_path):
     return src
 
 
+def _far_dir(tmp_path):
+    """A directory 180 letters deep under ``tmp_path``. A PIN word takes every digit group within 160 characters of
+    content on each side of it (#812), and pytest's own path holds digits ("pytest-1036", "..._0"): here they are out
+    of its reach, so a file named as another's stored form stores as itself. Each test asserts that precondition."""
+    d = tmp_path / ("garden" * 30)
+    d.mkdir()
+    return d
+
+
 def _chunks(monkeypatch, n=3):
     chunks = [{"content": f"garden chunk {i} " * 30, "chunk_index": i} for i in range(n)]
     monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kw: chunks)
@@ -333,8 +342,8 @@ def test_a_file_named_as_anothers_stored_form_is_another_source(tmp_path, monkey
     from mempalace.redact import stored_identity
 
     col = get_collection(str(tmp_path / "palace"), create=True)
-    a = _source(tmp_path)
-    b = tmp_path / os.path.basename(stored_identity("source_file", str(a)))
+    a = _source(_far_dir(tmp_path))
+    b = a.parent / os.path.basename(stored_identity("source_file", str(a)))
     assert b != a and stored_identity("source_file", str(b)) == str(b)
     b.write_text("Other notes.\n" * 40, encoding="utf-8")
     st = os.stat(a)
@@ -547,8 +556,8 @@ def test_the_prefetch_shortcut_does_not_count_another_files_rows_under_its_path(
     from mempalace.redact import stored_identity
 
     col = get_collection(str(tmp_path / "palace"), create=True)
-    a = _source(tmp_path)
-    b = tmp_path / os.path.basename(stored_identity("source_file", str(a)))
+    a = _source(_far_dir(tmp_path))
+    b = a.parent / os.path.basename(stored_identity("source_file", str(a)))
     b.write_text("Other notes.\n" * 40, encoding="utf-8")
     st = os.stat(a)
     os.utime(b, (st.st_atime, st.st_mtime))
@@ -768,7 +777,7 @@ def _legacy_rows_and_a_file_named_as_their_path(tmp_path, monkeypatch, same_mtim
     from mempalace.redact import stored_identity
 
     col = get_collection(str(tmp_path / "palace"), create=True)
-    a = _source(tmp_path)
+    a = _source(_far_dir(tmp_path))
     _chunks(monkeypatch, 3)
     # scoped: undo() would also drop conftest's autouse stubs (CodeRabbit 5055533814)
     with monkeypatch.context() as legacy_write:
@@ -776,7 +785,7 @@ def _legacy_rows_and_a_file_named_as_their_path(tmp_path, monkeypatch, same_mtim
         miner.process_file(a, tmp_path, col, "wing", ROOMS, "agent", False)
     legacy = sorted(col.get(include=[])["ids"])
     assert len(legacy) == 3
-    b = tmp_path / os.path.basename(stored_identity("source_file", str(a)))
+    b = a.parent / os.path.basename(stored_identity("source_file", str(a)))
     assert b != a and stored_identity("source_file", str(b)) == str(b)
     assert {m["source_file"] for m in col.get(include=["metadatas"])["metadatas"]} == {str(b)}
     b.write_text("Other notes.\n" * 40, encoding="utf-8")
