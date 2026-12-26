@@ -366,3 +366,12 @@ def test_the_incremental_render_feeds_the_collector():
         )
     assert got == ["Always x"]
     assert getattr(got, "had_roles", False) is True
+
+
+def test_a_short_chunk_line_does_not_claim_a_rule_no_changed_chunk_holds(rc_env):
+    """The cut-line fallback needs a real piece: a chunk's "use the" or a blank line is not one."""
+    out, _mem = rc_env
+    msg = "From now on always use the Dragon HD voices."
+    items = [(_chunk("> what time is it\n\nuse the\nnoon"), "planning", "drawer_a")]
+    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    assert n == 0
