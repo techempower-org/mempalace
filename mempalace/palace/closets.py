@@ -232,12 +232,54 @@ def purge_file_closets(closets_col, source_file: str) -> None:
 
     Call this before ``upsert_closet_lines`` on a re-mine so stale topics
     from a prior schema/version don't survive in the closet collection.
-    Mirrors the drawer-purge step in process_file().
+    Mirrors the drawer-purge step in process_file(): a closet's
+    ``source_file`` is rewritten at the write boundary as a drawer's is, so
+    the closets are found by literal ``source_key``, then keyless rows by the
+    literal path (CodeRabbit 5058461651 on #822), never by the stored form,
+    which other paths can share. When that read fails, it falls back to main's
+    delete by the path, so a shorter rewrite cannot leave the old numbered
+    tail behind a purge that did nothing (CodeRabbit 6513304984 on #822);
+    not for a path holding a redaction placeholder, which may be another
+    file's stored form (CodeRabbit 6513688413 and Oracle redesign round 2 on
+    #822): that purge deletes nothing.
     """
+    from mempalace.backends.judged import source_row_ids
+    from mempalace.redact import holds_redaction
+
     try:
-        closets_col.delete(where={"source_file": source_file})
+        ids = source_row_ids(closets_col, source_file)
+    except Exception:
+        if holds_redaction(source_file):
+            logger.debug(
+                "Closet read failed for %s, a placeholder path; deleting nothing",
+                source_file,
+                exc_info=True,
+            )
+            return
+        logger.debug("Closet read failed for %s; deleting by path", source_file, exc_info=True)
+        ids = None
+    try:
+        if ids is None:
+            closets_col.delete(where={"source_file": source_file})
+        elif ids:
+            closets_col.delete(ids=ids)
     except Exception:
         logger.debug("Closet purge failed for %s", source_file, exc_info=True)
+
+
+def purge_stored_path_closets(closets_col, stored_source_file: str) -> None:
+    """Delete every closet stored under ``stored_source_file``, the path as drawers store it: main's delete, for
+    closet regeneration only (docs/superpowers/specs/2026-12-25-closet-ownership-design.md, rules 2 and 3).
+
+    Regeneration groups every drawer stored under this path, whatever its key, and writes one closet set for the
+    group. So every closet this deletes is written again from the same drawers: the regex closets of each file in
+    the group, the LLM closets of the path in any wing or room, and keyless legacy ones. A re-mine, which rewrites
+    one file only, uses :func:`purge_file_closets` (by the file's key) instead.
+    """
+    try:
+        closets_col.delete(where={"source_file": stored_source_file})
+    except Exception:
+        logger.debug("Closet purge failed for %s", stored_source_file, exc_info=True)
 
 
 def upsert_closet_lines(closets_col, closet_id_base, lines, metadata):

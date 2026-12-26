@@ -57,7 +57,7 @@ from .palace import (
     get_collection,
     mine_lock,
     mine_palace_lock,
-    purge_file_closets,
+    purge_stored_path_closets,
     upsert_closet_lines,
 )
 
@@ -356,7 +356,7 @@ def _regenerate_closets_owned(
         # purge+upsert cycle and leaves mixed regex/LLM lines.
         with mine_lock(source):
             assert closets_col is not None
-            purge_file_closets(closets_col, source)
+            purge_stored_path_closets(closets_col, source)
             upsert_closet_lines(
                 closets_col,
                 closet_id_base,

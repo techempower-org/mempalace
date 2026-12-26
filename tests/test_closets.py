@@ -46,6 +46,7 @@ from mempalace.palace import (
     get_collection,
     mine_lock,
     purge_file_closets,
+    purge_stored_path_closets,
     upsert_closet_lines,
 )
 from mempalace.palace_graph import (
@@ -404,6 +405,95 @@ class TestPurgeFileClosets:
         remaining_ids = set(col.get()["ids"])
         assert "closet_a_01" in remaining_ids
         assert "closet_b_01" not in remaining_ids
+
+
+class TestPurgeFileClosetsReadFailure:
+    """Spec rule 1 (CodeRabbit 6513304984 on #822, finding 4): the purge finds a file's closets by a read. When that
+    read fails it falls back to main's delete by the path, so a shorter rewrite (a diary rebuild) cannot leave the
+    old numbered tail behind a purge that did nothing."""
+
+    def test_a_failing_read_falls_back_to_the_path_delete(self, palace_path):
+        col = get_closets_collection(palace_path)
+        path = "/d/diary.md"
+        meta = {"source_file": path, "wing": "w", "room": "diary", "generated_by": "regex"}
+        upsert_closet_lines(
+            col, "closet_w_diary_x", [f"topic {i}|;|\u2192d{i}" for i in range(200)], meta
+        )
+        assert len(col.get(include=[])["ids"]) > 1, "precondition: a numbered closet set"
+
+        class FailReads:
+            def get(self, *a, **kw):
+                raise RuntimeError("simulated read failure")
+
+            def __getattr__(self, name):
+                return getattr(col, name)
+
+        purge_file_closets(FailReads(), path)
+        assert col.get(include=[])["ids"] == []
+
+    def test_a_failing_read_on_a_placeholder_path_deletes_nothing(self, palace_path):
+        """Spec rule 1 (CodeRabbit 6513688413 on #822, minor; Oracle redesign round 2 low): a path holding a
+        redaction placeholder may be another file's stored form, so its fallback would delete that file's closets."""
+        col = get_closets_collection(palace_path)
+        path = "/d/PIN [redacted code] diary.md"
+        meta = {"source_file": path, "wing": "w", "room": "diary", "generated_by": "regex"}
+        upsert_closet_lines(col, "closet_w_diary_y", ["topic|;|\u2192d0"], meta)
+        n = len(col.get(include=[])["ids"])
+        assert n >= 1, "precondition: a closet"
+
+        class FailReads:
+            def get(self, *a, **kw):
+                raise RuntimeError("simulated read failure")
+
+            def __getattr__(self, name):
+                return getattr(col, name)
+
+        purge_file_closets(FailReads(), path)
+        assert len(col.get(include=[])["ids"]) == n
+
+
+class TestPurgeStoredPathClosets:
+    """Spec rule 3 (docs/superpowers/specs/2026-12-25-closet-ownership-design.md): regeneration deletes every closet
+    stored under the stored path it regenerates, whatever its key or kind, and no closet of another stored path."""
+
+    STORED = "/p/PIN [redacted code] story.md"
+
+    def _seed(self, col, rows):
+        col.upsert(
+            ids=[i for i, *_ in rows],
+            documents=[f"{i}|;|\u2192d1" for i, *_ in rows],
+            metadatas=[
+                {"source_file": path, "wing": "w", "room": room, "generated_by": by}
+                for _, path, room, by in rows
+            ],
+        )
+
+    def test_deletes_every_closet_stored_under_the_path_and_no_other(
+        self, palace_path, monkeypatch
+    ):
+        from mempalace.backends import base
+
+        col = get_closets_collection(palace_path)
+        self._seed(
+            col,
+            [
+                ("closet_w_auth_story_01", self.STORED, "auth", "llm:m"),
+                ("closet_w_security_story_01", self.STORED, "security", "llm:m"),
+                ("closet_w_auth_pin1234_01", "/p/PIN 1234 story.md", "auth", "regex"),
+                ("closet_w_auth_pin5678_01", "/p/PIN 5678 story.md", "auth", "regex"),
+                ("closet_w_auth_other_01", "/q/other.md", "auth", "llm:m"),
+            ],
+        )
+        with monkeypatch.context() as legacy_write:
+            legacy_write.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
+            self._seed(col, [("closet_w_auth_legacy_01", self.STORED, "auth", "regex")])
+        held = col.get(include=["metadatas"])
+        stored = {i: m["source_file"] for i, m in zip(held["ids"], held["metadatas"])}
+        assert (
+            stored["closet_w_auth_pin1234_01"] == stored["closet_w_auth_pin5678_01"] == self.STORED
+        ), "precondition: both files' closets are stored under one redacted form"
+        purge_stored_path_closets(col, self.STORED)
+        assert set(col.get()["ids"]) == {"closet_w_auth_other_01"}
 
 
 # ── project miner: closet rebuild end-to-end ──────────────────────────

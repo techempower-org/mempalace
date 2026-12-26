@@ -52,6 +52,7 @@ from .palace import (
 from .collision_scan import assert_no_collisions
 from .hallways import compute_hallways_for_wing
 from .backends.judged import (
+    JUDGED_KEYS,
     carry_from_snapshot,
     legacy_stored_form_count,
     snapshot_judged,
@@ -2236,6 +2237,7 @@ def process_file(
         drawers_added = 0
         all_metas: list = []
         written_ids: list = []
+        upserts_tried = 0  # spec rule 6: no cleanup before this run's first write
         try:
             for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
                 batch_docs: list = []
@@ -2270,8 +2272,9 @@ def process_file(
                 # recorded before the call (a batch that raised may have written part of itself), and only
                 # the ids absent before it: a row an earlier run stored under one of them is not this run's to
                 # delete (Sen 00:15, xreview r1 on #815)
-                present = set(collection.get(ids=batch_ids, include=[])["ids"])
+                present = _present_ids(collection, batch_ids, source_file)
                 written_ids.extend(i for i in batch_ids if i not in present)
+                upserts_tried += 1
                 collection.upsert(
                     documents=batch_docs,
                     ids=batch_ids,
@@ -2285,31 +2288,10 @@ def process_file(
             # next run skip this incomplete rebuild when chunk_total is absent
             # on legacy rows, and would leave partial content searchable until
             # the next mine. The source lock prevents this cleanup from
-            # deleting another miner's work for the same file. (#2122)
-            if written_ids:
-                # By the ids this run created (row c06dd30a): they are exact, whatever path the write
-                # boundary stored. The source's other rows (earlier runs') go next, by literal source_key.
-                try:
-                    collection.delete(ids=written_ids)
-                except Exception:
-                    logger.warning(
-                        "Failed to delete this run's drawers by id after upsert error for %s",
-                        source_file,
-                        exc_info=True,
-                    )
-            try:
-                # the source's own rows, by literal source_key (and its keyless rows by the literal path,
-                # as main): a PIN-named file's stored rows go too (CodeRabbit 5053879692: old and new were
-                # left mixed), and no other file's (Sen 02:41)
-                _purge_source(collection, source_file)
-            except Exception:
-                logger.warning(
-                    "Failed to clean partial drawers after upsert error for %s",
-                    source_file,
-                    exc_info=True,
-                )
-            if closets_col:
-                purge_file_closets(closets_col, source_file)
+            # deleting another miner's work for the same file. (#2122) A
+            # judged row stays (see _purge_failed_write).
+            if upserts_tried:
+                _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
             raise
 
         # Build closet — the searchable index pointing to these drawers.
@@ -2403,6 +2385,122 @@ def _delete_ids(collection, ids: list) -> None:
     (CodeRabbit 5054363014)."""
     if ids:
         collection.delete(ids=list(ids))
+
+
+def _unjudged(collection, ids: list) -> list:
+    """The ids among ``ids`` whose stored row holds no judgment (none of ``JUDGED_KEYS``). Raises when the
+    answer does not line up, so a failed read spares every row."""
+    if not ids:
+        return []
+    got = collection.get(ids=list(ids), include=["metadatas"])
+    rids = got.get("ids") or []
+    metas = got.get("metadatas") or []
+    if len(rids) != len(metas):
+        raise ValueError("unjudged: metadata does not line up with ids")
+    return [i for i, m in zip(rids, metas) if not any(k in (m or {}) for k in JUDGED_KEYS)]
+
+
+def _unstamped(collection, ids: list) -> list:
+    """The ids among ``ids`` whose stored row has no ``chunk_total``. Raises when the answer does not line up, so
+    a failed read stamps nothing."""
+    if not ids:
+        return []
+    got = collection.get(ids=list(ids), include=["metadatas"])
+    rids = got.get("ids") or []
+    metas = got.get("metadatas") or []
+    if len(rids) != len(metas):
+        raise ValueError("unstamped: metadata does not line up with ids")
+    return [i for i, m in zip(rids, metas) if (m or {}).get("chunk_total") is None]
+
+
+def _purge_unjudged_source(collection, source_file: str) -> None:
+    """:func:`_purge_source` for a failed write: the source's rows by the same literal reads, by id, sparing a row
+    that holds a judgment (Sen 19:1x on #822). Every read first: a failed read deletes nothing (xreview r3 on
+    #815)."""
+    ids = _unjudged(collection, source_row_ids(collection, source_file))
+    legacy = legacy_stored_form_count(collection, source_file)
+    _delete_ids(collection, ids)
+    _report_legacy(legacy, source_file)
+
+
+def _present_ids(collection, ids: list, source_file: str) -> set:
+    """The ids of ``ids`` already stored, read before a batch's upsert so failed-write cleanup deletes only what
+    this run created. A failed read does not fail the write (spec rule 6; CodeRabbit 6513688413 on #822): on a
+    delete-and-reinsert rebuild the judged snapshot lives only in memory until the upsert, so raising here lost it.
+    Every id of the batch then counts as this run's, which deletes nothing more: the cleanup deletes only unjudged
+    rows by id, and its source purge deletes every unjudged row of the file anyway."""
+    try:
+        return set(collection.get(ids=ids, include=[])["ids"])
+    except Exception:
+        logger.warning(
+            "New-id read failed for %s; counting every id of the batch as this run's",
+            source_file,
+            exc_info=True,
+        )
+        return set()
+
+
+def _purge_failed_write(
+    collection, source_file: str, written_ids: list, closets_col=None, chunk_total=None
+) -> None:
+    """Compensation for a write whose upsert raised, on both write paths (row 4edd1f72).
+
+    The ids this run created go first, then the source's other rows (literal ``source_key``, then keyless rows
+    under the literal path), then its closets; each step logs and goes on when it fails. A row that holds a
+    judgment stays (Sen 19:1x, CodeRabbit 5058461646 on #822): the verdict lives only on its drawer, so the
+    retry could not recreate it, and on a backend that rewrites reused rows in place (postgres) the drawer is
+    the one triage judged. Unjudged stale content is still purged, so no mixed unjudged rows are left, and
+    ``chunk_total`` keeps an incomplete file eligible for the retry either way: each row the cleanup keeps gets
+    a ``chunk_total`` in place when it has none, judgment untouched: this attempt's count, raised above the number
+    of rows kept when they are as many, so a kept legacy row never makes the incomplete file look mined (CodeRabbit
+    5058812931 and 6513304984 on #822, row 550b28ca). A kept row that already has a
+    ``chunk_total`` keeps it: that total belongs to the revision that wrote the row, and this attempt's count could
+    certify a different revision (spec rule 5, docs/superpowers/specs/2026-12-25-closet-ownership-design.md). The
+    closets go only when the file is left eligible for a retry (spec rule 7)."""
+    if written_ids:
+        try:
+            _delete_ids(collection, _unjudged(collection, written_ids))
+        except Exception:
+            logger.warning(
+                "Failed to delete this run's drawers by id after upsert error for %s",
+                source_file,
+                exc_info=True,
+            )
+    try:
+        _purge_unjudged_source(collection, source_file)
+    except Exception:
+        logger.warning(
+            "Failed to clean partial drawers after upsert error for %s",
+            source_file,
+            exc_info=True,
+        )
+    if chunk_total:
+        try:
+            kept = source_row_ids(collection, source_file)
+            unstamped = _unstamped(collection, kept)
+            if unstamped:
+                # above the number of rows kept, so they can never add up to a complete file (spec rule 5)
+                total = max(chunk_total, len(kept) + 1)
+                collection.update(
+                    ids=unstamped, metadatas=[{"chunk_total": total} for _ in unstamped]
+                )
+        except Exception:
+            logger.warning(
+                "Failed to mark kept drawers incomplete after upsert error for %s",
+                source_file,
+                exc_info=True,
+            )
+    if closets_col:
+        # spec rule 7 (CodeRabbit 6513688413 on #822): a file the cleanup leaves looking mined gets no retry to
+        # rebuild its closets, so it keeps them; they index the drawers it kept. A failed read purges, as before.
+        try:
+            still_mined = file_already_mined(collection, source_file, check_mtime=True)
+        except Exception:
+            still_mined = False
+        if still_mined:
+            logger.debug("Kept closets of %s: the failed write left it looking mined", source_file)
+        else:
+            purge_file_closets(closets_col, source_file)
 
 
 def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunks: list) -> dict:
@@ -2551,10 +2649,13 @@ def _write_prepared(
     broad order ``process_file`` uses once it has chunks in hand: already-mined
     skip check, ``mine_lock``, post-lock re-check, stale-drawer purge, novelty
     tag, batched ``assert_no_collisions`` + ``collection.upsert``, then the
-    closet build. It differs from ``process_file`` (xreview r4 on #815; row
-    4edd1f72): a batch whose upsert raises leaves the earlier batches stored
-    (no failed-mine cleanup by the ids the run created), the drawers carry no
-    ``chunk_total``, and the closets are purged only when new drawers went in.
+    closet build. A batch whose upsert raises is cleaned up as in
+    ``process_file`` (row 4edd1f72, :func:`_purge_failed_write`): the ids
+    this run created, then the source's other rows, then its closets, a
+    judged row always kept, and the error is raised; every drawer carries
+    ``chunk_total``. It still
+    differs in one way: on success the closets are purged only when new
+    drawers went in.
 
     MUST be called from a single thread (the main thread). Every embedding
     forward pass happens inside the ``upsert`` calls below, so serializing
@@ -2606,38 +2707,56 @@ def _write_prepared(
 
         drawers_added = 0
         all_metas: list = []
-        for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
-            batch_docs: list = []
-            batch_ids: list = []
-            batch_metas: list = []
-            for chunk in chunks[batch_start : batch_start + DRAWER_UPSERT_BATCH_SIZE]:
-                drawer_id = make_drawer_id_from_chunk(wing, room, source_file, chunk["chunk_index"])
-                batch_docs.append(chunk["content"])
-                batch_ids.append(drawer_id)
-                batch_metas.append(
-                    _build_drawer_metadata(
-                        wing,
-                        room,
-                        source_file,
-                        chunk["chunk_index"],
-                        agent,
-                        chunk["content"],
-                        prepared.source_mtime,
-                        line_start=chunk.get("line_start"),
-                        line_end=chunk.get("line_end"),
-                        content_date=prepared.content_date,
-                        novelty_tag=file_novelty_tag,
+        written_ids: list = []
+        upserts_tried = 0  # spec rule 6: no cleanup before this run's first write
+        try:
+            for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
+                batch_docs: list = []
+                batch_ids: list = []
+                batch_metas: list = []
+                for chunk in chunks[batch_start : batch_start + DRAWER_UPSERT_BATCH_SIZE]:
+                    drawer_id = make_drawer_id_from_chunk(
+                        wing, room, source_file, chunk["chunk_index"]
                     )
+                    batch_docs.append(chunk["content"])
+                    batch_ids.append(drawer_id)
+                    batch_metas.append(
+                        _build_drawer_metadata(
+                            wing,
+                            room,
+                            source_file,
+                            chunk["chunk_index"],
+                            agent,
+                            chunk["content"],
+                            prepared.source_mtime,
+                            line_start=chunk.get("line_start"),
+                            line_end=chunk.get("line_end"),
+                            content_date=prepared.content_date,
+                            novelty_tag=file_novelty_tag,
+                            chunk_total=len(chunks),
+                        )
+                    )
+                assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
+                batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
+                # recorded before the call, and only the ids absent before it, as in process_file
+                present = _present_ids(collection, batch_ids, source_file)
+                written_ids.extend(i for i in batch_ids if i not in present)
+                upserts_tried += 1
+                collection.upsert(
+                    documents=batch_docs,
+                    ids=batch_ids,
+                    metadatas=batch_metas,
                 )
-            assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
-            batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
-            collection.upsert(
-                documents=batch_docs,
-                ids=batch_ids,
-                metadatas=batch_metas,
-            )
-            drawers_added += len(batch_docs)
-            all_metas.extend(batch_metas)
+                drawers_added += len(batch_docs)
+                all_metas.extend(batch_metas)
+        except Exception:
+            # The same compensation as process_file (row 4edd1f72): an earlier
+            # batch's drawers carry the source's current mtime, so left behind
+            # they would let the next mine take the incomplete file as mined.
+            # The source lock keeps this from reaching another miner's work.
+            if upserts_tried:
+                _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
+            raise
 
         if closets_col and drawers_added > 0:
             drawer_ids = [
