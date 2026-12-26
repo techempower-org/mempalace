@@ -306,3 +306,63 @@ def test_mining_a_conversation_flags_its_rule_lines(rc_env, tmp_path):
     # A re-mine of the unchanged file lists nothing new.
     mine_convos(str(convo_dir), palace_path, wing="money")
     assert files[0].read_text() == text
+
+
+# CodeRabbit on mp#658 (review 6036149254): three inline findings.
+
+
+def test_cr_a_rule_inside_a_harness_injected_block_is_not_the_users(rc_env):
+    """4677508070: the inner lines of a complete <tag>...</tag> block are harness text."""
+    out, _mem = rc_env
+    msg = "<task-notification>\nAlways restart the service.\n</task-notification>\nFrom now on we should use Piper."
+    items = [(_chunk("> " + msg), "planning", "drawer_a")]
+    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    assert n == 1
+    text = (out / "rule-candidates-2026-10-27.md").read_text()
+    assert "restart the service" not in text
+    assert (
+        "  From now on we should use Piper.\n" in text
+    )  # outside the block, still the user's (not line 1)
+
+
+def test_cr_a_rule_line_cut_across_two_chunks_is_still_listed(rc_env):
+    """4677508082: the chunker cut the line in two; the candidate goes to the first chunk that holds part of it."""
+    out, _mem = rc_env
+    line = "Always " + "test " * 180 + "before merging."
+    first, second = line[:500], line[500:]
+    items = [
+        (_chunk("> " + first), "planning", "drawer_a"),
+        (_chunk(second), "planning", "drawer_b"),
+    ]
+    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[line])
+    assert n == 1
+    text = (out / "rule-candidates-2026-10-27.md").read_text()
+    assert "`drawer_a` · money/planning" in text
+
+
+def test_cr_a_format_with_roles_but_no_user_message_never_falls_back_to_blockquotes(rc_env):
+    """4677508090: a Gemini conversation of model messages only: an assistant '> Always ...' is not the user's."""
+    from mempalace.normalize import _messages_to_transcript, collect_user_messages
+
+    out, _mem = rc_env
+    with collect_user_messages() as got:
+        transcript = _messages_to_transcript(
+            [("assistant", "> Always use Piper"), ("assistant", "ok")]
+        )
+    assert got == []
+    items = [(_chunk(transcript), "planning", "drawer_a")]
+    n = rc.flag_chunks(items, "money", "/x/session.json", today=DAY, user_messages=got)
+    assert n == 0
+    assert not out.exists() or not any(out.iterdir())
+
+
+def test_the_incremental_render_feeds_the_collector():
+    """The checkpointed Claude Code read renders through _render_piece (rebase onto main)."""
+    from mempalace.normalize import _render_pieces_draining, collect_user_messages
+
+    with collect_user_messages() as got:
+        _render_pieces_draining(
+            [("u", "Always x"), ("l", "reply"), ("l", "\n\n")], spellcheck=False
+        )
+    assert got == ["Always x"]
+    assert getattr(got, "had_roles", False) is True
