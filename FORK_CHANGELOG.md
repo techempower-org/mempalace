@@ -24,6 +24,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **mempalace sweep takes --wing, and without it files each transcript under the wing its own directory names** ([`61a176c`](https://github.com/techempower-org/mempalace/commit/61a176c))
+  Tooling-friction row L968. A sweep wrote drawers with no `wing`, so the
+  backend filed every one under `general` (88cd5146: 67441 drawers that
+  belonged in dreamteam, moved back afterwards with a 67k PATCH).
+  `sweep()` and `sweep_directory()` take a wing, normalized with
+  `normalize_wing_name` and checked with `sanitize_name` before anything is
+  written; `mempalace sweep --wing W` passes it, the daemon job and
+  `service.run_sweep` carry it only when one is given, and a bad name exits 1.
+  Without a wing each transcript is filed under the wing its directory names,
+  the way `mine` defaults to the directory name, so a bare sweep no longer
+  lands in `general`.
+
+  *Tests:* test_sweep_wing.py (red first at a63be770: 12 of 12; 10 of 10 perturbations red); test_sweeper.py and test_cli_write_routing.py unchanged and green
+  *Files:* `mempalace/sweeper.py`, `mempalace/cli/cmd_mine.py`, `mempalace/cli/parser.py`, `mempalace/service.py`, `tests/test_sweep_wing.py`
+
+
 - **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
   Flow da26f153 (c), row 04f8aa07. A city account number (8 digits) sat in
   135 drawer runs as "license-<value>". The hash pass cut "license-<value>"
