@@ -428,12 +428,15 @@ def _candidate_identity(r: dict):
     ``_candidate_drawer_key`` when the hit carries it, so RRF fuses on the
     same identity the union/hybrid strategies dedup on and two live-filed
     drawers of one source stay two candidates. Falls back to the drawer
-    ``id`` then ``source_file`` for legacy rows missing the richer metadata.
+    ``id``, then the resolved ``drawer_id``, then ``source_file`` for legacy
+    rows missing the richer metadata. A drawer filed with no source path has
+    no chunk-precise key and ``source_file`` "?", so without the
+    ``drawer_id`` step every such drawer would fuse into one candidate.
     """
     key = _candidate_drawer_key(r)
     if key is not None:
         return key
-    return r.get("id") or r.get("source_file") or id(r)
+    return r.get("id") or r.get("drawer_id") or r.get("source_file") or id(r)
 
 
 def _rrf_rank(
