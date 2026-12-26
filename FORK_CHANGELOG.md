@@ -27,12 +27,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
   Flow da26f153 (c), row 04f8aa07. A city account number (8 digits) sat in
   135 drawer runs as "license-<value>". The hash pass cut "license-<value>"
-  as one [A-Za-z0-9_-] token, and the prefix probe reaches only values of
+  as one `[A-Za-z0-9_-]` token, and the prefix probe reaches only values of
   10+ characters, so the listed value never matched. The pass now cuts each
-  write a fourth way, runs of letters, digits and "_" (_HASH_ALNUM), so a
+  write a fourth way, runs of letters, digits and `_` (`_HASH_ALNUM`), so a
   listed value of 6+ characters between "-" marks is looked up on its own.
-  "_" still joins: an identifier holding a value ("<value>_suffix",
-  "acct_<value>") is left, as before. The list builder keeps its three cuts
+  `_` still joins: an identifier holding a value (`<value>_suffix`,
+  `acct_<value>`) is left, as before. The list builder keeps its three cuts
   (its note tokens are unchanged). Cost: one more regex pass per view; its
   tokens are mostly the third cut's and are looked up once per call.
 
@@ -54,9 +54,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Account \u004Eo. 123456") was not found and its PIN and account stayed.
   The pass now reads each line twice and takes every span either reading
   takes. The first reading is #812's, unchanged. The second, only for a line
-  with an escape, reads every escape as the character it spells (one that
-  would change how the line reads, a quote, backslash, control character or
-  lone surrogate, stays held), so the label is found and its numbers are
+  holding a `\u` escape, reads every eligible Unicode escape (`\uXXXX` or a
+  surrogate pair) as the character it spells (one that would change how the
+  line reads, a quote, backslash, control character or lone surrogate, stays
+  held; `\/` and the other JSON escapes are not decoded), so the label is found and its numbers are
   taken; it reads the line as the plain text it spells, a decoded letter
   costing a window what a letter does. So the pass takes everything #812's
   takes, by construction (xreview r1-r3 on #818 found decoded escapes that
