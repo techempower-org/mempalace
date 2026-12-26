@@ -196,11 +196,7 @@ def _merge_hybrid_candidates(
                 "_chunk_index": chunk_index,
             }
         ) or (full_source, chunk_index)
-        if (
-            entry_key in seen
-            or drawer_id in seen_ids
-            or (full_source, chunk_index) in paths_no_id
-        ):
+        if entry_key in seen or drawer_id in seen_ids or (full_source, chunk_index) in paths_no_id:
             continue
         # Determine which graph channel surfaced this for trace purposes
         via = "graph_seeded" if drawer_id in seed_expanded else "graph_ner"
