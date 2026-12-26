@@ -525,6 +525,10 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
             "_source_file_full": source,
             "_chunk_index": meta.get("chunk_index"),
             "_parent_drawer_id": meta.get("parent_drawer_id"),
+            # The graph's node id for this row (a chunk's own id, not the
+            # parent drawer_id above): the hybrid strategy seeds AGE
+            # expansion with it (issue 768).
+            "_stored_drawer_id": stored_drawer_id,
         }
         if closet_preview:
             entry["closet_preview"] = closet_preview
@@ -652,6 +656,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         h.pop("_sort_key", None)
         h.pop("_source_file_full", None)
         h.pop("_chunk_index", None)
+        h.pop("_stored_drawer_id", None)
 
     # Calibrated confidence (#167): map the raw ``similarity`` to a calibrated
     # P(relevant) when a calibrator is configured. Absent calibrator → no

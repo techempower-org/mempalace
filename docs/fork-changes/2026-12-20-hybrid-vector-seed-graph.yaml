@@ -1,0 +1,26 @@
+seq: 250
+id: hybrid-vector-seed-graph
+date: '2026-12-20'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources)
+body: |
+  Issue 768. The hybrid merger seeded AGE expansion with h.get("id"),
+  but vector hits carry the parent-resolved drawer_id and no id, so
+  vector-seeded expansion never ran. Vector hits now keep the stored row
+  id (a chunk's own id, the graph's node id) as the internal
+  _stored_drawer_id, stripped before results are returned, and the seeds
+  come from it. The triple worker writes a RELATION's source as
+  "drawer:<stored id>": seeds now match that form as well as a plain id,
+  and both expansions (seeded and query NER) return plain drawer ids, so
+  the drawer fetch (WHERE id = ANY) finds the rows. Before, the
+  prefixed ids matched no row and both graph arms added nothing. The
+  live palace was sampled read-only on 2026-12-20: every sampled source
+  was drawer:drawer_...
+tests: 3 cases (test_hybrid_graph_seeds.py), all red before the fix
+files:
+- mempalace/searcher/query.py
+- mempalace/searcher/candidates.py
+- mempalace/searcher/sqlite_bm25.py
+- tests/test_hybrid_graph_seeds.py
