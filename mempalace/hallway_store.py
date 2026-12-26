@@ -552,7 +552,10 @@ class PostgresHallwayStore:
             old, new = stored.get(column), row.get(column)
             if column in cls._JSON_COLUMNS:
                 if isinstance(old, str):
-                    old = json.loads(old)
+                    try:
+                        old = json.loads(old)
+                    except ValueError:
+                        return False  # not JSON: the row is rewritten, the recompute does not fail
                 old = json.dumps(
                     old if old is not None else ({} if column != "rooms" else []),
                     sort_keys=True,
