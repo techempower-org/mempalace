@@ -143,6 +143,20 @@ def test_the_index_build_waits_for_the_drawer_table_only_briefly():
     assert timeout < create
 
 
+def test_the_index_build_wait_is_bounded_and_nonzero():
+    """lock_timeout = 0 means "wait forever" in Postgres: the setting must be a
+    real, short bound, or the build queues behind a writer as before (#556)."""
+    import re
+
+    kg = _kg({TABLE: (1,), INDEX: None, COUNT: (0,)})
+    kg._ensure_drawer_unique_index()
+    [stmt] = [q for q in kg._conn.cur.executed if "SET LOCAL lock_timeout" in q]
+    m = re.search(r"lock_timeout = '(\d+)(ms|s)?'", stmt)
+    assert m, stmt
+    ms = int(m.group(1)) * (1000 if m.group(2) == "s" else 1)
+    assert 0 < ms <= 5000, stmt
+
+
 def test_a_busy_drawer_table_skips_the_index_and_rolls_back():
     """The lock timeout costs the index build, not the KG init: setup returns,
     and the rollback leaves the connection out of the aborted transaction."""
