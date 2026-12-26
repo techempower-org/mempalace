@@ -151,3 +151,9 @@ def test_plugin_hook_events_declared_once() -> None:
 
     json.loads(HOOK_CONFIG.read_text(encoding="utf-8"), object_pairs_hook=_no_dupes)
     assert not duplicates, f"duplicate keys in {HOOK_CONFIG.name}: {duplicates}"
+
+
+def test_the_duplicate_check_sees_a_duplicate() -> None:
+    """Positive control: the check above passes on a clean file only if it can fail on a dirty one."""
+    assert _duplicate_keys('{"a": 1, "b": {"c": 1, "c": 2}, "a": 3}') == ["c", "a"]
+    assert _duplicate_keys('{"a": 1, "b": {"c": 1}}') == []
