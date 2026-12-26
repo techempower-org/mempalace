@@ -1062,7 +1062,9 @@ class _HashPass:
             )
         return cache[start]
 
-    def spans(self, text: str) -> List[Tuple[int, int]]:
+    def spans(self, text: str, all_cued: bool = False) -> List[Tuple[int, int]]:
+        # all_cued: the whole text is credential context (a value under a credential-named metadata key), so a
+        # context-only value is taken anywhere in it, with no cue to look back for.
         # Two views of the text, each the same length as it, so every span maps straight back; existing
         # placeholders are blanked in both and never looked into. The first also blanks JSON escapes, so a
         # "\n" never glues an "n" onto the next token. The second keeps them (a backslash is a delimiter of
@@ -1100,7 +1102,9 @@ class _HashPass:
                     if cand not in seen:
                         seen[cand] = self._tier(cand)
                     tier = seen[cand]
-                    hit = tier == "always" or (tier == "cue" and self._cued(raw, m.start(), cued))
+                    hit = tier == "always" or (
+                        tier == "cue" and (all_cued or self._cued(raw, m.start(), cued))
+                    )
                     if hit:
                         hits.append((m.start(), end - k))
                         break
@@ -1112,8 +1116,8 @@ class _HashPass:
                 merged.append((s, e))
         return merged
 
-    def sub(self, repl: Any, text: str) -> str:
-        spans = self.spans(text)
+    def sub(self, repl: Any, text: str, all_cued: bool = False) -> str:
+        spans = self.spans(text, all_cued)
         if not spans:
             return text
         out, pos = [], 0
@@ -1752,19 +1756,30 @@ def _placeholder(kind: str, value: str) -> str:
 
 
 def redact(
-    text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
+    text: str,
+    skip_hex: bool = False,
+    skip_shapes: bool = False,
+    skip_bytes: bool = False,
+    skip_vault_hash: bool = False,
+    cued: bool = False,
 ) -> str:
     """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
     only the #619 ``hex`` shape, and is used only for a whole-hex value under a metadata key that
     names a digest or an id (a content hash for dedup); every other rule still applies.
     ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else, and
     ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
-    one identifier in an identity metadata field (``_redact_metadata``)."""
+    one identifier in an identity metadata field (``_redact_metadata``).
+    ``skip_vault_hash=True`` skips only the vault-hash pass; it is used only for a typed metadata
+    value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the whole text credential context for
+    the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
+    credential-named metadata key (``_credential_key``)."""
     passes = patterns()
     if not text:
         return text
     clean = text
     for combined, kinds in passes:
+        if skip_vault_hash and isinstance(combined, _HashPass):
+            continue
 
         def replace(m: re.Match, kinds=kinds) -> str:
             if m.group("_mprkeep") is not None:
@@ -1772,7 +1787,10 @@ def redact(
             kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
             return _placeholder(kind, m.group(0))
 
-        clean = combined.sub(replace, clean)
+        if cued and isinstance(combined, _HashPass):
+            clean = combined.sub(replace, clean, all_cued=True)
+        else:
+            clean = combined.sub(replace, clean)
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -3587,10 +3605,20 @@ _ID_FIELD = re.compile(
 )  # \Z, not $: "$" also matches before a final newline ("content_hash\n" is not this key)
 
 
-def _redact_value(value, skip_hex: bool = False):
-    """``value`` with its strings redacted, at any depth; the same object when nothing changed."""
+# A metadata key that names a credential (password, pin, secret, token, dbPassword, ...: the cue set of _HASH_CRED_CUE)
+# makes its whole value credential context, at any depth: every string under it, through dicts, lists and tuples. A
+# context-only vault value (a short all-digit password, a dictionary word) is then taken anywhere in that value, with
+# no window and no prefix; without it, such a value was kept under "password", because a value is redacted without
+# its key. Over-redaction there is the safe direction. Document text keeps the cue rule (only right after a cue).
+def _credential_key(key) -> bool:
+    return isinstance(key, str) and _HASH_CRED_CUE.search(key + ": ") is not None
+
+
+def _redact_value(value, skip_hex: bool = False, cued: bool = False):
+    """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``cued``: a
+    credential-named key is above it (see ``_credential_key``)."""
     if isinstance(value, str):
-        clean = redact(value, skip_hex=skip_hex)
+        clean = redact(value, skip_hex=skip_hex, cued=cued)
         return value if clean == value else clean
     if isinstance(value, dict):
         out = {
@@ -3600,12 +3628,13 @@ def _redact_value(value, skip_hex: bool = False):
                 and bool(_ID_FIELD.search(k))
                 and isinstance(v, str)
                 and bool(_WHOLE_HEX.fullmatch(v)),
+                cued or _credential_key(k),
             )
             for k, v in value.items()
         }
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
-        out = [_redact_value(v) for v in value]
+        out = [_redact_value(v, cued=cued) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
@@ -3644,6 +3673,49 @@ _SOURCE_KEY_VALUE = re.compile(r"[0-9a-f]{64}")
 _PATH_VALUE = re.compile(r"[^\n\r\[{]*[/\\][^\n\r]*")
 
 
+# Typed values (row fe1e83a8, 2026-12-17): the vault-hash pass took a 6-digit vault value out of the microseconds of
+# system timestamps (filed_at, last_modified), which then were no timestamps at all. Two shapes are typed, and a
+# top-level metadata value that IS one, whole, never goes through the vault-hash pass (every other pass still runs):
+# - an ISO 8601 date-time under any key, as datetime.isoformat() writes it: YYYY-MM-DD, "T" or a space, HH:MM, then
+#   optional :SS, optional .fraction (1-9 digits), optional Z or +HH:MM / -HH:MM, each field in range. Every
+#   character is fixed by the format except digits, so the only vault value it could hold is a digit run, and its
+#   digits are the clock's (filed_at and last_modified are written by the system, never typed by a person);
+# - content_hash holding sha256 digests: 64 lower-case hex each, joined by "," or ";" (convo_miner's bundles). A
+#   digest is computed from the drawer's content; it is not a value anyone chose, and the content itself is redacted.
+# A value with anything more (a word, a space, a second field) is not typed and is redacted in full, so a key cannot
+# carry a secret past the pass by its name: the shape decides, and only these two shapes.
+# re.ASCII: without it \d takes any Unicode digit (fullwidth, Arabic-Indic, ...), and int() reads those too, so a
+# value someone wrote in another digit set would pass as a system timestamp and skip the vault-hash pass.
+_TIMESTAMP = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))?",
+    re.ASCII,
+)
+_CONTENT_HASHES = re.compile(r"[0-9a-f]{64}(?:[,;][0-9a-f]{64})*")
+
+
+def _is_timestamp(value: str) -> bool:
+    m = _TIMESTAMP.fullmatch(value)
+    if not m:
+        return False
+    y, mo, d, hh, mm, ss, oh, om = m.groups()
+    import datetime as _dt
+
+    try:
+        _dt.datetime(int(y), int(mo), int(d), int(hh), int(mm), int(ss or 0))
+    except ValueError:
+        return False
+    return oh is None or (int(oh) <= 23 and int(om) <= 59)
+
+
+def _typed_value(key, value) -> bool:
+    """A top-level metadata value of a typed shape (see above): kept out of the vault-hash pass only."""
+    if not isinstance(key, str) or not isinstance(value, str):
+        return False
+    if key == "content_hash":
+        return bool(_CONTENT_HASHES.fullmatch(value))
+    return _is_timestamp(value)
+
+
 def _redact_metadata(meta):
     if not isinstance(meta, dict):
         return meta
@@ -3653,6 +3725,10 @@ def _redact_metadata(meta):
             out[k] = (
                 v  # a sha256 of the path, set by the write boundary: no secret, and selects need it as is
             )
+        # The typed check comes next: a timestamp under an identity key ("id") is typed like under any other key.
+        elif _typed_value(k, v):
+            clean = redact(v, skip_hex=k == "content_hash", skip_vault_hash=True)
+            out[k] = v if clean == v else clean
         elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
