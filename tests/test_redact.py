@@ -5267,6 +5267,52 @@ def test_a_placeholder_too_long_in_the_text_is_no_placeholder_however_short_its_
     assert _redact_pin_prose(held) == held
 
 
+# Oracle round 1 on #812 (morpheus-raven, comment 8084216771): nothing pinned _pin_unforge
+def test_a_vault_form_too_long_as_written_holds_no_pin_beside_it():
+    """A vault label of 12 escaped digits is 72 characters as written and 12 in the view. _pin_unforge reads its "["
+    as a plain character because the written form is longer than a placeholder can be (_PIN_PLACEHOLDER_LEN), so it is
+    no placeholder and the PINs beside it go: 4821 and the escaped 7777. Without _pin_unforge, or with the bound raised
+    to 140, both stay."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = (
+        '{"text":"[redacted vault passcode-'
+        + "\\u0031" * 12
+        + '] 4821 \\u0037\\u0037\\u0037\\u0037"}'
+    )
+    out = _redact_pin_prose(line)
+    assert "4821" not in out, out
+    assert "\\u0037\\u0037\\u0037\\u0037" not in out, out
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"PIN \\u005bredacted x \\u005bredacted code 4821] 7777"}',
+        '{"text":"Your PIN is \\u005bredacted code 4821\\u005d and 7777"}',
+        '{"text":"PIN \\u005bredacted vault acct-4821\\u005d 7777"}',
+        '{"text":"PIN \\u005bredacted x \\u005bredacted vault acct-4821] 7777"}',
+    ],
+    ids=[
+        "nested-escaped-bracket",
+        "escaped-brackets",
+        "escaped-vault-form",
+        "nested-escaped-vault-form",
+    ],
+)
+def test_an_escaped_bracket_writes_no_placeholder(line):
+    """xreview r5/r6 on #812: an escaped "[" (\\u005b) is writer text, never a placeholder the redactor wrote, so a
+    PIN inside or after it goes, nested or not, even when the text inside is in the exact vault form (the known hold
+    is the literal form only; Oracle round 1 on #812)."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out, out
+    assert "7777" not in out, out
+    assert _redact_pin_prose(out) == out
+
+
 @pytest.mark.parametrize(
     "text, gone",
     [
@@ -5287,3 +5333,42 @@ def test_a_drawer_reference_stays_whole_with_digits_in_its_prefix(text, gone):
     if gone:
         assert gone not in out
     assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize("pad", [0, 30, 55], ids=["body37", "body67", "body92"])
+def test_writer_text_that_starts_like_a_placeholder_is_no_placeholder(pad):
+    """CodeRabbit on #812 (review 6507376537, architecture finding 2): the PIN pass held any "[redacted…]" up to 80
+    characters, so a writer's own bracketed prose that starts "[redacted" kept a PIN (main takes it at every length).
+    Only the forms the redactor itself writes are held."""
+    body = "redacted note from the bank " + "x" * pad + " PIN 4821"
+    out = redact(f"Card notes [{body}] end.")
+    assert "4821" not in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        "[redacted code]",
+        "[redacted custom]",
+        "[redacted assignment]",
+        "[redacted vault listed]",
+        "[redacted github sha256:0a1b2c3d]",
+        "[redacted vault " + "a" * 58 + "-4821]",  # a 63-character label
+    ],
+    ids=["code", "custom", "assignment", "vault-listed", "hashed-kind", "vault-63-char-label"],
+)
+def test_the_forms_the_redactor_writes_stay_whole_beside_a_pin(held):
+    """Every form the redactor writes stays whole beside a PIN word (a vault label is up to 63 characters and may
+    hold digits); the PIN itself is still taken."""
+    out = redact(f"PIN 4821 then {held} done")
+    assert held in out and "4821" not in out.replace(held, ""), out
+    assert redact(out) == out
+
+
+def test_known_hold_writer_text_in_the_exact_vault_form():
+    """Known hold, named on #812 (Sen 18:3x): writer text written exactly in the vault form is a placeholder to the
+    PIN pass, digits and all: "[redacted vault acct-4821]" cannot be told from a vault label the redactor wrote, so its
+    digits stay. A PIN word outside it is still taken."""
+    out = redact("PIN 1357 [redacted vault acct-4821] done")
+    assert "[redacted vault acct-4821]" in out and "1357" not in out, out

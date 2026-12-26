@@ -32,6 +32,19 @@ prevents the classic ``"/a1" + "23" == "/a" + "123"`` collision.
 Returns ``drawer_&#123;wing}_&#123;room}_&#123;hash24}`` where hash24 is the first
 24 hex chars of SHA-256 over the delimited input.
 
+### `source_key`
+
+```python
+def source_key(source_file: str) -> str
+```
+
+The key of a drawer's source: the sha256 hex of its path as the miner knew it (row c06dd30a; Sen 02:41).
+
+The write boundary stores it on every drawer with a ``source_file`` (:func:`mempalace.backends.base`
+``_with_source_keys``), before redaction rewrites the path, and keeps it verbatim; every rebuild, purge and
+failure delete and the mined check select by it with literal equality. Two paths that redact to one stored
+form ("PIN 1234 notes.md", "PIN 5678 notes.md") have different keys.
+
 ### `make_drawer_id_from_content`
 
 ```python

@@ -1945,6 +1945,13 @@ _CODE = re.compile(
 CODE_PLACEHOLDER = "[redacted code]"
 
 
+def holds_redaction(value: str) -> bool:
+    """True when ``value`` holds the text every redaction placeholder starts with ("[redacted", any case): a stored
+    path that may be another path's rewritten form (#815). A superset of what the boundary writes, so a path that
+    could be one is never read as plainly its own."""
+    return "[redacted" in value.lower()
+
+
 # A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
 # drawers): no shape sees it, each element being one to four characters. An array of _BYTES_MIN or more byte values,
 # _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with whitespace and comments (# ..., // ..., /* ... */ up
@@ -2290,10 +2297,17 @@ _PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
 _PIN_TAKE_AT = re.compile(
     r"(?:(?<![0-9])|(?<=\\u[0-9A-Fa-f]{4}))(?:" + _PIN_RUN.pattern + "|[0-9]+)"
 )
-# a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]"), up to the longest
-# ("[redacted vault " and a 63-character label, CodeRabbit on #809): free everywhere, never cut into. Its
+# a placeholder an earlier pass wrote, and only in a form the redactor writes (_PLACEHOLDER: "[redacted code]",
+# "[redacted assignment]", "[redacted <kind> sha256:<8 hex>]", "[redacted vault <label>]" with a label of up to 63
+# characters, CodeRabbit on #809): free everywhere, never cut into. Writer text that only starts "[redacted" is no
+# placeholder, so a PIN in it is taken (CodeRabbit on #812, review 6507376537). Known hold: writer text in the exact
+# vault form ("[redacted vault acct-4821]") cannot be told from one the redactor wrote, and keeps its digits. Its
 # body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted" (xreview r4)
-_PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\[\]\n]{0,80}\]")
+_PIN_PLACEHOLDER = re.compile(
+    r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|vault "
+    + _VAULT_LABEL.pattern
+    + r")\]"
+)
 # held: a placeholder, or a JSON escape in a raw JSONL line ("\u2014", CodeRabbit on #809, Flow 8b70019a): free
 # everywhere, never cut into, and never a run (its hex digits stay). A backslash before "u" may itself be escaped:
 # "\\u4821" is a literal backslash, then "u4821", whose digits are digits (CodeRabbit on #812). _PIN_HELD is matched
@@ -3607,6 +3621,8 @@ def _redact_value(value, skip_hex: bool = False):
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
 _PATH_FIELD = re.compile(r"source_file|source_path")
+# a drawer's source_key (mempalace.ids.source_key): kept verbatim, and only in that exact form (row c06dd30a)
+_SOURCE_KEY_VALUE = re.compile(r"[0-9a-f]{64}")
 # The byte-array exemption goes by value, not by key alone (post-merge review of #746): only a value that
 # reads as one path (absolute, home-relative or a drive letter, one line) keeps it. Any other value under
 # an identity key, a key literal written straight into source_file for one, goes through the byte pass.
@@ -3623,7 +3639,11 @@ def _redact_metadata(meta):
         return meta
     out = {}
     for k, v in meta.items():
-        if (
+        if k == "source_key" and isinstance(v, str) and _SOURCE_KEY_VALUE.fullmatch(v):
+            out[k] = (
+                v  # a sha256 of the path, set by the write boundary: no secret, and selects need it as is
+            )
+        elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
             and isinstance(v, str)
@@ -3636,6 +3656,14 @@ def _redact_metadata(meta):
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out
+
+
+def stored_identity(key: str, value: str) -> str:
+    """The value a write stores for metadata ``key`` (row c06dd30a): a path the boundary rewrites (a PIN cue in a
+    file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
+    reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815)."""
+    patterns()
+    return _redact_metadata({key: value})[key]
 
 
 def redact_metadatas(metadatas):

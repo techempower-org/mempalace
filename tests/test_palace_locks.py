@@ -17,6 +17,8 @@ import sys
 
 import pytest
 
+from _holder_wait import hold_until, wait_ready
+
 import mempalace.palace as palace_mod
 from mempalace.palace import (
     _write_lock_holder,
@@ -64,10 +66,7 @@ def _hold_lock(palace_path: str, ready_flag: str, release_flag: str) -> int:
             # Tell the parent we hold the lock
             open(ready_flag, "w").close()
             # Wait until parent tells us to release
-            for _ in range(500):
-                if os.path.exists(release_flag):
-                    return 0
-                time.sleep(0.01)
+            hold_until(release_flag)
             return 0
     except MineAlreadyRunning:
         return 1
@@ -145,11 +144,7 @@ def test_same_palace_serializes_across_processes(tmp_path, monkeypatch):
     holder.start()
     try:
         # Wait for the holder to acquire
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock in time"
+        wait_ready(ready, holder)
 
         # From the parent, we must not be able to acquire the same palace lock
         with pytest.raises(MineAlreadyRunning):
@@ -173,11 +168,7 @@ def test_different_palaces_dont_conflict(tmp_path, monkeypatch):
     holder = ctx.Process(target=_hold_lock, args=(palace_a, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock in time"
+        wait_ready(ready, holder)
 
         # Different palace — must succeed even while palace_a is held
         with mine_palace_lock(palace_b):
@@ -208,11 +199,7 @@ def test_palace_path_is_normalized(tmp_path, monkeypatch):
     holder = ctx.Process(target=_hold_lock, args=(absolute, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock in time"
+        wait_ready(ready, holder)
 
         # Parent holds CWD = tmp_path so "palace" is the same on-disk dir as
         # the absolute form. The lock key is sha256(realpath+normcase) so the
@@ -276,10 +263,7 @@ def _hold_lock_send_pid(palace_path: str, ready_flag: str, release_flag: str, pi
         with mine_palace_lock(palace_path):
             pid_q.put((os.getpid(), list(_sys.argv[:3])))
             open(ready_flag, "w").close()
-            for _ in range(500):
-                if os.path.exists(release_flag):
-                    return
-                time.sleep(0.01)
+            hold_until(release_flag)
     except MineAlreadyRunning:
         pid_q.put(("error", "raised"))
 
@@ -304,11 +288,7 @@ def test_lock_failure_message_names_holder(tmp_path, monkeypatch):
     holder = ctx.Process(target=_hold_lock_send_pid, args=(palace, ready, release, pid_q))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock in time"
+        wait_ready(ready, holder)
         holder_pid, _holder_argv = pid_q.get(timeout=2)
 
         with pytest.raises(MineAlreadyRunning) as excinfo:
@@ -471,10 +451,7 @@ def _hold_source_lock(source_file: str, ready_flag: str, release_flag: str) -> i
     """
     with mine_lock(source_file):
         open(ready_flag, "w").close()
-        for _ in range(500):
-            if os.path.exists(release_flag):
-                return 0
-            time.sleep(0.01)
+        hold_until(release_flag)
         return 0
 
 
@@ -527,11 +504,7 @@ def test_reap_never_removes_a_lock_held_by_another_process(tmp_path, monkeypatch
     holder = ctx.Process(target=_hold_source_lock, args=(source_file, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock in time"
+        wait_ready(ready, holder)
 
         lock_dir = tmp_path / ".mempalace" / "locks"
         lock_files = list(lock_dir.glob("*.lock"))
