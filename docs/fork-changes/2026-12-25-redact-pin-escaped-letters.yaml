@@ -13,10 +13,10 @@ body: |
   "Account \u004Eo. 123456") was not found and its PIN and account stayed.
   The pass now reads each line twice and takes every span either reading
   takes. The first reading is #812's, unchanged. The second, only for a line
-  holding a "\u" escape, reads every eligible Unicode escape ("\uXXXX" or a
+  holding a `\u` escape, reads every eligible Unicode escape (`\uXXXX` or a
   surrogate pair) as the character it spells (one that would change how the
   line reads, a quote, backslash, control character or lone surrogate, stays
-  held; "\/" and the other JSON escapes are not decoded), so the label is found and its numbers are
+  held; `\/` and the other JSON escapes are not decoded), so the label is found and its numbers are
   taken; it reads the line as the plain text it spells, a decoded letter
   costing a window what a letter does. So the pass takes everything #812's
   takes, by construction (xreview r1-r3 on #818 found decoded escapes that
