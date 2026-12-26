@@ -42,20 +42,23 @@ which other paths can share. ``source_key``, when given, is the stored key of th
 these are, for a caller that holds only the stored path (closet regeneration, CodeRabbit 5058812937 on
 #822); it selects in place of the key of ``source_file``.
 
-### `purge_closet_tail`
+### `purge_stored_form_llm_closets`
 
 ```python
-def purge_closet_tail(closets_col, closet_id_base, written: int, source_file: str) -> None
+def purge_stored_form_llm_closets(closets_col, stored_source_file: str, page: int = 1000) -> None
 ```
 
-Delete the numbered closets past ``written`` at ``closet_id_base``, the tail a shorter rewrite at these
-deterministic ids leaves, while each next one is held and stored under ``source_file``.
+Delete the LLM-generated closets keyed from ``stored_source_file``, the path as a drawer stores it, in any
+wing or room.
 
-For a caller whose closets are keyed from the stored path, not the path as mined: closet regeneration writes
-them under a drawer's stored source_file, so on a redacted path :func:`purge_file_closets` by the drawers' key
-does not select them (CodeRabbit 5058911973 on #822). Only the ids this write numbers are read, one at a time,
-from ``written + 1``; the first id not held, or held under another stored path, ends the purge. The stored path
-alone, which other paths can share, never selects a row here.
+Closet regeneration writes its closets under the drawers' stored source_file, so on a redacted path the write
+boundary keys them from that stored form, not from the path as mined. :func:`purge_file_closets` by the drawers'
+key does not select them. Call this before a regeneration writes, so that neither a shorter rewrite's numbered
+tail nor the closets of a wing or room the drawers have left survive (CodeRabbit 5058911973 and Oracle round 2
+on #822). Only rows whose ``generated_by`` starts with ``llm:`` go: those keyed from the stored path, and keyless
+legacy ones stored under it exactly. Together these cover the LLM closets main's stored-path delete reached. A
+keyless legacy row under a placeholder path is otherwise left as an unknown file's (xreview r5 on #815), but an
+LLM closet is derived, and the regeneration that drops it writes this file's again.
 
 ### `upsert_closet_lines`
 
