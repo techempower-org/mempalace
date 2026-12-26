@@ -27,7 +27,7 @@ Tier 6a and for direct callers that don't have metadata handy.
 ### `purge_file_closets`
 
 ```python
-def purge_file_closets(closets_col, source_file: str, source_key: str = None) -> None
+def purge_file_closets(closets_col, source_file: str) -> None
 ```
 
 Delete every closet associated with ``source_file``.
@@ -38,27 +38,21 @@ Mirrors the drawer-purge step in process_file(): a closet's
 ``source_file`` is rewritten at the write boundary as a drawer's is, so
 the closets are found by literal ``source_key``, then keyless rows by the
 literal path (CodeRabbit 5058461651 on #822), never by the stored form,
-which other paths can share. ``source_key``, when given, is the stored key of the drawers whose closets
-these are, for a caller that holds only the stored path (closet regeneration, CodeRabbit 5058812937 on
-#822); it selects in place of the key of ``source_file``.
+which other paths can share.
 
-### `purge_stored_form_llm_closets`
+### `purge_stored_path_closets`
 
 ```python
-def purge_stored_form_llm_closets(closets_col, stored_source_file: str, page: int = 1000) -> None
+def purge_stored_path_closets(closets_col, stored_source_file: str) -> None
 ```
 
-Delete the LLM-generated closets keyed from ``stored_source_file``, the path as a drawer stores it, in any
-wing or room.
+Delete every closet stored under ``stored_source_file``, the path as drawers store it: main's delete, for
+closet regeneration only (docs/superpowers/specs/2026-12-25-closet-ownership-design.md, rules 2 and 3).
 
-Closet regeneration writes its closets under the drawers' stored source_file, so on a redacted path the write
-boundary keys them from that stored form, not from the path as mined. :func:`purge_file_closets` by the drawers'
-key does not select them. Call this before a regeneration writes, so that neither a shorter rewrite's numbered
-tail nor the closets of a wing or room the drawers have left survive (CodeRabbit 5058911973 and Oracle round 2
-on #822). Only rows whose ``generated_by`` starts with ``llm:`` go: those keyed from the stored path, and keyless
-legacy ones stored under it exactly. Together these cover the LLM closets main's stored-path delete reached. A
-keyless legacy row under a placeholder path is otherwise left as an unknown file's (xreview r5 on #815), but an
-LLM closet is derived, and the regeneration that drops it writes this file's again.
+Regeneration groups every drawer stored under this path, whatever its key, and writes one closet set for the
+group. So every closet this deletes is written again from the same drawers: the regex closets of each file in
+the group, the LLM closets of the path in any wing or room, and keyless legacy ones. A re-mine, which rewrites
+one file only, uses :func:`purge_file_closets` (by the file's key) instead.
 
 ### `upsert_closet_lines`
 
