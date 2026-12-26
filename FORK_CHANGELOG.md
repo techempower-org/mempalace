@@ -24,6 +24,73 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **a PIN word takes every digit group on both sides of it, through the next paragraph** ([`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51))
+  The prose PIN pass (redact-pin-prose) is changed to a single model, after
+  two cross-model reviews kept finding the same secret in new layouts (an
+  account number before a paragraph break, a PIN read out digit by digit
+  before its label, one digit per table cell, line, backtick or bullet,
+  space-padded cells). A PIN word now takes what lies on both sides of it:
+  back to the start of its paragraph, and through its paragraph and the
+  next. Each side reads at most 160 characters of content (whitespace,
+  Unicode spaces and line or paragraph separators included, table punctuation, the characters a separator is
+  made of, digits, placeholders up to a 63-character vault label, and JSON
+  escapes in a raw JSONL line cost nothing, the same on both sides). Inside those windows every digit group is replaced, a single
+  digit included, so no layout between the digits matters. An account
+  number, a run of 5+ digits after an account, customer or client label
+  ("Account number:", "(Customer No.)", "Client ID") or before "is your
+  account number", is replaced only within 200 characters of content of a
+  PIN word, counted as the windows count content (whitespace free); alone
+  it is an order or bill number and stays. A "\uXXXX" escape of anything
+  but a decimal digit is held whole: never replaced, never cut into, and one step between an
+  account label and its number; an escaped backslash before it ("\\u4821")
+  makes it a backslash and text, whose digits are taken (parity decides, in
+  both walks and the account label). A PIN word or an account label starts a
+  word right after a JSON escape ("\u201cPIN: 4821", "\u" and four hex
+  digits), never right after a literal backslash's letters ("\\u201cPIN",
+  "a\\nPIN"); after a hex digit ("\\u2014PIN") it does, which takes more. The
+  reverse form ("4821 is your PIN") is also taken across a blank line, as the
+  explicit matcher before this change took it. Sync never prunes a drawer
+  whose stored source_file holds a redaction placeholder: the write boundary
+  redacts that path, so its absence on disk proves nothing, and the drawer is
+  kept and reported as unresolved. Digits are read as digits however they
+  are written: a fullwidth or other decimal digit, and in a raw JSONL line a
+  digit escape ("\u0034", "\uFF14"), which is replaced whole. In a JSONL
+  line (one that starts with "{" and ends with "}"), a take outside every
+  JSON string is a number: the whole number is replaced by a quoted
+  placeholder, so the line still parses. A digit group inside an identifier
+  (the hex hash of a drawer reference, `drawer_<wing>_<room>_<hex>`; or a hex
+  token of 16+ characters whose digits and letters alternate as a hash's do,
+  3+ groups of each: a commit sha, a content hash) is part of it and stays, so an AAAK closet line's drawer reference and a hash near a PIN
+  word are not cut into pieces; a run that reaches into one is cut back to the
+  part outside it. A drawer reference is protected from "drawer_" through its
+  hash, so a digit in its wing or room ("drawer_diary_v2_<hash>", the diary
+  ids) stays. Tokens are read with every escape the pass holds as a
+  boundary, so its characters never join the token after it (an escaped
+  digit is read as its digit and does: a PIN glued through one into a
+  hash-like token is kept, the bound below), and a PIN glued into a
+  token whose letters are not hex, or into hex text that is no hash
+  ("4821abcdefab2"), is taken. Bound: a PIN glued into a 16+ character hex
+  token that alternates as a hash does ("4821a1b2c3d4e5f6") is kept as an
+  identifier. A PIN word or an account label inside a
+  placeholder is part of it; a placeholder's 80-character label bound is
+  counted as written, so a label of escaped digits the pass reads shorter is
+  no placeholder when it is too long as written, as on main. The pass is its own fixed point: every check
+  reads the same before and after a group becomes a placeholder. Bound in
+  the safe direction: numbers in the paragraph after the PIN's go too
+  ("Rent is 1500."), and a short number beside a PIN word ("solder PIN 13 to
+  the header"); the paragraph after that, and a single digit outside every
+  window, stay. Near-linear: the forward windows are one walk and each
+  backward window stops at the previous PIN word; locating held spans and
+  identifiers adds O(n log n) bisects, and an account pairs through one
+  walk per PIN word, kept for every account after it, so a run of free
+  characters is walked once, not once per account (CI on e36a517c: 4000
+  accounts after 100,000 spaces took 58 s); in a JSONL line each number is
+  widened once, however many takes it holds (xreview r3 on #812).
+
+  *Tests:* test_redact.py (every finding of
+  *Files:* `mempalace/redact.py`, `mempalace/sync.py`, `tests/test_redact.py`, `tests/test_sync.py`
+
+
 - **each drawer keeps the sha256 of its source path; mining reaches only that file's rows** ([`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e))
   The write boundary redacts metadata, source_file included, so a path whose
   name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
