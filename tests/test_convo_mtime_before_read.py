@@ -90,7 +90,7 @@ def _restore(monkeypatch, name, real):
 def _assert_embedding_stub_kept():
     import mempalace.backends.embedding_wrapper as embedding_wrapper
 
-    assert embedding_wrapper._embed_texts.__name__ == "<lambda>", (
+    assert getattr(embedding_wrapper._embed_texts, "_mempalace_conftest_stub", False), (
         "conftest's embedding stub was undone"
     )
 

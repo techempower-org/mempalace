@@ -173,7 +173,11 @@ def _stable_embedding_function_for_tests(request, monkeypatch):
     monkeypatch.setattr(
         chroma_mod.ChromaBackend, "_resolve_embedding_function", staticmethod(lambda **_: ef)
     )
-    monkeypatch.setattr(embedding_wrapper, "_embed_texts", lambda texts, **_: ef(input=list(texts)))
+    stub = lambda texts, **_: ef(input=list(texts))  # noqa: E731
+    stub._mempalace_conftest_stub = (
+        True  # tests that must prove this stub is still in place check the mark
+    )
+    monkeypatch.setattr(embedding_wrapper, "_embed_texts", stub)
     yield
 
 
