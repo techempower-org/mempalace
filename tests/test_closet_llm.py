@@ -535,6 +535,82 @@ with mine_palace_lock(sys.argv[1]):
         assert not any("OLD_ROOM_TOPIC" in d for d in left), "the old room's LLM closet survived"
         assert any("new room topic" in d for d in left)
 
+    @staticmethod
+    def _topic_by_content(req, timeout=None):
+        """The LLM answers with a topic per file it sees, so a closet shows whose content it was made from."""
+        text = json.loads(req.data.decode())["messages"][-1]["content"]
+        topics = [
+            t for word, t in (("alpha", "ALPHA_TOPIC"), ("beta", "BETA_TOPIC")) if word in text
+        ]
+        body = {"topics": topics or ["OTHER"], "quotes": [], "summary": ""}
+        return _FakeResp(
+            {
+                "choices": [{"message": {"content": json.dumps(body)}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "rooms", [("auth", "auth"), ("auth", "notes")], ids=["same-room", "other-room"]
+    )
+    def test_two_files_sharing_one_stored_form_are_combined(self, tmp_path, rooms):
+        """Spec rule 2 (docs/superpowers/specs/2026-12-25-closet-ownership-design.md; CodeRabbit 5059341468 on
+        #822): two files whose paths redact to one stored form are regenerated as one group, as main does, so both
+        files' topics are in the closets. Grouped by key, the second group's purge deleted the first's."""
+        from mempalace.palace import get_closets_collection, get_collection
+
+        palace = str(tmp_path / "palace")
+        drawers = get_collection(palace, create=True)
+        for did, doc, room, path in (
+            ("drawer_a", "alpha content", rooms[0], "/proj/PIN 1234 story.md"),
+            ("drawer_b", "beta content", rooms[1], "/proj/PIN 5678 story.md"),
+        ):
+            drawers.upsert(
+                ids=[did],
+                documents=[doc],
+                metadatas=[{"wing": "project", "room": room, "source_file": path, "entities": ""}],
+            )
+        metas = drawers.get(include=["metadatas"])["metadatas"]
+        assert (
+            len({m["source_file"] for m in metas}) == 1
+            and len({m["source_key"] for m in metas}) == 2
+        ), "precondition: one stored form, two keys"
+        cfg = LLMConfig(endpoint="http://127.0.0.1:11434/v1", model="llama3:8b")
+        with patch("mempalace._net.urlopen", side_effect=self._topic_by_content):
+            regenerate_closets(palace, cfg=cfg)
+        joined = " ".join(get_closets_collection(palace).get(include=["documents"])["documents"])
+        assert "ALPHA_TOPIC" in joined and "BETA_TOPIC" in joined, "one file's closets were lost"
+
+    def test_a_keyless_legacy_drawer_and_a_keyed_drawer_of_one_path_are_combined(
+        self, tmp_path, monkeypatch
+    ):
+        """Spec rule 2 (CodeRabbit 5059341462 on #822): on a plain path, a keyless legacy drawer joins the group of
+        its keyed sibling, as main grouped them by the path, so both drawers' topics are in the closets."""
+        from mempalace.backends import base
+        from mempalace.palace import get_closets_collection, get_collection
+
+        palace = str(tmp_path / "palace")
+        drawers = get_collection(palace, create=True)
+        meta = {"wing": "project", "room": "auth", "source_file": "/proj/story.md", "entities": ""}
+        with monkeypatch.context() as legacy_write:
+            legacy_write.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
+            drawers.upsert(ids=["drawer_old"], documents=["alpha content"], metadatas=[dict(meta)])
+        drawers.upsert(ids=["drawer_new"], documents=["beta content"], metadatas=[dict(meta)])
+        keys = {
+            i: m.get("source_key")
+            for i, m in zip(
+                *(lambda g: (g["ids"], g["metadatas"]))(drawers.get(include=["metadatas"]))
+            )
+        }
+        assert keys["drawer_old"] is None and keys["drawer_new"], (
+            "precondition: one keyless, one keyed"
+        )
+        cfg = LLMConfig(endpoint="http://127.0.0.1:11434/v1", model="llama3:8b")
+        with patch("mempalace._net.urlopen", side_effect=self._topic_by_content):
+            regenerate_closets(palace, cfg=cfg)
+        joined = " ".join(get_closets_collection(palace).get(include=["documents"])["documents"])
+        assert "ALPHA_TOPIC" in joined and "BETA_TOPIC" in joined, "one drawer's closets were lost"
+
     def test_regen_paginates_drawer_fetch(self, tmp_path):
         """Regression for #1073: drawers_col.get must be paginated at
         batch_size=5000. A single get(limit=total, ...) on a palace with

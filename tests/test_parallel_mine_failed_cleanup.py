@@ -296,3 +296,36 @@ def test_a_kept_judged_legacy_row_leaves_the_file_eligible_for_retry(
     assert file_already_mined(col, str(src), check_mtime=True) is False, (
         "a kept judged row with no chunk_total made the incomplete file look mined"
     )
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_kept_stamped_judged_row_keeps_its_own_chunk_total(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    """Spec rule 5 (docs/superpowers/specs/2026-12-25-closet-ownership-design.md; CodeRabbit 6513018820 on #822):
+    a kept judged row that already has a chunk_total keeps it. That total belongs to the revision that wrote the
+    row; the failed run's count (a shorter revision here) would certify a different revision."""
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+
+    def write(c, n, tag):
+        if path == "prepared":
+            return miner._write_prepared(_prepared(src, n, tag), c, "wing", "agent")
+        chunks = _prepared(src, n, tag).chunks
+        monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kw: chunks)
+        return miner.process_file(src, tmp_path, c, "wing", ROOMS, "agent", False)
+
+    write(col, 5, "old")
+    rid = _judge_last(col, src)
+    assert col.get(ids=[rid], include=["metadatas"])["metadatas"][0]["chunk_total"] == 5, (
+        "precondition"
+    )
+    monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
+    monkeypatch.setattr(miner, "file_already_mined", lambda *a, **kw: False)
+    with pytest.raises(RuntimeError):
+        write(FailSecondUpsert(col), 3, "shorter")
+    kept = col.get(ids=[rid], include=["metadatas"])
+    assert kept["ids"] == [rid], "the failed re-mine deleted a judged drawer"
+    assert kept["metadatas"][0]["chunk_total"] == 5, (
+        "the failed revision's count replaced the row's own total"
+    )
