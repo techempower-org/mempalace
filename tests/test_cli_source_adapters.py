@@ -3,13 +3,12 @@
 import argparse
 import contextlib
 import multiprocessing
-import os
 import sys
-import time
 
 import pytest
 
 from mempalace import cli
+from _holder_wait import hold_until, wait_ready
 from mempalace.sources import (
     AdapterSchema,
     BaseSourceAdapter,
@@ -138,10 +137,7 @@ def _hold_palace_lock(palace_path, ready_flag, release_flag):
 
     with mine_palace_lock(palace_path):
         open(ready_flag, "w").close()
-        for _ in range(500):
-            if os.path.exists(release_flag):
-                return
-            time.sleep(0.01)
+        hold_until(release_flag)
 
 
 @pytest.fixture(autouse=True)
@@ -222,11 +218,7 @@ def test_cmd_mine_source_reports_real_contention_without_traceback(tmp_path, cap
     holder = ctx.Process(target=_hold_palace_lock, args=(palace_path, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "lock holder did not become ready"
+        wait_ready(ready, holder)
 
         with pytest.raises(SystemExit) as excinfo:
             cli.cmd_mine(_mine_args(source="fixture", palace=palace_path))
@@ -499,11 +491,7 @@ def test_mine_source_refuses_held_writer_lease_before_opening_handles(tmp_path, 
     holder = ctx.Process(target=_hold_palace_lock, args=(palace_path, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "lock holder did not become ready"
+        wait_ready(ready, holder)
 
         with pytest.raises(palace.MineAlreadyRunning):
             cli.mine_source_adapter(
