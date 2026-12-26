@@ -495,6 +495,46 @@ with mine_palace_lock(sys.argv[1]):
         assert not any("FIRST_PASS_TOPIC" in d for d in left["documents"])
         assert "second pass topic" in left["documents"][0]
 
+    @pytest.mark.parametrize(
+        "source", ["/proj/story.md", "/proj/PIN 1234 story.md"], ids=["plain-path", "redacted-path"]
+    )
+    def test_a_regen_after_a_room_move_leaves_no_llm_closet_of_the_old_room(self, tmp_path, source):
+        """Oracle round 2 info 3 on #822 (8086666030): the drawers of a redacted path move room between two
+        regenerations. The first run's LLM closets sit at the old room's id base, keyed from the stored path, so
+        neither the purge by the drawers' key nor a tail walk at the new base reaches them. Main's stored-path delete
+        did, whatever the room."""
+        from mempalace.palace import get_closets_collection, get_collection
+
+        palace = str(tmp_path / "palace")
+        drawers = get_collection(palace, create=True)
+        drawers.upsert(
+            ids=["drawer_01"],
+            documents=["Content about JWT authentication."],
+            metadatas=[{"wing": "project", "room": "auth", "source_file": source, "entities": ""}],
+        )
+        cfg = LLMConfig(endpoint="http://127.0.0.1:11434/v1", model="llama3:8b")
+
+        def answer(topic):
+            def fake_urlopen(req, timeout=None):
+                body = {"topics": [topic], "quotes": [], "summary": ""}
+                return _FakeResp(
+                    {
+                        "choices": [{"message": {"content": json.dumps(body)}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    }
+                )
+
+            return fake_urlopen
+
+        with patch("mempalace._net.urlopen", side_effect=answer("OLD_ROOM_TOPIC")):
+            assert regenerate_closets(palace, cfg=cfg)["processed"] == 1
+        drawers.update(ids=["drawer_01"], metadatas=[{"room": "security"}])
+        with patch("mempalace._net.urlopen", side_effect=answer("new room topic")):
+            assert regenerate_closets(palace, cfg=cfg)["processed"] == 1
+        left = get_closets_collection(palace).get(include=["documents"])["documents"]
+        assert not any("OLD_ROOM_TOPIC" in d for d in left), "the old room's LLM closet survived"
+        assert any("new room topic" in d for d in left)
+
     def test_regen_paginates_drawer_fetch(self, tmp_path):
         """Regression for #1073: drawers_col.get must be paginated at
         batch_size=5000. A single get(limit=total, ...) on a palace with
