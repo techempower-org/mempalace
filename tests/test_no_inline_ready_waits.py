@@ -23,4 +23,7 @@ def test_no_test_polls_a_ready_or_release_file_for_five_seconds():
         for m in LOOP.finditer(text):
             if "exists" in m.group(0):
                 bad.append(f"{path.name}:{text.count(chr(10), 0, m.start()) + 1}")
-    assert not bad, "inline 5 s waits for a holder (use _holder_wait.wait_ready / hold_until): " + ", ".join(bad)
+    assert not bad, (
+        "inline 5 s waits for a holder (use _holder_wait.wait_ready / hold_until): "
+        + ", ".join(bad)
+    )
