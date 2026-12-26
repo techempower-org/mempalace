@@ -647,6 +647,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
+- **The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity** (`HEAD` — pending resolution)
+  A transcript retention job may compress a fully mined session file and
+  delete the original. The convo miner and mine_sessions now read
+  <session>.jsonl.zst in its place: source_file is recorded as the .jsonl
+  path and source_mtime as the mtime of the file read, which the zstd tool
+  copies from the original. Moving a mined transcript to .zst is therefore
+  not a re-mine, and a .zst mined from scratch gives the drawers its .jsonl
+  gives (ids, text, metadata). A writer that does not keep the mtime costs
+  one pass that refreshes the recorded mtime; drawer ids are positional, so
+  nothing is duplicated. A .zst beside its live .jsonl is not scanned.
+  Every mtime read of a source (the skip test, the in-lock recheck, the
+  sentinel, filing) and sync's presence check go to the file that holds the
+  transcript now, so sync does not prune a compressed transcript's drawers
+  as missing. A .zst that cannot be read in full (a truncated or corrupt
+  stream, bytes after the last frame, output past the streaming bound, or no
+  zstandard package) raises CompressedSourceError, which is not an OSError:
+  the file is reported, the mine ends with its failed-files error, and the
+  file is never recorded as mined. The python zstandard readers return a
+  truncated frame's bytes without an error, so the reader checks every
+  frame's end itself. zstandard is a new optional extra, mempalace[zstd].
+
+  *Tests:* 13 functions (test_convo_zst.py), 15 perturbations red
+  *Files:* `mempalace/compressed_source.py`, `mempalace/convo_miner.py`, `mempalace/normalize.py`, `mempalace/palace/mined.py`, `mempalace/sync.py`, `pyproject.toml`
+
+
 - **A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)** ([`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330))
   The confidence-calibration plumbing (#167) had no way to produce a
   calibrator. `scripts/fit_calibrator.py` runs a probe set against a

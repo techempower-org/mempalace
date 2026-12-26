@@ -1,4 +1,4 @@
-seq: 232
+seq: 254
 id: convo-zst
 date: '2026-12-18'
 bucket: Added
@@ -26,6 +26,7 @@ body: |
   truncated frame's bytes without an error, so the reader checks every
   frame's end itself. zstandard is a new optional extra, mempalace[zstd].
 tests: 13 functions (test_convo_zst.py), 15 perturbations red
+fork_pr: 733
 files:
 - mempalace/compressed_source.py
 - mempalace/convo_miner.py
