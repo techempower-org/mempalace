@@ -565,3 +565,13 @@ def test_live_autocommit_is_refused_and_a_cross_wing_id_stays_put():
     finally:
         for w in (wing, other):
             store._run([(f"DELETE FROM {TABLE} WHERE wing = %s", [w])])
+
+
+def test_a_stored_json_column_that_is_not_json_reads_as_changed_not_as_a_crash():
+    """CodeRabbit on #726 (hallway_store.py, ``_same``): a stored value that is a text but no JSON
+    must make the row count as changed (it is rewritten), never raise out of the recompute."""
+    row = {c: 1 for c in hs.PostgresHallwayStore._DIFF_COLUMNS}
+    row.update(rooms=[], dynamics={}, extra={})
+    stored = dict(row, extra="this is not json")
+    assert hs.PostgresHallwayStore._same(stored, row) is False
+    assert hs.PostgresHallwayStore._same(dict(row), row) is True
