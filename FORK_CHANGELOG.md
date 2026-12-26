@@ -313,7 +313,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   PR 731, upstream 83cb12ac), but the hybrid merger's graph arm and RRF
   fusion still keyed on (source_file_full, chunk_index): a second live
   drawer of one source was dropped from the graph arm and fused into the
-  first by RRF. The three sites now share one key, _candidate_drawer_key.
+  first by RRF. The three sites now share one key, `_candidate_drawer_key`.
   The graph arm reads the stored chunk row, so it resolves the parent id
   the vector arm reports (_result_drawer_id) and its hits carry it as
   drawer_id, as vector hits do; a chunk the vector arm already surfaced
