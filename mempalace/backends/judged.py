@@ -131,6 +131,67 @@ def source_ids(collection: Any, where: dict, page: int = 1000) -> list:
         offset += page
 
 
+def source_row_ids(collection: Any, source_file: str, page: int = 1000) -> list:
+    """Every id of ``source_file``'s drawers, by literal reads only (row c06dd30a; Sen 02:41): the rows whose
+    ``source_key`` is this path's, and the rows stored under the path itself with no ``source_key`` (written
+    before it existed; read as main reads them). A row stored under the path with another key is another file's
+    (one named as this path's redacted form would be, xreview r2 on #815) and is left out. A keyless row under a
+    path holding a redaction placeholder is a legacy row of an unknown file, even when this file is named so
+    (xreview r5 on #815): it is not found here, and :func:`legacy_stored_form_count` counts it. Raises when an
+    answer does not line up."""
+    from ..ids import source_key
+    from ..redact import holds_redaction
+
+    key = source_key(source_file)
+    out: list = []
+    seen: set = set()
+    reads = [({"source_key": key}, lambda m: True)]
+    if not holds_redaction(source_file):
+        reads.append(({"source_file": source_file}, lambda m: m.get("source_key") is None))
+    for where, mine in reads:
+        offset = 0
+        while True:
+            ids, _docs, metas = _rows(
+                collection.get(where=where, include=["metadatas"], limit=page, offset=offset)
+            )
+            if len(metas) != len(ids):
+                raise ValueError("source row ids: metadata does not line up with ids")
+            for i, m in zip(ids, metas):
+                if i not in seen and mine(m or {}):
+                    seen.add(i)
+                    out.append(i)
+            if len(ids) < page:
+                break
+            offset += page
+    return out
+
+
+def legacy_stored_form_count(collection: Any, source_file: str, page: int = 1000) -> int:
+    """How many rows are stored under ``source_file``'s redacted form with no ``source_key``: written before the
+    key existed, by this file or by any other whose path redacts the same, so never deleted by guess (Sen 02:41);
+    the miner reports the count. A read that feeds no delete. 0 for a path the boundary stores as is, unless that
+    path itself holds a placeholder (a file named as another's stored form, xreview r5 on #815)."""
+    from ..redact import holds_redaction, stored_identity
+
+    stored = stored_identity("source_file", source_file)
+    if stored == source_file and not holds_redaction(stored):
+        return 0
+    count = 0
+    offset = 0
+    while True:
+        ids, _docs, metas = _rows(
+            collection.get(
+                where={"source_file": stored}, include=["metadatas"], limit=page, offset=offset
+            )
+        )
+        if len(metas) != len(ids):
+            raise ValueError("legacy count: metadata does not line up with ids")
+        count += sum(1 for m in metas if "source_key" not in (m or {}))
+        if len(ids) < page:
+            return count
+        offset += page
+
+
 def carry_from_snapshot(snapshot: dict, ids: list, documents: list, metadatas: list) -> list:
     """Apply :func:`carry_judged` to fresh rows whose id is in a :func:`snapshot_judged` answer.
 

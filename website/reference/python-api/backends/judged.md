@@ -69,6 +69,31 @@ def source_ids(collection: Any, where: dict, page: int = 1000) -> list
 
 Every id matching ``where``, read page by page; raises when an answer does not line up.
 
+### `source_row_ids`
+
+```python
+def source_row_ids(collection: Any, source_file: str, page: int = 1000) -> list
+```
+
+Every id of ``source_file``'s drawers, by literal reads only (row c06dd30a; Sen 02:41): the rows whose
+``source_key`` is this path's, and the rows stored under the path itself with no ``source_key`` (written
+before it existed; read as main reads them). A row stored under the path with another key is another file's
+(one named as this path's redacted form would be, xreview r2 on #815) and is left out. A keyless row under a
+path holding a redaction placeholder is a legacy row of an unknown file, even when this file is named so
+(xreview r5 on #815): it is not found here, and :func:`legacy_stored_form_count` counts it. Raises when an
+answer does not line up.
+
+### `legacy_stored_form_count`
+
+```python
+def legacy_stored_form_count(collection: Any, source_file: str, page: int = 1000) -> int
+```
+
+How many rows are stored under ``source_file``'s redacted form with no ``source_key``: written before the
+key existed, by this file or by any other whose path redacts the same, so never deleted by guess (Sen 02:41);
+the miner reports the count. A read that feeds no delete. 0 for a path the boundary stores as is, unless that
+path itself holds a placeholder (a file named as another's stored form, xreview r5 on #815).
+
 ### `carry_from_snapshot`
 
 ```python

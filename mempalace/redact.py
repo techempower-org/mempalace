@@ -1944,6 +1944,13 @@ _CODE = re.compile(
 CODE_PLACEHOLDER = "[redacted code]"
 
 
+def holds_redaction(value: str) -> bool:
+    """True when ``value`` holds the text every redaction placeholder starts with ("[redacted", any case): a stored
+    path that may be another path's rewritten form (#815). A superset of what the boundary writes, so a path that
+    could be one is never read as plainly its own."""
+    return "[redacted" in value.lower()
+
+
 # A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
 # drawers): no shape sees it, each element being one to four characters. An array of _BYTES_MIN or more byte values,
 # _BYTES_MIN_DISTINCT or more of them distinct, in [] or {}, with whitespace and comments (# ..., // ..., /* ... */ up
@@ -2987,6 +2994,8 @@ def _redact_value(value, skip_hex: bool = False):
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
 _PATH_FIELD = re.compile(r"source_file|source_path")
+# a drawer's source_key (mempalace.ids.source_key): kept verbatim, and only in that exact form (row c06dd30a)
+_SOURCE_KEY_VALUE = re.compile(r"[0-9a-f]{64}")
 # The byte-array exemption goes by value, not by key alone (post-merge review of #746): only a value that
 # reads as one path (absolute, home-relative or a drive letter, one line) keeps it. Any other value under
 # an identity key, a key literal written straight into source_file for one, goes through the byte pass.
@@ -3003,7 +3012,11 @@ def _redact_metadata(meta):
         return meta
     out = {}
     for k, v in meta.items():
-        if (
+        if k == "source_key" and isinstance(v, str) and _SOURCE_KEY_VALUE.fullmatch(v):
+            out[k] = (
+                v  # a sha256 of the path, set by the write boundary: no secret, and selects need it as is
+            )
+        elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
             and isinstance(v, str)
@@ -3016,6 +3029,14 @@ def _redact_metadata(meta):
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out
+
+
+def stored_identity(key: str, value: str) -> str:
+    """The value a write stores for metadata ``key`` (row c06dd30a): a path the boundary rewrites (a PIN cue in a
+    file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
+    reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815)."""
+    patterns()
+    return _redact_metadata({key: value})[key]
 
 
 def redact_metadatas(metadatas):

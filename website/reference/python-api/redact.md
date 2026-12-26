@@ -220,6 +220,16 @@ names a digest or an id (a content hash for dedup); every other rule still appli
 ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
 one identifier in an identity metadata field (``_redact_metadata``).
 
+### `holds_redaction`
+
+```python
+def holds_redaction(value: str) -> bool
+```
+
+True when ``value`` holds the text every redaction placeholder starts with ("[redacted", any case): a stored
+path that may be another path's rewritten form (#815). A superset of what the boundary writes, so a path that
+could be one is never read as plainly its own.
+
 ### `redact_documents`
 
 ```python
@@ -227,6 +237,16 @@ def redact_documents(documents)
 ```
 
 Documents as a write passes them (a list, a single string, or None), redacted.
+
+### `stored_identity`
+
+```python
+def stored_identity(key: str, value: str) -> str
+```
+
+The value a write stores for metadata ``key`` (row c06dd30a): a path the boundary rewrites (a PIN cue in a
+file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
+reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815).
 
 ### `redact_metadatas`
 
