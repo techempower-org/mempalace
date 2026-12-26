@@ -5047,6 +5047,52 @@ def test_a_placeholder_too_long_in_the_text_is_no_placeholder_however_short_its_
     assert _redact_pin_prose(held) == held
 
 
+# Oracle round 1 on #812 (morpheus-raven, comment 8084216771): nothing pinned _pin_unforge
+def test_a_vault_form_too_long_as_written_holds_no_pin_beside_it():
+    """A vault label of 12 escaped digits is 72 characters as written and 12 in the view. _pin_unforge reads its "["
+    as a plain character because the written form is longer than a placeholder can be (_PIN_PLACEHOLDER_LEN), so it is
+    no placeholder and the PINs beside it go: 4821 and the escaped 7777. Without _pin_unforge, or with the bound raised
+    to 140, both stay."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = (
+        '{"text":"[redacted vault passcode-'
+        + "\\u0031" * 12
+        + '] 4821 \\u0037\\u0037\\u0037\\u0037"}'
+    )
+    out = _redact_pin_prose(line)
+    assert "4821" not in out, out
+    assert "\\u0037\\u0037\\u0037\\u0037" not in out, out
+    assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"PIN \\u005bredacted x \\u005bredacted code 4821] 7777"}',
+        '{"text":"Your PIN is \\u005bredacted code 4821\\u005d and 7777"}',
+        '{"text":"PIN \\u005bredacted vault acct-4821\\u005d 7777"}',
+        '{"text":"PIN \\u005bredacted x \\u005bredacted vault acct-4821] 7777"}',
+    ],
+    ids=[
+        "nested-escaped-bracket",
+        "escaped-brackets",
+        "escaped-vault-form",
+        "nested-escaped-vault-form",
+    ],
+)
+def test_an_escaped_bracket_writes_no_placeholder(line):
+    """xreview r5/r6 on #812: an escaped "[" (\\u005b) is writer text, never a placeholder the redactor wrote, so a
+    PIN inside or after it goes, nested or not, even when the text inside is in the exact vault form (the known hold
+    is the literal form only; Oracle round 1 on #812)."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out, out
+    assert "7777" not in out, out
+    assert _redact_pin_prose(out) == out
+
+
 @pytest.mark.parametrize(
     "text, gone",
     [
