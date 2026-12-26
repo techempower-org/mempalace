@@ -126,6 +126,15 @@ def _merge_hybrid_candidates(
         and h.get("_source_file_full")
         and h.get("_chunk_index") is not None
     }
+    # A hit filed with no source path has no chunk-precise key and keys on
+    # the placeholder "?", which no graph row matches. A graph row that is
+    # sourceless too and resolves to the same drawer id and chunk index is
+    # the same stored chunk.
+    sourceless_chunks = {
+        (h.get("drawer_id"), h.get("_chunk_index"))
+        for h in hits
+        if h.get("drawer_id") and _candidate_drawer_key(h) is None
+    }
 
     # Step 2: vector-seeded graph expansion. Use top-5 vector hits (those
     # with a real distance, not distance=None BM25-only entries).
@@ -197,6 +206,8 @@ def _merge_hybrid_candidates(
             }
         ) or (full_source, chunk_index)
         if entry_key in seen or drawer_id in seen_ids or (full_source, chunk_index) in paths_no_id:
+            continue
+        if not full_source and (resolved_id, chunk_index) in sourceless_chunks:
             continue
         # Determine which graph channel surfaced this for trace purposes
         via = "graph_seeded" if drawer_id in seed_expanded else "graph_ner"
