@@ -2272,7 +2272,7 @@ def process_file(
                 # recorded before the call (a batch that raised may have written part of itself), and only
                 # the ids absent before it: a row an earlier run stored under one of them is not this run's to
                 # delete (Sen 00:15, xreview r1 on #815)
-                present = set(collection.get(ids=batch_ids, include=[])["ids"])
+                present = _present_ids(collection, batch_ids, source_file)
                 written_ids.extend(i for i in batch_ids if i not in present)
                 upserts_tried += 1
                 collection.upsert(
@@ -2423,6 +2423,23 @@ def _purge_unjudged_source(collection, source_file: str) -> None:
     _report_legacy(legacy, source_file)
 
 
+def _present_ids(collection, ids: list, source_file: str) -> set:
+    """The ids of ``ids`` already stored, read before a batch's upsert so failed-write cleanup deletes only what
+    this run created. A failed read does not fail the write (spec rule 6; CodeRabbit 6513688413 on #822): on a
+    delete-and-reinsert rebuild the judged snapshot lives only in memory until the upsert, so raising here lost it.
+    Every id of the batch then counts as this run's, which deletes nothing more: the cleanup deletes only unjudged
+    rows by id, and its source purge deletes every unjudged row of the file anyway."""
+    try:
+        return set(collection.get(ids=ids, include=[])["ids"])
+    except Exception:
+        logger.warning(
+            "New-id read failed for %s; counting every id of the batch as this run's",
+            source_file,
+            exc_info=True,
+        )
+        return set()
+
+
 def _purge_failed_write(
     collection, source_file: str, written_ids: list, closets_col=None, chunk_total=None
 ) -> None:
@@ -2438,7 +2455,8 @@ def _purge_failed_write(
     of rows kept when they are as many, so a kept legacy row never makes the incomplete file look mined (CodeRabbit
     5058812931 and 6513304984 on #822, row 550b28ca). A kept row that already has a
     ``chunk_total`` keeps it: that total belongs to the revision that wrote the row, and this attempt's count could
-    certify a different revision (spec rule 5, docs/superpowers/specs/2026-12-25-closet-ownership-design.md)."""
+    certify a different revision (spec rule 5, docs/superpowers/specs/2026-12-25-closet-ownership-design.md). The
+    closets go only when the file is left eligible for a retry (spec rule 7)."""
     if written_ids:
         try:
             _delete_ids(collection, _unjudged(collection, written_ids))
@@ -2473,7 +2491,16 @@ def _purge_failed_write(
                 exc_info=True,
             )
     if closets_col:
-        purge_file_closets(closets_col, source_file)
+        # spec rule 7 (CodeRabbit 6513688413 on #822): a file the cleanup leaves looking mined gets no retry to
+        # rebuild its closets, so it keeps them; they index the drawers it kept. A failed read purges, as before.
+        try:
+            still_mined = file_already_mined(collection, source_file, check_mtime=True)
+        except Exception:
+            still_mined = False
+        if still_mined:
+            logger.debug("Kept closets of %s: the failed write left it looking mined", source_file)
+        else:
+            purge_file_closets(closets_col, source_file)
 
 
 def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunks: list) -> dict:
@@ -2712,7 +2739,7 @@ def _write_prepared(
                 assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
                 batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
                 # recorded before the call, and only the ids absent before it, as in process_file
-                present = set(collection.get(ids=batch_ids, include=[])["ids"])
+                present = _present_ids(collection, batch_ids, source_file)
                 written_ids.extend(i for i in batch_ids if i not in present)
                 upserts_tried += 1
                 collection.upsert(

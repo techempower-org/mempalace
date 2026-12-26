@@ -238,13 +238,24 @@ def purge_file_closets(closets_col, source_file: str) -> None:
     literal path (CodeRabbit 5058461651 on #822), never by the stored form,
     which other paths can share. When that read fails, it falls back to main's
     delete by the path, so a shorter rewrite cannot leave the old numbered
-    tail behind a purge that did nothing (CodeRabbit 6513304984 on #822).
+    tail behind a purge that did nothing (CodeRabbit 6513304984 on #822);
+    not for a path holding a redaction placeholder, which may be another
+    file's stored form (CodeRabbit 6513688413 and Oracle redesign round 2 on
+    #822): that purge deletes nothing.
     """
     from mempalace.backends.judged import source_row_ids
+    from mempalace.redact import holds_redaction
 
     try:
         ids = source_row_ids(closets_col, source_file)
     except Exception:
+        if holds_redaction(source_file):
+            logger.debug(
+                "Closet read failed for %s, a placeholder path; deleting nothing",
+                source_file,
+                exc_info=True,
+            )
+            return
         logger.debug("Closet read failed for %s; deleting by path", source_file, exc_info=True)
         ids = None
     try:
