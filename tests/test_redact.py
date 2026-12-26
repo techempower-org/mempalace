@@ -5067,3 +5067,42 @@ def test_a_drawer_reference_stays_whole_with_digits_in_its_prefix(text, gone):
     if gone:
         assert gone not in out
     assert _redact_pin_prose(out) == out
+
+
+@pytest.mark.parametrize("pad", [0, 30, 55], ids=["body37", "body67", "body92"])
+def test_writer_text_that_starts_like_a_placeholder_is_no_placeholder(pad):
+    """CodeRabbit on #812 (review 6507376537, architecture finding 2): the PIN pass held any "[redacted…]" up to 80
+    characters, so a writer's own bracketed prose that starts "[redacted" kept a PIN (main takes it at every length).
+    Only the forms the redactor itself writes are held."""
+    body = "redacted note from the bank " + "x" * pad + " PIN 4821"
+    out = redact(f"Card notes [{body}] end.")
+    assert "4821" not in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        "[redacted code]",
+        "[redacted custom]",
+        "[redacted assignment]",
+        "[redacted vault listed]",
+        "[redacted github sha256:0a1b2c3d]",
+        "[redacted vault " + "a" * 59 + "-4821]",
+    ],
+    ids=["code", "custom", "assignment", "vault-listed", "hashed-kind", "vault-63-char-label"],
+)
+def test_the_forms_the_redactor_writes_stay_whole_beside_a_pin(held):
+    """Every form the redactor writes stays whole beside a PIN word (a vault label is up to 63 characters and may
+    hold digits); the PIN itself is still taken."""
+    out = redact(f"PIN 4821 then {held} done")
+    assert held in out and "4821" not in out.replace(held, ""), out
+    assert redact(out) == out
+
+
+def test_known_hold_writer_text_in_the_exact_vault_form():
+    """Known hold, named on #812 (Sen 18:3x): writer text written exactly in the vault form is a placeholder to the
+    PIN pass, digits and all: "[redacted vault acct-4821]" cannot be told from a vault label the redactor wrote, so its
+    digits stay. A PIN word outside it is still taken."""
+    out = redact("PIN 1357 [redacted vault acct-4821] done")
+    assert "[redacted vault acct-4821]" in out and "1357" not in out, out
