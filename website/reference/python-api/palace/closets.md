@@ -40,7 +40,10 @@ the closets are found by literal ``source_key``, then keyless rows by the
 literal path (CodeRabbit 5058461651 on #822), never by the stored form,
 which other paths can share. When that read fails, it falls back to main's
 delete by the path, so a shorter rewrite cannot leave the old numbered
-tail behind a purge that did nothing (CodeRabbit 6513304984 on #822).
+tail behind a purge that did nothing (CodeRabbit 6513304984 on #822);
+not for a path holding a redaction placeholder, which may be another
+file's stored form (CodeRabbit 6513688413 and Oracle redesign round 2 on
+#822): that purge deletes nothing.
 
 ### `purge_stored_path_closets`
 
