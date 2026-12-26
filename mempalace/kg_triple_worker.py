@@ -533,6 +533,7 @@ def _add_triple_cypher(
     confidence: float,
     raw_relation_type: Optional[str] = None,
     context: Optional[str] = None,
+    extractor: Optional[str] = None,
 ) -> str:
     """Render the inlined Cypher source for a single ``add_triple`` write.
 
@@ -545,6 +546,11 @@ def _add_triple_cypher(
     ``context`` is the SPOC anchor (techempower-org/mempalace#161) — set
     by the worker to ``drawer:{drawer_id}`` on every auto-extracted
     triple so consumers can trace a fact back to its witnessing drawer.
+
+    ``extractor`` names the model and prompt that produced the edge. It is
+    omitted when None (the local worker's default), so that path renders
+    the same Cypher as before; the gateway runner sets it so its edges can
+    be counted and removed as a set (``kg_gateway_runner --rollback-edges``).
     """
     # Build the property map keys dynamically — a Cypher property map
     # rejects bare ``NULL`` as a value (``SyntaxError: a name constant is
@@ -573,6 +579,9 @@ def _add_triple_cypher(
     if context is not None:
         prop_pairs.append("context: $ctx")
         params["ctx"] = context
+    if extractor is not None:
+        prop_pairs.append("extractor: $ext")
+        params["ext"] = extractor
 
     cypher = f"""
         MERGE (s:Entity {{name: $subj}})
@@ -596,6 +605,9 @@ class _KGHandle:
     """
 
     pool: Any
+    # The gateway runner's logs carry drawer fingerprints and exception classes only; the local
+    # worker keeps its detailed retry lines (default).
+    log_safe: bool = False
 
     async def add_triple(
         self,
@@ -608,7 +620,37 @@ class _KGHandle:
         confidence: float = DEFAULT_TRIPLE_CONFIDENCE,
         raw_relation_type: Optional[str] = None,
         context: Optional[str] = None,
+        extractor: Optional[str] = None,
     ) -> None:
+        sql = self.add_triple_sql(
+            subject,
+            predicate,
+            object_,
+            source=source,
+            valid_from=valid_from,
+            confidence=confidence,
+            raw_relation_type=raw_relation_type,
+            context=context,
+            extractor=extractor,
+        )
+        await _execute_with_retry(self.pool, sql, drawer_hint=source, log_safe=self.log_safe)
+
+    def add_triple_sql(
+        self,
+        subject: str,
+        predicate: str,
+        object_: str,
+        *,
+        source: str,
+        valid_from: Optional[str] = None,
+        confidence: float = DEFAULT_TRIPLE_CONFIDENCE,
+        raw_relation_type: Optional[str] = None,
+        context: Optional[str] = None,
+        extractor: Optional[str] = None,
+    ) -> str:
+        """The one statement ``add_triple`` sends, validated and rendered, unsent: the gateway
+        runner sends it inside its own transaction (each attempt's writes and its completion
+        commit together). Raises ValueError on a value carrying the outer dollar-quote tag."""
         # Defense in depth: reject any value carrying the AGE outer
         # dollar-quote tag before the inlining step. ``_cypher_literal``
         # raises ValueError on hit; we let it bubble up so callers see
@@ -624,6 +666,8 @@ class _KGHandle:
             _cypher_literal(raw_relation_type)
         if context is not None:
             _cypher_literal(context)
+        if extractor is not None:
+            _cypher_literal(extractor)
 
         cypher_inlined = _add_triple_cypher(
             subject,
@@ -634,17 +678,17 @@ class _KGHandle:
             confidence=confidence,
             raw_relation_type=raw_relation_type,
             context=context,
+            extractor=extractor,
         )
         # AGE expects cypher() first arg as a single-quoted string literal
         # ("name constant"). psycopg3 binds %s as a server-side $1 param
         # which AGE rejects. Render the graph name inline as a literal.
         # AGE_GRAPH_NAME is a module constant validated below.
-        sql = (
+        return (
             f"SELECT * FROM cypher('{AGE_GRAPH_NAME}', "
             f"{_AGE_DQ_OPEN}{cypher_inlined}{_AGE_DQ_CLOSE}) "
             f"AS (ok agtype)"
         )
-        await _execute_with_retry(self.pool, sql, drawer_hint=source)
 
 
 async def _execute_with_retry(
@@ -652,6 +696,7 @@ async def _execute_with_retry(
     sql: str,
     *,
     drawer_hint: Optional[str] = None,
+    log_safe: bool = False,
     max_attempts: int = _ADD_TRIPLE_MAX_ATTEMPTS,
     backoffs_s: tuple = _ADD_TRIPLE_RETRY_BACKOFFS_S,
 ) -> None:
@@ -671,8 +716,17 @@ async def _execute_with_retry(
     when a drawer is fully abandoned. See techempower-org/mempalace#298.
 
     ``drawer_hint`` is forwarded into the retry log line so operators can
-    cross-reference which drawer's writes are bouncing.
+    cross-reference which drawer's writes are bouncing. With ``log_safe`` the
+    line carries a fingerprint of the hint and the exception class instead of
+    the raw hint and the exception message.
     """
+    if log_safe:
+        import hashlib
+
+        hint = (drawer_hint or "").split("drawer:", 1)[-1]
+        drawer_log = "fp:" + hashlib.sha256(hint.encode()).hexdigest()[:12]
+    else:
+        drawer_log = drawer_hint
     psycopg = _load_psycopg2()
     transient_errors = (psycopg.OperationalError, psycopg.InterfaceError)
     last_exc: Optional[BaseException] = None
@@ -690,8 +744,8 @@ async def _execute_with_retry(
                     "add_triple transient failure (final attempt %d/%d) drawer=%s: %s",
                     attempt + 1,
                     max_attempts,
-                    drawer_hint,
-                    e,
+                    drawer_log,
+                    type(e).__name__ if log_safe else e,
                 )
                 raise
             sleep_s = backoffs_s[min(attempt, len(backoffs_s) - 1)]
@@ -699,9 +753,9 @@ async def _execute_with_retry(
                 "add_triple transient failure (attempt %d/%d) drawer=%s, retrying in %.1fs: %s",
                 attempt + 1,
                 max_attempts,
-                drawer_hint,
+                drawer_log,
                 sleep_s,
-                e,
+                type(e).__name__ if log_safe else e,
             )
             await asyncio.sleep(sleep_s)
     # Unreachable — the loop either returns or raises.

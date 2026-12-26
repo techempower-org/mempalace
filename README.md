@@ -327,6 +327,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug | — | [`6d03565`](https://github.com/techempower-org/mempalace/commit/6d03565) |
 | auto-query fires on design intent (design, propose, a new hook/guard/tool) and searches all wings for prior art | — | [`c309d0b`](https://github.com/techempower-org/mempalace/commit/c309d0b) |
 | drawers above chunk_size are redacted whole before splitting, so no secret straddles a cut | — | [`6c03766`](https://github.com/techempower-org/mempalace/commit/6c03766) |
+| opt-in KG extraction through a gateway, with hard spend caps, pacing, a kill switch and exclusions | — | `HEAD` — pending resolution |
 | backfill-age: an interrupt raised while reading the error still gives the fallback line | — | [`3882d06`](https://github.com/techempower-org/mempalace/commit/3882d06) |
 | backfill-age failure-line tests cover non-Exception errors, long names, a broken stderr and Windows | — | [`6e7cc1c`](https://github.com/techempower-org/mempalace/commit/6e7cc1c) |
 | backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv | — | [`077e6e8`](https://github.com/techempower-org/mempalace/commit/077e6e8) |
