@@ -42,6 +42,21 @@ which other paths can share. ``source_key``, when given, is the stored key of th
 these are, for a caller that holds only the stored path (closet regeneration, CodeRabbit 5058812937 on
 #822); it selects in place of the key of ``source_file``.
 
+### `purge_closet_tail`
+
+```python
+def purge_closet_tail(closets_col, closet_id_base, written: int, source_file: str) -> None
+```
+
+Delete the numbered closets past ``written`` at ``closet_id_base``, the tail a shorter rewrite at these
+deterministic ids leaves, while each next one is held and stored under ``source_file``.
+
+For a caller whose closets are keyed from the stored path, not the path as mined: closet regeneration writes
+them under a drawer's stored source_file, so on a redacted path :func:`purge_file_closets` by the drawers' key
+does not select them (CodeRabbit 5058911973 on #822). Only the ids this write numbers are read, one at a time,
+from ``written + 1``; the first id not held, or held under another stored path, ends the purge. The stored path
+alone, which other paths can share, never selects a row here.
+
 ### `upsert_closet_lines`
 
 ```python
