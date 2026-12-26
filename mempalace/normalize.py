@@ -1213,7 +1213,15 @@ def _user_text_fixer(spellcheck: bool = True):
 
 
 def _render_piece(kind: str, text: str, fix) -> str:
-    return ("> " + (fix(text) if fix is not None else text) + "\n") if kind == "u" else text
+    if kind != "u":
+        return text
+    text = fix(text) if fix is not None else text
+    # The incremental Claude Code read renders here, not through _messages_to_transcript: a caller collecting the
+    # user's messages (#584) must see them on this path too.
+    sink = USER_MESSAGE_SINK.get()
+    if sink is not None:
+        sink.append(text)
+    return "> " + text + "\n"
 
 
 def _render_pieces(pieces, spellcheck: bool = True) -> str:
@@ -1236,6 +1244,7 @@ def _render_pieces_draining(pieces: list, spellcheck: bool = True) -> str:
         out.append(_render_piece(kind, text, fix))
     text = None
     return "".join(out)
+
 
 # Where the user's turns go while a caller collects them (#584). The
 # transcript marks only the FIRST line of a user message with ``> ``, so once
