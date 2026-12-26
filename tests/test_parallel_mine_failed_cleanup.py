@@ -344,13 +344,15 @@ class FailFirstUpsert:
         return getattr(self._col, name)
 
 
-def _writer(path, src, tmp_path, monkeypatch):
+def _writer(path, src, tmp_path, monkeypatch, clo=None):
     def write(c, n, tag):
         if path == "prepared":
-            return miner._write_prepared(_prepared(src, n, tag), c, "wing", "agent")
+            return miner._write_prepared(
+                _prepared(src, n, tag), c, "wing", "agent", closets_col=clo
+            )
         chunks = _prepared(src, n, tag).chunks
         monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kw: chunks)
-        return miner.process_file(src, tmp_path, c, "wing", ROOMS, "agent", False)
+        return miner.process_file(src, tmp_path, c, "wing", ROOMS, "agent", False, closets_col=clo)
 
     return write
 
@@ -386,14 +388,14 @@ def test_a_failed_re_mine_whose_count_matches_the_kept_rows_leaves_the_file_elig
     )
 
 
-@pytest.mark.parametrize("fail", ["collision", "present_read"])
+@pytest.mark.parametrize("fail", ["collision"])
 @pytest.mark.parametrize("path", ["prepared", "process_file"])
 def test_a_failure_before_any_write_deletes_nothing(
     tmp_path, two_per_batch, monkeypatch, path, fail
 ):
-    """Spec rule 6 (CodeRabbit 6513304984 on #822, finding 3): a read before the first upsert (the collision check,
-    the new-id read) raised and the cleanup ran anyway, deleting the file's existing rows when nothing was
-    written. On the prepared path main ran no cleanup at all."""
+    """Spec rule 6 (CodeRabbit 6513304984 on #822, finding 3): a read before the first upsert (the collision check)
+    raised and the cleanup ran anyway, deleting the file's existing rows when nothing was written. On the prepared
+    path main ran no cleanup at all. The new-id read no longer fails the write (case 14)."""
     from mempalace.ids import source_key
 
     col = get_collection(str(tmp_path / "palace"), create=True)
@@ -407,29 +409,130 @@ def test_a_failure_before_any_write_deletes_nothing(
     before = rows()
     monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
     monkeypatch.setattr(miner, "file_already_mined", lambda *a, **kw: False)
-    if fail == "collision":
+    assert fail == "collision"
 
-        def boom(*a, **kw):
-            raise RuntimeError("simulated collision-check failure")
+    def boom(*a, **kw):
+        raise RuntimeError("simulated collision-check failure")
 
-        monkeypatch.setattr(miner, "assert_no_collisions", boom)
-        target = col
-    else:
-
-        class FailIdRead:
-            def get(self, *a, **kw):
-                if "ids" in kw and kw.get("include") == []:
-                    raise RuntimeError("simulated new-id read failure")
-                return col.get(*a, **kw)
-
-            def upsert(self, **kw):
-                raise AssertionError("upsert reached")
-
-            def __getattr__(self, name):
-                return getattr(col, name)
-
-        target = FailIdRead()
+    monkeypatch.setattr(miner, "assert_no_collisions", boom)
+    target = col
     with pytest.raises(RuntimeError):
         write(target, 3, "new")
     monkeypatch.undo()
     assert len(before) == 3 and rows() == before, "a failure before any write deleted existing rows"
+
+
+def _closets_of(clo, path):
+    return [m for m in clo.get(include=["metadatas"])["metadatas"] if m.get("source_file") == path]
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_failing_new_id_read_does_not_cost_the_verdict(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    """Spec rule 6 (CodeRabbit 6513688413 on #822, major): on a delete-and-reinsert rebuild the verdict lives only
+    in the in-memory snapshot between the purge and the first upsert. A failing new-id read there raised and lost
+    it; main's prepared write had no such read. The write goes on, every id of the batch counted as this run's."""
+    from mempalace.ids import source_key
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, 3, "old")
+    _judge_last(col, src)
+
+    class FailIdRead:
+        def get(self, *a, **kw):
+            if "ids" in kw and kw.get("include") == []:
+                raise RuntimeError("simulated new-id read failure")
+            return col.get(*a, **kw)
+
+        def __getattr__(self, name):
+            return getattr(col, name)
+
+    monkeypatch.setattr(miner, "file_already_mined", lambda *a, **kw: False)
+    write(FailIdRead(), 3, "old")
+    monkeypatch.undo()
+    metas = col.get(where={"source_key": source_key(str(src))}, include=["metadatas"])["metadatas"]
+    assert [m for m in metas if m.get("judged_class")], "the verdict is gone"
+    assert file_already_mined(col, str(src), check_mtime=True) is True
+
+
+class FailClosetReads:
+    def __init__(self, clo):
+        self._clo = clo
+
+    def get(self, *a, **kw):
+        raise RuntimeError("simulated closet read failure")
+
+    def __getattr__(self, name):
+        return getattr(self._clo, name)
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_failure_cleanup_spares_the_closets_of_the_file_it_is_named_for(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    """Spec rule 1 (CodeRabbit 6513688413 on #822, minor; Oracle redesign round 2 low): a file literally named as
+    another file's redacted stored path, whose cleanup's closet read fails. The delete by the path fell back onto
+    the other file's regex closets; main's prepared write ran no cleanup. A placeholder path has no fallback."""
+    from mempalace.palace import get_closets_collection, upsert_closet_lines
+
+    palace = str(tmp_path / "palace")
+    col = get_collection(palace, create=True)
+    clo = get_closets_collection(palace)
+    other = str(tmp_path / (("x" * 160) + " PIN 5678 story.md"))
+    upsert_closet_lines(
+        clo,
+        "closet_wing_general_other",
+        ["other topic|;|\u2192d0"],
+        {"source_file": other, "wing": "wing", "room": "general", "generated_by": "regex"},
+    )
+    (stored,) = {m["source_file"] for m in clo.get(include=["metadatas"])["metadatas"]}
+    assert stored != other, "precondition: the other file is stored under a redacted form"
+    src = _source(tmp_path, os.path.basename(stored))
+    assert str(src) == stored, "precondition: this file is literally named so"
+    write = _writer(path, src, tmp_path, monkeypatch, clo=FailClosetReads(clo))
+    monkeypatch.setattr(miner, "file_already_mined", lambda *a, **kw: False)
+    with pytest.raises(RuntimeError):
+        write(FailFirstUpsert(col), 3, "new")
+    monkeypatch.undo()
+    assert _closets_of(clo, stored), "the failure cleanup deleted another file's closets"
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_file_a_failed_write_leaves_looking_mined_keeps_its_closets(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    """Spec rule 7 (CodeRabbit 6513688413 on #822, minor): in place (postgres reuses rows), a freshness read missed a
+    current stamped judged one-chunk drawer and its replacement upsert failed, changing nothing. The cleanup kept the
+    drawer and its total, as it must, and purged the closets; once reads recover the drawer alone reads as mined, so
+    no retry rebuilds them. Main kept them. A file the cleanup leaves looking mined keeps its closets."""
+    from mempalace.palace import get_closets_collection
+
+    palace = str(tmp_path / "palace")
+    col = get_collection(palace, create=True)
+    clo = get_closets_collection(palace)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch, clo=clo)
+    write(col, 1, "old")
+    _judge_last(col, src)
+    assert _closets_of(clo, str(src)), "precondition: closets"
+    assert file_already_mined(col, str(src), check_mtime=True), "precondition: mined"
+    real = miner.file_already_mined
+    tried: list = []
+
+    class FailFirstUpsertNoted(FailFirstUpsert):
+        def upsert(self, **kw):
+            tried.append(1)
+            super().upsert(**kw)
+
+    monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
+    monkeypatch.setattr(
+        miner, "file_already_mined", lambda *a, **kw: real(*a, **kw) if tried else False
+    )
+    with pytest.raises(RuntimeError):
+        write(FailFirstUpsertNoted(col), 1, "old")
+    monkeypatch.undo()
+    assert file_already_mined(col, str(src), check_mtime=True), "precondition: still mined"
+    assert _closets_of(clo, str(src)), "the file looks mined but its closets are gone"

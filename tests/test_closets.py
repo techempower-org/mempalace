@@ -431,6 +431,26 @@ class TestPurgeFileClosetsReadFailure:
         purge_file_closets(FailReads(), path)
         assert col.get(include=[])["ids"] == []
 
+    def test_a_failing_read_on_a_placeholder_path_deletes_nothing(self, palace_path):
+        """Spec rule 1 (CodeRabbit 6513688413 on #822, minor; Oracle redesign round 2 low): a path holding a
+        redaction placeholder may be another file's stored form, so its fallback would delete that file's closets."""
+        col = get_closets_collection(palace_path)
+        path = "/d/PIN [redacted code] diary.md"
+        meta = {"source_file": path, "wing": "w", "room": "diary", "generated_by": "regex"}
+        upsert_closet_lines(col, "closet_w_diary_y", ["topic|;|\u2192d0"], meta)
+        n = len(col.get(include=[])["ids"])
+        assert n >= 1, "precondition: a closet"
+
+        class FailReads:
+            def get(self, *a, **kw):
+                raise RuntimeError("simulated read failure")
+
+            def __getattr__(self, name):
+                return getattr(col, name)
+
+        purge_file_closets(FailReads(), path)
+        assert len(col.get(include=[])["ids"]) == n
+
 
 class TestPurgeStoredPathClosets:
     """Spec rule 3 (docs/superpowers/specs/2026-12-25-closet-ownership-design.md): regeneration deletes every closet
