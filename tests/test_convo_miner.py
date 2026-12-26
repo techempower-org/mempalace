@@ -8,6 +8,7 @@ from pathlib import Path
 import chromadb
 import pytest
 
+from _holder_wait import hold_until, wait_ready
 from mempalace.convo_miner import (
     _is_ai_tool_path,
     _register_file,
@@ -271,17 +272,11 @@ def _hold_palace_lock_in_child(palace_path, ready_flag, release_flag):
     with miner.mine() without self-deadlock). The convos concurrency
     guarantee is across processes / threads, so the test has to mirror that.
     """
-    import os as _os
-    import time as _time
-
     from mempalace.palace import mine_palace_lock as _mpl
 
     with _mpl(palace_path):
         open(ready_flag, "w").close()
-        for _ in range(500):
-            if _os.path.exists(release_flag):
-                return
-            _time.sleep(0.01)
+        hold_until(release_flag)
 
 
 def test_mine_convos_refuses_concurrent_run_against_same_palace(tmp_path, monkeypatch):
@@ -291,7 +286,6 @@ def test_mine_convos_refuses_concurrent_run_against_same_palace(tmp_path, monkey
     (see test_palace_locks.py) for the convos code path.
     """
     import multiprocessing
-    import time
 
     monkeypatch.setenv("HOME", str(tmp_path))
     convo_dir = tmp_path / "convos"
@@ -310,11 +304,7 @@ def test_mine_convos_refuses_concurrent_run_against_same_palace(tmp_path, monkey
     try:
         # Wait for the child to actually hold the lock before we attempt
         # to acquire from this process.
-        for _ in range(500):
-            if os.path.exists(ready_flag):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready_flag), "child never acquired palace lock"
+        wait_ready(ready_flag, holder)
 
         with pytest.raises(MineAlreadyRunning):
             mine_convos(str(convo_dir), palace_path, wing="test")
@@ -331,7 +321,6 @@ def test_mine_convos_dry_run_bypasses_palace_lock(tmp_path, monkeypatch):
     mine instead of being blocked by the per-palace flock.
     """
     import multiprocessing
-    import time
 
     monkeypatch.setenv("HOME", str(tmp_path))
     convo_dir = tmp_path / "convos"
@@ -348,11 +337,7 @@ def test_mine_convos_dry_run_bypasses_palace_lock(tmp_path, monkeypatch):
     )
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready_flag):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready_flag), "child never acquired palace lock"
+        wait_ready(ready_flag, holder)
 
         # Must not raise — dry-run skips the lock entirely.
         mine_convos(str(convo_dir), palace_path, wing="test", dry_run=True)
