@@ -232,10 +232,18 @@ def purge_file_closets(closets_col, source_file: str) -> None:
 
     Call this before ``upsert_closet_lines`` on a re-mine so stale topics
     from a prior schema/version don't survive in the closet collection.
-    Mirrors the drawer-purge step in process_file().
+    Mirrors the drawer-purge step in process_file(): a closet's
+    ``source_file`` is rewritten at the write boundary as a drawer's is, so
+    the closets are found by literal ``source_key``, then keyless rows by the
+    literal path (CodeRabbit 5058461651 on #822), never by the stored form,
+    which other paths can share.
     """
     try:
-        closets_col.delete(where={"source_file": source_file})
+        from mempalace.backends.judged import source_row_ids
+
+        ids = source_row_ids(closets_col, source_file)
+        if ids:
+            closets_col.delete(ids=ids)
     except Exception:
         logger.debug("Closet purge failed for %s", source_file, exc_info=True)
 

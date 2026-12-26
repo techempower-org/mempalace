@@ -128,19 +128,19 @@ def test_an_incomplete_prepared_file_is_not_seen_as_mined(tmp_path, two_per_batc
     assert file_already_mined(col, str(src), check_mtime=True) is False
 
 
-class FailWhereDelete(FailSecondUpsert):
-    """As above, and once the upsert has failed a delete by ``where`` (the source purge) raises too."""
+class FailSourceRead(FailSecondUpsert):
+    """As above, and once the upsert has failed a read by ``where`` (the source purge's) raises too."""
 
-    def delete(self, ids=None, where=None, **kw):
-        if where is not None and self.calls >= 2:
-            raise RuntimeError("simulated purge failure")
-        return self._col.delete(ids=ids, where=where, **kw)
+    def get(self, *args, **kw):
+        if kw.get("where") is not None and self.calls >= 2:
+            raise RuntimeError("simulated source read failure")
+        return self._col.get(*args, **kw)
 
 
 def test_this_runs_drawers_go_by_id_when_the_source_purge_fails(tmp_path, two_per_batch):
     col = get_collection(str(tmp_path / "palace"), create=True)
     src = _source(tmp_path)
-    proxy = FailWhereDelete(col)
+    proxy = FailSourceRead(col)
     with pytest.raises(RuntimeError, match="second-batch failure"):
         miner._write_prepared(_prepared(src), proxy, "wing", "agent")
     assert proxy.written

@@ -142,7 +142,8 @@ def test_the_compensation_keeps_a_row_that_was_stored_before_its_batch(tmp_path,
         calls.append(source_file)
         raise RuntimeError("source cleanup unavailable")
 
-    monkeypatch.setattr(miner, "_purge_source", cleanup_unavailable)
+    # the failed write's source step (it spares judged rows, Sen 19:1x on #822)
+    monkeypatch.setattr(miner, "_purge_unjudged_source", cleanup_unavailable)
 
     class FailFirstUpsert(CarriesJudged):
         def upsert(self, *, documents, ids, metadatas):

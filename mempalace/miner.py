@@ -52,6 +52,7 @@ from .palace import (
 from .collision_scan import assert_no_collisions
 from .hallways import compute_hallways_for_wing
 from .backends.judged import (
+    JUDGED_KEYS,
     carry_from_snapshot,
     legacy_stored_form_count,
     snapshot_judged,
@@ -2285,31 +2286,9 @@ def process_file(
             # next run skip this incomplete rebuild when chunk_total is absent
             # on legacy rows, and would leave partial content searchable until
             # the next mine. The source lock prevents this cleanup from
-            # deleting another miner's work for the same file. (#2122)
-            if written_ids:
-                # By the ids this run created (row c06dd30a): they are exact, whatever path the write
-                # boundary stored. The source's other rows (earlier runs') go next, by literal source_key.
-                try:
-                    collection.delete(ids=written_ids)
-                except Exception:
-                    logger.warning(
-                        "Failed to delete this run's drawers by id after upsert error for %s",
-                        source_file,
-                        exc_info=True,
-                    )
-            try:
-                # the source's own rows, by literal source_key (and its keyless rows by the literal path,
-                # as main): a PIN-named file's stored rows go too (CodeRabbit 5053879692: old and new were
-                # left mixed), and no other file's (Sen 02:41)
-                _purge_source(collection, source_file)
-            except Exception:
-                logger.warning(
-                    "Failed to clean partial drawers after upsert error for %s",
-                    source_file,
-                    exc_info=True,
-                )
-            if closets_col:
-                purge_file_closets(closets_col, source_file)
+            # deleting another miner's work for the same file. (#2122) A
+            # judged row stays (see _purge_failed_write).
+            _purge_failed_write(collection, source_file, written_ids, closets_col)
             raise
 
         # Build closet — the searchable index pointing to these drawers.
@@ -2403,6 +2382,59 @@ def _delete_ids(collection, ids: list) -> None:
     (CodeRabbit 5054363014)."""
     if ids:
         collection.delete(ids=list(ids))
+
+
+def _unjudged(collection, ids: list) -> list:
+    """The ids among ``ids`` whose stored row holds no judgment (none of ``JUDGED_KEYS``). Raises when the
+    answer does not line up, so a failed read spares every row."""
+    if not ids:
+        return []
+    got = collection.get(ids=list(ids), include=["metadatas"])
+    rids = got.get("ids") or []
+    metas = got.get("metadatas") or []
+    if len(rids) != len(metas):
+        raise ValueError("unjudged: metadata does not line up with ids")
+    return [i for i, m in zip(rids, metas) if not any(k in (m or {}) for k in JUDGED_KEYS)]
+
+
+def _purge_unjudged_source(collection, source_file: str) -> None:
+    """:func:`_purge_source` for a failed write: the source's rows by the same literal reads, by id, sparing a row
+    that holds a judgment (Sen 19:1x on #822). Every read first: a failed read deletes nothing (xreview r3 on
+    #815)."""
+    ids = _unjudged(collection, source_row_ids(collection, source_file))
+    legacy = legacy_stored_form_count(collection, source_file)
+    _delete_ids(collection, ids)
+    _report_legacy(legacy, source_file)
+
+
+def _purge_failed_write(collection, source_file: str, written_ids: list, closets_col=None) -> None:
+    """Compensation for a write whose upsert raised, on both write paths (row 4edd1f72).
+
+    The ids this run created go first, then the source's other rows (literal ``source_key``, then keyless rows
+    under the literal path), then its closets; each step logs and goes on when it fails. A row that holds a
+    judgment stays (Sen 19:1x, CodeRabbit 5058461646 on #822): the verdict lives only on its drawer, so the
+    retry could not recreate it, and on a backend that rewrites reused rows in place (postgres) the drawer is
+    the one triage judged. Unjudged stale content is still purged, so no mixed unjudged rows are left, and
+    ``chunk_total`` keeps an incomplete file eligible for the retry either way."""
+    if written_ids:
+        try:
+            _delete_ids(collection, _unjudged(collection, written_ids))
+        except Exception:
+            logger.warning(
+                "Failed to delete this run's drawers by id after upsert error for %s",
+                source_file,
+                exc_info=True,
+            )
+    try:
+        _purge_unjudged_source(collection, source_file)
+    except Exception:
+        logger.warning(
+            "Failed to clean partial drawers after upsert error for %s",
+            source_file,
+            exc_info=True,
+        )
+    if closets_col:
+        purge_file_closets(closets_col, source_file)
 
 
 def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunks: list) -> dict:
@@ -2552,9 +2584,10 @@ def _write_prepared(
     skip check, ``mine_lock``, post-lock re-check, stale-drawer purge, novelty
     tag, batched ``assert_no_collisions`` + ``collection.upsert``, then the
     closet build. A batch whose upsert raises is cleaned up as in
-    ``process_file`` (row 4edd1f72): the ids this run created are deleted,
-    then the source's other rows by literal ``source_key``, then its closets,
-    and the error is raised; every drawer carries ``chunk_total``. It still
+    ``process_file`` (row 4edd1f72, :func:`_purge_failed_write`): the ids
+    this run created, then the source's other rows, then its closets, a
+    judged row always kept, and the error is raised; every drawer carries
+    ``chunk_total``. It still
     differs in one way: on success the closets are purged only when new
     drawers went in.
 
@@ -2653,25 +2686,7 @@ def _write_prepared(
             # batch's drawers carry the source's current mtime, so left behind
             # they would let the next mine take the incomplete file as mined.
             # The source lock keeps this from reaching another miner's work.
-            if written_ids:
-                try:
-                    collection.delete(ids=written_ids)
-                except Exception:
-                    logger.warning(
-                        "Failed to delete this run's drawers by id after upsert error for %s",
-                        source_file,
-                        exc_info=True,
-                    )
-            try:
-                _purge_source(collection, source_file)
-            except Exception:
-                logger.warning(
-                    "Failed to clean partial drawers after upsert error for %s",
-                    source_file,
-                    exc_info=True,
-                )
-            if closets_col:
-                purge_file_closets(closets_col, source_file)
+            _purge_failed_write(collection, source_file, written_ids, closets_col)
             raise
 
         if closets_col and drawers_added > 0:
