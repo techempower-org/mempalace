@@ -728,8 +728,13 @@ def cmd_sweep(args):
     metadata, so running both miners may store overlapping content under
     different IDs.
     """
-    from ..sweeper import sweep, sweep_directory
+    from ..sweeper import normalize_sweep_wing, sweep, sweep_directory
 
+    try:
+        wing = normalize_sweep_wing(getattr(args, "wing", None))
+    except ValueError as exc:
+        print(f"  ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     # Resolved here, the way the direct route reads it: the daemon keeps the
     # cwd it was started in. A file keeps its own name, which becomes its
@@ -751,21 +756,21 @@ def cmd_sweep(args):
     if routing.use_daemon:
         _submit_daemon_cli_job(
             "sweep",
-            {"target": target},
+            {"target": target, **({"wing": wing} if wing else {})},
             args,
             background=bool(getattr(args, "background", False)),
             auto_start=routing.decision.auto_start_daemon,
         )
         return
     if os.path.isfile(target):
-        result = sweep(target, palace_path)
+        result = sweep(target, palace_path, wing=wing)
         print(
             f"  Swept {target}: +{result['drawers_added']} new, "
             f"{result['drawers_already_present']} already present, "
             f"{result['drawers_skipped']} skipped (< cursor)."
         )
     elif os.path.isdir(target):
-        result = sweep_directory(target, palace_path)
+        result = sweep_directory(target, palace_path, wing=wing)
         print(
             f"  Swept {result['files_succeeded']}/{result['files_attempted']} "
             f"files from {target}: +{result['drawers_added']} new, "

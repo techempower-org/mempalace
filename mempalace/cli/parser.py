@@ -1054,6 +1054,11 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         "target",
         help="A .jsonl transcript file, or a directory to scan recursively",
     )
+    p_sweep.add_argument(
+        "--wing",
+        default=None,
+        help="Wing to file the swept drawers into (default: the name of each transcript's directory)",
+    )
 
     # sync
     add_cli_write_routing_flags(p_sweep)

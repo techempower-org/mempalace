@@ -107,13 +107,27 @@ def _route(policy):
 def test_the_cli_takes_a_wing_flag(capsys):
     with patch("sys.argv", ["mempalace", "sweep", "--help"]), pytest.raises(SystemExit):
         cli.main()
-    assert "--wing" in capsys.readouterr().out
+    assert "--wing WING" in capsys.readouterr().out
 
 
 def test_the_direct_route_files_under_the_flags_wing(tmp_path):
     path = _transcript(tmp_path / "d")
     palace = tmp_path / "palace"
     args = _args(palace=str(palace), target=str(path), wing="Money")
+    with patch(
+        "mempalace.cli._resolve_cli_write_routing_or_exit",
+        return_value=_route(WriteRoutingPolicy.DIRECT),
+    ):
+        cli.cmd_sweep(args)
+    assert _wings(palace) == ["money"]
+
+
+def test_the_direct_route_files_a_directory_under_the_flags_wing(tmp_path):
+    root = tmp_path / "root"
+    _transcript(root / "alpha", uuid="u-a")
+    _transcript(root / "beta", uuid="u-b")
+    palace = tmp_path / "palace"
+    args = _args(palace=str(palace), target=str(root), wing="money")
     with patch(
         "mempalace.cli._resolve_cli_write_routing_or_exit",
         return_value=_route(WriteRoutingPolicy.DIRECT),
