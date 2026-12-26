@@ -27,7 +27,7 @@ Tier 6a and for direct callers that don't have metadata handy.
 ### `purge_file_closets`
 
 ```python
-def purge_file_closets(closets_col, source_file: str) -> None
+def purge_file_closets(closets_col, source_file: str, source_key: str = None) -> None
 ```
 
 Delete every closet associated with ``source_file``.
@@ -38,7 +38,9 @@ Mirrors the drawer-purge step in process_file(): a closet's
 ``source_file`` is rewritten at the write boundary as a drawer's is, so
 the closets are found by literal ``source_key``, then keyless rows by the
 literal path (CodeRabbit 5058461651 on #822), never by the stored form,
-which other paths can share.
+which other paths can share. ``source_key``, when given, is the stored key of the drawers whose closets
+these are, for a caller that holds only the stored path (closet regeneration, CodeRabbit 5058812937 on
+#822); it selects in place of the key of ``source_file``.
 
 ### `upsert_closet_lines`
 
