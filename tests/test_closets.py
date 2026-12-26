@@ -407,6 +407,31 @@ class TestPurgeFileClosets:
         assert "closet_b_01" not in remaining_ids
 
 
+class TestPurgeFileClosetsReadFailure:
+    """Spec rule 1 (CodeRabbit 6513304984 on #822, finding 4): the purge finds a file's closets by a read. When that
+    read fails it falls back to main's delete by the path, so a shorter rewrite (a diary rebuild) cannot leave the
+    old numbered tail behind a purge that did nothing."""
+
+    def test_a_failing_read_falls_back_to_the_path_delete(self, palace_path):
+        col = get_closets_collection(palace_path)
+        path = "/d/diary.md"
+        meta = {"source_file": path, "wing": "w", "room": "diary", "generated_by": "regex"}
+        upsert_closet_lines(
+            col, "closet_w_diary_x", [f"topic {i}|;|\u2192d{i}" for i in range(200)], meta
+        )
+        assert len(col.get(include=[])["ids"]) > 1, "precondition: a numbered closet set"
+
+        class FailReads:
+            def get(self, *a, **kw):
+                raise RuntimeError("simulated read failure")
+
+            def __getattr__(self, name):
+                return getattr(col, name)
+
+        purge_file_closets(FailReads(), path)
+        assert col.get(include=[])["ids"] == []
+
+
 class TestPurgeStoredPathClosets:
     """Spec rule 3 (docs/superpowers/specs/2026-12-25-closet-ownership-design.md): regeneration deletes every closet
     stored under the stored path it regenerates, whatever its key or kind, and no closet of another stored path."""

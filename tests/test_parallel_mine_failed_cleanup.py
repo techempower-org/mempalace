@@ -329,3 +329,107 @@ def test_a_kept_stamped_judged_row_keeps_its_own_chunk_total(
     assert kept["metadatas"][0]["chunk_total"] == 5, (
         "the failed revision's count replaced the row's own total"
     )
+
+
+class FailFirstUpsert:
+    """The real collection, with its first upsert raising: nothing of this run is written."""
+
+    def __init__(self, col):
+        self._col = col
+
+    def upsert(self, **kw):
+        raise RuntimeError("simulated first-batch failure")
+
+    def __getattr__(self, name):
+        return getattr(self._col, name)
+
+
+def _writer(path, src, tmp_path, monkeypatch):
+    def write(c, n, tag):
+        if path == "prepared":
+            return miner._write_prepared(_prepared(src, n, tag), c, "wing", "agent")
+        chunks = _prepared(src, n, tag).chunks
+        monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kw: chunks)
+        return miner.process_file(src, tmp_path, c, "wing", ROOMS, "agent", False)
+
+    return write
+
+
+@pytest.mark.parametrize("old_n", [1, 3])
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_failed_re_mine_whose_count_matches_the_kept_rows_leaves_the_file_eligible(
+    tmp_path, two_per_batch, monkeypatch, path, old_n
+):
+    """Spec rule 5 (CodeRabbit 6513304984 on #822, finding 2): a kept judged legacy row stamped with the failed
+    run's count read as mined whenever the rows kept were as many as that count (a one-chunk re-mine)."""
+    from mempalace.ids import source_key
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, old_n, "old")
+    got = col.get(where={"source_key": source_key(str(src))}, include=["metadatas", "documents"])
+    legacy = [{k: v for k, v in m.items() if k != "chunk_total"} for m in got["metadatas"]]
+    col.delete(ids=got["ids"])  # an upsert merges metadata on chroma, so the key would stay
+    col.add(ids=got["ids"], documents=got["documents"], metadatas=legacy)
+    rid = _judge_last(col, src)
+    monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
+    monkeypatch.setattr(miner, "file_already_mined", lambda *a, **kw: False)
+    with pytest.raises(RuntimeError):
+        write(FailFirstUpsert(col), 1, "new")
+    monkeypatch.undo()
+    kept = col.get(ids=[rid], include=["metadatas"])
+    assert kept["ids"] == [rid], "the failed re-mine deleted a judged drawer"
+    assert {k: kept["metadatas"][0].get(k) for k in JUDGED} == JUDGED
+    assert file_already_mined(col, str(src), check_mtime=True) is False, (
+        "the failed re-mine left the file looking mined"
+    )
+
+
+@pytest.mark.parametrize("fail", ["collision", "present_read"])
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_failure_before_any_write_deletes_nothing(
+    tmp_path, two_per_batch, monkeypatch, path, fail
+):
+    """Spec rule 6 (CodeRabbit 6513304984 on #822, finding 3): a read before the first upsert (the collision check,
+    the new-id read) raised and the cleanup ran anyway, deleting the file's existing rows when nothing was
+    written. On the prepared path main ran no cleanup at all."""
+    from mempalace.ids import source_key
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, 3, "old")
+
+    def rows():
+        return sorted(col.get(where={"source_key": source_key(str(src))}, include=[])["ids"])
+
+    before = rows()
+    monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
+    monkeypatch.setattr(miner, "file_already_mined", lambda *a, **kw: False)
+    if fail == "collision":
+
+        def boom(*a, **kw):
+            raise RuntimeError("simulated collision-check failure")
+
+        monkeypatch.setattr(miner, "assert_no_collisions", boom)
+        target = col
+    else:
+
+        class FailIdRead:
+            def get(self, *a, **kw):
+                if "ids" in kw and kw.get("include") == []:
+                    raise RuntimeError("simulated new-id read failure")
+                return col.get(*a, **kw)
+
+            def upsert(self, **kw):
+                raise AssertionError("upsert reached")
+
+            def __getattr__(self, name):
+                return getattr(col, name)
+
+        target = FailIdRead()
+    with pytest.raises(RuntimeError):
+        write(target, 3, "new")
+    monkeypatch.undo()
+    assert len(before) == 3 and rows() == before, "a failure before any write deleted existing rows"
