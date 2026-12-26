@@ -1,4 +1,4 @@
-seq: 236
+seq: 255
 id: ci-platform-jobs-continue-on-error
 date: '2026-12-18'
 bucket: Changed
@@ -14,5 +14,6 @@ body: |
   are now `continue-on-error`; their failing steps stay red in the jobs' own
   logs, and the workflow comment says to drop the flag once a job passes.
 tests: none (workflow change; test_version_consistency.py still reads ci.yml)
+fork_pr: 736
 files:
 - .github/workflows/ci.yml
