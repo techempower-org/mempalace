@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |
 | escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder | — | [`683546e`](https://github.com/techempower-org/mempalace/commit/683546e) |
 | a PIN word takes every digit group on both sides of it, through the next paragraph | — | [`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51) |
 | each drawer keeps the sha256 of its source path; mining reaches only that file's rows | — | [`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e) |

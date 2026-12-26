@@ -2,7 +2,7 @@ seq: 251
 id: redact-vault-short-hyphen-glued
 date: '2026-12-26'
 bucket: Fixed
-commit: HEAD
+commit: a5d0136
 area: Security
 summary: a listed vault value of 6-9 characters glued to a word by "-" is redacted
 body: |
@@ -16,7 +16,7 @@ body: |
   "acct_<value>") is left, as before. The list builder keeps its three cuts
   (its note tokens are unchanged). Cost: one more regex pass per view; its
   tokens are mostly the third cut's and are looked up once per call.
-tests: "test_redact_vault_short_glued.py (red first at f1b25e78: 7 of 18); test_redact_vault_hashes.py's min-length equivalence covers the new cut"
+tests: 'test_redact_vault_short_glued.py (red first at f1b25e78: 7 of 18); test_redact_vault_hashes.py''s min-length equivalence covers the new cut'
 files:
 - mempalace/redact.py
 - tests/test_redact_vault_short_glued.py

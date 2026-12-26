@@ -18,6 +18,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-26]
+
+
+### Fixed
+
+
+- **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
+  Flow da26f153 (c), row 04f8aa07. A city account number (8 digits) sat in
+  135 drawer runs as "license-<value>". The hash pass cut "license-<value>"
+  as one [A-Za-z0-9_-] token, and the prefix probe reaches only values of
+  10+ characters, so the listed value never matched. The pass now cuts each
+  write a fourth way, runs of letters, digits and "_" (_HASH_ALNUM), so a
+  listed value of 6+ characters between "-" marks is looked up on its own.
+  "_" still joins: an identifier holding a value ("<value>_suffix",
+  "acct_<value>") is left, as before. The list builder keeps its three cuts
+  (its note tokens are unchanged). Cost: one more regex pass per view; its
+  tokens are mostly the third cut's and are looked up once per call.
+
+  *Tests:* test_redact_vault_short_glued.py (red first at f1b25e78: 7 of 18); test_redact_vault_hashes.py's min-length equivalence covers the new cut
+  *Files:* `mempalace/redact.py`, `tests/test_redact_vault_short_glued.py`, `tests/test_redact_vault_hashes.py`
+
+
 ## [2026-12-25]
 
 
