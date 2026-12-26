@@ -2660,9 +2660,10 @@ _PIN_ASCII_BREAK = re.compile("[\v\f\x1c-\x1e]")
 def _pin_view(text: str, letters: bool = True) -> Tuple[str, List[int], List[int]]:
     """The text the PIN pass reads: every decimal digit as its ASCII digit, at the same position (a fullwidth or
     Arabic-Indic digit is one character either way), every line or paragraph separator but "\\n" as a space, and
-    every escape as the one character it spells (an astral one as its surrogate pair; a decimal digit as its ASCII
-    digit), so every matcher reads what an escape spells as it reads plain text (xreview r3 on #812: a digit and
-    glue was a gap to the account run and the reverse form; r4: an escaped "P" hid "PIN"). An escaped quote,
+    every eligible Unicode escape (a "\\uXXXX" escape or a surrogate pair of them) as the one character it spells
+    (an astral one as its surrogate pair; a decimal digit as its ASCII digit), so every matcher reads what an
+    escape spells as it reads plain text (xreview r3 on #812: a digit and glue was a gap to the account run and the
+    reverse form; r4: an escaped "P" hid "PIN"). An escaped quote,
     backslash or control character and a lone surrogate stay escapes, and a placeholder a decoded escape helped make
     is no placeholder (:func:`_pin_unforge`). Returns the view and where it shifts: view index
     ``i`` is text index ``i + shift[k]`` for the last ``k`` with ``at[k] <= i`` (none: ``i``), so a span found in
@@ -2748,18 +2749,19 @@ _PIN_CLOSE = re.compile(r"\]")
 
 
 def _pin_unforge(text: str, at: List[int], shift: List[int], letters: bool = True) -> str:
-    """The view with no placeholder it must not hold. A "[" is read as a plain character, at the same position, when
-    the span from it through the first "]" after it holds a decoded escape and either the view decodes letters or
-    the span is longer than _PIN_PLACEHOLDER_LEN as written. In #812's reading (digits only) a placeholder too long
-    as written is none however short its view (CodeRabbit on #812, review 6507376537: a label of 20 escaped digits
-    is 146 characters written and 46 in the view, so the view held it and the PIN word in it was none; main holds
-    none). In the reading that decodes every escape no placeholder a decoded escape helped make is held, only one
-    written as itself (xreview r5 on #812: "\\u005bredacted code 4821\\u005d" and "[\\u0072edacted code 4821]"
-    held the PIN). A placeholder match is such a span (its body holds no bracket), and an outer "[" reaching the
-    same "]" holds the same decoded escape and is longer still, so it changes too (xreview r6 on #812: with only
-    the matches changed, "\\u005bredacted x \\u005bredacted code 4821]" lost its inner match and its outer one
-    then held the PIN). Linear: the brackets and the decoded positions are walked once each, in order (xreview r2
-    on #818)."""
+    """The view with no placeholder it must not hold. A "[" is read as a plain character, at the same position, when the
+    span from it through the first "]" after it holds a decoded escape and either the view decodes letters or the
+    span is longer than _PIN_PLACEHOLDER_LEN as written. In #812's reading (digits only) a placeholder too long as
+    written is none however short its view (CodeRabbit on #812, review 6507376537: a label of 20 escaped digits is
+    146 characters written and 46 in the view, so the view held it and the PIN word in it was none; main holds
+    none). In the reading that decodes every eligible Unicode escape no placeholder a decoded escape helped make is
+    held, only one written as itself (xreview r5 on #812: "\\u005bredacted code 4821\\u005d" and "[\\u0072edacted
+    code 4821]" held the PIN). A placeholder match is such a span (its body holds no bracket), and an outer "["
+    reaching the same "]" holds the same decoded escape and is longer still, so it changes too (xreview r6 on #812:
+    with only the matches changed, "\\u005bredacted x \\u005bredacted code 4821]" lost its inner match and its outer
+    one then held the PIN). The cursors are linear: the brackets and the decoded positions are walked once each, in
+    order (xreview r2 on #818); in the digits-only reading each qualifying "[" also costs two binary searches of
+    ``at``, so that reading's bracket scan is O(n log n) at worst (xreview r6 on #818)."""
     closes = [m.start() for m in _PIN_CLOSE.finditer(text)]
     if not closes:
         return text
@@ -2975,9 +2977,10 @@ def _pin_text_spans(original: str, letters: bool) -> List[List[int]]:
 
 def _redact_pin_prose(original: str) -> str:
     """Two readings of the line, and every span either takes. The first is #812's: an escape of a decimal digit is
-    its digit, every other escape is held whole and costs the windows nothing. The second, only for a line with an
-    escape, reads every escape as the character it spells (a quote, backslash, control character or lone surrogate
-    stays held), so a PIN word or an account label written with an escaped letter is found (Flow 2b8610af); it
+    its digit, every other escape is held whole and costs the windows nothing. The second, only for a line holding
+    a "\\u" escape, reads every eligible Unicode escape ("\\uXXXX" or a surrogate pair) as the character it spells
+    (a quote, backslash, control character or lone surrogate stays held; "\\/" and the other JSON escapes are not
+    decoded), so a PIN word or an account label written with an escaped letter is found (Flow 2b8610af); it
     reads the line as the plain text it spells, a decoded letter costing what a letter does, and decoding makes no
     held span (:func:`_pin_unforge`, :func:`_pin_identifiers`). So the pass takes everything #812's took (xreview
     r1-r3 on #818: a decoded escape that hid a PIN word, used up a window or made an identifier is read the first
