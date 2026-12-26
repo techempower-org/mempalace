@@ -306,6 +306,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source** ([`3262584`](https://github.com/techempower-org/mempalace/commit/3262584))
+  Drawers filed live (file_conversation_exchange, add_drawer, diary
+  writes) share a source_file and are each chunk 0. The union merger keys
+  a candidate on the resolved drawer id, full path and chunk index (fork
+  PR 731, upstream 83cb12ac), but the hybrid merger's graph arm and RRF
+  fusion still keyed on (source_file_full, chunk_index): a second live
+  drawer of one source was dropped from the graph arm and fused into the
+  first by RRF. The three sites now share one key, _candidate_drawer_key.
+  The graph arm reads the stored chunk row, so it resolves the parent id
+  the vector arm reports (_result_drawer_id) and its hits carry it as
+  drawer_id, as vector hits do; a chunk the vector arm already surfaced
+  is still not re-added, nor is a chunk a hit surfaced without a drawer
+  id: its path blocks the graph row, as on the union arm.
+
+  *Tests:* 9 cases (test_hybrid_graph_dedup.py), 4 red before the fix and 1 red against the shared key alone
+  *Files:* `mempalace/searcher/ranking.py`, `mempalace/searcher/candidates.py`, `mempalace/searcher/sqlite_bm25.py`, `tests/test_hybrid_graph_dedup.py`
+
+
 - **a key literal under source_file, source_path or an id is redacted unless the value is a path, and a conflicting quote tail never hides the next named byte array** ([`d156de0`](https://github.com/techempower-org/mempalace/commit/d156de0))
   Two gaps in the byte-array rule (#746), found by its post-merge review.
   - Identity fields (source_file, source_path, drawer_id, id, ids) skipped the

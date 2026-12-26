@@ -2,7 +2,7 @@ seq: 249
 id: hybrid-graph-dedup-key
 date: '2026-12-20'
 bucket: Fixed
-commit: HEAD
+commit: '3262584'
 area: Search
 summary: The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source
 body: |
@@ -18,8 +18,7 @@ body: |
   drawer_id, as vector hits do; a chunk the vector arm already surfaced
   is still not re-added, nor is a chunk a hit surfaced without a drawer
   id: its path blocks the graph row, as on the union arm.
-tests: 9 cases (test_hybrid_graph_dedup.py), 4 red before the fix and 1
-  red against the shared key alone
+tests: 9 cases (test_hybrid_graph_dedup.py), 4 red before the fix and 1 red against the shared key alone
 files:
 - mempalace/searcher/ranking.py
 - mempalace/searcher/candidates.py
