@@ -2551,10 +2551,12 @@ def _write_prepared(
     broad order ``process_file`` uses once it has chunks in hand: already-mined
     skip check, ``mine_lock``, post-lock re-check, stale-drawer purge, novelty
     tag, batched ``assert_no_collisions`` + ``collection.upsert``, then the
-    closet build. It differs from ``process_file`` (xreview r4 on #815; row
-    4edd1f72): a batch whose upsert raises leaves the earlier batches stored
-    (no failed-mine cleanup by the ids the run created), the drawers carry no
-    ``chunk_total``, and the closets are purged only when new drawers went in.
+    closet build. A batch whose upsert raises is cleaned up as in
+    ``process_file`` (row 4edd1f72): the ids this run created are deleted,
+    then the source's other rows by literal ``source_key``, then its closets,
+    and the error is raised; every drawer carries ``chunk_total``. It still
+    differs in one way: on success the closets are purged only when new
+    drawers went in.
 
     MUST be called from a single thread (the main thread). Every embedding
     forward pass happens inside the ``upsert`` calls below, so serializing
@@ -2606,38 +2608,71 @@ def _write_prepared(
 
         drawers_added = 0
         all_metas: list = []
-        for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
-            batch_docs: list = []
-            batch_ids: list = []
-            batch_metas: list = []
-            for chunk in chunks[batch_start : batch_start + DRAWER_UPSERT_BATCH_SIZE]:
-                drawer_id = make_drawer_id_from_chunk(wing, room, source_file, chunk["chunk_index"])
-                batch_docs.append(chunk["content"])
-                batch_ids.append(drawer_id)
-                batch_metas.append(
-                    _build_drawer_metadata(
-                        wing,
-                        room,
-                        source_file,
-                        chunk["chunk_index"],
-                        agent,
-                        chunk["content"],
-                        prepared.source_mtime,
-                        line_start=chunk.get("line_start"),
-                        line_end=chunk.get("line_end"),
-                        content_date=prepared.content_date,
-                        novelty_tag=file_novelty_tag,
+        written_ids: list = []
+        try:
+            for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
+                batch_docs: list = []
+                batch_ids: list = []
+                batch_metas: list = []
+                for chunk in chunks[batch_start : batch_start + DRAWER_UPSERT_BATCH_SIZE]:
+                    drawer_id = make_drawer_id_from_chunk(
+                        wing, room, source_file, chunk["chunk_index"]
                     )
+                    batch_docs.append(chunk["content"])
+                    batch_ids.append(drawer_id)
+                    batch_metas.append(
+                        _build_drawer_metadata(
+                            wing,
+                            room,
+                            source_file,
+                            chunk["chunk_index"],
+                            agent,
+                            chunk["content"],
+                            prepared.source_mtime,
+                            line_start=chunk.get("line_start"),
+                            line_end=chunk.get("line_end"),
+                            content_date=prepared.content_date,
+                            novelty_tag=file_novelty_tag,
+                            chunk_total=len(chunks),
+                        )
+                    )
+                assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
+                batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
+                # recorded before the call, and only the ids absent before it, as in process_file
+                present = set(collection.get(ids=batch_ids, include=[])["ids"])
+                written_ids.extend(i for i in batch_ids if i not in present)
+                collection.upsert(
+                    documents=batch_docs,
+                    ids=batch_ids,
+                    metadatas=batch_metas,
                 )
-            assert_no_collisions(list(zip(batch_ids, batch_metas)), collection)
-            batch_metas = carry_from_snapshot(judged, batch_ids, batch_docs, batch_metas)
-            collection.upsert(
-                documents=batch_docs,
-                ids=batch_ids,
-                metadatas=batch_metas,
-            )
-            drawers_added += len(batch_docs)
-            all_metas.extend(batch_metas)
+                drawers_added += len(batch_docs)
+                all_metas.extend(batch_metas)
+        except Exception:
+            # The same compensation as process_file (row 4edd1f72): an earlier
+            # batch's drawers carry the source's current mtime, so left behind
+            # they would let the next mine take the incomplete file as mined.
+            # The source lock keeps this from reaching another miner's work.
+            if written_ids:
+                try:
+                    collection.delete(ids=written_ids)
+                except Exception:
+                    logger.warning(
+                        "Failed to delete this run's drawers by id after upsert error for %s",
+                        source_file,
+                        exc_info=True,
+                    )
+            try:
+                _purge_source(collection, source_file)
+            except Exception:
+                logger.warning(
+                    "Failed to clean partial drawers after upsert error for %s",
+                    source_file,
+                    exc_info=True,
+                )
+            if closets_col:
+                purge_file_closets(closets_col, source_file)
+            raise
 
         if closets_col and drawers_added > 0:
             drawer_ids = [
