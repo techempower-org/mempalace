@@ -4947,6 +4947,231 @@ def test_escaped_digits_are_one_character_to_every_matcher(line):
     assert _redact_pin_prose(out) == out
 
 
+# xreview r4 on #812 (finding 1): an escaped letter, space or punctuation in a PIN word or an account label is that
+# character, so the cue and the label are found
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Account number: 123456; \\u0050IN: 4821"}',
+        '{"text":"\\u0041ccount number: 123456; PIN: 4821"}',
+        '{"text":"Your P\\u0049N\\u003a\\u00204821"}',
+        '{"text":"Your \\u0050\\u0049\\u004e is 4821"}',
+    ],
+    ids=["escaped-P", "escaped-account-A", "escaped-I-colon-space", "every-letter-escaped"],
+)
+def test_escaped_letters_of_a_cue_are_letters(line):
+    import json
+    import unicodedata
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    left = "".join(str(unicodedata.decimal(c)) for c in json.loads(out)["text"] if c.isdecimal())
+    assert left == "", f"digits survive: {left}"
+    assert _redact_pin_prose(out) == out
+
+
+# xreview r5 on #812 (finding 1): what the view decodes never makes a placeholder or an identifier, whose digits the
+# pass would keep: only one written as itself is held
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is \\u005bredacted code 4821\\u005d"}',
+        '{"text":"Your PIN is [\\u0072edacted code 4821]"}',
+        '{"text":"Your PIN is [redacted code \\u0034821]"}',
+        '{"text":"Your PIN is [redacted code 4821\\u005d"}',
+        # xreview r6 on #812: neutralizing an inner forged placeholder must not expose an outer one
+        '{"text":"Your PIN is \\u005bredacted x \\u005bredacted code 4821]"}',
+        '{"text":"Your PIN is [redacted x [\\u0072edacted code 4821]"}',
+        '{"text":"PIN 4821\\u0031a1b2c3d4e5f6"}',
+        # xreview r1 on #818: a decoded escape in a drawer reference's prefix made the token after it its hash
+        '{"text":"PIN drawer_a_b\\u005f4821abcdefab"}',
+        '{"text":"PIN \\u0064rawer_a_b_4821abcdefab"}',
+        # CodeRabbit on #818 (review 6514233593): since #812's placeholder tightening "[redacted code 4821]" is no
+        # placeholder at all, so the cases above hold even without the unforge; a vault form is one the pass holds
+        '{"text":"Your PIN is [\\u0072edacted vault acct-4821]"}',
+        '{"text":"Your PIN is [redacted vault acct-\\u0034821]"}',
+    ],
+    ids=[
+        "escaped-brackets",
+        "escaped-letter-in-brackets",
+        "escaped-digit-in-brackets",
+        "escaped-closing-bracket",
+        "nested-escaped-brackets",
+        "nested-literal-outer",
+        "escaped-digit-in-hash",
+        "escaped-drawer-separator",
+        "escaped-letter-in-drawer",
+        "escaped-letter-in-vault-form",
+        "escaped-digit-in-vault-label",
+    ],
+)
+def test_a_decoded_escape_never_makes_a_held_span(line):
+    import json
+    import re
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    text = json.loads(out)["text"]
+    assert not re.search(r"4821|\b48211", text), f"digits survive: {text}"
+    assert _redact_pin_prose(out) == out
+
+
+def test_a_placeholder_written_as_itself_stays_held():
+    """The control: a placeholder in the text (one an earlier pass wrote) is held, its label digits kept."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Your PIN is [redacted vault acct-4821] ok"}'
+    assert _redact_pin_prose(line) == line
+    # and in a line whose other escapes the view decodes
+    line = '{"text":"Caf\\u00e9: your PIN is [redacted vault acct-4821] ok"}'
+    assert _redact_pin_prose(line) == line
+
+
+def test_a_drawer_reference_written_as_itself_stays_beside_decoded_escapes():
+    """The control for the drawer-prefix case: a drawer reference written as itself keeps its hash whole, also
+    in a line whose other escapes the view decodes."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Caf\\u00e9: PIN drawer_a_b_4821abcdefab"}'
+    assert "drawer_a_b_4821abcdefab" in _redact_pin_prose(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is ' + "\\u0078" * 200 + ' 4821."}',
+        '{"text":"4821 ' + "\\u00e9" * 200 + ' is your PIN"}',
+        '{"text":"Your PIN is ' + "\\u0078" * 10000 + '4821."}',
+    ],
+    ids=["after", "before", "after-10000"],
+)
+def test_a_decoded_escape_costs_the_window_nothing(line):
+    """xreview r2 on #818: at #812's head a letter escape is held and costs nothing, so the window reaches past any
+    number of them; decoding it for the cue must not make it content the window pays for."""
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+def test_an_account_pairs_across_decoded_escapes():
+    """The pairing walk counts decoded escapes as the windows do: free. The account is two paragraphs past the
+    PIN's window, so only the pairing reaches it; with the escapes charged it would be 250 characters of content
+    away, past the pairing's 200."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = (
+        '{"text":"Your PIN is 4821.\\n\\nA\\n\\nB\\n\\n'
+        + "\\u0078" * 250
+        + ' Account number: 123456789"}'
+    )
+    out = _redact_pin_prose(line)
+    assert "123456789" not in out
+    # the control: the same line with the escapes written as letters keeps the account (it is no PIN's)
+    written = line.replace("\\u0078", "x")
+    assert "123456789" in _redact_pin_prose(written)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"PIN\\u0078: 4821"}',
+        '{"text":"Your PIN\\u0073 4821"}',
+        '{"text":"Account number\\u0078: 123456789, PIN 4821"}',
+    ],
+    ids=["glued-after-pin", "glued-plural", "glued-after-label"],
+)
+def test_a_decoded_letter_never_hides_what_the_held_escape_showed(line):
+    """xreview r3 on #818: at #812's head a letter escape glued to a PIN word is held, and the word ends there; read
+    as its letter ("PINx") it would hide the word. The pass reads the line both ways and takes what either takes."""
+    import re
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert not re.search(r"4821|123456789", out), out
+    assert _redact_pin_prose(out) == out
+
+
+def test_decoded_account_labels_before_a_pin_scale_linearly(scales_linearly):
+    """xreview r3 on #818: many account labels written in escapes before one PIN word; each label's pairing walk to
+    the PIN must stay bounded."""
+    from mempalace.redact import _redact_pin_prose
+
+    label = "\\u0041\\u0063\\u0063\\u006f\\u0075\\u006e\\u0074 \\u006e\\u0075\\u006d\\u0062\\u0065\\u0072: 123456 "
+    scales_linearly(lambda n: '{"text":"' + label * n + 'PIN"}', _redact_pin_prose, n=1_000)
+
+
+@pytest.mark.parametrize("control", ["\\u0080", "\\u009f", "\\u0085"])
+def test_an_escaped_c1_control_stays_held(control):
+    """xreview r4 on #818: every control character stays a held escape in the reading that decodes escapes, C1
+    (U+0080-U+009F) as well as C0, so it costs the window nothing and the PIN after an escaped PIN word goes."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"\\u0050IN: ' + control * 1000 + ' 4821"}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+def test_hash_like_tokens_with_decoded_escapes_scale_linearly(scales_linearly):
+    """xreview r4 on #818: many hex-like tokens holding a decoded escape after a PIN word; the identifier scan walks
+    the decoded positions once."""
+    from mempalace.redact import _redact_pin_prose
+
+    scales_linearly(
+        lambda n: '{"text":"PIN ' + "4821\\u00611b2c3d4e5f6 " * n + '"}', _redact_pin_prose, n=2_000
+    )
+
+
+def test_an_escaped_line_separator_is_a_separator():
+    """An escaped U+2028 spells a line separator, which costs nothing in the windows, as a raw one does."""
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"Your PIN is ' + "\\u2028" * 161 + '4821."}'
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    assert _redact_pin_prose(out) == out
+
+
+# a held escape costs nothing in the windows; read as a quote, a backslash or a control character it would cost
+# content, or (an escaped backslash and "n") end a paragraph, and the PIN past it would stay
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"text":"Your PIN is ' + "\\u0022" * 161 + '4821."}',
+        '{"text":"Your PIN is ' + "\\u005c" * 161 + '4821."}',
+        '{"text":"Your PIN is ' + "\\u0001" * 161 + '4821."}',
+        '{"text":"Your PIN is below\\u005cn\\u005cnnote\\u005cn\\u005cn4821."}',
+    ],
+    ids=["quotes", "backslashes", "controls", "backslash-n-paragraphs"],
+)
+def test_held_escapes_cost_nothing_and_end_no_paragraph(line):
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    out = _redact_pin_prose(line)
+    assert "4821" not in out
+    json.loads(out)
+
+
+def test_an_escaped_quote_backslash_or_control_stays_held():
+    """Decoding stops at what would change how the line reads: an escaped quote, backslash or control character
+    stays an escape, so the line still parses and nothing is cut into."""
+    import json
+
+    from mempalace.redact import _redact_pin_prose
+
+    line = '{"text":"PIN\\u0022 4821 \\u005c \\u000a ok"}'
+    out = _redact_pin_prose(line)
+    json.loads(out)
+    assert "4821" not in out and "\\u0022" in out and "\\u005c" in out and "\\u000a" in out
+
+
 # xreview r3 on #812 (finding 3): each take widened to its number walked the whole numeric-looking run again, so an
 # object-shaped line of many dotted ones cost n x run
 def test_number_widening_walks_a_numeric_run_once():
@@ -4995,13 +5220,14 @@ def test_a_raw_line_separator_inside_a_json_string_keeps_the_line_jsonl():
     json.loads(out)
 
 
-def test_a_non_digit_escape_and_a_lone_surrogate_are_held():
-    """Only an escape of a decimal digit is read as a digit: a lone high surrogate, a low one, and a letter stay."""
+def test_a_lone_surrogate_escape_is_held():
+    """A lone high or low surrogate spells no character: it stays an escape (xreview r5 on #812, finding 5)."""
     import json
 
-    from mempalace.redact import _redact_pin_prose
+    from mempalace.redact import _pin_view, _redact_pin_prose
 
-    line = '{"text":"note \\ud835 and \\udfd2 and \\u0041 stay"}'
+    line = '{"text":"note \\ud835 and \\udfd2 stay"}'
+    assert _pin_view(line)[0] == line
     assert _redact_pin_prose(line) == line
     json.loads(line)
 
