@@ -93,4 +93,4 @@ renders inside the block, after spellcheck, exactly as it stands in the
 transcript minus the leading ``> `` marker.
 
 A format with no role record (a plain ``>``-quoted text file) leaves the
-list empty.
+list empty with ``had_roles`` False.

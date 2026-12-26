@@ -1,10 +1,10 @@
-seq: 213
+seq: 254
 id: rule-candidates
 date: '2026-11-23'
 bucket: Added
 commit: HEAD
 area: Mining
-summary: the convo miner lists user lines that read as standing rules for review; `mempalace rules --since` prints them
+summary: The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them
 body: |
   A rule said once in a session ("we should use the good dragon voices") sat
   in the palace verbatim with no memory, no CLAUDE.md line and no hook, and a

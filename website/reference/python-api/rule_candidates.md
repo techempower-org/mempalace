@@ -70,7 +70,8 @@ def rule_lines(user_messages: Iterable[str]) -> list
 Return every line of the user's messages that reads as a standing rule.
 
 Each line is returned as it stands in the transcript: the first line of a
-message carries the ``> `` marker, the later lines are bare.
+message carries the ``> `` marker, the later lines are bare. Lines inside
+a complete harness-injected block are not the user's and are skipped.
 
 ### `memory_slugs`
 
@@ -101,8 +102,9 @@ gathered while the file was normalized. With it, every line of every user
 message is checked and an assistant blockquote is never taken for the
 user's; a candidate is listed only when one of ``items`` holds it, so an
 unchanged drawer, or a sensitive chunk planned out of the pass, is never
-listed. Empty or ``None`` (a format with no role record) falls back to
-the ``>`` lines of the chunks.
+listed. ``None``, or an empty list whose ``had_roles`` is unset (a format
+with no role record), falls back to the ``>`` lines of the chunks; an
+empty list with ``had_roles`` set (no user turn at all) lists nothing.
 
 Returns the number of entries written. Never raises.
 
