@@ -57,8 +57,8 @@ from .palace import (
     get_collection,
     mine_lock,
     mine_palace_lock,
-    purge_closet_tail,
     purge_file_closets,
+    purge_stored_form_llm_closets,
     upsert_closet_lines,
 )
 
@@ -366,7 +366,10 @@ def _regenerate_closets_owned(
             purge_file_closets(
                 closets_col, source, source_key=group[1] if group[0] == "key" else None
             )
-            written = upsert_closet_lines(
+            # This run's own closets are written under the stored source_file and, on a redacted path, keyed from
+            # it: the last run's are found by that key, in any wing or room (CodeRabbit 5058911973, Oracle r2 on #822).
+            purge_stored_form_llm_closets(closets_col, source)
+            upsert_closet_lines(
                 closets_col,
                 closet_id_base,
                 lines,
@@ -382,10 +385,6 @@ def _regenerate_closets_owned(
                     "normalize_version": NORMALIZE_VERSION,
                 },
             )
-            # These closets are stored under the drawers' stored source_file, so on a redacted path the write
-            # boundary keys them from that form and the purge by the drawers' key above misses them: a shorter
-            # rewrite would leave the last run's higher-numbered closets (CodeRabbit 5058911973 on #822).
-            purge_closet_tail(closets_col, closet_id_base, written, source)
 
         processed += 1
         n_topics = len(parsed.get("topics", []))

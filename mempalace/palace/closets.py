@@ -250,34 +250,53 @@ def purge_file_closets(closets_col, source_file: str, source_key: str = None) ->
         logger.debug("Closet purge failed for %s", source_file, exc_info=True)
 
 
-def purge_closet_tail(closets_col, closet_id_base, written: int, source_file: str) -> None:
-    """Delete the numbered closets past ``written`` at ``closet_id_base``, the tail a shorter rewrite at these
-    deterministic ids leaves, while each next one is held and stored under ``source_file``.
+def purge_stored_form_llm_closets(closets_col, stored_source_file: str, page: int = 1000) -> None:
+    """Delete the LLM-generated closets keyed from ``stored_source_file``, the path as a drawer stores it, in any
+    wing or room.
 
-    For a caller whose closets are keyed from the stored path, not the path as mined: closet regeneration writes
-    them under a drawer's stored source_file, so on a redacted path :func:`purge_file_closets` by the drawers' key
-    does not select them (CodeRabbit 5058911973 on #822). Only the ids this write numbers are read, one at a time,
-    from ``written + 1``; the first id not held, or held under another stored path, ends the purge. The stored path
-    alone, which other paths can share, never selects a row here.
+    Closet regeneration writes its closets under the drawers' stored source_file, so on a redacted path the write
+    boundary keys them from that stored form, not from the path as mined. :func:`purge_file_closets` by the drawers'
+    key does not select them. Call this before a regeneration writes, so that neither a shorter rewrite's numbered
+    tail nor the closets of a wing or room the drawers have left survive (CodeRabbit 5058911973 and Oracle round 2
+    on #822). Only rows whose ``generated_by`` starts with ``llm:`` go: those keyed from the stored path, and keyless
+    legacy ones stored under it exactly. Together these cover the LLM closets main's stored-path delete reached. A
+    keyless legacy row under a placeholder path is otherwise left as an unknown file's (xreview r5 on #815), but an
+    LLM closet is derived, and the regeneration that drops it writes this file's again.
     """
-    from mempalace.backends.judged import _rows
-
-    n = written + 1
     try:
-        while True:
-            closet_id = f"{closet_id_base}_{n:02d}"
-            ids, _docs, metas = _rows(closets_col.get(ids=[closet_id], include=["metadatas"]))
-            if (
-                not ids
-                or ids[0] != closet_id
-                or not metas
-                or (metas[0] or {}).get("source_file") != source_file
-            ):
-                return
-            closets_col.delete(ids=[closet_id])
-            n += 1
+        from mempalace.backends.judged import _rows
+        from mempalace.ids import source_key
+
+        def llm(m):
+            return str((m or {}).get("generated_by", "")).startswith("llm:")
+
+        doomed: list = []
+        reads = [
+            ({"source_key": source_key(stored_source_file)}, llm),
+            # keyless legacy LLM closets under the stored path itself, as main's stored-path delete reached them
+            (
+                {"source_file": stored_source_file},
+                lambda m: llm(m) and (m or {}).get("source_key") is None,
+            ),
+        ]
+        for where, mine in reads:
+            offset = 0
+            while True:
+                ids, _docs, metas = _rows(
+                    closets_col.get(where=where, include=["metadatas"], limit=page, offset=offset)
+                )
+                if len(metas) != len(ids):
+                    raise ValueError("stored-form closet ids: metadata does not line up with ids")
+                doomed += [i for i, m in zip(ids, metas) if mine(m) and i not in doomed]
+                if len(ids) < page:
+                    break
+                offset += page
+        if doomed:
+            closets_col.delete(ids=doomed)
     except Exception:
-        logger.debug("Closet tail purge failed for %s", source_file, exc_info=True)
+        logger.debug(
+            "Stored-form LLM closet purge failed for %s", stored_source_file, exc_info=True
+        )
 
 
 def upsert_closet_lines(closets_col, closet_id_base, lines, metadata):
