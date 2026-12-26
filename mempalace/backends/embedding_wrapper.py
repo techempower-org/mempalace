@@ -133,6 +133,9 @@ class EmbeddingCollection(BaseCollection):
     wrapper computes vectors locally before delegating to the backend.
     """
 
+    # its writes call the backend's, which keeps the source keys this boundary set (#815)
+    _write_delegate = "_inner"
+
     def __init__(self, inner: BaseCollection):
         self._inner = inner
 

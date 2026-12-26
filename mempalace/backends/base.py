@@ -13,8 +13,11 @@ registry-ready ABC. Embedder injection, maintenance hooks, and the full
 conformance suite land in follow-up PRs.
 """
 
+import contextlib
+import contextvars
 import functools
 import inspect
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import ClassVar, Optional, Protocol, runtime_checkable
@@ -495,7 +498,91 @@ def _redacting_write(fn):
         # check the patterns even with nothing to scan: a broken config fails every write.
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()  # a default argument is written too
-        for name, redact in (("documents", redact_documents), ("metadatas", redact_metadatas)):
+
+        # Each row's owner (xreview r3-r5 on #815): a row passed down by an enclosing write on this very store or
+        # on the collection that wraps it (its write calling this one), exactly as that write sent it (same id, key
+        # and stored path), keeps that key; any other row the store holds keeps the store's key, whatever this write
+        # gives it; any other row is keyed from the path it is given. A key the caller passes is never taken.
+        enclosing = _SOURCE_KEYED.get()
+        forced = (
+            enclosing[1]
+            if enclosing is not None and any(target is self for target in enclosing[0])
+            else None
+        )
+        if "ids" in explicit:
+            ids = bound.arguments.get("ids")
+        else:
+            ids = (bound.arguments.get(var_keyword) or {}).get("ids") if var_keyword else None
+        ids = [ids] if isinstance(ids, str) else (list(ids) if ids is not None else None)
+        keys: dict = {}
+
+        def keyed_redacted(metadatas):
+            if metadatas is None:
+                return redact_metadatas(metadatas)
+            rows = [metadatas] if isinstance(metadatas, dict) else list(metadatas)
+            if ids is not None and len(rows) != len(ids):
+                # a row with no metadata here is a row this boundary cannot key: the write fails, as Chroma's does
+                raise ValueError(
+                    f"{fn.__name__}: {len(rows)} metadatas for {len(ids)} ids "
+                    "(metadatas and documents must have the same length as ids)"
+                )
+            passed_down = {}  # id -> the key the enclosing write sent it with
+            settled = set()  # the ids whose stored owner the enclosing write already read
+            for rid, meta in zip(ids or [], rows):
+                sent = (forced or {}).get(rid)
+                if (
+                    sent is not None
+                    and isinstance(meta, dict)
+                    and (meta.get("source_key"), meta.get("source_file")) == sent[:2]
+                ):
+                    passed_down[rid] = sent[0]
+                    if sent[2]:
+                        settled.add(rid)
+            # The store's owner of a row it holds stays (xreview r4-r5 on #815): an upsert or update reads every row
+            # that names a source and whose owner no enclosing write has read. A row naming no source is never
+            # given a key here, and the caller's is dropped: every backend's update merges into the stored row (the
+            # contract, BaseCollection.update), so its key stays; an upsert on a replacing backend drops the row's
+            # source_file and key together, as main drops the path, and no purge or mined check reaches it. An add
+            # reads none: no backend's add replaces a held row by itself (Chroma ignores the id, postgres does
+            # nothing on conflict, sqlite_exact refuses it), and pgvector's and qdrant's add call their own upsert.
+            need = [
+                rid
+                for rid, meta in zip(ids or [], rows)
+                if fn.__name__ != "add"
+                and rid not in settled
+                and isinstance(meta, dict)
+                and isinstance(meta.get("source_file"), str)
+            ]
+            stored = _stored_source_keys(self, need)
+            restoring = _RESTORING_SOURCE_KEYS.get()
+            restored = (
+                {
+                    rid: meta["source_key"]
+                    for rid, meta in zip(ids or [], rows)
+                    if isinstance(meta, dict) and _is_source_key(meta.get("source_key"))
+                }
+                if restoring
+                else {}
+            )
+            # the rows read above, never the caller's object again: a one-shot iterator is spent by now
+            # (CodeRabbit on #815, 5055843965); a single dict stays a dict
+            out = redact_metadatas(
+                _with_source_keys(
+                    metadatas if isinstance(metadatas, dict) else rows,
+                    ids,
+                    stored,
+                    passed_down,
+                    restored=restored,
+                    restoring=restoring,
+                )
+            )
+            read = set(need) | settled
+            for rid, meta in zip(ids or [], [out] if isinstance(out, dict) else list(out)):
+                if isinstance(meta, dict):
+                    keys[rid] = (meta.get("source_key"), meta.get("source_file"), rid in read)
+            return out
+
+        for name, redact in (("documents", redact_documents), ("metadatas", keyed_redacted)):
             if name in explicit:
                 bound.arguments[name] = redact(bound.arguments[name])
             elif var_keyword and name in bound.arguments.get(var_keyword, {}):
@@ -506,10 +593,133 @@ def _redacting_write(fn):
                 }
             else:
                 redact(None)
-        return fn(*bound.args, **bound.kwargs)
+        # the rows as this write sends them, for the write it delegates to: this store's own (an add calling its
+        # upsert) or the wrapped collection's; a write to any other store inherits nothing
+        delegate = getattr(type(self), "_write_delegate", None)
+        targets = (self, getattr(self, delegate)) if delegate else (self,)
+        token = _SOURCE_KEYED.set((targets, keys))
+        try:
+            return fn(*bound.args, **bound.kwargs)
+        finally:
+            _SOURCE_KEYED.reset(token)
 
     write.__redacts_secrets__ = True
     return write
+
+
+# Source identity (row c06dd30a; Sen 02:41). A write stores source_file as the write boundary redacts it, so a
+# path holding a PIN cue ("PIN 1234 notes.md") is stored rewritten, and two paths can share that stored form. So
+# every row with a source_file also gets source_key, the sha256 of the path as the miner knew it, set here before
+# redaction; the boundary keeps it verbatim (mempalace.redact). Deletes and the mined check select by it,
+# literally. A row's key comes from one of three places, never from the caller (xreview r3-r5 on #815): the
+# enclosing write that sent this row down as it arrives, when that write is on this store (a backend's add calling
+# its own upsert) or on the collection wrapping it (EmbeddingCollection's write calls its backend's, whose metadata
+# is already redacted), so this holds (those stores, id -> (key, stored path, whether that write read the row's
+# stored owner)) for the rows that write sent. The store's key, for a row it holds with one, comes first, whatever
+# the write gives it (a row's id comes from its file's path); then the enclosing write's; then the row's own path.
+_SOURCE_KEYED: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar(
+    "mempalace_source_keyed", default=None
+)
+
+# Repair's trusted route (CodeRabbit on #815, 5056172720). A rebuild writes every row again from its own snapshot
+# into a new collection, which holds no keys, so the ordinary rule would key a row from its stored (redacted)
+# source_file and lose the key of the path it was mined under. Inside this route only, a row's own well-formed
+# snapshot key is kept when the store holds none for it, and a keyless row under a path holding a redaction
+# placeholder stays unkeyed (a legacy row of an unknown file). Ordinary writes never take a caller's key; only
+# mempalace.repair enters this route, through _restores_source_keys.
+_RESTORING_SOURCE_KEYS: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "mempalace_restoring_source_keys", default=False
+)
+_SOURCE_KEY_FORM = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_source_key(value) -> bool:
+    return isinstance(value, str) and _SOURCE_KEY_FORM.fullmatch(value) is not None
+
+
+@contextlib.contextmanager
+def _restoring_source_keys():
+    token = _RESTORING_SOURCE_KEYS.set(True)
+    try:
+        yield
+    finally:
+        _RESTORING_SOURCE_KEYS.reset(token)
+
+
+def _restores_source_keys(fn):
+    """Run ``fn`` (a repair rebuild that writes rows again from their snapshot) inside the trusted route."""
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _restoring_source_keys():
+            return fn(*args, **kwargs)
+
+    return run
+
+
+def _stored_source_keys(collection, ids) -> dict:
+    """``id -> source_key`` the store holds, for those of ``ids`` it holds: None for a row it holds with no key (a
+    legacy row). A collection not created yet holds no rows (a new palace's first write: qdrant and pgvector create
+    it on that write). Any other failed read fails the write: a row is never re-keyed by guess."""
+    if not ids:
+        return {}
+    try:
+        got = collection.get(ids=list(ids), include=["metadatas"])
+    except CollectionNotInitializedError:
+        return {}
+    found_ids, metas = got["ids"], got["metadatas"] or []
+    return {
+        rid: meta.get("source_key") if isinstance(meta.get("source_key"), str) else None
+        for rid, meta in zip(found_ids, metas)
+        if isinstance(meta, dict)
+    }
+
+
+def _with_source_keys(
+    metadatas, ids=None, stored=None, forced=None, keys=None, *, restored=None, restoring=False
+):
+    """The metadatas with each row's source_key set from ``stored``, ``restored``, ``forced`` or its own
+    source_file, in that order; a row with none of these carries no key, and so does a row ``stored`` holds with no
+    key (None there), or any row while ``restoring`` (repair's trusted route), whose source_file holds a redaction
+    placeholder. ``restored`` is ``id -> key`` from the rows' own snapshot, given only on that route. ``keys``
+    (when given) collects ``id -> key`` per row."""
+    from ..ids import source_key
+    from ..redact import holds_redaction
+
+    stored, forced, restored = stored or {}, forced or {}, restored or {}
+
+    def keyed(index, meta):
+        if not isinstance(meta, dict):
+            return meta
+        rid = ids[index] if ids is not None and index < len(ids) else None
+        held = rid is not None and rid in stored
+        path = meta.get("source_file")
+        if held and stored[rid] is not None:
+            key = stored[rid]
+        elif rid is not None and rid in restored:
+            key = restored[rid]
+        elif (held or restoring) and isinstance(path, str) and holds_redaction(path):
+            # a legacy row (held, no key) written again under a placeholder path stays an unknown file's: its key
+            # is never made from that path, which a file literally named so would then own (xreview r6 on #815)
+            key = None
+        elif rid is not None and rid in forced:
+            key = forced[rid]
+        elif isinstance(meta.get("source_file"), str):
+            key = source_key(meta["source_file"])
+        else:
+            key = None
+        if rid is not None and keys is not None:
+            keys[rid] = key
+        out = {k: v for k, v in meta.items() if k != "source_key"}
+        if key is not None:
+            out["source_key"] = key
+        return out
+
+    if isinstance(metadatas, dict):
+        return keyed(0, metadatas)
+    if isinstance(metadatas, (list, tuple)):
+        return [keyed(i, m) for i, m in enumerate(metadatas)]
+    return metadatas
 
 
 class BaseCollection(ABC):
@@ -520,6 +730,9 @@ class BaseCollection(ABC):
     # True when upsert itself carries the judged keys stored at write time (#639; postgres does it
     # in its INSERT statement). The default update() then copies none of them from its earlier read.
     _upsert_carries_judged = False
+    # The attribute holding the collection this one's writes delegate to (a wrapper's backend), if any: only that
+    # collection's write, or this one's own, inherits the source keys this one's write set (xreview r5 on #815).
+    _write_delegate: Optional[str] = None
 
     def __init_subclass__(cls, **kwargs):
         # Every backend's writes redact secrets before they run, so no caller can skip it

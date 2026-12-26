@@ -36,6 +36,7 @@ from mempalace.miner import (
     resolve_project_root,
     scan_single_file,
 )
+from mempalace.ids import source_key
 from mempalace.palace import NORMALIZE_VERSION
 
 
@@ -294,14 +295,14 @@ def test_mine_single_file_takes_the_wing_from_the_projects_config(single_file_pr
 
 
 def test_mine_single_file_replaces_existing_drawers_for_that_path(single_file_project):
-    """The REPLACE path: delete by source_file, then re-add."""
+    """The REPLACE path: delete by the file's source_key (row c06dd30a; Sen 02:41), then re-add."""
     root, target = single_file_project
     collection = _RecordingCollection()
 
     _mine_one(target, root, collection)
 
-    assert {"source_file": str(target.resolve())} in collection.delete_calls, (
-        "a re-mine must purge the file's stale drawers by absolute source_file "
+    assert {"source_key": source_key(str(target.resolve()))} in collection.delete_calls, (
+        "a re-mine must purge the file's stale drawers by the key of its absolute path "
         "before inserting the fresh chunks; otherwise the old chunks survive "
         "as orphans and search keeps returning the pre-edit text"
     )
@@ -313,8 +314,12 @@ def test_mine_single_file_leaves_siblings_alone(single_file_project):
 
     _mine_one(target, root, collection)
 
-    touched = {call["source_file"] for call in collection.delete_calls if call}
-    assert touched == {str(target.resolve())}
+    touched = {
+        call.get("source_key") or call.get("source_file")
+        for call in collection.delete_calls
+        if call
+    }
+    assert touched == {source_key(str(target.resolve()))}
     sources = {meta["source_file"] for meta in collection.written_metadatas()}
     assert str((root / "references" / "other.md").resolve()) not in sources
 
@@ -358,7 +363,7 @@ def test_mine_single_file_remines_after_the_file_changes(single_file_project):
     _mine_one(target, root, collection)
 
     assert collection.upsert_calls, "a changed file must be re-mined"
-    assert {"source_file": str(target.resolve())} in collection.delete_calls
+    assert {"source_key": source_key(str(target.resolve()))} in collection.delete_calls
 
 
 def test_mine_single_file_dry_run_writes_nothing(single_file_project, capsys):

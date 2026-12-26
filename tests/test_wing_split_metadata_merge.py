@@ -16,6 +16,7 @@ import pytest
 
 from mempalace.backends import PalaceRef
 from mempalace.config import MempalaceConfig
+from mempalace.ids import source_key
 from mempalace.wing_split import plan_split, save_split_plan
 
 _SRC = "/Users/test/.claude/projects/-Users-test-acme-portal/session.jsonl"
@@ -69,7 +70,13 @@ def test_backend_update_merges_partial_metadata(tmp_path, backend_name):
             embeddings=[[1.0, 0.0]],
         )
         drawers.update(ids=["d1"], metadatas=[{"wing": "portal", "last_modified": "now"}])
-        assert _by_id(drawers)["d1"] == {**_RICH, "wing": "portal", "last_modified": "now"}
+        # every written row naming a source_file carries its key (#815), kept through the merge
+        assert _by_id(drawers)["d1"] == {
+            **_RICH,
+            "wing": "portal",
+            "last_modified": "now",
+            "source_key": source_key(_SRC),
+        }
     finally:
         backend.close()
 
