@@ -24,6 +24,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **each drawer keeps the sha256 of its source path; mining reaches only that file's rows** ([`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e))
+  The write boundary redacts metadata, source_file included, so a path whose
+  name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
+  operation that then selected by the path as the miner knows it missed those
+  rows: a failed mine left its first batches searchable, file_already_mined
+  never saw the file as mined (it was mined again every run), a re-mine kept
+  a shrunk file's obsolete tail, and the collision guard refused a re-mine of
+  the file (row c06dd30a; CodeRabbit on #812). Two paths can share one stored
+  form ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a stored form is no
+  identity (xreview r1-r2 on #815). One model (Sen 02:41): the write boundary
+  stores source_key = sha256 of the path as the miner knew it on every
+  drawer with a source_file (mempalace.ids.source_key), before redaction, and
+  redaction keeps a 64-hex source_key verbatim. A row's key comes from an
+  enclosing write that sent the row down as it arrives, same key and stored
+  path, when that write is on the same store (a backend's add calling its own
+  upsert) or on the collection wrapping it (EmbeddingCollection names its
+  backend as its write delegate; its write calling the backend's sees the
+  path already redacted); a write to any other store inherits nothing. The
+  store's key comes first: an upsert or update reads it for every row naming
+  a source_file whose owner no enclosing write has read, whatever path the
+  write gives it (a row's id comes from its file's path; an update, upsert or
+  rename_wing of rows read back carries their redacted path). An add reads
+  none, since no backend's add replaces a held row by itself (Chroma ignores
+  the id, postgres does nothing on conflict, sqlite_exact refuses it;
+  pgvector's and qdrant's add call their own upsert, which reads). Then the
+  enclosing write's key, then the row's own source_file. A row naming no
+  source_file gets no key: an update merges into the stored row and keeps
+  its key; an upsert on a replacing backend drops the path and the key
+  together, as main drops the path. The key a caller puts in its metadata is
+  always dropped, and a write whose metadatas do not line up with its ids
+  fails (xreview r3-r5 on #815).
+  The rebuild purge and the failed-mine cleanup of the sequential mine delete
+  where source_key is the file's key, then the rows under the literal path
+  with no key, by id, as main deletes them, every read first, so a failed
+  read deletes nothing; the postgres rebuild deletes the source's ids the
+  fresh chunks do not reuse, found the same two ways. The parallel mine path
+  has no failed-mine cleanup, on main as here (row 4edd1f72).
+  file_already_mined reads by literal source_key, then the literal path for
+  rows with no key; the project miner's prefetch shortcut reads by the stored
+  path and counts a row only when its key is the path's, or it has none,
+  so a file stored under a redacted form falls back to file_already_mined.
+  A row with no key under a path holding a redaction placeholder was written
+  before keys, and any file whose path redacts to it could own it, a file
+  literally named so included, and a legacy row read back and written again
+  under that path gets no key from it: no purge deletes it and no mined check counts
+  it; it is counted and logged by key prefix, never deleted by guess (xreview
+  r5 on #815). A keyless row under a plain path goes with that path, as main. The failed-mine
+  compensation first deletes the ids that run created (those absent before
+  their batch). The collision guard compares source_file in its stored form
+  (the drawer id is a hash of the real path, so two files never meet there).
+  Postgres indexes source_key. The stored-key read before a write finds nothing in a
+  collection not created yet (a new palace's first write on qdrant or pgvector). A
+  source adapter's unchanged-item check compares against the boundary's form, key
+  included, so an unchanged item is still not re-embedded. The 12 quarantined drawers
+  re-mine from #812's output.
+
+  *Tests:* test_redacted_source_path.py (36 tests — the stored path differs; every drawer stores the key of its path, the write boundary keys from the path it is given and a nested write keeps it, redaction keeps a source_key and only that; a failed mine removes the drawers it wrote, keeps a row stored before its batch, deletes by id when the path delete fails; a mined file is seen as mined by its own key; neither a read, a delete nor a rebuild by one path reaches another with the same stored form, nor a file named as another's stored form; a shrunk file, also in a redacted wing, loses its tail; an update, upsert, rename_wing or forged key keeps a row's owner; an unrelated write inside an outer write, the same id written to another store, or another store sent the enclosing write's very key and stored path, is keyed from its own path or keeps its own owner, while a write calling its own upsert passes the key down; an add over a held row (an add calling its own upsert) and an update naming no source keep the row's owner; metadatas that do not line up with ids fail the write; legacy keyless rows under a placeholder path survive a file named as that path and do not make it mined, also after an update or upsert of their read-back metadata; a partial update through a merging self upsert keeps the key; a later write with another plain path keeps a stored row's owner; the prefetch shortcut counts no other file's rows; a failed purge read deletes nothing; a failed re-mine leaves no mixed rows; a row without chunk_index goes with its source; legacy keyless rows under a redacted form are counted, never deleted; keyless rows under the literal path go on a re-mine as main; postgres indexes the key). test_miner.py, test_miner_single_file.py, test_mine_file_errors.py — the fakes that keyed a failing purge on a source_file delete key on the file's source_key. test_wing_split_metadata_merge.py, test_embeddinggemma2_repair.py expect the key on rows naming a source_file.
+  *Files:* `mempalace/backends/base.py`, `mempalace/backends/embedding_wrapper.py`, `mempalace/backends/judged.py`, `mempalace/backends/postgres.py`, `mempalace/collision_scan.py`, `mempalace/ids.py`, `mempalace/miner.py`, `mempalace/palace/mined.py`, `mempalace/redact.py`, `mempalace/sources/context.py`, `tests/test_embeddinggemma2_repair.py`, `tests/test_mine_file_errors.py`, `tests/test_miner.py`, `tests/test_miner_single_file.py`, `tests/test_redacted_source_path.py`, `tests/test_wing_split_metadata_merge.py`
+
+
 - **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))
   A renewal notice read in a session printed a city account number and its PIN
   as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
