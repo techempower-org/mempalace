@@ -139,6 +139,12 @@ def test_plugin_hook_events_declared_once() -> None:
     ``"SessionEnd"`` block is invisible to the fixture above and to Claude
     Code alike; it only rots. Parse with a hook that sees every pair.
     """
+    duplicates = _duplicate_keys(HOOK_CONFIG.read_text(encoding="utf-8"))
+    assert not duplicates, f"duplicate keys in {HOOK_CONFIG.name}: {duplicates}"
+
+
+def _duplicate_keys(text: str) -> list[str]:
+    """Every key that repeats within one JSON object of ``text``, at any depth, in parse order."""
     duplicates: list[str] = []
 
     def _no_dupes(pairs):
@@ -149,8 +155,8 @@ def test_plugin_hook_events_declared_once() -> None:
             seen.add(key)
         return dict(pairs)
 
-    json.loads(HOOK_CONFIG.read_text(encoding="utf-8"), object_pairs_hook=_no_dupes)
-    assert not duplicates, f"duplicate keys in {HOOK_CONFIG.name}: {duplicates}"
+    json.loads(text, object_pairs_hook=_no_dupes)
+    return duplicates
 
 
 def test_the_duplicate_check_sees_a_duplicate() -> None:
