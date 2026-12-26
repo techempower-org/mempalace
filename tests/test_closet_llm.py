@@ -293,7 +293,7 @@ with mine_palace_lock(sys.argv[1]):
                 ),
                 patch.object(
                     closet_llm_mod,
-                    "purge_file_closets",
+                    "purge_stored_path_closets",
                     side_effect=AssertionError("delete reached before ownership"),
                 ),
                 patch.object(
@@ -316,7 +316,7 @@ with mine_palace_lock(sys.argv[1]):
         """Regression: before the hardening, regex closets for the same
         source survived alongside fresh LLM closets (the old path used a
         bare ``closets_col.delete(ids=...)`` with a swallowed exception).
-        Now we go through ``purge_file_closets`` + ``mine_lock`` + stamp
+        Now we go through ``purge_stored_path_closets`` + ``mine_lock`` + stamp
         ``NORMALIZE_VERSION`` so the next mine's stale-version gate doesn't
         treat the LLM closets as leftovers to rebuild over."""
         from mempalace.palace import (
@@ -681,7 +681,7 @@ with mine_palace_lock(sys.argv[1]):
         with (
             patch.object(closet_llm_mod, "get_collection", return_value=fake_drawers),
             patch.object(closet_llm_mod, "get_closets_collection", return_value=fake_closets),
-            patch.object(closet_llm_mod, "purge_file_closets", return_value=None),
+            patch.object(closet_llm_mod, "purge_stored_path_closets", return_value=None),
             patch.object(closet_llm_mod, "upsert_closet_lines", return_value=None),
             patch("mempalace._net.urlopen", side_effect=fake_urlopen),
         ):
@@ -768,9 +768,8 @@ with mine_palace_lock(sys.argv[1]):
         with (
             patch.object(closet_llm_mod, "get_collection", return_value=FakeDrawersCol()),
             patch.object(closet_llm_mod, "get_closets_collection", return_value=FakeClosetsCol()),
-            patch.object(closet_llm_mod, "purge_file_closets", return_value=None),
+            patch.object(closet_llm_mod, "purge_stored_path_closets", return_value=None),
             patch.object(closet_llm_mod, "upsert_closet_lines", return_value=None),
-            patch.object(closet_llm_mod, "purge_stored_form_llm_closets", return_value=None),
             patch.object(closet_llm_mod, "_call_llm", side_effect=spying_call_llm),
         ):
             regenerate_closets(palace, cfg=cfg)

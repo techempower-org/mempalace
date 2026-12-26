@@ -15,13 +15,14 @@ This page states who owns which closet, what a regeneration may delete and what 
 ## Ownership
 
 1. **A file owns its drawers and its regex closets by its key `K(f)`.** Keyless legacy rows under its literal path also belong to it when that path holds no redaction placeholder. A keyless row under a placeholder path belongs to an unknown file (xreview r5 on #815). A re-mine, successful or failed, deletes only what the file owns, found by `source_row_ids`.
-2. **Regeneration works per stored path `S`, as main does.** It groups every drawer whose stored `source_file` is `S`: every key, keyless rows included. It makes one LLM call and writes one closet set for the group. Two files that redact to one `S` are **combined**, never split. A keyless legacy drawer on a plain path joins the group of its keyed siblings.
-3. **Before regeneration writes for `S`, it deletes exactly:**
-   - (a) the closets each member key owns: `purge_file_closets(..., source_key=k)` for each distinct key in the group, plus the keyless literal-path read when `S` holds no placeholder;
-   - (b) the LLM closets keyed `K(S)`, in any wing or room;
-   - (c) the keyless legacy LLM closets stored under `S` exactly.
-
-   It deletes nothing else. Each of (a), (b) and (c) selects only rows that main's stored-path delete also reached, or that belong to a member key. Regeneration therefore never deletes more than main did, and never leaves a closet of `S` that main removed.
+2. **Regeneration owns every closet stored under the stored path `S` it regenerates, as main does.**
+   - It groups every drawer whose stored `source_file` is `S`: every key, keyless rows included.
+   - It makes one LLM call and writes one closet set for the group.
+   - Two files that redact to one `S` are **combined**, never split. A keyless legacy drawer on a plain path joins its keyed siblings.
+3. **Before regeneration writes for `S`, it deletes every closet stored under `S`: main's stored-path delete.** That is the closets of every file whose drawers are in the group (their regex closets are stored under `S` too), the LLM closets of `S` in any wing or room, and keyless legacy closets.
+   - **Why the stored path may select here, when rule 1 forbids it for a re-mine:** the group regeneration writes covers every drawer stored under `S`. So every closet it deletes is written again from the same drawers. A re-mine rewrites one file only, so there the stored path alone would reach another file's rows.
+   - **Why this is not `purge_file_closets`:** that helper serves the miner, which holds the path as mined and selects by the file's key (rule 1, CodeRabbit 5058461651 on #822). Regeneration holds only the stored path. Routing it through the key-based helper is what produced every regression found on #822: A, the numbered tail, the room move, and two files sharing one stored form.
+   - **Unchanged from main:** a regeneration limited to one wing, or to a sample, deletes the closets under `S` of drawers outside its selection and does not rewrite them.
 
 ## Failed writes (`process_file` and the prepared write half)
 
@@ -42,12 +43,12 @@ Each case is measured at main 4a64a51f and at the implementation head. Main is r
 | 1 | a failed prepared write removes every drawer it wrote, and its closets (`test_parallel_mine_failed_cleanup.py`) | 4 | red |
 | 2 | judged rows survive a failed write, both paths | 4 | red |
 | 3 | a kept judged legacy row leaves the file eligible, both paths | 5 | red |
-| 4 | a kept stamped judged row keeps its own `chunk_total`, both paths | 5 | green |
-| 5 | regeneration purges a redacted path's regex closets by its key | 3a | green |
-| 6 | a shorter second regeneration leaves no numbered LLM closet behind, plain and redacted | 3b | green |
-| 7 | a regeneration after a room move leaves no LLM closet of the old room, plain and redacted | 3b | green |
+| 4 | a kept stamped judged row keeps its own `chunk_total`, both paths | 5 | red (rules 1 and 4: main's prepared write stamps no total, and its `process_file` cleanup deletes the judged row) |
+| 5 | regeneration purges a redacted path's regex closets | 3 | green |
+| 6 | a shorter second regeneration leaves no numbered LLM closet behind, plain and redacted | 3 | green |
+| 7 | a regeneration after a room move leaves no LLM closet of the old room, plain and redacted | 3 | green |
 | 8 | two files sharing one stored form are combined, same room and other room | 2 | green |
 | 9 | a keyless legacy drawer and a keyed drawer of one plain path are combined | 2 | green |
-| 10 | the stored-form LLM purge spares regex closets, other paths' closets, and a closet keyed from another file's own path | 3 | n/a (new helper) |
+| 10 | the stored-path closet purge deletes every closet stored under `S`, whatever its key or kind, and no closet of another stored path | 3 | n/a (new helper) |
 
-The main column comes from running the suite at main. Section 6 of the gate comment records the measured statuses.
+The main column was measured by running the suite at main 4a64a51f (parclean/acceptance-at-main.txt). Every red at main is a failed-write case (rules 1, 4 and 5); every regeneration case is green at main.

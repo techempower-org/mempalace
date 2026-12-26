@@ -57,8 +57,7 @@ from .palace import (
     get_collection,
     mine_lock,
     mine_palace_lock,
-    purge_file_closets,
-    purge_stored_form_llm_closets,
+    purge_stored_path_closets,
     upsert_closet_lines,
 )
 
@@ -303,15 +302,10 @@ def _regenerate_closets_owned(
             w = meta.get("wing", "")
             if wing and w != wing:
                 continue
-            # grouped by the drawer's stored source_key, the path as mined: the stored source_file may be
-            # redacted, and two files can share that form (CodeRabbit 5058812937 on #822); a keyless legacy
-            # drawer groups by its stored path, as before
-            key = meta.get("source_key")
-            group = ("key", key) if isinstance(key, str) and key else ("path", source)
-            if group not in by_source:
-                by_source[group] = {"drawer_ids": [], "content": [], "meta": meta, "source": source}
-            by_source[group]["drawer_ids"].append(doc_id)
-            by_source[group]["content"].append(doc)
+            if source not in by_source:
+                by_source[source] = {"drawer_ids": [], "content": [], "meta": meta}
+            by_source[source]["drawer_ids"].append(doc_id)
+            by_source[source]["content"].append(doc)
         offset += len(ids)
 
     sources = list(by_source.keys())
@@ -329,9 +323,8 @@ def _regenerate_closets_owned(
     total_input = 0
     total_output = 0
 
-    for i, group in enumerate(sources, 1):
-        data = by_source[group]
-        source = data["source"]
+    for i, source in enumerate(sources, 1):
+        data = by_source[source]
         content = "\n\n".join(data["content"])
         meta = data["meta"]
         w = meta.get("wing", "")
@@ -363,12 +356,7 @@ def _regenerate_closets_owned(
         # purge+upsert cycle and leaves mixed regex/LLM lines.
         with mine_lock(source):
             assert closets_col is not None
-            purge_file_closets(
-                closets_col, source, source_key=group[1] if group[0] == "key" else None
-            )
-            # This run's own closets are written under the stored source_file and, on a redacted path, keyed from
-            # it: the last run's are found by that key, in any wing or room (CodeRabbit 5058911973, Oracle r2 on #822).
-            purge_stored_form_llm_closets(closets_col, source)
+            purge_stored_path_closets(closets_col, source)
             upsert_closet_lines(
                 closets_col,
                 closet_id_base,

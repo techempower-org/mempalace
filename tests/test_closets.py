@@ -46,7 +46,7 @@ from mempalace.palace import (
     get_collection,
     mine_lock,
     purge_file_closets,
-    purge_stored_form_llm_closets,
+    purge_stored_path_closets,
     upsert_closet_lines,
 )
 from mempalace.palace_graph import (
@@ -407,9 +407,9 @@ class TestPurgeFileClosets:
         assert "closet_b_01" not in remaining_ids
 
 
-class TestPurgeStoredFormLlmClosets:
-    """CodeRabbit 5058911973 and Oracle round 2 on #822: the LLM closets keyed from a drawer's stored path go, in any
-    wing or room, and so do keyless legacy LLM closets under that exact path; other closets stay."""
+class TestPurgeStoredPathClosets:
+    """Spec rule 3 (docs/superpowers/specs/2026-12-25-closet-ownership-design.md): regeneration deletes every closet
+    stored under the stored path it regenerates, whatever its key or kind, and no closet of another stored path."""
 
     STORED = "/p/PIN [redacted code] story.md"
 
@@ -423,50 +423,32 @@ class TestPurgeStoredFormLlmClosets:
             ],
         )
 
-    def test_deletes_llm_closets_keyed_from_the_stored_path_in_any_room(self, palace_path):
+    def test_deletes_every_closet_stored_under_the_path_and_no_other(
+        self, palace_path, monkeypatch
+    ):
+        from mempalace.backends import base
+
         col = get_closets_collection(palace_path)
         self._seed(
             col,
             [
                 ("closet_w_auth_story_01", self.STORED, "auth", "llm:m"),
                 ("closet_w_security_story_01", self.STORED, "security", "llm:m"),
-                ("closet_w_auth_story_regex_01", self.STORED, "auth", "regex"),
+                ("closet_w_auth_pin1234_01", "/p/PIN 1234 story.md", "auth", "regex"),
+                ("closet_w_auth_pin5678_01", "/p/PIN 5678 story.md", "auth", "regex"),
                 ("closet_w_auth_other_01", "/q/other.md", "auth", "llm:m"),
-                # another file whose path redacts to the same stored form, keyed from its own path
-                ("closet_w_auth_otherpin_01", "/p/PIN 5678 story.md", "auth", "llm:m"),
             ],
         )
-        held = col.get(ids=["closet_w_auth_otherpin_01"], include=["metadatas"])["metadatas"][0]
-        assert held["source_file"] == self.STORED and "source_key" in held, (
-            "precondition: the other file's closet is stored under the same form with its own key"
-        )
-        purge_stored_form_llm_closets(col, self.STORED)
-        assert set(col.get()["ids"]) == {
-            "closet_w_auth_story_regex_01",
-            "closet_w_auth_other_01",
-            "closet_w_auth_otherpin_01",
-        }
-
-    def test_deletes_keyless_legacy_llm_closets_under_the_stored_path(
-        self, palace_path, monkeypatch
-    ):
-        from mempalace.backends import base
-
-        col = get_closets_collection(palace_path)
         with monkeypatch.context() as legacy_write:
             legacy_write.setattr(base, "_with_source_keys", lambda metadatas, *a, **k: metadatas)
-            self._seed(
-                col,
-                [
-                    ("closet_w_auth_story_01", self.STORED, "auth", "llm:m"),
-                    ("closet_w_auth_story_regex_01", self.STORED, "auth", "regex"),
-                ],
-            )
-        assert not any("source_key" in m for m in col.get(include=["metadatas"])["metadatas"]), (
-            "precondition: the rows are keyless"
-        )
-        purge_stored_form_llm_closets(col, self.STORED)
-        assert set(col.get()["ids"]) == {"closet_w_auth_story_regex_01"}
+            self._seed(col, [("closet_w_auth_legacy_01", self.STORED, "auth", "regex")])
+        held = col.get(include=["metadatas"])
+        stored = {i: m["source_file"] for i, m in zip(held["ids"], held["metadatas"])}
+        assert (
+            stored["closet_w_auth_pin1234_01"] == stored["closet_w_auth_pin5678_01"] == self.STORED
+        ), "precondition: both files' closets are stored under one redacted form"
+        purge_stored_path_closets(col, self.STORED)
+        assert set(col.get()["ids"]) == {"closet_w_auth_other_01"}
 
 
 # ── project miner: closet rebuild end-to-end ──────────────────────────

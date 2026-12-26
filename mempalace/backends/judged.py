@@ -131,22 +131,18 @@ def source_ids(collection: Any, where: dict, page: int = 1000) -> list:
         offset += page
 
 
-def source_row_ids(
-    collection: Any, source_file: str, page: int = 1000, key: Optional[str] = None
-) -> list:
+def source_row_ids(collection: Any, source_file: str, page: int = 1000) -> list:
     """Every id of ``source_file``'s drawers, by literal reads only (row c06dd30a; Sen 02:41): the rows whose
     ``source_key`` is this path's, and the rows stored under the path itself with no ``source_key`` (written
     before it existed; read as main reads them). A row stored under the path with another key is another file's
     (one named as this path's redacted form would be, xreview r2 on #815) and is left out. A keyless row under a
     path holding a redaction placeholder is a legacy row of an unknown file, even when this file is named so
     (xreview r5 on #815): it is not found here, and :func:`legacy_stored_form_count` counts it. Raises when an
-    answer does not line up. ``key`` is a stored ``source_key`` to select by in place of this path's own (a caller
-    that holds only the stored, possibly redacted path and its row's key: closet regeneration, CodeRabbit 5058812937
-    on #822); the keyless read still goes by the literal path, never by a placeholder one."""
+    answer does not line up."""
     from ..ids import source_key
     from ..redact import holds_redaction
 
-    key = key or source_key(source_file)
+    key = source_key(source_file)
     out: list = []
     seen: set = set()
     reads = [({"source_key": key}, lambda m: True)]

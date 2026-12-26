@@ -2397,6 +2397,19 @@ def _unjudged(collection, ids: list) -> list:
     return [i for i, m in zip(rids, metas) if not any(k in (m or {}) for k in JUDGED_KEYS)]
 
 
+def _unstamped(collection, ids: list) -> list:
+    """The ids among ``ids`` whose stored row has no ``chunk_total``. Raises when the answer does not line up, so
+    a failed read stamps nothing."""
+    if not ids:
+        return []
+    got = collection.get(ids=list(ids), include=["metadatas"])
+    rids = got.get("ids") or []
+    metas = got.get("metadatas") or []
+    if len(rids) != len(metas):
+        raise ValueError("unstamped: metadata does not line up with ids")
+    return [i for i, m in zip(rids, metas) if (m or {}).get("chunk_total") is None]
+
+
 def _purge_unjudged_source(collection, source_file: str) -> None:
     """:func:`_purge_source` for a failed write: the source's rows by the same literal reads, by id, sparing a row
     that holds a judgment (Sen 19:1x on #822). Every read first: a failed read deletes nothing (xreview r3 on
@@ -2418,8 +2431,10 @@ def _purge_failed_write(
     retry could not recreate it, and on a backend that rewrites reused rows in place (postgres) the drawer is
     the one triage judged. Unjudged stale content is still purged, so no mixed unjudged rows are left, and
     ``chunk_total`` keeps an incomplete file eligible for the retry either way: each row the cleanup keeps gets
-    this attempt's ``chunk_total`` in place, judgment untouched, so a kept legacy row (none) never makes the
-    incomplete file look mined (CodeRabbit 5058812931 on #822, row 550b28ca)."""
+    this attempt's ``chunk_total`` in place when it has none, judgment untouched, so a kept legacy row never makes
+    the incomplete file look mined (CodeRabbit 5058812931 on #822, row 550b28ca). A kept row that already has a
+    ``chunk_total`` keeps it: that total belongs to the revision that wrote the row, and this attempt's count could
+    certify a different revision (spec rule 5, docs/superpowers/specs/2026-12-25-closet-ownership-design.md)."""
     if written_ids:
         try:
             _delete_ids(collection, _unjudged(collection, written_ids))
@@ -2439,9 +2454,11 @@ def _purge_failed_write(
         )
     if chunk_total:
         try:
-            kept = source_row_ids(collection, source_file)
-            if kept:
-                collection.update(ids=kept, metadatas=[{"chunk_total": chunk_total} for _ in kept])
+            unstamped = _unstamped(collection, source_row_ids(collection, source_file))
+            if unstamped:
+                collection.update(
+                    ids=unstamped, metadatas=[{"chunk_total": chunk_total} for _ in unstamped]
+                )
         except Exception:
             logger.warning(
                 "Failed to mark kept drawers incomplete after upsert error for %s",
