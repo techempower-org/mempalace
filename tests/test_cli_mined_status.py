@@ -472,7 +472,7 @@ def test_the_subcommand_is_wired(capsys):
         with pytest.raises(SystemExit) as exc:
             cli.main()
     assert exc.value.code == 0 and "--share-root" in capsys.readouterr().out
-    assert '"mined-status": cmd_mined_status,' in __import__("inspect").getsource(cli.main)
+    assert '"mined-status": cmd_mined_status,' in __import__("inspect").getsource(cli._main)
 
 
 @pytest.mark.parametrize(

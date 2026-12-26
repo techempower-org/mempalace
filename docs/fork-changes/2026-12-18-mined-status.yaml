@@ -1,4 +1,4 @@
-seq: 231
+seq: 253
 id: mined-status
 date: '2026-12-18'
 bucket: Added
@@ -30,6 +30,7 @@ body: |
   when every file is current, 1 when any is stale or never, 2 when any is
   unverified, the palace cannot be opened, or on a usage error.
 tests: 32 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
+fork_pr: 732
 files:
 - mempalace/palace/mined.py
 - mempalace/cli/cmd_query.py

@@ -271,8 +271,9 @@ class TestEachCommandIsStillWiredUp:
         # probe would have passed a command wired to the wrong handler —
         # which is worse than a missing entry, because the CLI still works
         # and does the wrong thing (review catch on #485).
-        assert f'"{name}": cmd_{name},' in source, (
-            f"{name} has no dispatch entry bound to cmd_{name} in main()"
+        handler = "cmd_" + name.replace("-", "_")
+        assert f'"{name}": {handler},' in source, (
+            f"{name} has no dispatch entry bound to {handler} in main()"
         )
 
 

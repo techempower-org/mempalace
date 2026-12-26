@@ -647,6 +647,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
+- **`mempalace mined-status`: per session transcript, whether the palace holds a complete current mine of it** (`HEAD` — pending resolution)
+  A read-only verb for a transcript retention job, which may compress or
+  delete a share copy of a session only once the palace has fully mined it.
+  For each session file named (or found under a named directory) it reports
+  the session id, the share path, the palace's copy and one of current,
+  stale, never or unverified. current is the convo miner's own skip test on
+  the palace's copy: a complete pass at the current normalize and chunker
+  versions whose recorded mtime matches the copy's within 1 ms. With
+  --share-root, each path is a copy on a share laid out
+  HOST/PROJECT/SESSION.jsonl (or .jsonl.zst, compared decompressed); it maps
+  to PROJECTS_ROOT/PROJECT/SESSION.jsonl (default ~/.claude/projects), else
+  to a SESSION.jsonl found exactly once under it, and reads current only
+  when the palace's copy is current and the share copy's bytes are a prefix
+  of it, so a line appended on the share after the mine reads stale. stale
+  means the miner would mine the copy again or the share copy differs.
+  never means no ledger row (the reason says when other drawers name the
+  file) or no palace copy. unverified means the answer could not be proven:
+  the ledger could not be read, a file cannot be read, two palace copies
+  share the name, or the daemon route, whose mempalace_mined reports only
+  the newest mtime per source and so can prove never and stale but not
+  current. One prefetch_mined_set read covers every file; it gains an
+  optional seen set so never and stale come from that same read. Exit 0
+  when every file is current, 1 when any is stale or never, 2 when any is
+  unverified, the palace cannot be opened, or on a usage error.
+
+  *Tests:* 32 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
+  *Files:* `mempalace/palace/mined.py`, `mempalace/cli/cmd_query.py`, `mempalace/cli/parser.py`, `mempalace/compressed_source.py`, `pyproject.toml`
+
+
 - **A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)** ([`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330))
   The confidence-calibration plumbing (#167) had no way to produce a
   calibrator. `scripts/fit_calibrator.py` runs a probe set against a
