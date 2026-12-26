@@ -2288,7 +2288,7 @@ def process_file(
             # the next mine. The source lock prevents this cleanup from
             # deleting another miner's work for the same file. (#2122) A
             # judged row stays (see _purge_failed_write).
-            _purge_failed_write(collection, source_file, written_ids, closets_col)
+            _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
             raise
 
         # Build closet — the searchable index pointing to these drawers.
@@ -2407,7 +2407,9 @@ def _purge_unjudged_source(collection, source_file: str) -> None:
     _report_legacy(legacy, source_file)
 
 
-def _purge_failed_write(collection, source_file: str, written_ids: list, closets_col=None) -> None:
+def _purge_failed_write(
+    collection, source_file: str, written_ids: list, closets_col=None, chunk_total=None
+) -> None:
     """Compensation for a write whose upsert raised, on both write paths (row 4edd1f72).
 
     The ids this run created go first, then the source's other rows (literal ``source_key``, then keyless rows
@@ -2415,7 +2417,9 @@ def _purge_failed_write(collection, source_file: str, written_ids: list, closets
     judgment stays (Sen 19:1x, CodeRabbit 5058461646 on #822): the verdict lives only on its drawer, so the
     retry could not recreate it, and on a backend that rewrites reused rows in place (postgres) the drawer is
     the one triage judged. Unjudged stale content is still purged, so no mixed unjudged rows are left, and
-    ``chunk_total`` keeps an incomplete file eligible for the retry either way."""
+    ``chunk_total`` keeps an incomplete file eligible for the retry either way: each row the cleanup keeps gets
+    this attempt's ``chunk_total`` in place, judgment untouched, so a kept legacy row (none) never makes the
+    incomplete file look mined (CodeRabbit 5058812931 on #822, row 550b28ca)."""
     if written_ids:
         try:
             _delete_ids(collection, _unjudged(collection, written_ids))
@@ -2433,6 +2437,17 @@ def _purge_failed_write(collection, source_file: str, written_ids: list, closets
             source_file,
             exc_info=True,
         )
+    if chunk_total:
+        try:
+            kept = source_row_ids(collection, source_file)
+            if kept:
+                collection.update(ids=kept, metadatas=[{"chunk_total": chunk_total} for _ in kept])
+        except Exception:
+            logger.warning(
+                "Failed to mark kept drawers incomplete after upsert error for %s",
+                source_file,
+                exc_info=True,
+            )
     if closets_col:
         purge_file_closets(closets_col, source_file)
 
@@ -2686,7 +2701,7 @@ def _write_prepared(
             # batch's drawers carry the source's current mtime, so left behind
             # they would let the next mine take the incomplete file as mined.
             # The source lock keeps this from reaching another miner's work.
-            _purge_failed_write(collection, source_file, written_ids, closets_col)
+            _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
             raise
 
         if closets_col and drawers_added > 0:

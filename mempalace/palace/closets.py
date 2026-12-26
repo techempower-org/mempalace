@@ -227,7 +227,7 @@ def _build_date_line_segment(drawer_metas):
     return f"{date_part}:L{line_start}-L{line_end}"
 
 
-def purge_file_closets(closets_col, source_file: str) -> None:
+def purge_file_closets(closets_col, source_file: str, source_key: str = None) -> None:
     """Delete every closet associated with ``source_file``.
 
     Call this before ``upsert_closet_lines`` on a re-mine so stale topics
@@ -236,12 +236,14 @@ def purge_file_closets(closets_col, source_file: str) -> None:
     ``source_file`` is rewritten at the write boundary as a drawer's is, so
     the closets are found by literal ``source_key``, then keyless rows by the
     literal path (CodeRabbit 5058461651 on #822), never by the stored form,
-    which other paths can share.
+    which other paths can share. ``source_key``, when given, is the stored key of the drawers whose closets
+    these are, for a caller that holds only the stored path (closet regeneration, CodeRabbit 5058812937 on
+    #822); it selects in place of the key of ``source_file``.
     """
     try:
         from mempalace.backends.judged import source_row_ids
 
-        ids = source_row_ids(closets_col, source_file)
+        ids = source_row_ids(closets_col, source_file, key=source_key)
         if ids:
             closets_col.delete(ids=ids)
     except Exception:
