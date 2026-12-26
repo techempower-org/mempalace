@@ -1,0 +1,160 @@
+"""The parallel mine's write half cleans up a failed mine as the sequential one does (row 4edd1f72).
+
+``mine(..., workers > 1)`` writes each prepared file through ``_write_prepared``. A file whose upsert
+raised on a later batch left the earlier batches stored, with the source's current mtime and no
+``chunk_total``, so ``file_already_mined`` took the incomplete file as mined and the next mine skipped
+it. ``process_file`` deletes the ids the run created, then the source's other rows by literal
+``source_key``, then its closets, and writes ``chunk_total`` on every drawer. Pre-existing (xreview r3
+on #815, finding 2; CodeRabbit 5054363021); red first.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from mempalace import miner
+from mempalace.palace import file_already_mined, get_collection
+
+
+class FailSecondUpsert:
+    """The real collection, with its second upsert raising."""
+
+    def __init__(self, col):
+        self._col = col
+        self.calls = 0
+        self.written: list = []
+
+    def upsert(self, *, documents, ids, metadatas):
+        self.calls += 1
+        if self.calls == 2:
+            raise RuntimeError("simulated second-batch failure")
+        self.written.extend(ids)
+        return self._col.upsert(documents=documents, ids=ids, metadatas=metadatas)
+
+    def __getattr__(self, name):
+        return getattr(self._col, name)
+
+
+def _source(tmp_path, name="notes.md"):
+    src = tmp_path / name
+    src.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    return src
+
+
+def _prepared(src, n=3, tag="garden"):
+    chunks = [{"content": f"{tag} chunk {i} " * 30, "chunk_index": i} for i in range(n)]
+    return miner._PreparedFile(
+        src, src.read_text(encoding="utf-8"), "general", chunks, os.path.getmtime(src), None
+    )
+
+
+def _bump(src):
+    st = os.stat(src)
+    os.utime(src, (st.st_atime, st.st_mtime + 10))
+
+
+def _rows_of(col, src):
+    return col.get(where={"source_file": str(src)}, include=[])["ids"]
+
+
+@pytest.fixture
+def two_per_batch(monkeypatch):
+    monkeypatch.setattr(miner, "DRAWER_UPSERT_BATCH_SIZE", 2)
+    monkeypatch.setattr(miner, "_extract_entities_for_metadata", lambda content: "")
+
+
+def test_a_failed_prepared_write_removes_every_drawer_it_wrote(tmp_path, two_per_batch):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    proxy = FailSecondUpsert(col)
+    with pytest.raises(RuntimeError, match="second-batch failure"):
+        miner._write_prepared(_prepared(src), proxy, "wing", "agent")
+    assert proxy.written, "the first batch should have been written"
+    left = col.get(ids=proxy.written, include=[])["ids"]
+    assert left == [], f"{len(left)} drawer(s) of the failed mine are still stored"
+
+
+def test_a_file_whose_prepared_write_failed_is_not_seen_as_mined(tmp_path, two_per_batch):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    with pytest.raises(RuntimeError):
+        miner._write_prepared(_prepared(src), FailSecondUpsert(col), "wing", "agent")
+    assert file_already_mined(col, str(src), check_mtime=True) is False
+    drawers, _room = miner._write_prepared(_prepared(src), col, "wing", "agent")
+    assert drawers == 3
+    assert len(_rows_of(col, src)) == 3
+
+
+def test_a_failed_prepared_re_mine_leaves_no_mixed_rows(tmp_path, two_per_batch):
+    """An earlier run's rows go too, as in process_file: old and new are never left mixed."""
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    assert miner._write_prepared(_prepared(src, 3, "old"), col, "wing", "agent")[0] == 3
+    _bump(src)
+    with pytest.raises(RuntimeError):
+        miner._write_prepared(_prepared(src, 3, "new"), FailSecondUpsert(col), "wing", "agent")
+    assert _rows_of(col, src) == []
+    assert file_already_mined(col, str(src), check_mtime=True) is False
+
+
+def test_a_failed_prepared_write_never_reaches_another_files_rows(tmp_path, two_per_batch):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    other = _source(tmp_path, "other.md")
+    assert miner._write_prepared(_prepared(other), col, "wing", "agent")[0] == 3
+    src = _source(tmp_path)
+    with pytest.raises(RuntimeError):
+        miner._write_prepared(_prepared(src), FailSecondUpsert(col), "wing", "agent")
+    assert len(_rows_of(col, other)) == 3
+
+
+def test_every_prepared_drawer_carries_its_chunk_total(tmp_path, two_per_batch):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    miner._write_prepared(_prepared(src, 3), col, "wing", "agent")
+    metas = col.get(where={"source_file": str(src)}, include=["metadatas"])["metadatas"]
+    assert len(metas) == 3
+    assert {m.get("chunk_total") for m in metas} == {3}
+
+
+def test_an_incomplete_prepared_file_is_not_seen_as_mined(tmp_path, two_per_batch):
+    """With chunk_total stored, a file missing a drawer is retried even if the cleanup could not run."""
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    miner._write_prepared(_prepared(src, 3), col, "wing", "agent")
+    ids = sorted(_rows_of(col, src))
+    col.delete(ids=ids[-1:])
+    assert file_already_mined(col, str(src), check_mtime=True) is False
+
+
+class FailWhereDelete(FailSecondUpsert):
+    """As above, and once the upsert has failed a delete by ``where`` (the source purge) raises too."""
+
+    def delete(self, ids=None, where=None, **kw):
+        if where is not None and self.calls >= 2:
+            raise RuntimeError("simulated purge failure")
+        return self._col.delete(ids=ids, where=where, **kw)
+
+
+def test_this_runs_drawers_go_by_id_when_the_source_purge_fails(tmp_path, two_per_batch):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    proxy = FailWhereDelete(col)
+    with pytest.raises(RuntimeError, match="second-batch failure"):
+        miner._write_prepared(_prepared(src), proxy, "wing", "agent")
+    assert proxy.written
+    assert col.get(ids=proxy.written, include=[])["ids"] == []
+
+
+def test_rows_rewritten_in_place_go_by_the_source_purge(tmp_path, two_per_batch, monkeypatch):
+    """A backend that rewrites reused ids in place (postgres; see _purge_for_rebuild) deletes nothing before
+    the write, so a failed re-mine's rows were there before it and are no id this run created."""
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    assert miner._write_prepared(_prepared(src, 3, "old"), col, "wing", "agent")[0] == 3
+    monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
+    _bump(src)
+    with pytest.raises(RuntimeError):
+        miner._write_prepared(_prepared(src, 3, "new"), FailSecondUpsert(col), "wing", "agent")
+    assert _rows_of(col, src) == []
