@@ -224,9 +224,10 @@ class _SlowFakeChromaCollection(_FakeChromaCollection):
         super().upsert(**kwargs)
 
 
-def _slow_writer_target(palace_path, tmp_path_str, pid, result_q):
+def _slow_writer_target(palace_path, tmp_path_str, pid, result_q, start_delay=0.0):
     """Subprocess target: try a slow upsert, report ok/busy."""
     os.environ["HOME"] = tmp_path_str
+    time.sleep(start_delay)  # a child that is slow to start (a loaded host re-importing mempalace)
     # Fresh import inside child so HOME monkeypatch routes the lock dir.
     from mempalace.backends.chroma import ChromaCollection as _CC
     from mempalace.palace import MineAlreadyRunning as _MAR
@@ -273,6 +274,25 @@ def test_concurrent_writers_serialize(tmp_path, monkeypatch):
     outcomes = [result_q.get(timeout=1) for _ in range(2)]
     statuses = sorted(o[0] for o in outcomes)
     assert statuses == ["busy", "ok"], f"expected one ok + one busy, got {outcomes}"
+
+
+def test_concurrent_writers_serialize_when_the_first_writer_starts_late(tmp_path, monkeypatch):
+    """Flow bfee31e2: the test above orders its writers by a 0.05 s stagger and a 0.3 s hold. On a loaded host the
+    first child starts more than 0.35 s late, the second one has already come and gone, and both report ok.
+    Here the first child is made late on purpose; the pair must still be one ok and one busy."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    palace = str(tmp_path / "palace")
+    ctx = _get_mp_context()
+    result_q = ctx.Queue()
+    p1 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 1, result_q, 1.0))
+    p2 = ctx.Process(target=_slow_writer_target, args=(palace, str(tmp_path), 2, result_q))
+    p1.start()
+    time.sleep(0.05)
+    p2.start()
+    p1.join(timeout=60)
+    p2.join(timeout=60)
+    outcomes = [result_q.get(timeout=1) for _ in range(2)]
+    assert sorted(o[0] for o in outcomes) == ["busy", "ok"], f"expected one ok + one busy, got {outcomes}"
 
 
 def test_read_path_does_not_acquire_lock(tmp_path, monkeypatch):
