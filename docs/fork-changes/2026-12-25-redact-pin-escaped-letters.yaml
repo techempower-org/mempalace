@@ -5,7 +5,7 @@ bucket: Fixed
 commit: HEAD
 fork_pr: 818
 area: Security
-summary: a PIN word or account label written with an escaped letter in a raw JSONL line is found, and no placeholder is made from decoded escapes
+summary: escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder
 body: |
   Split from #812 (Flow 2b8610af: the gap is on main). In a raw JSONL line the
   prose PIN pass (redact-pin-every-digit) reads only an escape of a decimal

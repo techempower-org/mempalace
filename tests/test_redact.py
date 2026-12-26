@@ -4987,6 +4987,10 @@ def test_escaped_letters_of_a_cue_are_letters(line):
         # xreview r1 on #818: a decoded escape in a drawer reference's prefix made the token after it its hash
         '{"text":"PIN drawer_a_b\\u005f4821abcdefab"}',
         '{"text":"PIN \\u0064rawer_a_b_4821abcdefab"}',
+        # CodeRabbit on #818 (review 6514233593): since #812's placeholder tightening "[redacted code 4821]" is no
+        # placeholder at all, so the cases above hold even without the unforge; a vault form is one the pass holds
+        '{"text":"Your PIN is [\\u0072edacted vault acct-4821]"}',
+        '{"text":"Your PIN is [redacted vault acct-\\u0034821]"}',
     ],
     ids=[
         "escaped-brackets",
@@ -4998,6 +5002,8 @@ def test_escaped_letters_of_a_cue_are_letters(line):
         "escaped-digit-in-hash",
         "escaped-drawer-separator",
         "escaped-letter-in-drawer",
+        "escaped-letter-in-vault-form",
+        "escaped-digit-in-vault-label",
     ],
 )
 def test_a_decoded_escape_never_makes_a_held_span(line):

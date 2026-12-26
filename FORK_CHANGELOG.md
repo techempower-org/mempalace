@@ -18,6 +18,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-25]
+
+
+### Fixed
+
+
+- **escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder** (`HEAD` — pending resolution)
+  Split from #812 (Flow 2b8610af: the gap is on main). In a raw JSONL line the
+  prose PIN pass (redact-pin-every-digit) reads only an escape of a decimal
+  digit as its character; any other "\uXXXX" escape is held whole, so a PIN
+  word or an account label with an escaped letter ("\u0050IN: 4821",
+  "Account \u004Eo. 123456") was not found and its PIN and account stayed.
+  The pass now reads each line twice and takes every span either reading
+  takes. The first reading is #812's, unchanged. The second, only for a line
+  with an escape, reads every escape as the character it spells (one that
+  would change how the line reads, a quote, backslash, control character or
+  lone surrogate, stays held), so the label is found and its numbers are
+  taken; it reads the line as the plain text it spells, a decoded letter
+  costing a window what a letter does. So the pass takes everything #812's
+  takes, by construction (xreview r1-r3 on #818 found decoded escapes that
+  made an identifier, used up a window and hid a PIN word glued to a decoded
+  letter; each is taken by the first reading). The second reading makes no
+  held span from decoded escapes: a "[" is read as a plain character, at the
+  same position, when the span from it through the first "]" after it holds
+  a decoded character, so no placeholder whose brackets or letters came from
+  escapes holds a PIN ("\u005bredacted code 4821\u005d", "[\u0072edacted
+  code 4821]"), an outer "[" reaching the same "]" changes too
+  ("\u005bredacted x \u005bredacted code 4821]", xreview r6 on #812), and a
+  placeholder written as itself is still held, its digits kept; a token
+  holding a decoded character is no identifier, nor is a drawer reference
+  whose prefix holds one ("drawer_a_b\u005f4821abcdefab"). Bound: a PIN word
+  found only by the second reading (an escaped letter in it) has the window
+  plain text would give it, so decoded letters between it and its PIN count
+  as letters. Every control character stays held as its escape (C0, DEL and
+  C1, "\u0080" through "\u009f"), as in #812's view (xreview r4 on #818).
+  The drawer prefixes and the tokens each walk the decoded positions with
+  one cursor (xreview r4 on #818). Each reading costs what #812's pass
+  costs, n log n at worst: the first reading's bracket scan runs two binary
+  searches over the decoded positions per opening bracket that reaches a
+  closing one, as #812's does (xreview r5 on #818); a line with an escape is
+  read twice.
+
+  *Tests:* test_redact.py (red first at
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 ## [2026-12-24]
 
 
