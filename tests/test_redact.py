@@ -5088,7 +5088,7 @@ def test_writer_text_that_starts_like_a_placeholder_is_no_placeholder(pad):
         "[redacted assignment]",
         "[redacted vault listed]",
         "[redacted github sha256:0a1b2c3d]",
-        "[redacted vault " + "a" * 59 + "-4821]",
+        "[redacted vault " + "a" * 58 + "-4821]",  # a 63-character label
     ],
     ids=["code", "custom", "assignment", "vault-listed", "hashed-kind", "vault-63-char-label"],
 )

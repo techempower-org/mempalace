@@ -2297,10 +2297,17 @@ _PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
 _PIN_TAKE_AT = re.compile(
     r"(?:(?<![0-9])|(?<=\\u[0-9A-Fa-f]{4}))(?:" + _PIN_RUN.pattern + "|[0-9]+)"
 )
-# a placeholder an earlier pass wrote ("[redacted code]", "[redacted assignment]"), up to the longest
-# ("[redacted vault " and a 63-character label, CodeRabbit on #809): free everywhere, never cut into. Its
+# a placeholder an earlier pass wrote, and only in a form the redactor writes (_PLACEHOLDER: "[redacted code]",
+# "[redacted assignment]", "[redacted <kind> sha256:<8 hex>]", "[redacted vault <label>]" with a label of up to 63
+# characters, CodeRabbit on #809): free everywhere, never cut into. Writer text that only starts "[redacted" is no
+# placeholder, so a PIN in it is taken (CodeRabbit on #812, review 6507376537). Known hold: writer text in the exact
+# vault form ("[redacted vault acct-4821]") cannot be told from one the redactor wrote, and keeps its digits. Its
 # body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted" (xreview r4)
-_PIN_PLACEHOLDER = re.compile(r"\[(?i:redacted)[^\[\]\n]{0,80}\]")
+_PIN_PLACEHOLDER = re.compile(
+    r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|vault "
+    + _VAULT_LABEL.pattern
+    + r")\]"
+)
 # held: a placeholder, or a JSON escape in a raw JSONL line ("\u2014", CodeRabbit on #809, Flow 8b70019a): free
 # everywhere, never cut into, and never a run (its hex digits stay). A backslash before "u" may itself be escaped:
 # "\\u4821" is a literal backslash, then "u4821", whose digits are digits (CodeRabbit on #812). _PIN_HELD is matched
