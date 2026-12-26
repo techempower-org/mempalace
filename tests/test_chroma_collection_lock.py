@@ -33,6 +33,7 @@ import pytest
 
 from mempalace.backends.chroma import ChromaCollection
 from mempalace.palace import MineAlreadyRunning, mine_palace_lock
+from _holder_wait import hold_until, wait_ready
 
 
 def _get_mp_context():
@@ -86,10 +87,7 @@ def _hold_lock(palace_path: str, ready_flag: str, release_flag: str) -> int:
     try:
         with mine_palace_lock(palace_path):
             open(ready_flag, "w").close()
-            for _ in range(500):
-                if os.path.exists(release_flag):
-                    return 0
-                time.sleep(0.01)
+            hold_until(release_flag)
             return 0
     except MineAlreadyRunning:
         return 1
@@ -120,11 +118,7 @@ def test_palace_path_none_skips_lock(tmp_path, monkeypatch):
     holder = ctx.Process(target=_hold_lock, args=(palace, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock"
+        wait_ready(ready, holder)
 
         col.upsert(documents=["doc"], ids=["id-1"])
         assert fake.upserts == [{"documents": ["doc"], "ids": ["id-1"]}]
@@ -149,11 +143,7 @@ def test_writer_blocks_during_mine(tmp_path, monkeypatch):
     holder = ctx.Process(target=_hold_lock, args=(palace, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock"
+        wait_ready(ready, holder)
 
         fake = _FakeChromaCollection()
         col = ChromaCollection(fake, palace_path=palace)
@@ -292,11 +282,7 @@ def test_read_path_does_not_acquire_lock(tmp_path, monkeypatch):
     holder = ctx.Process(target=_hold_lock, args=(palace, ready, release))
     holder.start()
     try:
-        for _ in range(500):
-            if os.path.exists(ready):
-                break
-            time.sleep(0.01)
-        assert os.path.exists(ready), "holder failed to acquire lock"
+        wait_ready(ready, holder)
 
         # _FakeChromaCollection doesn't implement query/get/count; we only
         # need to confirm the wrapper does not call into mine_palace_lock
