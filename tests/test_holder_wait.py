@@ -9,10 +9,14 @@ fail with a message that names the load.
 
 from __future__ import annotations
 
+import importlib
 import os
+import re
 import threading
 import time
+from pathlib import Path
 
+import pytest
 import test_palace_locks as PL
 import test_repair_lock_safety as RL
 
@@ -45,6 +49,50 @@ def test_the_holder_keeps_the_lock_until_the_parent_releases_it(tmp_path):
     held = time.monotonic() - t0
     assert os.path.exists(ready)
     assert held >= SLOW_S - 0.05, f"the holder released after {held:.2f}s, before the release flag"
+
+
+@pytest.mark.parametrize(
+    "module, holder",
+    [
+        ("test_chroma_collection_lock", "_hold_lock"),
+        ("test_cli_source_adapters", "_hold_palace_lock"),
+        ("test_convo_miner", "_hold_palace_lock_in_child"),
+    ],
+)
+def test_every_lock_holder_keeps_the_lock_until_released(tmp_path, module, holder):
+    """The other lock-holder helpers had their own 500 x 10 ms self-release."""
+    hold = getattr(importlib.import_module(module), holder)
+    palace = str(tmp_path / "palace")
+    ready, release = str(tmp_path / "ready"), str(tmp_path / "release")
+    _later(release, SLOW_S)
+    t0 = time.monotonic()
+    hold(palace, ready, release)
+    held = time.monotonic() - t0
+    assert os.path.exists(ready)
+    assert held >= SLOW_S - 0.05, f"{module}.{holder} released after {held:.2f}s"
+
+
+# A loop of fixed count that polls a ready or release flag file: the old 5 s wait.
+_SPIN = re.compile(r"for _ in range\(\d+\):\s*\n\s*if \S*exists\(\s*\w*(ready|release)\w*\s*\)")
+
+
+def test_no_lock_test_spins_a_fixed_count_on_a_flag_file():
+    here = Path(__file__).parent
+    found = [
+        f"{p.name}:{src[: m.start()].count(chr(10)) + 1}"
+        for p in sorted(here.glob("*.py"))
+        if p.name != Path(__file__).name
+        for src in [p.read_text(encoding="utf-8")]
+        for m in _SPIN.finditer(src)
+    ]
+    assert not found, f"use _holder_wait.wait_ready / hold_until: {found}"
+
+
+def test_the_spin_pattern_sees_the_old_waits():
+    # Positive control for the scan above: both old shapes match.
+    parent = "        for _ in range(500):\n            if os.path.exists(ready):\n"
+    holder = "        for _ in range(500):\n            if _os.path.exists(release_flag):\n"
+    assert _SPIN.search(parent) and _SPIN.search(holder)
 
 
 def test_a_holder_that_never_signals_fails_with_the_load_named(tmp_path):
