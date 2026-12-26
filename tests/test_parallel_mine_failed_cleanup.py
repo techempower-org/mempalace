@@ -158,3 +158,66 @@ def test_rows_rewritten_in_place_go_by_the_source_purge(tmp_path, two_per_batch,
     with pytest.raises(RuntimeError):
         miner._write_prepared(_prepared(src, 3, "new"), FailSecondUpsert(col), "wing", "agent")
     assert _rows_of(col, src) == []
+
+
+# CodeRabbit 5058461646 on #822: a judgment (judged_class/judged_at/judges) lives only on its drawer. On a backend
+# that rewrites reused rows in place (postgres: _purge_for_rebuild keeps them), a failed re-mine must not delete a
+# judged row, or the flag is gone for good and a drawer triage hid comes back to search after the retry.
+JUDGED = {"judged_class": "chatter", "judged_at": "2026-11-16T03:32:00Z", "judges": "test"}
+ROOMS = [{"name": "general", "description": "General"}]
+
+
+def _judge_last(col, src):
+    from mempalace.ids import source_key
+
+    got = col.get(where={"source_key": source_key(str(src))}, include=["metadatas"])
+    rid = sorted(got["ids"])[-1]
+    col.update(ids=[rid], metadatas=[{**got["metadatas"][got["ids"].index(rid)], **JUDGED}])
+    return rid
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_failed_in_place_re_mine_keeps_every_judged_drawer(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+
+    def write(c, tag):
+        if path == "prepared":
+            return miner._write_prepared(_prepared(src, 3, tag), c, "wing", "agent")
+        chunks = _prepared(src, 3, tag).chunks
+        monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kw: chunks)
+        return miner.process_file(src, tmp_path, c, "wing", ROOMS, "agent", False)
+
+    write(col, "old")
+    rid = _judge_last(col, src)
+    monkeypatch.setattr(miner, "_purge_for_rebuild", lambda *a, **kw: {})
+    _bump(src)
+    with pytest.raises(RuntimeError):
+        write(FailSecondUpsert(col), "new")
+    got = col.get(ids=[rid], include=["metadatas"])
+    assert got["ids"] == [rid], "the failed re-mine deleted a judged drawer"
+    assert {k: got["metadatas"][0].get(k) for k in JUDGED} == JUDGED
+    assert file_already_mined(col, str(src), check_mtime=True) is False
+
+
+# CodeRabbit 5058461651 on #822 (pre-existing): a closet's source_file is redacted at the write boundary like a
+# drawer's, and it keeps its source_key; a purge by the literal path reached none of a PIN-named file's closets.
+def test_a_redacted_paths_closets_are_purged(tmp_path, two_per_batch, monkeypatch):
+    from mempalace.palace import get_closets_collection, purge_file_closets
+
+    palace = str(tmp_path / "palace")
+    col = get_collection(palace, create=True)
+    closets = get_closets_collection(palace)
+    src = _source(tmp_path, "PIN 1234 notes.md")
+    other = _source(tmp_path, "other.md")
+    for s in (src, other):
+        miner._write_prepared(_prepared(s), col, "wing", "agent", closets_col=closets)
+    stored = {m.get("source_file") for m in closets.get(include=["metadatas"])["metadatas"]}
+    assert str(src) not in stored, (
+        "precondition: the closet's path is rewritten at the write boundary"
+    )
+    purge_file_closets(closets, str(src))
+    left = {m.get("source_file") for m in closets.get(include=["metadatas"])["metadatas"]}
+    assert left == {str(other)}, f"closets left after the purge: {len(left)} source(s)"
