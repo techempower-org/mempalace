@@ -126,3 +126,29 @@ class TestStartupBudget:
             "any regression here adds latency to every Stop/PreCompact hook "
             "invocation before any real work begins."
         )
+
+
+class TestBudgetOnASlowHost:
+    """A slower CPU raises every import, the reference's too (row 53b11bef).
+
+    Best of 15, the CLI import read 65 ms on one lane host and 99 ms on another, and a reference set of stdlib
+    imports timed the same way read 61 ms and 93 ms: the ratio was 1.02-1.08 on both. The slower host's CLI import
+    sat on the 100 ms budget with no margin, at load 1.2, and failed with the base code too. So past the budget the
+    import is judged against that reference, timed on the same host the same way, and the absolute cap stays 2x.
+    """
+
+    def test_under_the_budget_passes_without_a_reference(self):
+        assert _within_budget(65.2, None, 100)
+        assert _within_budget(99.9, None, 100)
+
+    def test_a_slow_host_at_the_budget_passes_on_the_ratio(self):
+        assert _within_budget(100.4, 96.3, 100)  # the failing host, measured
+        assert _within_budget(140.0, 96.0, 100)  # ratio 1.46
+
+    def test_an_import_well_above_the_reference_fails(self):
+        assert not _within_budget(150.0, 96.0, 100)  # ratio 1.56
+        assert not _within_budget(400.0, 90.0, 100)  # an eager heavy import
+
+    def test_the_absolute_cap_holds_whatever_the_reference(self):
+        assert not _within_budget(205.0, 190.0, 100)
+        assert not _within_budget(101.0, None, 100)  # past the budget with no reference: fail
