@@ -1446,6 +1446,58 @@ def test_update_drawer_chunked_logical_id_rewrites_group(monkeypatch, config, pa
     assert listed["drawers"][0]["drawer_id"] == logical_id
 
 
+def test_update_drawer_split_drops_miner_chunk_total(monkeypatch, config, palace_path, kg):
+    """A mined drawer carries the miner's file-level ``chunk_total``. When an
+    update splits it, each split row must not inherit that count: it describes
+    the source file's drawers, not this split. ``split_total`` is the split's
+    own count (#751)."""
+    _patch_mcp_server(monkeypatch, config, kg)
+    _client, col = _get_collection(palace_path, create=True)
+    col.add(
+        ids=["drawer_mined_001"],
+        documents=["short mined text"],
+        metadatas=[
+            {
+                "wing": "w",
+                "room": "r",
+                "source_file": "notes.md",
+                "chunk_index": 1,
+                "chunk_total": 7,
+            }
+        ],
+    )
+    del _client
+
+    from mempalace.mcp_server import tool_update_drawer
+
+    result = tool_update_drawer("drawer_mined_001", content="C" * 3000)
+    assert result["success"] is True
+
+    _client2, col = _get_collection(palace_path)
+    del _client2
+    metas = [
+        meta
+        for meta in col.get()["metadatas"]
+        if meta.get("parent_drawer_id") == "drawer_mined_001"
+    ]
+    assert len(metas) > 1
+    for meta in metas:
+        assert "chunk_total" not in meta
+        assert meta["split_total"] == len(metas)
+
+
+def test_build_chunk_rows_drops_chunk_total():
+    from mempalace.mcp_server.tools_write import _build_chunk_rows
+
+    _ids, docs, metas = _build_chunk_rows(
+        "d1", "x " * 1000, {"wing": "w", "room": "r", "chunk_total": 4}, 300
+    )
+    assert len(docs) > 1
+    for meta in metas:
+        assert "chunk_total" not in meta
+        assert meta["split_total"] == len(docs)
+
+
 class TestDeleteBySource:
     """``tool_delete_by_source`` — bulk cleanup of benchmark/test contamination (#1722)."""
 

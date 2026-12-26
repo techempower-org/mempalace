@@ -461,6 +461,9 @@ def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int)
 
     base_meta = _safe_meta(meta)
     base_meta.pop("chunk_index", None)
+    # The miner's chunk_total counts the source file's drawers, not this split's rows;
+    # split_total below is the split's own count (#751).
+    base_meta.pop("chunk_total", None)
     base_meta["parent_drawer_id"] = drawer_id
 
     from ..chunk_split import storage_chunks
