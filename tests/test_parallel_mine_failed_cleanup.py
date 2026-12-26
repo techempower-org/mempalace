@@ -221,3 +221,31 @@ def test_a_redacted_paths_closets_are_purged(tmp_path, two_per_batch, monkeypatc
     purge_file_closets(closets, str(src))
     left = {m.get("source_file") for m in closets.get(include=["metadatas"])["metadatas"]}
     assert left == {str(other)}, f"closets left after the purge: {len(left)} source(s)"
+
+
+# Oracle round 1 on #822 (morpheus-raven, comment 8084268764, low 1): no failed prepared write passed closets_col,
+# so dropping the closet purge from _purge_failed_write went red nowhere (Sen 20:2x: in-PR, red with it dropped).
+@pytest.mark.parametrize(
+    "name", ["notes.md", "PIN 1234 notes.md"], ids=["plain-path", "redacted-path"]
+)
+def test_a_failed_prepared_re_mine_purges_the_files_closets(tmp_path, two_per_batch, name):
+    """A failed re-mine purges the file's closets with its drawers (the retry rebuilds them), as process_file does;
+    another file's closets stay."""
+    from mempalace.palace import get_closets_collection
+
+    palace = str(tmp_path / "palace")
+    col = get_collection(palace, create=True)
+    closets = get_closets_collection(palace)
+    src = _source(tmp_path, name)
+    other = _source(tmp_path, "other.md")
+    for s in (src, other):
+        miner._write_prepared(_prepared(s), col, "wing", "agent", closets_col=closets)
+    before = closets.get(include=["metadatas"])["metadatas"]
+    assert len({m.get("source_file") for m in before}) == 2, "precondition: both files have closets"
+    _bump(src)
+    with pytest.raises(RuntimeError):
+        miner._write_prepared(
+            _prepared(src, 3, "new"), FailSecondUpsert(col), "wing", "agent", closets_col=closets
+        )
+    left = {m.get("source_file") for m in closets.get(include=["metadatas"])["metadatas"]}
+    assert left == {str(other)}, f"closets left after the failed re-mine: {len(left)} source(s)"
