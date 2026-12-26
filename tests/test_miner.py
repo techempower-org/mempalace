@@ -2329,17 +2329,28 @@ def test_process_file_cleans_partial_drawers_after_a_batch_upsert_failure(tmp_pa
             )
 
     class FakeClosets:
-        def __init__(self):
-            self.deleted_sources = []
+        # one closet of the source, keyless as this stand-in has no write boundary; the purge finds it by the
+        # source's literal reads and deletes it by id (CodeRabbit 5058461651 on #822)
+        def __init__(self, source_file):
+            self.rows = {"closet_0": {"source_file": source_file}}
 
-        def delete(self, where=None):
-            self.deleted_sources.append(where.get("source_file"))
+        def get(self, where=None, include=None, limit=None, offset=0):
+            hits = [
+                (i, m)
+                for i, m in self.rows.items()
+                if all(m.get(k) == v for k, v in (where or {}).items())
+            ][offset : offset + (limit or len(self.rows))]
+            return {"ids": [i for i, _ in hits], "metadatas": [m for _, m in hits]}
+
+        def delete(self, ids=None, where=None):
+            for i in ids or []:
+                self.rows.pop(i, None)
 
     source = tmp_path / "src.py"
     source.write_text("print('hello')\n" * 20, encoding="utf-8")
     chunks = [{"content": f"chunk {index} " * 20, "chunk_index": index} for index in range(3)]
     collection = FailingCollection()
-    closets = FakeClosets()
+    closets = FakeClosets(str(source))
     monkeypatch.setattr(miner, "DRAWER_UPSERT_BATCH_SIZE", 2)
     monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kwargs: chunks)
     monkeypatch.setattr(miner, "assert_no_collisions", lambda *args, **kwargs: None)
@@ -2358,9 +2369,11 @@ def test_process_file_cleans_partial_drawers_after_a_batch_upsert_failure(tmp_pa
 
     from mempalace.ids import source_key
 
-    assert collection.deleted_sources == [source_key(str(source)), source_key(str(source))]
+    # the rebuild's purge deletes by the source's key; the failed write's goes by id after reading the
+    # judgments it spares (Sen 19:1x on #822)
+    assert collection.deleted_sources == [source_key(str(source))]
     assert collection.records == []
-    assert closets.deleted_sources == [str(source)]
+    assert closets.rows == {}
     assert file_already_mined(collection, str(source), check_mtime=True) is False
 
 

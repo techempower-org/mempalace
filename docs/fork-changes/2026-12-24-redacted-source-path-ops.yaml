@@ -2,7 +2,7 @@ seq: 249
 id: redacted-source-path-ops
 date: '2026-12-24'
 bucket: Fixed
-commit: HEAD
+commit: a5b2c0e
 area: Storage
 summary: each drawer keeps the sha256 of its source path; mining reaches only that file's rows
 body: |
