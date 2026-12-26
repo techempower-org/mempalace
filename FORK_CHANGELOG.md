@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder** (`HEAD` — pending resolution)
+- **escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder** ([`683546e`](https://github.com/techempower-org/mempalace/commit/683546e))
   Split from #812 (Flow 2b8610af: the gap is on main). In a raw JSONL line the
   prose PIN pass (redact-pin-every-digit) reads only an escape of a decimal
   digit as its character; any other "\uXXXX" escape is held whole, so a PIN

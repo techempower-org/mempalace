@@ -2,8 +2,7 @@ seq: 250
 id: redact-pin-escaped-letters
 date: '2026-12-25'
 bucket: Fixed
-commit: HEAD
-fork_pr: 818
+commit: 683546e
 area: Security
 summary: escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder
 body: |
@@ -41,7 +40,8 @@ body: |
   searches over the decoded positions per opening bracket that reaches a
   closing one, as #812's does (xreview r5 on #818); a line with an escape is
   read twice.
-tests: test_redact.py (red first at #812's reverted head bc13e22d: an escaped letter in a PIN word and in an account label, escaped uppercase PIN, an escaped bracket or letter forging a placeholder, an escaped closing bracket, a written placeholder beside decoded escapes kept held, decoded tokens never identifiers, the held-escape cost checks; the nested placeholder, escaped outer and literal outer, which pass at the base as on main and go red against the match-only rule of #812's f8fe36d3; xreview r1 on #818: a decoded escape in a drawer reference's prefix, with a written-reference control; xreview r2 on #818: decoded escapes before and after a PIN, 10,000 of them, and an account two paragraphs past the window that only the pairing reaches, with a written-letters control; xreview r3 on #818: a decoded letter glued to a PIN word or label, and decoded account labels before a PIN scaling linearly)
+tests: test_redact.py (red first at
+fork_pr: 818
 files:
 - mempalace/redact.py
 - tests/test_redact.py
