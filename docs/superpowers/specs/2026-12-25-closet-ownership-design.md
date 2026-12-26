@@ -14,7 +14,7 @@ This page states who owns which closet, what a regeneration may delete and what 
 
 ## Ownership
 
-1. **A file owns its drawers and its regex closets by its key `K(f)`.** Keyless legacy rows under its literal path also belong to it when that path holds no redaction placeholder. A keyless row under a placeholder path belongs to an unknown file (xreview r5 on #815). A re-mine, successful or failed, deletes only what the file owns, found by `source_row_ids`.
+1. **A file owns its drawers and its regex closets by its key `K(f)`.** Keyless legacy rows under its literal path also belong to it when that path holds no redaction placeholder. A keyless row under a placeholder path belongs to an unknown file (xreview r5 on #815). A re-mine, successful or failed, deletes only what the file owns, found by `source_row_ids`. If that read fails, the closet purge falls back to main's delete by the path rather than deleting nothing, so a shorter rewrite (a diary rebuild) cannot leave an old numbered tail (CodeRabbit 6513304984 on #822, finding 4).
 2. **Regeneration owns every closet stored under the stored path `S` it regenerates, as main does.**
    - It groups every drawer whose stored `source_file` is `S`: every key, keyless rows included.
    - It makes one LLM call and writes one closet set for the group.
@@ -27,12 +27,15 @@ This page states who owns which closet, what a regeneration may delete and what 
 ## Failed writes (`process_file` and the prepared write half)
 
 - **Rule 4. A judged row survives.** A row holding `judged_class`, `judged_at` or `judges` is never deleted by failed-write cleanup (ruling B). Every other row of the file goes: this run's own rows by id, then the file's rows by `source_row_ids`, then the file's closets (rule 1).
-- **Rule 5. The file stays eligible for a retry.** A kept row with **no** `chunk_total` gets the failed run's chunk count, so `file_already_mined` cannot read it as complete (C). A kept row that **already has** a `chunk_total` keeps it: that total belongs to the revision that wrote the row, and overwriting it could certify a different revision.
+- **Rule 5. The file stays eligible for a retry.** A kept row with **no** `chunk_total` gets one: the failed run's chunk count, raised above the number of rows kept when they are as many. So `file_already_mined` cannot read the kept rows as a complete file (C; a one-chunk re-mine was the gap, CodeRabbit 6513304984 on #822, finding 2). A kept row that **already has** a `chunk_total` keeps it: that total belongs to the revision that wrote the row, and overwriting it could certify a different revision.
+- **Rule 6. A failure before the first write deletes nothing.** The cleanup runs only once an upsert of this run has been tried. A read that fails before that (the collision check, the new-id read) leaves the file's rows as they were. On an in-place backend they still carry the old mtime, so the file stays eligible (CodeRabbit 6513304984 on #822, finding 3; main's prepared write ran no cleanup at all).
 
 ## Out of scope (rows)
 
 - 57ff65be: the chroma rebuild purge holds a verdict only in memory across a retry (pre-existing design).
-- 5059341466: if the kept-row marker read or update itself fails, a legacy row can still read as complete. That needs three independent backend failures.
+- 5059341466 (row 1bab5d3c): if the kept-row marker read or update itself fails, a legacy row can still read as complete. That needs three independent backend failures.
+- CodeRabbit 6513304984 finding 1 (row 61fce499): a real file literally named as another file's redacted stored path shares that path's key, so its failed re-mine purges the group's LLM closets.
+- b8b049ff: a redacted file's re-mine purges by `K(f)` and leaves the LLM closets under `K(S)`; main misses them too (Oracle redesign round 1).
 
 ## Acceptance suite
 
@@ -50,5 +53,8 @@ Each case is measured at main 4a64a51f and at the implementation head. Main is r
 | 8 | two files sharing one stored form are combined, same room and other room | 2 | green |
 | 9 | a keyless legacy drawer and a keyed drawer of one plain path are combined | 2 | green |
 | 10 | the stored-path closet purge deletes every closet stored under `S`, whatever its key or kind, and no closet of another stored path | 3 | n/a (new helper) |
+| 11 | a failed one-chunk re-mine leaves the file eligible when the kept rows are as many as its count, both paths, 1 and 3 old chunks | 5 | red on the prepared path; green on `process_file` (main deletes the judged row) |
+| 12 | a failure before any write (collision check, new-id read) deletes nothing, both paths | 6 | prepared: green (collision; main has no new-id read); `process_file`: red |
+| 13 | the file closet purge with failing reads falls back to the delete by path | 1 | green |
 
-The main column was measured by running the suite at main 4a64a51f (parclean/acceptance-at-main.txt). Every red at main is a failed-write case (rules 1, 4 and 5); every regeneration case is green at main.
+The main column was measured by running the suite at main 4a64a51f (parclean/acceptance-at-main.txt). Every red at main is a failed-write case (rules 1, 4, 5 and 6); every regeneration case is green at main. Cases 11–13 were probed at main and at 61140c15 (parclean/test_probe_cr822_r6.py): red at 61140c15 on every case.

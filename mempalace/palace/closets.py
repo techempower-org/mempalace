@@ -236,13 +236,21 @@ def purge_file_closets(closets_col, source_file: str) -> None:
     ``source_file`` is rewritten at the write boundary as a drawer's is, so
     the closets are found by literal ``source_key``, then keyless rows by the
     literal path (CodeRabbit 5058461651 on #822), never by the stored form,
-    which other paths can share.
+    which other paths can share. When that read fails, it falls back to main's
+    delete by the path, so a shorter rewrite cannot leave the old numbered
+    tail behind a purge that did nothing (CodeRabbit 6513304984 on #822).
     """
-    try:
-        from mempalace.backends.judged import source_row_ids
+    from mempalace.backends.judged import source_row_ids
 
+    try:
         ids = source_row_ids(closets_col, source_file)
-        if ids:
+    except Exception:
+        logger.debug("Closet read failed for %s; deleting by path", source_file, exc_info=True)
+        ids = None
+    try:
+        if ids is None:
+            closets_col.delete(where={"source_file": source_file})
+        elif ids:
             closets_col.delete(ids=ids)
     except Exception:
         logger.debug("Closet purge failed for %s", source_file, exc_info=True)

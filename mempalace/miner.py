@@ -2237,6 +2237,7 @@ def process_file(
         drawers_added = 0
         all_metas: list = []
         written_ids: list = []
+        upserts_tried = 0  # spec rule 6: no cleanup before this run's first write
         try:
             for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
                 batch_docs: list = []
@@ -2273,6 +2274,7 @@ def process_file(
                 # delete (Sen 00:15, xreview r1 on #815)
                 present = set(collection.get(ids=batch_ids, include=[])["ids"])
                 written_ids.extend(i for i in batch_ids if i not in present)
+                upserts_tried += 1
                 collection.upsert(
                     documents=batch_docs,
                     ids=batch_ids,
@@ -2288,7 +2290,8 @@ def process_file(
             # the next mine. The source lock prevents this cleanup from
             # deleting another miner's work for the same file. (#2122) A
             # judged row stays (see _purge_failed_write).
-            _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
+            if upserts_tried:
+                _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
             raise
 
         # Build closet — the searchable index pointing to these drawers.
@@ -2431,8 +2434,9 @@ def _purge_failed_write(
     retry could not recreate it, and on a backend that rewrites reused rows in place (postgres) the drawer is
     the one triage judged. Unjudged stale content is still purged, so no mixed unjudged rows are left, and
     ``chunk_total`` keeps an incomplete file eligible for the retry either way: each row the cleanup keeps gets
-    this attempt's ``chunk_total`` in place when it has none, judgment untouched, so a kept legacy row never makes
-    the incomplete file look mined (CodeRabbit 5058812931 on #822, row 550b28ca). A kept row that already has a
+    a ``chunk_total`` in place when it has none, judgment untouched: this attempt's count, raised above the number
+    of rows kept when they are as many, so a kept legacy row never makes the incomplete file look mined (CodeRabbit
+    5058812931 and 6513304984 on #822, row 550b28ca). A kept row that already has a
     ``chunk_total`` keeps it: that total belongs to the revision that wrote the row, and this attempt's count could
     certify a different revision (spec rule 5, docs/superpowers/specs/2026-12-25-closet-ownership-design.md)."""
     if written_ids:
@@ -2454,10 +2458,13 @@ def _purge_failed_write(
         )
     if chunk_total:
         try:
-            unstamped = _unstamped(collection, source_row_ids(collection, source_file))
+            kept = source_row_ids(collection, source_file)
+            unstamped = _unstamped(collection, kept)
             if unstamped:
+                # above the number of rows kept, so they can never add up to a complete file (spec rule 5)
+                total = max(chunk_total, len(kept) + 1)
                 collection.update(
-                    ids=unstamped, metadatas=[{"chunk_total": chunk_total} for _ in unstamped]
+                    ids=unstamped, metadatas=[{"chunk_total": total} for _ in unstamped]
                 )
         except Exception:
             logger.warning(
@@ -2674,6 +2681,7 @@ def _write_prepared(
         drawers_added = 0
         all_metas: list = []
         written_ids: list = []
+        upserts_tried = 0  # spec rule 6: no cleanup before this run's first write
         try:
             for batch_start in range(0, len(chunks), DRAWER_UPSERT_BATCH_SIZE):
                 batch_docs: list = []
@@ -2706,6 +2714,7 @@ def _write_prepared(
                 # recorded before the call, and only the ids absent before it, as in process_file
                 present = set(collection.get(ids=batch_ids, include=[])["ids"])
                 written_ids.extend(i for i in batch_ids if i not in present)
+                upserts_tried += 1
                 collection.upsert(
                     documents=batch_docs,
                     ids=batch_ids,
@@ -2718,7 +2727,8 @@ def _write_prepared(
             # batch's drawers carry the source's current mtime, so left behind
             # they would let the next mine take the incomplete file as mined.
             # The source lock keeps this from reaching another miner's work.
-            _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
+            if upserts_tried:
+                _purge_failed_write(collection, source_file, written_ids, closets_col, len(chunks))
             raise
 
         if closets_col and drawers_added > 0:
