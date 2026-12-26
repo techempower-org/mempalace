@@ -4,7 +4,7 @@ date: '2026-11-23'
 bucket: Fixed
 commit: HEAD
 area: Knowledge graph
-summary: AGE knowledge-graph setup waits at most 2 s for the Drawer table before building its unique index, so a busy write-through no longer blocks every KG init until statement_timeout
+summary: KG setup waits at most 2 s for the Drawer table before building its unique index
 body: |
   When the `drawer_id_unique` index was missing, every KnowledgeGraphAGE
   init issued `CREATE UNIQUE INDEX IF NOT EXISTS` on the Drawer table.
