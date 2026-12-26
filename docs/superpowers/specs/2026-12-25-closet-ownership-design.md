@@ -26,8 +26,8 @@ This page states who owns which closet, what a regeneration may delete and what 
 
 ## Failed writes (`process_file` and the prepared write half)
 
-4. **A judged row survives.** A row holding `judged_class`, `judged_at` or `judges` is never deleted by failed-write cleanup (ruling B). Every other row of the file goes: this run's own rows by id, then the file's rows by `source_row_ids`, then the file's closets (rule 1).
-5. **The file stays eligible for a retry.** A kept row with **no** `chunk_total` gets the failed run's chunk count, so `file_already_mined` cannot read it as complete (C). A kept row that **already has** a `chunk_total` keeps it: that total belongs to the revision that wrote the row, and overwriting it could certify a different revision.
+- **Rule 4. A judged row survives.** A row holding `judged_class`, `judged_at` or `judges` is never deleted by failed-write cleanup (ruling B). Every other row of the file goes: this run's own rows by id, then the file's rows by `source_row_ids`, then the file's closets (rule 1).
+- **Rule 5. The file stays eligible for a retry.** A kept row with **no** `chunk_total` gets the failed run's chunk count, so `file_already_mined` cannot read it as complete (C). A kept row that **already has** a `chunk_total` keeps it: that total belongs to the revision that wrote the row, and overwriting it could certify a different revision.
 
 ## Out of scope (rows)
 
