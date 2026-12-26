@@ -447,6 +447,54 @@ with mine_palace_lock(sys.argv[1]):
         )
         assert any("jwt auth" in d for d in left)
 
+    @pytest.mark.parametrize(
+        "source", ["/proj/story.md", "/proj/PIN 1234 story.md"], ids=["plain-path", "redacted-path"]
+    )
+    def test_a_shorter_second_regen_leaves_no_numbered_llm_closet_behind(self, tmp_path, source):
+        """CodeRabbit 5058911973 on #822: an LLM closet is written under the drawer's stored source_file, so on a
+        redacted path the write boundary keys it from the stored form, not the path as mined. A second regeneration
+        that writes fewer closets must still purge the first one's higher-numbered closets (main's literal-path
+        delete reached them)."""
+        from mempalace.palace import get_closets_collection, get_collection
+
+        palace = str(tmp_path / "palace")
+        drawers = get_collection(palace, create=True)
+        drawers.upsert(
+            ids=["drawer_01"],
+            documents=["Content about JWT authentication."],
+            metadatas=[{"wing": "project", "room": "auth", "source_file": source, "entities": ""}],
+        )
+        cfg = LLMConfig(endpoint="http://127.0.0.1:11434/v1", model="llama3:8b")
+
+        def answer(topics):
+            def fake_urlopen(req, timeout=None):
+                body = {"topics": topics, "quotes": [], "summary": ""}
+                return _FakeResp(
+                    {
+                        "choices": [{"message": {"content": json.dumps(body)}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    }
+                )
+
+            return fake_urlopen
+
+        long_topics = [f"FIRST_PASS_TOPIC_{n:02d} " + "x" * 300 for n in range(15)]
+        closets = get_closets_collection(palace)
+        with patch("mempalace._net.urlopen", side_effect=answer(long_topics)):
+            assert regenerate_closets(palace, cfg=cfg)["processed"] == 1
+        assert len(closets.get(include=[])["ids"]) > 1, (
+            "precondition: the first pass writes several closets"
+        )
+
+        with patch("mempalace._net.urlopen", side_effect=answer(["second pass topic"])):
+            assert regenerate_closets(palace, cfg=cfg)["processed"] == 1
+        left = closets.get(include=["documents"])
+        assert len(left["ids"]) == 1, (
+            f"numbered closets survived the shorter regeneration: {sorted(left['ids'])}"
+        )
+        assert not any("FIRST_PASS_TOPIC" in d for d in left["documents"])
+        assert "second pass topic" in left["documents"][0]
+
     def test_regen_paginates_drawer_fetch(self, tmp_path):
         """Regression for #1073: drawers_col.get must be paginated at
         batch_size=5000. A single get(limit=total, ...) on a palace with
