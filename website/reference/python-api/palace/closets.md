@@ -38,7 +38,9 @@ Mirrors the drawer-purge step in process_file(): a closet's
 ``source_file`` is rewritten at the write boundary as a drawer's is, so
 the closets are found by literal ``source_key``, then keyless rows by the
 literal path (CodeRabbit 5058461651 on #822), never by the stored form,
-which other paths can share.
+which other paths can share. When that read fails, it falls back to main's
+delete by the path, so a shorter rewrite cannot leave the old numbered
+tail behind a purge that did nothing (CodeRabbit 6513304984 on #822).
 
 ### `purge_stored_path_closets`
 
