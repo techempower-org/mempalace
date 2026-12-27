@@ -883,8 +883,9 @@ def tool_search(
 
 
 def _with_sanitizer_report(result: dict, sanitized: dict) -> dict:
-    """``result`` (a search result or a refusal after sanitizing) with the sanitizer's report, when
-    it changed the query: every return after ``sanitize_query`` says so."""
+    """``result`` (a search result, or the refusal of a changed query) with the sanitizer's report,
+    when it changed the query. The refusals that run no search (``source_file``, unsupported
+    controls) return without the report."""
     report = sanitizer_report(sanitized)
     if report:
         result["query_sanitized"] = True

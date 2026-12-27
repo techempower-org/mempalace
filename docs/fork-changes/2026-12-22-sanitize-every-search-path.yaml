@@ -18,7 +18,9 @@ body: |
   `query_sanitized` plus `sanitizer` by the MCP and Hermes tools, errors
   included. The report adds `truncated` (part of the query's content was
   dropped) and `replaced_lone_surrogates`. Edge whitespace is trimmed
-  from every query and is not reported.
+  from every query and is not reported. When the daemon's own pass
+  changes the CLI's cleaned query again, the CLI names the query the
+  daemon searched on stderr.
 
   Ports the sanitizer parts of upstream 8dd706ab and 96169415.
 fork_pr: 783
