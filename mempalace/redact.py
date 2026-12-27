@@ -804,12 +804,30 @@ _HASH_CRED_CUE = re.compile(
     # password value / the password is value / --token value / --api-key value
     r"|(?:^|[^A-Za-z0-9-])-{0,2}(?:"
     + _CUE_SPACE
-    + r")(?:[_.-][A-Za-z0-9]+)*\s+(?:(?:is|was)\s+)?[\"'`]?"
+    + r")(?:[_.-][A-Za-z0-9]+)*\s+(?:(?:is|was)\s*:?\s+)?[\"'`]?"
+    # "the password for the router is value" / "the pin for my home wifi was value": up to six words between
+    r"|(?:^|[^A-Za-z0-9-])(?:"
+    + _CUE_SPACE
+    + r")\s+for\s+(?:[A-Za-z0-9'._-]+\s+){1,6}?(?:is|was)\s*:?\s+[\"'`]?"
+    # a separator after the cue word: "password -> value", "password - value", "| password | value |", "password(value)"
+    r"|(?:^|[^A-Za-z0-9-])(?:"
+    + _CUE_SPACE
+    + r")(?:[_.-][A-Za-z0-9]+)*(?:\s*(?:->|=>|[-\u2013\u2014|])\s*|\()[\"'`]?"
+    # command forms: sshpass -p value / curl -u user:value / curl --user user:value / login user / value
+    r"|(?:^|[^A-Za-z0-9])sshpass\s+-p\s*[\"'`]?"
+    r"|(?:^|[^A-Za-z0-9])-(?:u|-user)[\s=]+[^\s:\"'`]+:[\"'`]?"
+    r"|(?:^|[^A-Za-z0-9])login\s+[^\s/]+\s*/\s*[\"'`]?"
+    # a spoken code: "unlock code value", "the door code is value"
+    r"|(?:^|[^A-Za-z0-9])(?:unlock|door|gate|entry|access|security|verification)\s+code\s+(?:(?:is|was)\s*:?\s+)?[\"'`]?"
     # URL userinfo: scheme://user:value@
     r"|://[^/\s@:]+:"
     r")$"
 )
 _HASH_CUE_WINDOW = 48
+# A cue that comes AFTER the value: "echo value | sudo -S ..." feeds the value to sudo as its password.
+_HASH_CRED_AFTER = re.compile(
+    r"[\"'`]?\s*\|\s*sudo(?:\s+-[A-Za-z-]+)*?\s+(?:-[A-Za-z]*S[A-Za-z]*|--stdin)\b"
+)
 _PLACEHOLDER_RX = re.compile(_PLACEHOLDER)
 
 
@@ -1103,7 +1121,12 @@ class _HashPass:
                         seen[cand] = self._tier(cand)
                     tier = seen[cand]
                     hit = tier == "always" or (
-                        tier == "cue" and (all_cued or self._cued(raw, m.start(), cued))
+                        tier == "cue"
+                        and (
+                            all_cued
+                            or self._cued(raw, m.start(), cued)
+                            or _HASH_CRED_AFTER.match(raw, end) is not None
+                        )
                     )
                     if hit:
                         hits.append((m.start(), end - k))
@@ -3610,8 +3633,21 @@ _ID_FIELD = re.compile(
 # context-only vault value (a short all-digit password, a dictionary word) is then taken anywhere in that value, with
 # no window and no prefix; without it, such a value was kept under "password", because a value is redacted without
 # its key. Over-redaction there is the safe direction. Document text keeps the cue rule (only right after a cue).
+# Names a key may carry beyond the document cue set (Oracle round 1 on #728): passcode, pinCode, otp, cvv, pins, passwords,
+# mypin. The key is split into segments at separators and at camelCase humps, so "pinCode" is "pin" + "Code" and "userPasscode"
+# is "user" + "Passcode"; a segment is a credential name only whole ("code", "login", "pinned", "compass" are not).
+_CRED_KEY_SEGMENT = re.compile(
+    r"(?:my)?(?:pass(?:codes?|words?|wds?|phrases?)?|pwd|pw|psk|pins?|pincodes?|otp|cvv2?|cvc2?|secrets?|tokens?)\Z"
+)
+_CRED_KEY_SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+
+
 def _credential_key(key) -> bool:
-    return isinstance(key, str) and _HASH_CRED_CUE.search(key + ": ") is not None
+    if not isinstance(key, str):
+        return False
+    if _HASH_CRED_CUE.search(key + ": ") is not None:
+        return True
+    return any(_CRED_KEY_SEGMENT.match(seg.lower()) for seg in _CRED_KEY_SPLIT.split(key) if seg)
 
 
 def _redact_value(value, skip_hex: bool = False, cued: bool = False):

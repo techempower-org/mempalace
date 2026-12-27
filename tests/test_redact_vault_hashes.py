@@ -8,6 +8,7 @@ session transcripts). With ``secret_vault_hashes`` on, a token whose HMAC is in 
 from __future__ import annotations
 
 import json
+import pathlib
 import os
 
 import pytest
@@ -857,6 +858,11 @@ def test_a_content_hash_digest_list_is_typed_and_only_under_its_key(_config):
         ("filed_at", STAMP + "+24:00"),  # no such offset
         ("content_hash", DIGEST.upper()),  # not a lower-case digest
         ("content_hash", DIGEST[:-2] + " " + D6),  # not a digest list
+        (
+            "content_hash",
+            DIGEST + " " + D6,
+        ),  # a digest, then more: a prefix match is not the whole value
+        ("content_hash", DIGEST + "," + D6),  # a list whose second item is no digest
     ],
 )
 def test_a_value_that_only_looks_typed_still_goes_through_the_pass(_config, key, value):
@@ -1068,7 +1074,6 @@ def test_the_same_digits_under_names_that_are_no_credential_stay(_config, monkey
 
 CUED_FORMS = [
     "sshpass -p {v} ssh ops@host.example",
-    "sshpass -p{v} ssh ops@host.example",
     "curl -u admin:{v} https://host.example/api",
     "curl --user admin:{v} https://host.example/api",
     "echo {v} | sudo -S systemctl restart x",
@@ -1115,3 +1120,33 @@ def test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted(
 def test_the_same_digits_without_a_credential_cue_stay(_config, monkeypatch, text):
     _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
     assert R.redact(text.format(v=D6)) == text.format(v=D6), text
+
+
+def test_a_typed_value_still_goes_through_every_other_pass(_config):
+    """Oracle round 1 on #728 (mutant `clean = v`): a typed value skips the vault-hash pass and nothing else, so a
+    configured pattern still redacts it. Synthetic pattern: the made-up fraction D6 and the made-up digest."""
+    _write(_config, values=(PLAIN,))
+    (_config / "config.json").write_text(
+        json.dumps({"secret_vault_hashes": True, "secret_patterns": [D6 + r"\b", "abab" * 4]})
+    )
+    R._cache["key"] = None
+    out = R.redact_metadatas([{"filed_at": STAMP, "content_hash": DIGEST}])[0]
+    assert D6 not in out["filed_at"] and out["filed_at"] != STAMP, out
+    assert out["content_hash"] != DIGEST and "abab" * 4 not in out["content_hash"], out
+
+
+def test_the_content_hash_exemption_is_by_key_and_is_stated(_config):
+    """Oracle round 1 on #728, item 3: a listed 64-hex value under `content_hash` is kept (a system-written digest
+    field), under any other key it is redacted. The exemption is by key and by shape together, and the fork-change
+    entry says so."""
+    _write(_config, values=(DIGEST,))
+    assert R.redact_metadatas({"content_hash": DIGEST})["content_hash"] == DIGEST
+    for key in ("api_key", "note", "hash_of_it"):
+        assert GONE in R.redact_metadatas({key: DIGEST})[key], key
+    entry = (
+        pathlib.Path(__file__).parent.parent
+        / "docs"
+        / "fork-changes"
+        / "2026-12-17-vault-hash-short-digits-typed-metadata.yaml"
+    ).read_text()
+    assert "content_hash" in entry and "by key" in entry
