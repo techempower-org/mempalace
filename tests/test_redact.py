@@ -3769,6 +3769,25 @@ def test_a_run_holding_two_vendor_values_and_glued_text_is_one_take():
     assert redact(out) == out
 
 
+@pytest.mark.parametrize("glue", ["", "z"], ids=["back_to_back", "z_between"])
+def test_a_run_of_glued_vendor_values_is_taken_in_linear_time(glue, scales_linearly):
+    """Oracle H1 on #782 (comment 8119052942): every match joined into a take walked to the run's end again, so k
+    glued AWS-shaped values in one run cost about k * n / 2: 8000 of them (160 KB) took 45 s, against 0.11 s before
+    the whole-run take. redact() runs on every document at the write boundary."""
+    unit = FAKE["aws"] + glue
+    scales_linearly(lambda n: "x " + unit * n + " y", redact, n=150)
+
+
+def test_a_vendor_take_never_reaches_back_past_an_earlier_match():
+    """Oracle Info on #782 (mutant M5): the backward walk of a whole-run take stops at the end of the pass's last
+    match. A canvas token is not a whole-run kind, so its take ends inside the run; the AWS value glued after it
+    takes only the "-" between them, never the canvas text again."""
+    can, a = _canvas(), FAKE["aws"]
+    out = redact(f"x {can}-{a} y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('canvas', can)}{_placeholder('awscut', '-' + a)} y", out
+    assert redact(out) == out
+
+
 @pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
 def test_a_vendor_value_at_a_run_start_keeps_its_kind(kind):
     v = FAKE[kind]
