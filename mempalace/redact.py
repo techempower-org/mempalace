@@ -3721,12 +3721,13 @@ _ID_FIELD = re.compile(
 # a lower-case letter starts a new word there ("secretArn", "tokenIssued", "authOrigin"). Each is told by the letters
 # after it ("ary", "ize", "or" but not "orize" or "origin"), so "SECRETARN" and "TOKENISSUED" are not taken for them.
 # "Or" is one capital in odd casing, not the end of a lower-case "author", so "AUTHOrIZATION" is no author's either.
+# No new word may start inside those letters: "TOKENIsActive" and "SECRETAriaLabel" are "is active" and "aria label".
 # palace-daemon's CHECK secret-drawers reads this name: keep it one compiled pattern.
 _SAME_WORD = r"(?:(?<![a-z])|(?![A-Z]))"  # no new word starts here
 _CREDENTIAL_KEY = re.compile(
     r"(?i:webhook|passw|passphrase|credential|bearer|(?:api|private|access)[-_]?key)"
-    rf"|(?i:secret)(?!{_SAME_WORD}(?i:ar[iy]))"
-    rf"|(?i:token)(?!{_SAME_WORD}(?i:i[sz][aei]))"
+    rf"|(?i:secret)(?!{_SAME_WORD}(?i:ar){_SAME_WORD}(?:(?i:y|ie)|(?i:ia){_SAME_WORD}(?i:[lt])))"
+    rf"|(?i:token)(?!{_SAME_WORD}(?i:i[sz]){_SAME_WORD}(?i:[aei]))"
     rf"|(?i:auth)(?!{_SAME_WORD}(?i:or)(?!(?:(?<![a-z]{{2}})|(?![A-Z]))(?i:i[gsz])))"
 )
 _ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its digests

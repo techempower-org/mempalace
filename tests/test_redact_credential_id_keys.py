@@ -172,6 +172,9 @@ def test_a_40_hex_value_is_a_git_sha_everywhere(key):
         "authORIGIN_id",
         "tokenIssued_hash",
         "tokenIsActive_id",
+        # a new word that goes on like the exempt one
+        "tokenIsactive_id",
+        "secretArial_id",
         # no new word by its case, but not the exempt word either
         "SECRETArn_id",
         "SECRETARN_ID",
@@ -235,5 +238,6 @@ def test_a_word_that_only_starts_like_a_credential_is_kept_wherever_its_capitals
 
 
 def test_a_capital_after_the_word_author_starts_another_word():
-    meta = {"authorIzation_id": _H64, "authorId_hash": _H64, "authorIsActive_id": _H64}
+    keys = ("authorIzation_id", "AUTHorIzation_id", "authorId_hash", "authorIsActive_id")
+    meta = dict.fromkeys(keys, _H64)
     assert redact_metadatas(meta) == meta
