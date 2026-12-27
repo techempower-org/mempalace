@@ -18,8 +18,20 @@ body: |
   bm25-fast)") only when it found a curated hit. Otherwise the fast list
   stands; a hybrid error keeps it and adds a "hybrid fallback
   unavailable" warning. `--mode fast` never reaches this path.
+
+  Cost: the fast list is already a complete answer there, so the try is
+  one hybrid call at depth 30 under a 0.75 s wall-clock deadline, also
+  sent to the daemon as `budget_ms` (a lower `--budget-ms` wins). When it
+  runs out, the fast list is printed with a warning. So such a search takes
+  up to 0.75 s longer than before, and on a wing where hybrid is slower
+  than that (6.2 s was measured on `2g`, for two calls) the curated
+  document is still not found by default. That is the trade for
+  `palace-pre-mutation-query.sh`, which runs the auto route under a 2 s
+  limit. `PALACE_AUTO_CURATED_TIMEOUT` sets the seconds; 0 turns the try
+  off.
 fork_pr: 763
-tests: 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
+tests: test_auto_curated_deadline.py; 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
 files:
 - mempalace/cli/cmd_sync.py
+- tests/test_auto_curated_deadline.py
 - tests/test_cli_daemon.py

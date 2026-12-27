@@ -389,8 +389,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stands; a hybrid error keeps it and adds a "hybrid fallback
   unavailable" warning. `--mode fast` never reaches this path.
 
-  *Tests:* 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
-  *Files:* `mempalace/cli/cmd_sync.py`, `tests/test_cli_daemon.py`
+  Cost: the fast list is already a complete answer there, so the try is
+  one hybrid call at depth 30 under a 0.75 s wall-clock deadline, also
+  sent to the daemon as `budget_ms` (a lower `--budget-ms` wins). When it
+  runs out, the fast list is printed with a warning. So such a search takes
+  up to 0.75 s longer than before, and on a wing where hybrid is slower
+  than that (6.2 s was measured on `2g`, for two calls) the curated
+  document is still not found by default. That is the trade for
+  `palace-pre-mutation-query.sh`, which runs the auto route under a 2 s
+  limit. `PALACE_AUTO_CURATED_TIMEOUT` sets the seconds; 0 turns the try
+  off.
+
+  *Tests:* test_auto_curated_deadline.py; 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
+  *Files:* `mempalace/cli/cmd_sync.py`, `tests/test_auto_curated_deadline.py`, `tests/test_cli_daemon.py`
 
 
 - **The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source** ([`3262584`](https://github.com/techempower-org/mempalace/commit/3262584))

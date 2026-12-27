@@ -364,12 +364,15 @@ def _daemon_search_hybrid(
     *,
     drop_exhaust: bool = False,
     budget_ms: int | None = None,
+    deep: bool = False,
 ) -> dict | None:
     """Hybrid search via POST /search/hybrid (vector + BM25 + AGE graph).
 
     ``drop_exhaust`` as in :func:`_daemon_search_fast`. ``budget_ms`` (``search
     --budget-ms``) goes in the body, and in every deeper re-fetch's: past it the
-    daemon answers from BM25 and says so in ``degraded`` (#284, #735).
+    daemon answers from BM25 and says so in ``degraded`` (#284, #735). ``deep``
+    asks for the deep-fetch depth at once and never fetches again: one call, for
+    a caller that already knows the shallow list is not enough (#537).
     """
     from ..exhaust import exhaust_fetch_limit
 
@@ -380,6 +383,8 @@ def _daemon_search_hybrid(
         body["room"] = room
     if budget_ms is not None:
         body["budget_ms"] = budget_ms
+    if deep:
+        body["limit"] = max(body["limit"], _DEEP_FETCH_DEPTH)
     data = _post_daemon_rest("/search/hybrid", body)
     if data is None:
         return None
@@ -397,15 +402,18 @@ def _daemon_search_hybrid(
             return (wider or {}).get("results")
 
         warnings: list = list(data.get("warnings") or [])
-        hits, curated_rank = _deep_fetch_when_nothing_curated(
-            hits,
-            n_results,
-            _refetch,
-            short=collapsed < min(n_results, shallow_n),
-            warnings=warnings,
-            drop_exhaust=drop_exhaust,
-            dropped=dropped,
-        )
+        if deep:
+            curated_rank = _first_curated_rank(hits)
+        else:
+            hits, curated_rank = _deep_fetch_when_nothing_curated(
+                hits,
+                n_results,
+                _refetch,
+                short=collapsed < min(n_results, shallow_n),
+                warnings=warnings,
+                drop_exhaust=drop_exhaust,
+                dropped=dropped,
+            )
         if warnings:
             data["warnings"] = warnings
         if dropped[-1]:
@@ -416,6 +424,65 @@ def _daemon_search_hybrid(
         data["curated_first_rank"] = curated_rank
         data["depth_examined"] = len(hits)  # #549: before truncation
     return data
+
+
+# How long ``--mode auto`` may hold a COMPLETE fast list while hybrid looks for a
+# curated document (#537). Short on purpose: palace-pre-mutation-query.sh runs the
+# auto route under a 2 s limit, start-up and the fast calls included, and hybrid
+# has been measured at 6 s on a large wing.
+_AUTO_CURATED_TIMEOUT_S = 0.75
+
+
+def _auto_curated_timeout() -> float:
+    """``PALACE_AUTO_CURATED_TIMEOUT`` in seconds; 0 or less turns the try off, junk is the default."""
+    raw = os.environ.get("PALACE_AUTO_CURATED_TIMEOUT", "")
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return _AUTO_CURATED_TIMEOUT_S
+    # nan and inf are no deadline: a try without one is what this prevents
+    return seconds if abs(seconds) < 600 else _AUTO_CURATED_TIMEOUT_S
+
+
+def _hybrid_curated_within(args, n_results: int, drop_exhaust: bool, seconds: float) -> dict | None:
+    """One deep hybrid call that answers within ``seconds`` or raises :class:`DaemonError`.
+
+    The deadline is wall clock, on a thread: a socket timeout is per read, and an
+    auto-wake retry would add its own wait. The daemon gets the same time as its
+    ``budget_ms`` (the caller's, when lower), so it stops working on an answer
+    nobody waits for. An abandoned thread is a daemon thread and ends with the CLI.
+    """
+    import threading
+
+    budget = max(50, int(seconds * 1000))  # 50 is the least the daemon takes
+    asked = getattr(args, "budget_ms", None)
+    if asked is not None:
+        budget = min(budget, asked)
+    box: dict = {}
+
+    def _run():
+        try:
+            box["data"] = _daemon_search_hybrid(
+                args.query,
+                n_results,
+                wing=args.wing,
+                room=args.room,
+                drop_exhaust=drop_exhaust,
+                budget_ms=budget,
+                deep=True,
+            )
+        except Exception as e:  # noqa: BLE001 - re-raised for the caller below
+            box["error"] = e
+
+    worker = threading.Thread(target=_run, name="auto-curated-hybrid", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if "error" in box:
+        e = box["error"]
+        raise e if isinstance(e, DaemonError) else DaemonError(f"{type(e).__name__}: {e}")
+    if "data" not in box:
+        raise DaemonError(f"no answer within {seconds:g} s")
+    return box["data"]
 
 
 def _submit_daemon_cli_job(
@@ -599,8 +666,10 @@ def _daemon_search_auto(args, n_results: int, tags):
 
     A full fast list whose deep fetch found nothing curated also tries
     hybrid, and returns it only when hybrid found a curated hit: the route
-    choice weighs curation, not only hit count (#537). ``--mode fast`` never
-    reaches this function, so a pinned fast search is unaffected.
+    choice weighs curation, not only hit count (#537). The fast list is a
+    complete answer there, so that try is one call under a short deadline
+    (:func:`_hybrid_curated_within`). ``--mode fast`` never reaches this
+    function, so a pinned fast search is unaffected.
 
     Extracted from cmd_search (ruff C901).
     """
@@ -619,17 +688,21 @@ def _daemon_search_auto(args, n_results: int, tags):
     # wing 2g: fast had none within depth 30, hybrid had ranks 14..30). Try
     # hybrid then, and prefer it only when it found a curated hit (#537).
     fast_curated = bool(data.get("curated_first_rank"))
-    if covered and fast_curated:
+    curated_timeout = _auto_curated_timeout()
+    if covered and (fast_curated or curated_timeout <= 0):
         return data
     try:
-        fb = _daemon_search_hybrid(
-            args.query,
-            n_results,
-            wing=args.wing,
-            room=args.room,
-            drop_exhaust=drop_exhaust,
-            budget_ms=getattr(args, "budget_ms", None),
-        )
+        if covered:
+            fb = _hybrid_curated_within(args, n_results, drop_exhaust, curated_timeout)
+        else:
+            fb = _daemon_search_hybrid(
+                args.query,
+                n_results,
+                wing=args.wing,
+                room=args.room,
+                drop_exhaust=drop_exhaust,
+                budget_ms=getattr(args, "budget_ms", None),
+            )
     except DaemonError as e:
         # The fallback is an optimisation; losing it must not lose the search.
         # But a reader of bm25's short list must know hybrid was not consulted,
