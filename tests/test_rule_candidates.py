@@ -432,3 +432,170 @@ def test_a_short_edge_line_inside_the_rule_but_not_at_its_end_does_not_claim_it(
     msg = "From now on always use the Dragon HD voices."
     items = [(_chunk("use the\nok\nDragon"), "planning", "drawer_a")]
     assert rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg]) == 0
+
+
+# The list is a plain file outside the palace: it holds no more than the palace stores (row 76bdeb1b).
+
+
+def _fake_password():
+    return "".join(["Zq7", "vK2", "mX9", "tR4", "wL8"])
+
+
+def _listed(out):
+    path = out / "rule-candidates-2026-10-27.md"
+    return path.read_text() if path.exists() else ""
+
+
+@pytest.mark.parametrize("with_roles", [True, False], ids=["roles", "quoted-text"])
+def test_a_secret_in_a_rule_line_is_listed_redacted(rc_env, with_roles):
+    out, _mem = rc_env
+    value = _fake_password()
+    msg = f"Always log in with password={value} on staging"
+    items = [(_chunk(f"> {msg}\nok"), "planning", "drawer_a")]
+    n = rc.flag_chunks(
+        items, "w", "/x/s.jsonl", today=DAY, user_messages=[msg] if with_roles else None
+    )
+    assert n == 1
+    text = _listed(out)
+    assert value not in text
+    assert "> Always log in with password=" in text and "[redacted" in text
+
+
+def test_a_secret_cut_across_two_drawers_is_listed_redacted(rc_env):
+    out, _mem = rc_env
+    value = _fake_password()
+    msg = f"Always log in with password={value} on staging"
+    cut = msg.index(value) + 7
+    items = [
+        (_chunk("> " + msg[:cut]), "planning", "drawer_a"),
+        (_chunk(msg[cut:] + "\nok"), "planning", "drawer_b"),
+    ]
+    assert rc.flag_chunks(items, "w", "/x/s.jsonl", today=DAY, user_messages=[msg]) == 1
+    text = _listed(out)
+    assert value[:7] not in text and value[7:] not in text
+
+
+def test_a_line_inside_a_multi_line_secret_is_not_listed(rc_env):
+    """The redactor takes the whole key block, so no line of the redacted drawer is this one."""
+    out, _mem = rc_env
+    kind = "PRIVATE " + "KEY"
+    msg = f"here it is\n-----BEGIN {kind}-----\nnever {_fake_password()}\n-----END {kind}-----\nAlways rotate it."
+    items = [(_chunk("> " + msg), "planning", "drawer_a")]
+    assert rc.flag_chunks(items, "w", "/x/s.jsonl", today=DAY, user_messages=[msg]) == 1
+    text = _listed(out)
+    assert _fake_password() not in text
+    assert "  Always rotate it.\n" in text
+
+
+def test_a_secret_in_the_file_name_is_listed_redacted(rc_env):
+    out, _mem = rc_env
+    value = _fake_password()
+    items = [(_chunk("> Always run the tests"), "r", "drawer_a")]
+    assert rc.flag_chunks(items, "w", f"/x/password={value}.jsonl", today=DAY) == 1
+    assert value not in _listed(out)
+
+
+def test_a_failing_redactor_lists_nothing(rc_env, monkeypatch):
+    out, _mem = rc_env
+
+    def boom(*_a, **_k):
+        raise RuntimeError("no redactor")
+
+    monkeypatch.setattr("mempalace.redact.redact", boom)
+    items = [(_chunk("> Always run the tests"), "r", "drawer_a")]
+    assert rc.flag_chunks(items, "w", "s.jsonl", today=DAY) == 0
+    assert _listed(out) == ""
+
+
+def test_the_lists_are_readable_by_the_owner_only(rc_env):
+    import os
+    import stat
+
+    out, _mem = rc_env
+    old = os.umask(0o022)
+    try:
+        rc.flag_chunks([(_chunk("> Always run the tests"), "r", "d")], "w", "s", today=DAY)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(out.stat().st_mode) == 0o700
+    for name in ("rule-candidates-2026-10-27.md", rc.SEEN_FILE):
+        assert stat.S_IMODE((out / name).stat().st_mode) == 0o600
+
+
+def test_cr_a_drawer_that_starts_with_the_same_word_as_the_cut_tail_is_not_taken(rc_env):
+    """4677508082, second follow-up: the first changed drawer also starts with "ok"; only the other holds the tail."""
+    from mempalace.convo_miner import _split_bounded
+
+    out, _mem = rc_env
+    msg = "Always " + "x" * 791 + "ok"
+    head, tail = _split_bounded("> " + msg + "\nreply", 800)
+    assert tail == "ok\nreply"
+    wrong = (_chunk("ok\nunrelated"), "planning", "drawer_wrong")
+    right = (_chunk(tail), "planning", "drawer_right")
+    n = rc.flag_chunks(
+        [wrong, right],
+        "money",
+        "/x/s.jsonl",
+        today=DAY,
+        user_messages=[msg],
+        file_chunks=[wrong, (_chunk(head), "planning", "drawer_head"), right],
+    )
+    assert n == 1
+    assert "`drawer_right`" in _listed(out)
+
+
+def test_a_rule_that_is_part_of_another_line_is_not_placed_there(rc_env):
+    out, _mem = rc_env
+    items = [
+        (_chunk("> Why?\nYou said: Never again, twice."), "r", "drawer_wrong"),
+        (_chunk("> Go on\nNever again\nok"), "r", "drawer_right"),
+    ]
+    messages = ["Why?", "Go on\nNever again"]
+    assert rc.flag_chunks(items, "w", "s", today=DAY, user_messages=messages) == 1
+    assert "`drawer_right`" in _listed(out)
+
+
+def test_a_rule_line_with_any_part_in_a_private_drawer_is_not_listed(rc_env):
+    out, _mem = rc_env
+    msg = "Always keep the family call out of the shared list."
+    private = (_chunk("> Always keep the family "), "r", "drawer_private")
+    shared = (_chunk("call out of the shared list.\nok"), "r", "drawer_shared")
+    n = rc.flag_chunks(
+        [shared],
+        "w",
+        "s",
+        today=DAY,
+        user_messages=[msg],
+        file_chunks=[private, shared],
+        private_ids={"drawer_private"},
+    )
+    assert n == 0
+    assert _listed(out) == ""
+
+
+def test_mining_lists_a_secret_redacted_and_no_private_line(rc_env, tmp_path):
+    """Through the miner: the real chunker, the real sensitive split and the real call."""
+    from mempalace.convo_miner import mine_convos
+
+    out, _mem = rc_env
+    value = _fake_password()
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    (convo_dir / "session.jsonl").write_text(
+        _claude_code_jsonl(
+            [
+                ("user", f"Staging login.\nAlways use password={value} there."),
+                ("assistant", "Noted. " + "word " * 40),
+                ("user", "Every release gets a tag."),
+                ("assistant", "Yes. " + "word " * 40),
+                # A default sensitive marker: this drawer goes to the private collection.
+                ("user", "=== listening started\nNever tell anyone about the call."),
+                ("assistant", "Understood. " + "word " * 40),
+            ]
+        )
+    )
+    mine_convos(str(convo_dir), str(tmp_path / "palace"), wing="w")
+    text = "".join(p.read_text() for p in rc.list_files())
+    assert "Every release gets a tag." in text
+    assert "Always use password=" in text and value not in text
+    assert "about the call" not in text
