@@ -18,10 +18,19 @@ body: |
   only when no row lies past the layout. A tail left by an earlier
   version goes the next time that text is added.
 
-  A drawer that `update_drawer` gave another text keeps the id of the first
-  one. Adding the first text again used to overwrite part of the edit; it
-  now leaves the drawer alone and answers `already_exists`, as it already
-  did for a one-row drawer.
-tests: tests/mcp/test_add_drawer_stale_tail.py
+  A drawer that `update_drawer` changed keeps the id of its first text.
+  Adding that text again used to overwrite part of an edit; it now leaves
+  the drawer alone and answers `already_exists`, as it already did for a
+  one-row drawer. An edit is told by the `last_modified` it sets, or by its
+  text when a writer set none.
+
+  The delete takes only rows that still carry the time the add read, so rows
+  a second writer stored in between are kept.
+
+  Limits: a new redaction rule that keeps the row count leaves the old
+  unredacted rows in place, since the add still answers `already_exists`. An
+  old layout also stays when the drawer was changed since (new tags are
+  enough), or when a secret redacted in it held a blank.
+tests: tests/mcp/test_add_drawer_stale_tail.py, tests/test_backends_postgres.py
 files:
 - mempalace/mcp_server/tools_write.py

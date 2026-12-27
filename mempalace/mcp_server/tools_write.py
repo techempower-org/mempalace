@@ -546,10 +546,8 @@ def _holds_an_edit(rows: dict, drawer_id: str, content: str) -> bool:
     ids = sorted(rid for rid in rows if rid != drawer_id)
     docs = [rows[rid][0] for rid in ids]
     totals = {(rows[rid][1] or {}).get("split_total") for rid in ids}
-    if totals in (
-        {len(ids)},
-        {None},
-    ):  # {None}: rows from before the marker, as whole as can be told
+    # {None}: rows from before the marker, as whole as can be told.
+    if totals in ({len(ids)}, {None}):
         return not _is_copy_of("".join(docs), content, whole=True)
     return not all(_is_copy_of(doc, content, whole=False) for doc in docs)
 
@@ -819,7 +817,7 @@ def tool_add_drawer(
             inserted = col.get(ids=[drawer_id], include=["documents"])
             if list(_get_result_documents(inserted)) != redact_documents([content]):
                 raise RuntimeError(
-                    "Drawer write was acknowledged but the new row does not read back as written. "
+                    "Drawer write was acknowledged but the new row is not readable as written. "
                     "The palace index may be stale; run reconnect or repair."
                 )
             _drop_stale_chunks(col, drawer_id, stored_chunks, [])
