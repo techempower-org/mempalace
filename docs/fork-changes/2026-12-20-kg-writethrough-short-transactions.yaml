@@ -1,10 +1,10 @@
-seq: 240
+seq: 256
 id: kg-writethrough-short-transactions
 date: '2026-12-20'
 bucket: Fixed
 commit: HEAD
 area: Performance
-summary: The batched KG write-through commits once its transaction is 5 s old, not only at the end of a slice
+summary: The batched KG write-through commits once its open transaction is 5 s old
 body: |
   The batched MENTIONS write-through committed once per write-through call.
   On the production graph one KG transaction stayed open 3-4 minutes
