@@ -40,6 +40,20 @@ _TOKEN = "Zq8" + "".join(_RND.choice(string.ascii_letters + string.digits) for _
         "token_sha256",
         "password_digest",
         "api_key_fingerprint",
+        # names the first pattern missed (review round 1 of #835)
+        "passphrase_hash",
+        "credential_id",
+        "credentials_id",
+        "private_key_id",
+        "privatekey_id",
+        "access_key_id",
+        "aws-access-key_id",
+        "api-key_id",
+        "bearer_id",
+        # camelCase: a capital starts a new word, so these are not "tokenisation", "secretary" or "author"
+        "tokenIssued_hash",
+        "secretArn_id",
+        "authOrigin_id",
     ],
 )
 def test_a_hex_value_under_a_credential_key_is_redacted(key, value):
@@ -56,6 +70,16 @@ def test_a_hex_value_under_a_credential_key_is_redacted(key, value):
         {"ha": [{"webhook_id": _H64}]},
         {"webhook": {"id": _H64}},  # the parent names the credential
         {"webhooks": [{"id": _H64, "name": "door"}]},
+        # at any depth: Home Assistant keeps a map of named webhooks
+        {"webhooks": {"living_room": {"id": _H64}}},
+        {"webhooks": {"living_room": [{"id": _H64}]}},
+        {"webhooks": [{"living_room": {"id": _H64}}]},
+        {"webhooks": [[{"living_room": {"id": _H64}}]]},
+        {"webhooks": {"home": {"living_room": {"door": {"device_ids": _H64}}}}},
+        {"webhooks": {7: {"ID": _H64}}},
+        # a digest directly inside the credential's own dict is that credential's
+        {"api_key": {"sha256": _H64}},
+        {"api_keys": [{"sha256": _H64}]},
     ],
 )
 def test_a_nested_credential_id_is_redacted(meta):
@@ -77,6 +101,17 @@ def test_a_nested_credential_id_is_redacted(meta):
         "tokenizer_sha256",
         "tokenization_id",
         "secretary_id",
+        "AUTHOR_ID",
+        "Author_id",
+        "TOKENIZER_SHA256",
+        "Tokeniser_hash",
+        "SECRETARY_ID",
+        "Secretariat_id",
+        "public_key_id",
+        # "pin", "session" and "hmac" are too broad to be roots, so these stay (decided on #835)
+        "pin_hash",
+        "session_key_id",
+        "hmac_key_id",
     ],
 )
 def test_a_digest_or_id_under_any_other_key_is_kept(key):
@@ -85,11 +120,19 @@ def test_a_digest_or_id_under_any_other_key_is_kept(key):
     assert redact_metadatas(meta) == meta
 
 
-def test_the_nested_exemption_stays_where_no_parent_names_a_credential():
-    meta = {
-        "recipe": {"inner_hash": _H64, "id": _H64},
-        "webhook": {"event": {"content_hash": _H64}},  # only the direct parent counts
-    }
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"recipe": {"inner_hash": _H64, "id": _H64}},  # no credential above it
+        # deeper than the credential's own dict, only an id loses the exemption: a digest is some content's
+        {"webhook": {"event": {"content_hash": _H64}}},
+        {"webhooks": [{"event": [{"body_sha256": _H64, "etag": _H64}]}]},
+        # a sibling of the credential is not inside it
+        {"ha": {"webhook": {"name": "door"}, "id": _H64, "room": {"id": _H64}}},
+        {"items": [{"webhook": "door"}, {"id": _H64}]},
+    ],
+)
+def test_the_nested_exemption_stays_for_a_deeper_digest_and_outside_a_credential(meta):
     assert redact_metadatas(meta) == meta
 
 
