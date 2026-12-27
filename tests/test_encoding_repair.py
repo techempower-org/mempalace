@@ -585,7 +585,7 @@ def test_restore_puts_each_rows_own_last_modified_back(tmp_path, batch_size):
     assert rows() == before
 
 
-@pytest.mark.parametrize("old", [("edited", "untimed", "bare"), ("untimed",)])
+@pytest.mark.parametrize("old", [("edited", "untimed", "bare"), ("edited",), ("untimed",)])
 def test_a_backup_record_without_the_time_restores_the_text_alone(tmp_path, old):
     """A backup written before the field, or a file holding both kinds: such a row keeps the time it has."""
     collection, rows = _restorable(tmp_path)
@@ -603,6 +603,37 @@ def test_a_backup_record_without_the_time_restores_the_text_alone(tmp_path, old)
     for rid, (doc, meta) in rows().items():
         assert doc == before[rid][0]
         assert meta == (stamped if rid in old else before)[rid][1]
+
+
+def test_a_mixed_backup_never_sends_an_empty_metadata_entry(tmp_path):
+    """Postgres's update fails on a None entry (Chroma's takes it), so old records go in an update of their own."""
+
+    class Strict(FakeCollection):
+        def update(self, *, ids, documents, metadatas=None):
+            assert metadatas is None or None not in metadatas
+            super().update(
+                ids=ids,
+                documents=documents,
+                **({} if metadatas is None else {"metadatas": metadatas}),
+            )
+
+    backup = tmp_path / "b.jsonl"
+    record = {"original_document": "cafÃ©"}
+    backup.write_text(
+        "\n".join(
+            [
+                '{"format":"mempalace-encoding-repair","version":1}',
+                json.dumps({"id": "drawer-0", "original_last_modified": "t0", **record}),
+                json.dumps({"id": "drawer-1", **record}),
+                json.dumps({"id": "drawer-2", "original_last_modified": "t2", **record}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    collection = Strict(["café"] * 3)
+    assert restore_collection(collection, backup)["restored"] == 3
+    assert collection.documents == ["cafÃ©"] * 3
 
 
 def test_a_time_that_is_a_number_is_restored_too(tmp_path):
