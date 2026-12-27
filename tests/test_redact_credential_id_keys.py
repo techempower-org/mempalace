@@ -4,12 +4,13 @@
 is a bearer credential (#692). Fake values only, built at run time.
 """
 
+import itertools
 import random
 import string
 
 import pytest
 
-from mempalace.redact import redact, redact_metadatas
+from mempalace.redact import _CREDENTIAL_KEY, redact, redact_metadatas
 
 _RND = random.Random(5871)
 _H64 = "".join(_RND.choice("0123456789abcdef") for _ in range(64))
@@ -197,6 +198,15 @@ def test_a_40_hex_value_is_a_git_sha_everywhere(key):
         "SECRETAriaLabel_id",
         "SECRETAriaTitle_id",
         "SECRETArYear_id",
+        # the same, between any two of those letters (CodeRabbit 5068009492)
+        "AUTHoR_id",
+        "authoR_sha256",
+        "AUTHoRITY_id",
+        "SECRETaRy_id",
+        "SECRETARiEs_id",
+        "SECRETARiAl_id",
+        "TOKENiZer_id",
+        "tokeniZation_id",
     ],
 )
 def test_a_credential_key_is_one_in_any_casing(key):
@@ -235,6 +245,18 @@ def test_a_word_that_only_starts_like_a_credential_is_kept_wherever_its_capitals
     for form in sorted(forms | {word.capitalize(), "co" + word.capitalize()}):
         meta = {form + "_id": _H64, form + "_sha256": _H64}
         assert redact_metadatas(meta) == meta, form
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["author", "tokenize", "tokenisa", "secretary", "secretarie", "secretarial", "secretariat"],
+)
+def test_a_word_is_kept_only_when_no_new_word_starts_inside_it(word):
+    """Every casing of the word: a capital after a lower-case letter anywhere in it, and the key is a credential's."""
+    for bits in itertools.product((False, True), repeat=len(word)):
+        form = "".join(c.upper() if up else c for c, up in zip(word, bits))
+        new_word = any(a.islower() and b.isupper() for a, b in zip(form, form[1:]))
+        assert bool(_CREDENTIAL_KEY.search(form + "_id")) is new_word, form
 
 
 def test_a_capital_after_the_word_author_starts_another_word():
