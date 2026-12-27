@@ -1277,6 +1277,29 @@ def test_784_a_prefixed_run_is_judged_by_its_body_alone(template):
     assert redact(kept) == kept
 
 
+# The limits of the few-distinct rule, one case on each side (Oracle r2 on #784). No value is 64 hex characters.
+@pytest.mark.parametrize(
+    "kept, taken",
+    [
+        # one character is exactly half of a run of 5 distinct: kept; one less than half: taken
+        ("A" * 12 + "Qb1z" * 3, "A" * 11 + "Qb1z" * 3),
+        # a prefix has at most 8 letters: with 9 the whole run is judged, and it is no mask
+        ("abcdabcd-" + "Ab1" * 7, "abcdabcda-" + "Ab1" * 7),
+        # a prefix ends in "-" or "_": without one the whole run is judged
+        ("abcdabcd_" + "1bA" * 5, "abcdabcd" + "1bA" * 5),
+        # 7 distinct characters can read as filler (one is half the run); 8 never do
+        ("A" * 14 + "Qb1z9x", "A" * 14 + "Qb1z9xw"),
+    ],
+    ids=["exactly-half", "prefix-length", "prefix-separator", "seven-distinct"],
+)
+def test_784_the_limits_of_the_few_distinct_rule(kept, taken):
+    assert len(set(kept)) < 8
+    plain = f"seen in the old router log: {kept} yesterday"
+    assert redact(plain) == plain
+    out = redact(f"seen in the old router log: {taken} yesterday")
+    assert taken not in out and "[redacted token" in out
+
+
 def test_619_long_low_distinct_runs_are_judged_in_linear_time(scales_linearly):
     out = redact("a " + "Zx9" + "qW3e" * 5000 + " b")
     assert "qW3eqW3e" not in out
