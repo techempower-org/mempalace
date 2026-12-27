@@ -55,11 +55,19 @@ changes that path.
 | in flight | at most `CONCURRENCY` calls (ceiling 2) |
 | one runner per ledger | a lock beside the ledger; a second runner exits 2 |
 
-Every guard counts one ledger. `TOTAL_CAP_USD`, `DAY_CAP_USD`, `RATE_PER_MIN` and `CONCURRENCY`
-apply to each runner on its own, and a runner pointed at a new `STATE_DIR` starts with no recorded
-spend, so its caps apply again in full. For a combined budget across runners, or across a new
-`STATE_DIR`, divide the caps between the runners (less the spend already recorded), or enforce
-the total at the gateway key.
+The spend and rate guards count one ledger, and `CONCURRENCY` limits one process, so
+`TOTAL_CAP_USD`, `DAY_CAP_USD`, `RATE_PER_MIN` and `CONCURRENCY` apply to each runner on its own.
+A runner pointed at a new `STATE_DIR` starts with no recorded spend, so its caps apply again in
+full. For a combined budget across runners, or across a new `STATE_DIR`, divide the caps between
+the runners (less the spend already recorded), or enforce the total at the gateway key. Runners
+sharing a queue also cost more than one would:
+
+- a call slower than the claim lease can lose its row to another runner; both calls are paid, each
+  in its own ledger, and only the new claimer writes (`claim_lost`);
+- the unchanged-text skip is kept per ledger, so a re-queued drawer claimed by a different runner is
+  extracted again;
+- the kill switch defaults to each runner's own `$STATE_DIR/STOP`: set one shared
+  `MEMPALACE_KG_GW_STOP_FILE` for all of them, or stop each.
 
 **Spend** is metered at the configured gateway price, from each response's `usage`. Before each call
 is sent, the ledger (`$STATE_DIR/ledger.sqlite3`) reserves that call's worst case: every prompt
