@@ -553,11 +553,13 @@ def _holds_an_edit(rows: dict, drawer_id: str, content: str) -> bool:
 
 
 def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
-    """``(already stored, chunk rows stored)`` for an add of ``content`` under ``drawer_id``.
+    """``(already stored, one row holds it, chunk rows stored)`` for an add of ``content`` under ``drawer_id``.
 
     ``layouts`` holds the id sets a split of ``content`` can have, none when it fits one row. The chunk
     rows are ``{id: metadata}``, and only those a new write replaces, so it may delete the ones it does
-    not reuse. ``tool_add_drawer`` says what counts as stored.
+    not reuse. When the row under ``drawer_id`` holds a copy of ``content``, the drawer is that row, and
+    a write that failed before its delete left the chunk rows. ``tool_add_drawer`` says what counts as
+    stored.
     """
     prefix = f"{drawer_id}_chunk_"
     # The first chunk always: every split layout has it, so new text needs no lookup of the group.
@@ -566,21 +568,23 @@ def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
     found_ids = list(_get_result_ids(existing))
     found = set(found_ids)
     chunks = {rid for rid in found if rid.startswith(prefix)}
-    if not chunks:
-        return bool(found), {}  # nothing, or the drawer_id row
-    if layouts and drawer_id in found:
-        return True, {}
+    if not found:
+        return False, False, {}
+    one_row = drawer_id in found
+    # The one row asks too: a failed delete can leave any of the chunks, not the first one alone.
     group = col.get(where={"parent_drawer_id": drawer_id}, include=[])
     chunks |= {rid for rid in _get_result_ids(group) if rid.startswith(prefix)}
+    if not chunks:
+        return True, one_row, {}
 
     totals = {}
     if layouts:
         metas = _get_result_metadatas(existing)
         totals = {rid: (meta or {}).get("split_total") for rid, meta in zip(found_ids, metas)}
-    if any(
+    if not one_row and any(
         chunks == ids and all(totals.get(rid) in (None, len(ids)) for rid in ids) for ids in layouts
     ):
-        return True, {}
+        return True, False, {}
 
     # Another layout or a torn write is written again. An edit's rows are its only copy.
     wanted = chunks | (found & {drawer_id})
@@ -594,8 +598,8 @@ def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
     # A row that cannot be read is never taken for a copy.
     if set(rows) != wanted or _holds_an_edit(rows, drawer_id, content):
         logger.info("Drawer %s holds edited text: this add leaves it as it is", drawer_id)
-        return True, {}
-    return False, {rid: rows[rid][1] for rid in chunks}
+        return True, one_row, {}
+    return False, one_row, {rid: rows[rid][1] for rid in chunks}
 
 
 def _drop_stale_chunks(col, drawer_id: str, stored: dict, written: list) -> None:
@@ -604,9 +608,9 @@ def _drop_stale_chunks(col, drawer_id: str, stored: dict, written: list) -> None
     Every row in ``stored`` was a copy of some of the text just written (``_holds_an_edit``), so none was
     an only copy. A second writer can have stored its own rows under these ids since. Every add and
     update sets a new ``last_modified``, so only rows that still carry the time read then are deleted.
-    The condition goes with the delete itself (one statement on Postgres), and the ids are read again
-    first for a backend whose delete ignores it when given ids (sqlite_exact). A failure propagates:
-    the add is reported as failed, and the next one finds the rows again.
+    The condition goes with the delete itself, and the ids are read again first for a backend whose
+    delete drops it. A failure propagates: the add is reported as failed, and the next one finds the
+    rows again.
     """
     stale: dict = {}
     for rid in sorted(set(stored) - set(written)):
@@ -769,8 +773,10 @@ def tool_add_drawer(
     #     is made again, and its stale rows deleted once it has landed.
     #     A drawer update_drawer changed keeps this id: it is left as it is, on this path as
     #     on (a), and the add answers already_exists.
-    # (c) Legacy pre-#1539 single-row write of oversized content under drawer_id:
-    #     probed alongside, so a re-call does not add chunks beside the legacy row.
+    # (c) One row of oversized content under drawer_id: written before #1539, or while
+    #     chunk_size was larger. It is the drawer (get_drawer reads it first), so no chunks
+    #     are added beside it. Chunk rows already there are what a write that failed before
+    #     its delete left, and they are deleted.
     from ..chunk_split import legacy_chunk_count, storage_chunks
 
     layouts: list[set] = []
@@ -787,7 +793,7 @@ def tool_add_drawer(
         for count in {len(chunk_docs), legacy_chunk_count(content, chunk_size)}:
             layouts.append({f"{drawer_id}_chunk_{i:06d}" for i in range(count)})
     try:
-        already, stored_chunks = _add_replay(col, drawer_id, content, layouts)
+        already, one_row, stored_chunks = _add_replay(col, drawer_id, content, layouts)
         if already:
             outcome = {
                 "success": True,
@@ -825,6 +831,22 @@ def tool_add_drawer(
             logger.info(f"Filed drawer: {drawer_id} -> {wing}/{room}")
             for _w in warnings:
                 logger.warning("room taxonomy: %s (drawer=%s)", _w, drawer_id)
+            outcome = {
+                "success": True,
+                "drawer_id": drawer_id,
+                "wing": wing,
+                "room": room,
+                "tags": normalised_tags,
+                "warnings": warnings,
+                "sanitize_flags": sanitize_flags,
+                "chunks": 1,
+            }
+            _wal_result("add_drawer", outcome)
+            return outcome
+
+        if one_row:
+            _drop_stale_chunks(col, drawer_id, stored_chunks, [])
+            _invalidate_overview_caches()
             outcome = {
                 "success": True,
                 "drawer_id": drawer_id,

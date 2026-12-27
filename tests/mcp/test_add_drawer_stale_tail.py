@@ -298,7 +298,7 @@ def test_an_edited_chunk_of_an_unmarked_layout_is_an_edit(palace, stamped):
     assert palace.text(did) == before and len(palace.rows(did)) == 7
 
 
-SIZES = pytest.mark.parametrize("size", [10_000, 1600], ids=["one-row", "split"])
+SIZES = pytest.mark.parametrize("size", [10_000, 1600, 800], ids=["one-row", "split", "same-split"])
 
 
 @SIZES
@@ -329,8 +329,12 @@ def test_chunks_beside_the_one_row_go_with_the_next_add(palace, size, gone):
 
 @SIZES
 def test_an_edited_chunk_beside_the_one_row_is_kept(palace, size):
+    """The chunks make no whole and the cut one is still a piece of the text: only its stamp tells."""
     did = palace.unfinished()
-    palace.update(f"{did}_chunk_000003", content="an edit of one chunk")
+    palace.col.delete(ids=[f"{did}_chunk_000000"])
+    chunk = f"{did}_chunk_000003"
+    text = palace.col.get(ids=[chunk], include=["documents"])["documents"][0]
+    palace.update(chunk, content=text[: text.index(" ", 200)])
     before = palace.col.get(include=["documents"])
     assert palace.add(size=size).get("reason") == "already_exists"
     assert palace.col.get(include=["documents"])["documents"] == before["documents"]
