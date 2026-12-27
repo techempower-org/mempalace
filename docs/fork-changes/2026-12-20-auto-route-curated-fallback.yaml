@@ -1,4 +1,4 @@
-seq: 240
+seq: 256
 id: auto-route-curated-fallback
 date: '2026-12-20'
 bucket: Fixed

@@ -375,6 +375,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **`--mode auto` tries hybrid when bm25-fast filled the limit but found nothing curated** (`HEAD` — pending resolution)
+  `--mode auto` picked its route on hit count alone: when bm25-fast
+  returned at least `--limit` hits it was served as-is, even when its deep
+  fetch held no curated (`file`/`memory`) hit. Measured on wing `2g`, the
+  query `cmhs inbound parameter handler binary` had no curated hit within
+  depth 30 on bm25-fast and curated hits at ranks 14, 15, 24, 25 and 30
+  on hybrid.
+
+  Now a full fast list with `curated_first_rank: null` also tries hybrid,
+  and hybrid is returned (labelled "hybrid (auto-fallback from
+  bm25-fast)") only when it found a curated hit. Otherwise the fast list
+  stands; a hybrid error keeps it and adds a "hybrid fallback
+  unavailable" warning. `--mode fast` never reaches this path.
+
+  *Tests:* 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
+  *Files:* `mempalace/cli/cmd_sync.py`, `tests/test_cli_daemon.py`
+
+
 - **The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source** ([`3262584`](https://github.com/techempower-org/mempalace/commit/3262584))
   Drawers filed live (file_conversation_exchange, add_drawer, diary
   writes) share a source_file and are each chunk 0. The union merger keys
