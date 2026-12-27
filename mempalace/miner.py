@@ -2589,10 +2589,13 @@ def _prepare_file(
     effective_min = min_chunk_size if min_chunk_size is not None else MIN_CHUNK_SIZE
     source_file = str(filepath)
 
-    try:
-        content = filepath.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    # The reader of process_file: no link is followed, and the mtime comes from
+    # the fstat of the file it read. A stat after chunking would stamp text
+    # appended in between as mined, and no later mine would read it (#22).
+    read_result = _read_text_no_follow(filepath, project_path)
+    if read_result is None:
         return None, None
+    content, source_mtime = read_result
 
     content = content.strip()
     if len(content) < effective_min:
@@ -2622,11 +2625,6 @@ def _prepare_file(
 
     if not chunks:
         return None, None
-
-    try:
-        source_mtime = os.path.getmtime(source_file)
-    except OSError:
-        source_mtime = None
 
     content_date = _extract_content_date(source_file, content)
 
