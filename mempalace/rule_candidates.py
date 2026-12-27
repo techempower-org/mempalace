@@ -150,7 +150,10 @@ def _locate(line: str, items) -> Optional[tuple]:
     A chunk holds the line when it is one of the chunk's lines, or (a line
     the chunker joined onto another) when its text appears in the chunk.
     When no chunk holds the whole line (the chunker cut it), the first chunk
-    holding a piece of it, at least ``_MIN_PIECE`` characters, is used.
+    holding a piece of it is used: its first line ending the line or its last
+    line starting it (where a cut puts a piece, at any length; a lone ``>``
+    or a blank line is no piece), or any of its lines of at least
+    ``_MIN_PIECE`` characters inside the line (a middle slice).
     ``None`` when no chunk holds any of it: the drawer is unchanged this
     pass, or was planned out as sensitive.
     """
@@ -160,10 +163,16 @@ def _locate(line: str, items) -> Optional[tuple]:
         if line in content.splitlines() or text in content:
             return room, drawer_id
     for chunk, room, drawer_id in items:
-        for piece in (chunk.get("content") or "").splitlines():
-            piece = piece.strip()
-            if len(piece) >= _MIN_PIECE and piece in text:
-                return room, drawer_id
+        pieces = [piece.strip() for piece in (chunk.get("content") or "").splitlines()]
+        if not pieces:
+            continue
+        first, last = pieces[0], pieces[-1]
+        if first and text.endswith(first):
+            return room, drawer_id
+        if last.lstrip(">").strip() and text.startswith(last):
+            return room, drawer_id
+        if any(len(piece) >= _MIN_PIECE and piece in text for piece in pieces):
+            return room, drawer_id
     return None
 
 

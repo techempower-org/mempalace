@@ -410,3 +410,25 @@ def test_a_bare_marker_or_blank_edge_line_does_not_claim_a_rule(rc_env):
         (_chunk("\nnoon"), "planning", "drawer_b"),
     ]
     assert rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg]) == 0
+
+
+def test_a_middle_slice_of_a_line_cut_three_ways_is_listed(rc_env):
+    """A line longer than two drawers: only its middle slice is in the changed drawer."""
+    from mempalace.convo_miner import _split_bounded
+
+    out, _mem = rc_env
+    msg = "Always " + "check " * 300 + "the log."
+    slices = _split_bounded("> " + msg, 800)
+    assert len(slices) == 3
+    items = [(_chunk(slices[1]), "planning", "drawer_mid")]
+    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    assert n == 1
+    assert "`drawer_mid` · money/planning" in (out / "rule-candidates-2026-10-27.md").read_text()
+
+
+def test_a_short_edge_line_inside_the_rule_but_not_at_its_end_does_not_claim_it(rc_env):
+    """A cut piece sits at the line's start or end; a short edge line found in its middle is no piece."""
+    _out, _mem = rc_env
+    msg = "From now on always use the Dragon HD voices."
+    items = [(_chunk("use the\nok\nDragon"), "planning", "drawer_a")]
+    assert rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg]) == 0
