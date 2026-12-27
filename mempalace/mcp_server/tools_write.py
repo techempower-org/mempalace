@@ -485,17 +485,44 @@ def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int)
     return chunk_ids, chunk_docs, chunk_metas
 
 
-def _is_piece_of(doc: str, content: str) -> bool:
-    """Whether a stored row is a piece of ``content``: its text, placeholders aside, runs through it in order."""
+def _is_copy_of(stored: str, content: str, whole: bool) -> bool:
+    """Whether ``stored`` is ``content`` as some redaction stored it, or with ``whole`` false a piece of it.
+
+    Its text between placeholders must run through ``content`` in order; a whole copy also starts and
+    ends where ``content`` does, so a trimmed edit is not one.
+    """
     from ..chunk_split import _PLACEHOLDER_RX
 
+    parts = _PLACEHOLDER_RX.split(stored)
+    if whole and not (content.startswith(parts[0]) and content.endswith(parts[-1])):
+        return False
     at = 0
-    for part in _PLACEHOLDER_RX.split(doc or ""):
+    for part in parts:
         at = content.find(part, at)
         if at < 0:
             return False
         at += len(part)
     return True
+
+
+def _holds_an_edit(col, chunk_ids: set, content: str) -> bool:
+    """Whether a drawer's chunk rows hold a text other than ``content`` (update_drawer keeps the id).
+
+    Rows that make up one whole layout are judged joined: a cut can fall where an edit moved text, and
+    each row alone would still be a piece of the first one. Rows of a torn write or of two layouts
+    make no whole, and rows from before ``split_total`` cannot say: those are judged one by one.
+    """
+    got = col.get(ids=sorted(chunk_ids), include=["documents", "metadatas"])
+    rows = sorted(
+        zip(_get_result_ids(got), _get_result_documents(got), _get_result_metadatas(got)),
+        key=lambda row: row[0],
+    )
+    if len(rows) != len(chunk_ids):
+        return True  # a row that cannot be read is never taken for a copy
+    docs = [doc or "" for _rid, doc, _meta in rows]
+    if {(meta or {}).get("split_total") for _rid, _doc, meta in rows} == {len(rows)}:
+        return not _is_copy_of("".join(docs), content, whole=True)
+    return not all(_is_copy_of(doc, content, whole=False) for doc in docs)
 
 
 def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
@@ -528,10 +555,8 @@ def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
     ):
         return True, chunks
 
-    # The rows are another layout, a torn write, or an edit: update_drawer keeps the id and
-    # changes the text, and those rows are its only copy.
-    docs = _get_result_documents(col.get(ids=sorted(chunks), include=["documents"]))
-    if len(docs) != len(chunks) or not all(_is_piece_of(doc, content) for doc in docs):
+    # Another layout or a torn write is written again. An edit's rows are its only copy.
+    if _holds_an_edit(col, chunks, content):
         logger.info("Drawer %s holds edited text: this add leaves it as it is", drawer_id)
         return True, chunks
     return False, chunks
@@ -540,8 +565,8 @@ def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
 def _drop_stale_chunks(col, drawer_id: str, stored: set, written: list) -> None:
     """Delete the rows an older layout left past a write that has been read back whole.
 
-    Every row in ``stored`` is a piece of the text just written (``_add_replay``), so none is an
-    only copy. A failure propagates: the add is reported as failed, and the next one finds the
+    Every row in ``stored`` is a copy of some of the text just written (``_holds_an_edit``), so none
+    is an only copy. A failure propagates: the add is reported as failed, and the next one finds the
     rows again.
     """
     stale = sorted(stored - set(written))

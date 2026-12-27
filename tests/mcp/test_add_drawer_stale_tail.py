@@ -219,3 +219,64 @@ def test_adding_the_first_text_again_never_touches_an_edited_drawer(palace, text
     assert palace.text(did) == EDITED
     assert palace.rows(did) == rows
     assert again.get("reason") == "already_exists"
+
+
+def test_an_old_row_that_holds_a_placeholder_is_still_an_old_row(palace):
+    token = "gh" + "p_" + "Fake0Token1" * 3 + "abc"
+    text = " ".join(f"word{i} {token}" if i % 100 == 50 else f"word{i}" for i in range(700))
+    did = palace.add(text, size=800)["drawer_id"]
+    assert "[redacted github" in palace.text(did) and token not in palace.text(did)
+    again = palace.add(text, size=1600)
+    assert again.get("reason") != "already_exists"
+    assert palace.rows(did) == chunks(again["chunks"])
+
+
+def edited(palace, text):
+    """A drawer added as WORDS, then given ``text``, in a row count WORDS never has at 1600."""
+    from mempalace.mcp_server import tool_update_drawer
+
+    did = palace.add(size=800)["drawer_id"]
+    assert tool_update_drawer(did, content=text)["success"] is True
+    assert len(palace.rows(did)) != 4, (
+        "4 rows would be taken for the new layout before the text is read"
+    )
+    return did
+
+
+def words(*span):
+    return " ".join(f"word{i}" for i in range(*span))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(words(200, 700), id="head-cut"),
+        pytest.param(words(0, 500), id="tail-cut"),
+        # Starts and ends as WORDS does, and every run of words is in it: only the order differs.
+        pytest.param(
+            " [redacted custom] ".join(
+                [words(0, 100), words(400, 600), words(100, 300), words(600, 700)]
+            ),
+            id="moved",
+        ),
+    ],
+)
+def test_an_edit_made_of_the_first_texts_own_words_is_an_edit(palace, text):
+    did = edited(palace, text)
+    assert palace.add(size=1600).get("reason") == "already_exists"
+    assert palace.text(did) == text
+
+
+def test_a_row_that_cannot_be_read_is_never_taken_for_a_copy(palace):
+    did = palace.add(size=800)["drawer_id"]
+
+    def loses_one(real, *a, **kw):
+        if "documents" in (kw.get("include") or []) and len(kw.get("ids") or []) > 1:
+            kw["ids"] = kw["ids"][:-1]
+        return real(*a, **kw)
+
+    restore = palace.wrap(get=loses_one)
+    assert palace.add(size=1600).get("reason") == "already_exists"
+    restore()
+    assert palace.rows(did) == chunks(7)
+    assert palace.text(did) == WORDS
