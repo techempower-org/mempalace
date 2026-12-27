@@ -62,7 +62,8 @@ full. For a combined budget across runners, or across a new `STATE_DIR`, divide 
 the runners (less the spend already recorded), or enforce the total at the gateway key. Runners
 sharing a queue also cost more than one would:
 
-- a call slower than the claim lease can lose its row to another runner; both calls are paid, each
+- a row held longer than the claim lease (900 s from the claim, waits included) can be claimed by
+  another runner; both calls are paid, each
   in its own ledger, and only the new claimer writes (`claim_lost`);
 - the unchanged-text skip is kept per ledger, so a re-queued drawer claimed by a different runner is
   extracted again;
