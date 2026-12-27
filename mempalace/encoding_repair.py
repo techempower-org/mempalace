@@ -6,6 +6,7 @@ import json
 import os
 import re
 import unicodedata
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Optional, TextIO, Union
 
@@ -543,9 +544,13 @@ def repair_collection(
                 backup_handle.flush()
                 os.fsync(backup_handle.fileno())
 
+                # add_drawer tells a changed row from an old copy of its text by
+                # this stamp. The backends merge it into the row's metadata.
+                stamp = datetime.now(timezone.utc).isoformat()
                 collection.update(
                     ids=[item[0] for item in page_changes],
                     documents=[item[2] for item in page_changes],
+                    metadatas=[{"last_modified": stamp} for _item in page_changes],
                 )
                 updated += len(page_changes)
 
