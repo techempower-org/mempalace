@@ -680,3 +680,180 @@ def test_an_unchanged_copy_of_a_line_does_not_hide_the_changed_one(rc_env):
     )
     assert n == 1
     assert "`drawer_new`" in _listed(out)
+
+
+# Oracle round 1 on mp#658.
+
+
+def _record(role, text, **flags):
+    import json
+
+    message = {"role": role, "content": text}
+    return json.dumps({"type": role, "sessionId": "s1", "message": message, **flags}) + "\n"
+
+
+_COMPACTION = (
+    "This session is being continued from a previous conversation that ran out of context.\n"
+    "- PROBECOMPACT never print the fake DSNs."
+)
+_SKILL = "Base directory for this skill: /x/skills/y\n\n# Y\nPROBESKILL always invoke the skill."
+
+
+def _harness_session():
+    """Both kinds of harness record, each beside the user's own words."""
+    return [
+        _record("user", "Every release gets a tag."),
+        _record("assistant", "Yes. " + "word " * 40),
+        _record("user", _COMPACTION, isCompactSummary=True),
+        _record("user", "From now on use the Dragon voices."),
+        _record("assistant", "Noted. " + "word " * 40),
+        _record("user", _SKILL, isMeta=True),
+        _record("assistant", "Loaded. " + "word " * 40),
+        _record("user", "Never push on a Friday."),
+        _record("assistant", "Understood. " + "word " * 40),
+    ]
+
+
+_USERS_OWN = [
+    "Every release gets a tag.",
+    "From now on use the Dragon voices.",
+    "Never push on a Friday.",
+]
+
+
+@pytest.fixture
+def small_checkpoints(tmp_path, monkeypatch):
+    """Every read of a .jsonl saves a checkpoint, so the next one resumes."""
+    from mempalace import jsonl_checkpoint, spellcheck
+
+    monkeypatch.setenv("MEMPALACE_MINE_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
+    monkeypatch.setattr(jsonl_checkpoint, "CHECKPOINT_MIN_BYTES", 0)
+    monkeypatch.setattr(spellcheck, "spellcheck_user_text", lambda text, known_names=None: text)
+
+
+def test_a_full_read_does_not_collect_a_harness_record(tmp_path, small_checkpoints):
+    from mempalace.normalize import collect_user_messages, normalize_conversations
+
+    path = tmp_path / "s.jsonl"
+    path.write_text("".join(_harness_session()))
+    with collect_user_messages() as got:
+        (transcript,) = normalize_conversations(str(path))
+    assert got == _USERS_OWN
+    # the palace keeps both, word for word, as user turns
+    assert "> " + _COMPACTION in transcript and "> " + _SKILL in transcript
+
+
+@pytest.mark.parametrize("cut", range(10))
+def test_an_incremental_read_does_not_collect_a_harness_record(tmp_path, small_checkpoints, cut):
+    """The read resumes after every record: the harness record is in the closed part, the open turn or the tail."""
+    from mempalace.jsonl_checkpoint import read_claude_code_jsonl
+    from mempalace.normalize import collect_user_messages, normalize_conversations
+
+    records = _harness_session()
+    path = tmp_path / "s.jsonl"
+    path.write_text("".join(records[:cut]))
+    read_claude_code_jsonl(str(path))
+    for upto in range(cut, len(records) + 1):  # the state is saved again after each resume
+        with open(path, "a") as fh:
+            fh.write("".join(records[upto : upto + 1]))
+        with collect_user_messages() as got:
+            result = read_claude_code_jsonl(str(path))
+    assert got == _USERS_OWN
+    assert result[0] == normalize_conversations(str(path))[0]
+
+
+@pytest.mark.parametrize("in_two_mines", [False, True])
+def test_mining_does_not_list_a_harness_record(rc_env, tmp_path, small_checkpoints, in_two_mines):
+    import chromadb
+
+    from mempalace.convo_miner import mine_convos
+
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    session = convo_dir / "session.jsonl"
+    records = _harness_session()
+    palace_path = str(tmp_path / "palace")
+    # in two mines: the compaction summary is the open turn of the first one's checkpoint
+    for part in (records[:3], records[3:]) if in_two_mines else (records,):
+        with open(session, "a") as fh:
+            fh.write("".join(part))
+        mine_convos(str(convo_dir), palace_path, wing="w")
+    text = "".join(p.read_text() for p in rc.list_files())
+    for line in _USERS_OWN:
+        assert line in text
+    assert "PROBECOMPACT" not in text and "PROBESKILL" not in text
+    col = chromadb.PersistentClient(path=palace_path).get_collection("mempalace_drawers")
+    stored = "".join(col.get()["documents"])
+    assert "PROBECOMPACT never print" in stored and "PROBESKILL always" in stored
+
+
+def test_a_conversation_of_harness_records_only_never_falls_back_to_blockquotes(rc_env, tmp_path):
+    from mempalace.normalize import collect_user_messages, normalize_conversations
+
+    path = tmp_path / "s.jsonl"
+    path.write_text(_record("user", _SKILL, isMeta=True) + _record("assistant", "> Always x\nok"))
+    with collect_user_messages() as got:
+        (transcript,) = normalize_conversations(str(path))
+    assert got == [] and got.had_roles
+    assert rc.flag_chunks([(_chunk(transcript), "r", "d")], "w", "s", DAY, got) == 0
+
+
+def test_wider_modes_of_an_older_directory_and_list_are_tightened(rc_env):
+    import stat
+
+    out, _mem = rc_env
+    out.mkdir()
+    out.chmod(0o755)
+    names = ("rule-candidates-2026-10-27.md", rc.SEEN_FILE)
+    for name in names:
+        (out / name).write_text("")
+        (out / name).chmod(0o644)
+    assert rc.flag_chunks([(_chunk("> Always run the tests"), "r", "d")], "w", "s", today=DAY) == 1
+    assert stat.S_IMODE(out.stat().st_mode) == 0o700
+    for name in names:
+        assert stat.S_IMODE((out / name).stat().st_mode) == 0o600
+
+
+def test_a_directory_whose_mode_cannot_be_changed_still_gets_the_list(rc_env, monkeypatch):
+    """Another user's directory: the list itself is still the owner's only."""
+
+    def refuse(path, mode):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(rc.os, "chmod", refuse)
+    assert rc.flag_chunks([(_chunk("> Always run the tests"), "r", "d")], "w", "s", today=DAY) == 1
+
+
+class _CountingText(str):
+    """A text that counts the characters its ``find`` may look at."""
+
+    looked = 0
+
+    def find(self, sub, start=0, end=None):
+        at = str.find(self, sub, start, len(self) if end is None else end)
+        stop = at + len(sub) if at != -1 else min(len(self), len(self) if end is None else end)
+        self.looked += max(0, stop - start)
+        return at
+
+
+def test_finding_every_line_reads_the_file_about_once(rc_env):
+    """A full re-mine changes every drawer: each line is searched from the one before, not from the top."""
+    lines = [f"Always check item {i} of the list" for i in range(400)]
+    items = [(_chunk(f"> {line}\n" + "word " * 60), "r", f"d{i}") for i, line in enumerate(lines)]
+    chunks = rc._FileChunks(items, {f"d{i}" for i in range(400)})
+    chunks.text = _CountingText(chunks.text)
+    assert [chunks.locate(f"> {line}")[0] for line in lines] == list(range(400))
+    assert chunks.text.looked < 2 * len(chunks.text)
+
+
+def test_a_line_that_stands_before_the_last_one_found_is_still_found(rc_env):
+    """The first line is found late (its own drawer is private), the next one stands before it."""
+    items = [
+        (_chunk("> Never skip the log\nok"), "r", "d0"),
+        (_chunk("> Always run the tests\nok"), "r", "d1"),
+    ]
+    chunks = rc._FileChunks(items, {"d0", "d1"})
+    assert chunks.locate("> Always run the tests")[0] == 1
+    assert chunks.locate("> Never skip the log")[0] == 0
+    assert chunks.locate("> Always run the tests")[0] == 1
+    assert chunks.locate("Never seen") is None
