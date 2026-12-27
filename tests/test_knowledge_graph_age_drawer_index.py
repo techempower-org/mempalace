@@ -90,6 +90,8 @@ def test_duplicates_blocking_the_index_are_logged_as_a_warning(caplog):
     msg = rec.getMessage()
     assert kg.GRAPH_NAME in msg
     assert "3 duplicate" in msg
+    # No dedup tool exists yet: the warning names the row that tracks one.
+    assert "no tool yet: Flow f5f6c631" in msg
     assert "dedup" in msg and "rerun" in msg
 
 
