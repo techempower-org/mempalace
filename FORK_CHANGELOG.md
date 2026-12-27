@@ -278,29 +278,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
-- **Every search path sanitizes the query and says what it changed** (`HEAD` — pending resolution)
-  Only the MCP `mempalace_search` tool ran `sanitize_query`. CLI
-  `mempalace search` (daemon and local routes), the Hermes search tool,
-  Hermes prefetch and Layer 3 (`MemoryStack.search`, `Layer3.search`,
-  `Layer3.search_raw`) searched the raw text, so a system prompt pasted
-  ahead of the question was searched as a whole. They now search the
-  cleaned query.
-
-  A changed query is reported: on stderr by the CLI and by `search_raw`,
-  in the text by Layer 3 `search` and Hermes prefetch, and as
-  `query_sanitized` plus `sanitizer` by the MCP and Hermes tools, errors
-  included. The report adds `truncated` (part of the query's content was
-  dropped) and `replaced_lone_surrogates`. Edge whitespace is trimmed
-  from every query and is not reported. When the daemon's own pass
-  changes the CLI's cleaned query again, the CLI names the query the
-  daemon searched on stderr.
-
-  Ports the sanitizer parts of upstream 8dd706ab and 96169415.
-
-  *Tests:* test_layers_sanitized_search.py; new cases in test_query_sanitizer.py, test_cli.py, test_hermes_integration.py and mcp/test_search.py
-  *Files:* `mempalace/query_sanitizer.py`, `mempalace/cli/cmd_query.py`, `mempalace/integrations/hermes/__init__.py`, `mempalace/layers.py`, `mempalace/mcp_server/tools_read.py`
-
-
 - **sync refuses a missing or database-less palace with exit 2, like purge, prune and mined** ([`7b8d0c0`](https://github.com/techempower-org/mempalace/commit/7b8d0c0))
   `sync` was left out when `purge`, `prune` and `mined` were moved onto one
   open-and-refuse sequence (#485). Its local route printed the refusal and
