@@ -120,6 +120,9 @@ _SLUG_WORD_MIN = 4
 #   (a login password, its history, a TOTP seed, a card, an identity number or a secret-labelled text field equal to
 #   one is still listed). For port names, fingerprints, network names and any public value with no checkable
 #   encoding.
+# A whole item is left out when its name starts with "RETIRED-" or "REVOKED-" (case-insensitive, after leading
+# whitespace; Sen 2026-12-26 17:3x): its values are dead, not leaks, and listing them only redacts history that
+# mentions them. The prefix must start the name: "Retiredness notes" or "api RETIRED-x" lists as usual.
 _NKEY = re.compile(r"[NCOAUX][A-Z2-7]{55}")
 _NKEY_PUBLIC_PREFIX = {13 << 3, 2 << 3, 14 << 3, 0, 20 << 3, 23 << 3}  # N C O A U X
 _AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
@@ -184,6 +187,14 @@ def _age_recipient(s: str) -> bool:
 def _public_value(s: str) -> bool:
     """Whether a note token is a public key encoding that checks (see the block above)."""
     return _nkey_public(s) or _age_recipient(s)
+
+
+_DEAD_PREFIXES = ("retired-", "revoked-")
+
+
+def _dead_item(name: Any) -> bool:
+    """An item whose name starts with RETIRED- or REVOKED- (see the block above): it contributes no values."""
+    return isinstance(name, str) and name.lstrip().lower().startswith(_DEAD_PREFIXES)
 
 
 def _declared_public(fields: Any) -> frozenset:
@@ -307,7 +318,7 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
                     out.append((s, kind))
 
     for it in items:
-        if not isinstance(it, dict):
+        if not isinstance(it, dict) or _dead_item(it.get("name")):
             continue
         login = it.get("login") or {}
         if isinstance(login, dict):

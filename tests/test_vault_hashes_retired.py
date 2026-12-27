@@ -30,7 +30,13 @@ def _values(name):
 
 @pytest.mark.parametrize(
     "name",
-    ["RETIRED-x", "REVOKED-20261210", "retired-old api", "Revoked-github token", "  RETIRED-padded"],
+    [
+        "RETIRED-x",
+        "REVOKED-20261210",
+        "retired-old api",
+        "Revoked-github token",
+        "  RETIRED-padded",
+    ],
 )
 def test_a_retired_or_revoked_item_lists_no_values(name):
     assert _values(name) == set()
@@ -38,7 +44,14 @@ def test_a_retired_or_revoked_item_lists_no_values(name):
 
 @pytest.mark.parametrize(
     "name",
-    ["Retiredness notes", "github RETIRED-token", "api REVOKED-x", "RETIRED", "REVOKEDx", "normal item"],
+    [
+        "Retiredness notes",
+        "github RETIRED-token",
+        "api REVOKED-x",
+        "RETIRED",
+        "REVOKEDx",
+        "normal item",
+    ],
 )
 def test_other_names_still_list_their_values(name):
     assert {PASSWORD, HIDDEN, TOTP} <= _values(name)
