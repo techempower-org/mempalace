@@ -485,6 +485,71 @@ def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int)
     return chunk_ids, chunk_docs, chunk_metas
 
 
+def _is_piece_of(doc: str, content: str) -> bool:
+    """Whether a stored row is a piece of ``content``: its text, placeholders aside, runs through it in order."""
+    from ..chunk_split import _PLACEHOLDER_RX
+
+    at = 0
+    for part in _PLACEHOLDER_RX.split(doc or ""):
+        at = content.find(part, at)
+        if at < 0:
+            return False
+        at += len(part)
+    return True
+
+
+def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
+    """``(already stored, chunk ids stored)`` for an add of ``content`` under ``drawer_id``.
+
+    ``layouts`` holds the id sets a split of ``content`` can have, none when it fits one row. The
+    chunk ids are only those a new write replaces, so it may delete the ones it does not reuse.
+    ``tool_add_drawer`` says what counts as stored.
+    """
+    prefix = f"{drawer_id}_chunk_"
+    # The first chunk always: every split layout has it, so new text needs no lookup of the group.
+    probe = [drawer_id] + sorted({f"{prefix}000000"}.union(*layouts))
+    existing = col.get(ids=probe, include=["metadatas"] if layouts else [])
+    found_ids = list(_get_result_ids(existing))
+    found = set(found_ids)
+    chunks = {rid for rid in found if rid.startswith(prefix)}
+    if not chunks:
+        return bool(found), chunks  # nothing, or the drawer_id row
+    if layouts and drawer_id in found:
+        return True, chunks
+    group = col.get(where={"parent_drawer_id": drawer_id}, include=[])
+    chunks |= {rid for rid in _get_result_ids(group) if rid.startswith(prefix)}
+
+    totals = {}
+    if layouts:
+        metas = _get_result_metadatas(existing)
+        totals = {rid: (meta or {}).get("split_total") for rid, meta in zip(found_ids, metas)}
+    if any(
+        chunks == ids and all(totals.get(rid) in (None, len(ids)) for rid in ids) for ids in layouts
+    ):
+        return True, chunks
+
+    # The rows are another layout, a torn write, or an edit: update_drawer keeps the id and
+    # changes the text, and those rows are its only copy.
+    docs = _get_result_documents(col.get(ids=sorted(chunks), include=["documents"]))
+    if len(docs) != len(chunks) or not all(_is_piece_of(doc, content) for doc in docs):
+        logger.info("Drawer %s holds edited text: this add leaves it as it is", drawer_id)
+        return True, chunks
+    return False, chunks
+
+
+def _drop_stale_chunks(col, drawer_id: str, stored: set, written: list) -> None:
+    """Delete the rows an older layout left past a write that has been read back whole.
+
+    Every row in ``stored`` is a piece of the text just written (``_add_replay``), so none is an
+    only copy. A failure propagates: the add is reported as failed, and the next one finds the
+    rows again.
+    """
+    stale = sorted(stored - set(written))
+    if stale:
+        col.delete(ids=stale)
+        logger.info("Removed %s stale chunk row(s) of %s", len(stale), drawer_id)
+
+
 def tool_add_drawer(
     wing: str,
     room: str,
@@ -627,15 +692,19 @@ def tool_add_drawer(
     #     layout, and a layout is whole only when every id is present and no row of it
     #     names a different total. Rows written before the marker carry none and are
     #     judged by their ids, as before.
+    #     Nor is a layout whole while chunk rows past it are stored: the id comes from the
+    #     text, so a larger chunk_size or a new redaction rule brings the same id back in
+    #     fewer rows, and get_drawer would join the old tail after the new text. That write
+    #     is made again, and its stale rows deleted once it has landed.
+    #     A drawer update_drawer gave another text keeps this id: it is left as it is, on
+    #     this path as on (a), and the add answers already_exists.
     # (c) Legacy pre-#1539 single-row write of oversized content under drawer_id:
     #     probed alongside, so a re-call does not add chunks beside the legacy row.
     from ..chunk_split import legacy_chunk_count, storage_chunks
 
     layouts: list[set] = []
-    if len(content) <= chunk_size:
-        idempotency_probe_ids = [drawer_id]
-        chunk_docs: list[str] = []
-    else:
+    chunk_docs: list[str] = []
+    if len(content) > chunk_size:
         try:
             # The whole-text redaction runs here, before any write: patterns that cannot load
             # (SecretPatternsUnavailable) fail this call as a write failure would, never raise.
@@ -646,21 +715,9 @@ def tool_add_drawer(
             return outcome
         for count in {len(chunk_docs), legacy_chunk_count(content, chunk_size)}:
             layouts.append({f"{drawer_id}_chunk_{i:06d}" for i in range(count)})
-        idempotency_probe_ids = [drawer_id] + sorted(set().union(*layouts))
     try:
-        existing = col.get(ids=idempotency_probe_ids, include=["metadatas"] if layouts else [])
-        found_ids = list(_get_result_ids(existing))
-        found = set(found_ids)
-        totals = {}
-        if layouts:
-            metas = _get_result_metadatas(existing)
-            totals = {rid: (meta or {}).get("split_total") for rid, meta in zip(found_ids, metas)}
-
-        def _whole(ids: set) -> bool:
-            return ids <= found and all(totals.get(rid) in (None, len(ids)) for rid in ids)
-
-        # On the single-row path drawer_id is the only id probed, so any hit is it.
-        if (found and not layouts) or drawer_id in found or any(_whole(ids) for ids in layouts):
+        already, stored_chunks = _add_replay(col, drawer_id, content, layouts)
+        if already:
             outcome = {
                 "success": True,
                 "reason": "already_exists",
@@ -672,7 +729,7 @@ def tool_add_drawer(
             _wal_result("add_drawer", outcome)
             return outcome
     except Exception as e:
-        logger.warning("Idempotency pre-check failed for %s", idempotency_probe_ids, exc_info=True)
+        logger.warning("Idempotency pre-check failed for %s", drawer_id, exc_info=True)
         outcome = {"success": False, "error": f"Idempotency check failed before write: {e}"}
         _wal_result("add_drawer", outcome)
         return outcome
@@ -690,6 +747,7 @@ def tool_add_drawer(
                     "Drawer write was acknowledged but the new ID is not readable. "
                     "The palace index may be stale; run reconnect or repair."
                 )
+            _drop_stale_chunks(col, drawer_id, stored_chunks, [])
             _invalidate_overview_caches()
             logger.info(f"Filed drawer: {drawer_id} -> {wing}/{room}")
             for _w in warnings:
@@ -733,6 +791,7 @@ def tool_add_drawer(
                 "rows do not read back as written. The palace index may be stale; run reconnect "
                 "or repair."
             )
+        _drop_stale_chunks(col, drawer_id, stored_chunks, chunk_ids)
         _invalidate_overview_caches()
         logger.info(f"Filed drawer: {drawer_id} -> {wing}/{room} ({len(chunk_ids)} chunks)")
         for _w in warnings:

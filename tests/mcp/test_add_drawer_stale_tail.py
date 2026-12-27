@@ -64,7 +64,9 @@ class Palace:
                     return inner
                 return lambda *a, **kw: methods[name](inner, *a, **kw)
 
-        self.monkeypatch.setattr(mcp_server, "_get_collection", lambda *a, **kw: Wrapped(real(*a, **kw)))
+        self.monkeypatch.setattr(
+            mcp_server, "_get_collection", lambda *a, **kw: Wrapped(real(*a, **kw))
+        )
         return lambda: self.monkeypatch.setattr(mcp_server, "_get_collection", real)
 
 
@@ -74,6 +76,7 @@ def chunks(n):
 
 def test_a_larger_chunk_size_leaves_no_old_tail(palace):
     other = palace.add("other " * 400, size=800)["drawer_id"]
+    others = palace.rows(other)
     first = palace.add(size=800)
     did = first["drawer_id"]
     assert palace.rows(did) == chunks(7)
@@ -81,7 +84,7 @@ def test_a_larger_chunk_size_leaves_no_old_tail(palace):
     assert again["success"] is True and again["drawer_id"] == did and again["chunks"] == 4
     assert palace.rows(did) == chunks(4)
     assert palace.text(did) == WORDS
-    assert palace.rows(other) == chunks(3), "another drawer's rows are not this one's to delete"
+    assert palace.rows(other) == others, "another drawer's rows are not this one's to delete"
     assert palace.add(size=1600).get("reason") == "already_exists"
     assert palace.rows(did) == chunks(4)
 
@@ -175,6 +178,16 @@ def test_a_failed_delete_is_a_failed_add_and_the_next_one_finishes(palace, size,
     assert palace.text(did) == WORDS
 
 
+def test_a_chunk_row_without_its_parent_key_is_not_a_stored_drawer(palace):
+    did = palace.add(size=800)["drawer_id"]
+    got = palace.col.get(ids=[f"{did}_chunk_000000"], include=["documents", "metadatas"])
+    palace.col.delete(where={"parent_drawer_id": did})
+    bare = [{k: v for k, v in m.items() if k != "parent_drawer_id"} for m in got["metadatas"]]
+    palace.col.upsert(ids=got["ids"], documents=got["documents"], metadatas=bare)
+    assert palace.add(size=10_000).get("reason") != "already_exists"
+    assert palace.text(did) == WORDS and palace.rows(did) == {"": None}
+
+
 @pytest.mark.parametrize("text", ["a short line about nothing", WORDS])
 def test_new_text_costs_no_group_lookup(palace, text):
     asked = []
@@ -187,3 +200,22 @@ def test_new_text_costs_no_group_lookup(palace, text):
     palace.wrap(get=get)
     assert palace.add(text, size=800)["success"] is True
     assert asked == []
+
+
+EDITED = " ".join(f"edited{i}" for i in range(900))
+
+
+@pytest.mark.parametrize(
+    "text,size", [("a short line about nothing", 800), (WORDS, 800), (WORDS, 1600)]
+)
+def test_adding_the_first_text_again_never_touches_an_edited_drawer(palace, text, size):
+    """update_drawer gives a drawer new text and keeps its id: the rows are then the edit's only copy."""
+    from mempalace.mcp_server import tool_update_drawer
+
+    did = palace.add(text, size=800)["drawer_id"]
+    assert tool_update_drawer(did, content=EDITED)["success"] is True
+    rows = palace.rows(did)
+    again = palace.add(text, size=size)
+    assert palace.text(did) == EDITED
+    assert palace.rows(did) == rows
+    assert again.get("reason") == "already_exists"

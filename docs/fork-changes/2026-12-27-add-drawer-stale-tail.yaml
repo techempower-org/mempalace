@@ -1,0 +1,27 @@
+seq: 260
+id: add-drawer-stale-tail
+date: '2026-12-27'
+bucket: Fixed
+commit: HEAD
+area: Reliability
+summary: adding the same text again in fewer rows no longer leaves the old layout's last rows behind
+body: |
+  A drawer's id comes from its text, not from how the text was split. The
+  same text added again after `chunk_size` grew, or after a new redaction
+  rule shortened it, was written in fewer rows over the first old ones.
+  The rest stayed: `get_drawer` returned the text with an old tail after
+  it, a new rule's secret stayed readable in that tail, and the next
+  replay answered `already_exists`.
+
+  `add_drawer` now deletes those rows once the new ones have been read
+  back, as `update_drawer` already did, and a replay is `already_exists`
+  only when no row lies past the layout. A tail left by an earlier
+  version goes the next time that text is added.
+
+  A drawer that `update_drawer` gave another text keeps the id of the first
+  one. Adding the first text again used to overwrite part of the edit; it
+  now leaves the drawer alone and answers `already_exists`, as it already
+  did for a one-row drawer.
+tests: tests/mcp/test_add_drawer_stale_tail.py
+files:
+- mempalace/mcp_server/tools_write.py
