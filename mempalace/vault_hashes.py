@@ -9,7 +9,7 @@ The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashe
 list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
-seed, every hidden custom field (less one the item declares "palace-public") and every text field under a secret label, a card's number and code, an identity's
+seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
@@ -116,10 +116,12 @@ _SLUG_WORD_MIN = 4
 #   accepted limit, since such a string is published by design;
 # - or when the item's owner declares it public: a plain text custom field named "palace-public" listing values
 #   (whitespace or comma separated) leaves exactly those out of that item's note tokens and its hidden custom fields
-#   (one whose value, trimmed, equals a declared value: an SSID kept next to its PSK, 2026-12-18), and nothing else
-#   (a login password, its history, a TOTP seed, a card, an identity number or a secret-labelled text field equal to
-#   one is still listed). For port names, fingerprints, network names and any public value with no checkable
-#   encoding.
+#   (one whose value, trimmed, equals a declared value: an SSID kept next to its PSK, 2026-12-18), a login item's
+#   (type 1) password that, trimmed, is a whole 8-4-4-4-12 hex UUID equal to a declared value (an id stored as a
+#   password, Sen 2026-12-26, Flow e22be5bf), and nothing else (any other login password, a password's history, a
+#   TOTP seed, a card, an identity number or a secret-labelled text field equal to one is still listed; a
+#   declaration in a hidden field declares nothing). For port names, fingerprints, network names and any public
+#   value with no checkable encoding.
 # A whole item is left out when its name starts with "RETIRED-" or "REVOKED-" (case-insensitive, after leading
 # whitespace; Sen 2026-12-26 17:3x): its values are dead, not leaks, and listing them only redacts history that
 # mentions them. The prefix must start the name: "Retiredness notes" or "api RETIRED-x" lists as usual.
@@ -195,6 +197,19 @@ _DEAD_PREFIXES = ("retired-", "revoked-")
 def _dead_item(name: Any) -> bool:
     """An item whose name starts with RETIRED- or REVOKED- (see the block above): it contributes no values."""
     return isinstance(name, str) and name.lstrip().lower().startswith(_DEAD_PREFIXES)
+
+
+_LOGIN_ITEM_TYPE = 1  # Bitwarden item type 1 = login
+
+
+def _declared_uuid_password(item: dict, password: Any, declared: frozenset) -> bool:
+    """A login item's password that is, trimmed, a whole UUID listed in the item's palace-public field."""
+    if type(item.get("type")) is not int or item["type"] != _LOGIN_ITEM_TYPE:
+        return False
+    if not isinstance(password, str):
+        return False
+    p = password.strip()
+    return bool(_UUID.fullmatch(p)) and p in declared
 
 
 def _declared_public(fields: Any) -> frozenset:
@@ -320,17 +335,21 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
     for it in items:
         if not isinstance(it, dict) or _dead_item(it.get("name")):
             continue
+        fields = it.get("fields")
+        declared = _declared_public(fields)
         login = it.get("login") or {}
         if isinstance(login, dict):
-            add(login.get("password"))
+            password = login.get("password")
+            # A login item's UUID password the owner declares public is left out (block above); its history and
+            # TOTP are not.
+            if not _declared_uuid_password(it, password, declared):
+                add(password)
             add(login.get("totp"), FIXED)
         # A rotated password is still a secret: it sits in old transcripts and mail, and may be reused elsewhere.
         history = it.get("passwordHistory")
         for h in history if isinstance(history, list) else []:
             if isinstance(h, dict):
                 add(h.get("password"))
-        fields = it.get("fields")
-        declared = _declared_public(fields)
         for f in fields if isinstance(fields, list) else []:
             if not isinstance(f, dict) or type(f.get("type")) is not int:
                 continue
