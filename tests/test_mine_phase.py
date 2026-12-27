@@ -121,6 +121,32 @@ def test_sigusr1_dumps_every_thread_stack_to_the_named_file(tmp_path, monkeypatc
 
 
 @_needs_usr1
+def test_the_dump_holds_a_thread_other_than_the_one_the_signal_lands_on(tmp_path, monkeypatch):
+    """A mine's blocked read may sit on a worker thread: the dump covers every thread."""
+    import threading
+
+    target = tmp_path / "phase.json"
+    monkeypatch.setenv(mine_phase.ENV_VAR, str(target))
+    mine_phase.report("file", file=1)
+    # Armed, or the signal below kills the run.
+    assert _read(target)["stack_file"] == f"{target}.stack"
+    release = threading.Event()
+
+    def _parked_worker_waiting_on_a_read():
+        release.wait(10)
+
+    worker = threading.Thread(target=_parked_worker_waiting_on_a_read, daemon=True)
+    worker.start()
+    try:
+        os.kill(os.getpid(), signal.SIGUSR1)
+        mine_phase._stack["file"].flush()
+        assert "_parked_worker_waiting_on_a_read" in (tmp_path / "phase.json.stack").read_text()
+    finally:
+        release.set()
+        worker.join(10)
+
+
+@_needs_usr1
 def test_a_link_planted_at_the_stack_name_is_not_written_through(tmp_path, monkeypatch):
     target = tmp_path / "phase.json"
     victim = tmp_path / "victim.txt"
