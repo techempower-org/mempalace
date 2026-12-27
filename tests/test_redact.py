@@ -3396,7 +3396,8 @@ def test_a_pretty_printed_document_is_parsed_whole():
     out = redact(text)
     assert _WH_ID not in out
     # both keys under the webhook key are replaced too; the duplicate placeholder keys stay in the text
-    assert "\n" not in out and out.count('"' + _ASSIGN + '":') == 2
+    assert out.count('"' + _ASSIGN + '":') == 2
+    assert out.count("\n") == text.count("\n"), "the document lost its line breaks"
     assert json.loads(out) == {"webhook_ids": {_ASSIGN: [_ASSIGN]}, "n": 3}
 
 
@@ -3454,14 +3455,95 @@ def test_a_key_that_only_contains_a_label_does_not(key):
     assert redact(text) == text
 
 
-def test_a_rewritten_unit_goes_through_every_pass_again(_config):
-    # review of 305287e: a rewrite writes "1" as "1", after the configured pass already ran on the escaped spelling
+def test_an_escaped_string_beside_a_webhook_id_is_not_spelled_out(_config):
+    # review of 305287e: a rewrite wrote "\\u0031" back as "1", after the configured pass had run on the escaped spelling.
+    # The escaped spelling stays now, as it does in a line without a webhook id.
     (_config / "config.json").write_text('{"secret_patterns": ["acme_[0-9]{8}"]}')
     text = '{"webhook_id":"' + _WH_ID + '","note":"acme_\\u0031' + "2345678" + '"}'
     out = redact(text)
-    assert "acme_12345678" not in out and _WH_ID not in out
-    assert json.loads(out)["note"] == "[redacted custom]"
+    assert out == text.replace(_WH_ID, _ASSIGN)
     assert redact(out) == out
+
+
+# CodeRabbit review 6518626674 on #730.
+_WH_PIN_NOTE = (
+    "PIN 4821" + "\\u0031a1b2c3d4e5f6"
+)  # decoded, the PIN is the head of a hash-like run and is exempt
+_WH_SPLIT_TOKEN = (
+    "aBcDef0123456789aBcD" + "\\u0065f1234567890AbCdEf12"
+)  # decoded, 40 hex: a git sha, exempt
+
+
+@pytest.mark.parametrize("note", [_WH_PIN_NOTE, _WH_SPLIT_TOKEN])
+def test_a_webhook_id_does_not_change_how_the_rest_of_its_line_is_judged(note):
+    line = '{"%s":"%s","note":"' + note + '"}'
+    alone = redact(line % ("other", "on"))
+    assert (
+        note not in alone
+    )  # positive control: the note is redacted in a line without a webhook id
+    out = redact(line % ("webhook_id", _WH_ID))
+    assert out == alone.replace('"other":"on"', '"webhook_id":"' + _ASSIGN + '"')
+
+
+def test_an_exempt_identifier_field_keeps_the_escapes_of_its_text():
+    # skip_shapes is the identity-metadata exemption: it may leave a value as it was, never spell it out
+    text = '{"webhook_id":"' + _WH_ID + '","note":"' + _WH_SPLIT_TOKEN + '"}'
+    assert redact(text, skip_shapes=True) == text.replace(_WH_ID, _ASSIGN)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{ "a" : "\\u00e9\\/x",\t"webhook_id" :"' + _WH_ID + '" , "n":1.50e3,"n": [ ] }',
+        '{\n  "webhook_ids": [\n    "' + _WH_ID + '"\n  ],\n  "s": "\\ud83d\\ude00 \\ud800"\n}\n',
+        # inside JSON in a string, after escapes of one and two characters
+        '{"log": "\\ud83d\\ude00 \\u0077ebhook id ' + _WH_ID + ' \\u0031"}',
+        r'{"log": "{ \"s\" : \"\\u0031\ud83d\ude00\",  \"webhook_id\":\"'
+        + _WH_ID
+        + r'\" }", "k": "\u0031"}',
+    ],
+)
+def test_only_the_id_itself_is_replaced(text):
+    assert redact(text) == text.replace(_WH_ID, _ASSIGN)
+
+
+def test_a_number_inside_json_in_a_string_keeps_the_string_valid():
+    out = redact(json.dumps({"log": json.dumps({"log": json.dumps({"webhook_id": 12345678})})}))
+    assert json.loads(json.loads(json.loads(out)["log"])["log"]) == {"webhook_id": _ASSIGN}
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        '"api_key":[1,2,3,4,5,6,7,8]',  # the byte-array placeholder is not a JSON value
+        '"note":"your verification code is below","code":482913',
+        '"note":"acct","n":' + "77" * 5,  # a configured pattern takes a bare number
+    ],
+)
+def test_a_placeholder_that_breaks_the_json_does_not_hide_a_webhook_id(first, _config):
+    (_config / "config.json").write_text('{"secret_patterns": ["(?:77){5}"]}')
+    out = redact("{" + first + ',"webhook_ids":["' + _WH_ID + '",{"k":"' + _WH_ID + '"}]}')
+    assert _WH_ID not in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("nested", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "\\u005cu0077ebhook_id",  # the backslash of the inner escape is itself an escape
+        "\\u005c\\u0075\\u0030077ebhook_id",  # and its "u" and a digit
+        "\\\\u0077ebhook_id",
+    ],
+)
+def test_a_label_whose_escape_is_escaped_passes_the_prefilter(key, nested):
+    text = '{"log":"{\\"' + key + '\\":\\"' + _WH_ID + '\\"}"}'
+    assert list(json.loads(json.loads(text)["log"])) == [
+        "webhook_id"
+    ]  # the fixture is what it claims
+    for _ in range(nested - 1):
+        text = json.dumps({"log": text})
+    assert _WH_ID not in redact(text)
 
 
 @pytest.mark.parametrize("outer", ["Device with webhook ids", "webhook_ids"])
