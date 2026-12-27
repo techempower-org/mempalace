@@ -153,3 +153,73 @@ def test_a_generated_id_under_an_identity_key_is_kept(key):
 def test_a_40_hex_value_is_a_git_sha_everywhere(key):
     # the hex shape's own exemption, not the key's
     assert redact_metadatas({key: _SHA}) == {key: _SHA}
+
+
+# A case change inside a word (CodeRabbit 5066682664 and Oracle on #835): only a capital after a lower-case letter starts
+# a new word, whatever the case of the rest.
+@pytest.mark.parametrize(
+    "key",
+    [
+        "AUTHORization_id",
+        "AUTHorization_id",
+        "Authorization_id",
+        "AUTHORisation_id",
+        # a new word
+        "secretArn_id",
+        "SecretARN_id",
+        "authOrigin_id",
+        "authORIGIN_id",
+        "tokenIssued_hash",
+        "tokenIsActive_id",
+        # no new word by its case, but not the exempt word either
+        "SECRETArn_id",
+        "SECRETARN_ID",
+        "secretarn_id",
+        "TOKENIssued_hash",
+        "TOKENISSUED_HASH",
+        "tokenissued_hash",
+        "AUTHOrigin_id",
+        "AUTHORIGIN_ID",
+    ],
+)
+def test_a_credential_key_is_one_in_any_casing(key):
+    for meta in ({key: _H64}, {"n": [{key: _H64}]}):
+        assert _H64 not in str(redact_metadatas(meta))
+
+
+_WORDS = {
+    "author": [
+        "author",
+        "authors",
+        "authored",
+        "authoring",
+        "authority",
+        "authorities",
+        "authorship",
+        "coauthor",
+    ],
+    "token": [
+        "tokenize",
+        "tokenizer",
+        "tokenizing",
+        "tokenization",
+        "tokenise",
+        "tokeniser",
+        "tokenisation",
+    ],
+    "secret": ["secretary", "secretaries", "secretarial", "secretariat"],
+}
+
+
+@pytest.mark.parametrize("word", [w for words in _WORDS.values() for w in words])
+def test_a_word_that_only_starts_like_a_credential_is_kept_wherever_its_capitals_end(word):
+    # AUTHOr, TOKENIzer, SECRETAry: every split into capitals then lower case, and the usual three forms
+    forms = {word[:n].upper() + word[n:] for n in range(len(word) + 1)}
+    for form in sorted(forms | {word.capitalize(), "co" + word.capitalize()}):
+        meta = {form + "_id": _H64, form + "_sha256": _H64}
+        assert redact_metadatas(meta) == meta, form
+
+
+def test_a_capital_after_the_word_author_starts_another_word():
+    meta = {"authorIzation_id": _H64, "authorId_hash": _H64, "authorIsActive_id": _H64}
+    assert redact_metadatas(meta) == meta
