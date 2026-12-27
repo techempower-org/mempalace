@@ -765,6 +765,46 @@ def test_cmd_search_daemon_route_searches_the_trimmed_query_without_a_notice(
     assert "Query sanitized" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "daemon_report, notice",
+    [
+        ({"method": "tail_sentence", "clean_query": "the config"}, True),
+        # Reported again, but unchanged: the CLI's own notice already names what was searched.
+        ({"method": "tail_sentence", "clean_query": "Where is the config"}, False),
+        (None, False),
+    ],
+)
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_names_the_query_the_daemon_searched(
+    mock_config_cls, capsys, daemon_report, notice
+):
+    """The daemon sanitizes the CLI's cleaned query again, and a second pass can change it."""
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    args = argparse.Namespace(
+        palace=None,
+        query="You are a helpful assistant. " * 40 + "Where is the config?",
+        wing=None,
+        room=None,
+        results=5,
+        tags=None,
+        since=None,
+        before=None,
+        all_classes=True,
+    )
+    response = {"results": []}
+    if daemon_report:
+        response.update(query_sanitized=True, sanitizer=daemon_report)
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=True),
+        patch("mempalace.cli._call_daemon_tool", return_value=response),
+    ):
+        cmd_search(args)
+    err = capsys.readouterr().err
+    assert "searching for: Where is the config\n" in err
+    assert ("The daemon sanitized the query again; it searched for: the config\n" in err) is notice
+    assert ("sanitized the query again" in err) is notice
+
+
 @patch("mempalace.cli.MempalaceConfig")
 def test_cmd_search_error_exits(mock_config_cls):
     mock_config_cls.return_value.palace_path = "/fake/palace"
