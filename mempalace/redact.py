@@ -3715,10 +3715,23 @@ _WHOLE_HEX = re.compile(
 _ID_FIELD = re.compile(
     r"(?i)(?:^|_)(?:hash|sha\d*|digest|ids?|ino|checksum|etag|fingerprint|recipe)\Z"
 )  # \Z, not $: "$" also matches before a final newline ("content_hash\n" is not this key)
+# Not when the key names a credential (Flow 5a8f7157): "webhook_id" ends like an id, but a webhook id is a bearer
+# credential (#692), and an unkeyed hash of a short secret ("password_hash") can be guessed offline. Author,
+# authority, tokenizer, tokenization and secretary only start like one, in one case: a capital after lower case
+# starts a new word ("secretArn", "tokenIssued", "authOrigin").
+_CREDENTIAL_KEY = re.compile(
+    r"(?i:webhook|passw|passphrase|credential|bearer|(?:api|private|access)[-_]?key)"
+    r"|(?i:secret)(?!ar|(?<=SECRET)AR)"
+    r"|(?i:token)(?!i[sz]|(?<=TOKEN)I[SZ])"
+    r"|(?i:auth)(?!or(?!i[sz])|(?<=AUTH)OR(?!I[SZ]))"
+)
+_ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its digests
 
 
-def _redact_value(value, skip_hex: bool = False):
-    """``value`` with its strings redacted, at any depth; the same object when nothing changed."""
+def _redact_value(value, skip_hex: bool = False, credential: bool = False, inside: bool = False):
+    """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``credential``: the key
+    that holds this dict or list names one, so ``{"webhook": {"id": ...}}`` is judged as ``webhook_id`` is. ``inside``:
+    some key above does, so an id is one of its (``{"webhooks": {"door": {"id": ...}}}``); a digest there is not."""
     if isinstance(value, str):
         clean = redact(value, skip_hex=skip_hex)
         return value if clean == value else clean
@@ -3727,15 +3740,20 @@ def _redact_value(value, skip_hex: bool = False):
             k: _redact_value(
                 v,
                 isinstance(k, str)
+                and not credential
                 and bool(_ID_FIELD.search(k))
+                and not _CREDENTIAL_KEY.search(k)
+                and not (inside and _ID_KEY.search(k))
                 and isinstance(v, str)
                 and bool(_WHOLE_HEX.fullmatch(v)),
+                named := isinstance(k, str) and bool(_CREDENTIAL_KEY.search(k)),
+                inside or named,
             )
             for k, v in value.items()
         }
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
-        out = [_redact_value(v) for v in value]
+        out = [_redact_value(v, credential=credential, inside=inside) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
@@ -3756,7 +3774,7 @@ def _redact_value(value, skip_hex: bool = False):
 # (source_file, source_path) with a space in it is still a path: every rule but the byte-array one
 # applies to it. drawer_id and ids are generated without a space, so a spaced one is free text. Free text
 # under an id-named key is redacted in full, and so is any other key (an explicit list, never a
-# suffix rule).
+# suffix rule, so no key that names a credential is on it).
 # CHECK palace-secrets scans every value.
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
