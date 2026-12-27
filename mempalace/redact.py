@@ -2100,8 +2100,10 @@ def _scan_webhook_ids(text: str) -> str:
 # as a JSON object or array is walked, and every key, string and number under a webhook key is replaced. Only the
 # characters of the id itself change: writing the whole unit back would spell its other strings out ("\\u0031" as "1"),
 # and a secret or a PIN can then read as an exempt identifier (CodeRabbit on #730). Whatever does not parse, or passes
-# a cap, goes to the text rules, and they read a decoded string as they read the raw line, so no labelled value fares
-# worse than with the text rules alone. (Only what counts as a label is better: raw, "\\nwebhook_id" reads "nwebhook_id".)
+# a cap, goes to the text rules, which read a decoded string as they read a plain line, except that an escaped newline
+# does not end a quoted value. A value main took only through how the line was escaped can stay where labels follow one
+# another ("webhook id: webhook_id = X", which main leaves in a plain log as well) or a quote is left open. (What counts
+# as a label is better: raw, "\\nwebhook_id" reads "nwebhook_id".)
 # a key that ends in a webhook label ("Device with webhook id"), with the text rules' left boundary, so the JSON path
 # takes every value the text rules took after such a key, and "not-webhook_id" or "webhook_id_suffix" stay out
 _WEBHOOK_KEY = re.compile(
