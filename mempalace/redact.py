@@ -101,6 +101,7 @@ import json
 import logging
 import os
 import re
+import string
 import threading
 import time
 import unicodedata
@@ -275,8 +276,8 @@ DEFAULT_PATTERNS: Dict[str, str] = {
 
 # #619 prefix-free shapes. They run as their OWN pass after the assignment rule, so a value beside a
 # secret-ish name keeps "[redacted assignment]" and only a bare one reaches these kinds; and a value
-# with fewer than 8 distinct characters (a mask like "Ab1Ab1Ab1...", a repeated filler) is left,
-# since a random 20+ token or a 32-hex key has far more.
+# with fewer than 8 distinct characters that reads as a mask or filler ("Ab1Ab1Ab1...", a repeated
+# filler; see _shape_kept_for_few_distinct) is left, since a random 20+ token or a 32-hex key has far more.
 SHAPE_PATTERNS: Dict[str, str] = {
     # #619 (2026-11-15: a judge's free-text "why" quoted a bare 32-character key; no vendor prefix).
     # A token of 20+ from [A-Za-z0-9_-] holding upper case AND lower case AND a digit. It must be a
@@ -307,6 +308,45 @@ SHAPE_PATTERNS: Dict[str, str] = {
     r"[A-Za-z0-9+/=_-]{17,}(?=[\"'`])",
 }
 _SHAPE_MIN_DISTINCT = 8
+# Under _SHAPE_MIN_DISTINCT, a shape run is still taken when it holds _SHAPE_LOW_DISTINCT or more distinct
+# characters and no one character makes half of it ("AAAAQAAAB..." base64 of zero bytes). That takes #619's own
+# sample, a key a person typed as a head and a repeated unit (Flow 5d700cc1). A repeated unit alone is not read
+# as a mask: a WPA/WPA2 raw PSK is any 64 hex characters, and one unit repeated ("dead" "beef" x 8) is a key a
+# person may choose (review round 1); a unit of 4 or fewer characters has 4 or fewer distinct ones, which the
+# floor below keeps, except at exactly 64 hex characters (_HEX64, next).
+# Measured 2026-12-23 over five repos' source (2287 distinct token-shape runs, 1728 quoted): 10 have fewer than 8
+# distinct characters; 9 stay kept (base64 font data dominated by one letter, and one run of 3 distinct) and 1, a
+# mask repeated from its start, is now taken: the cost of taking a repeated key.
+_SHAPE_LOW_DISTINCT = 5
+# 64 hex characters are a WPA/WPA2 raw PSK's exact form, so neither the floor nor the half rule keeps one: only a
+# run of 1 or 2 distinct characters is a fill there ("f" x 64, "ab" x 32). Cost: a zero-heavy 64-hex value (a
+# padded address, a hash with a long run of zeros) is redacted (Oracle r2 on #784).
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _reads_as_filler(s: str) -> bool:
+    if _HEX64.fullmatch(s):
+        return len(set(s)) <= 2
+    if len(set(s)) < _SHAPE_LOW_DISTINCT:
+        return True
+    # one character makes half the run: a filler or zero-heavy base64
+    return max(s.count(c) for c in set(s)) * 2 >= len(s)
+
+
+# A short vendor-style prefix ("sk-", "ghp_"): the body after it is judged alone, so "sk-" + a mask stays, and a
+# prefix of the body's commonest letter cannot make a key-shaped body read as filler (review on #784).
+_SHAPE_PREFIXED_BODY = re.compile(r"[A-Za-z]{1,8}[-_]+")
+
+
+def _shape_kept_for_few_distinct(s: str) -> bool:
+    """True when a shape run is left for having too few distinct characters to be a key."""
+    if len(set(s)) >= _SHAPE_MIN_DISTINCT:
+        return False
+    m = _SHAPE_PREFIXED_BODY.match(s)
+    if m is not None and m.end() < len(s):
+        return _reads_as_filler(s[m.end() :])
+    return _reads_as_filler(s)
+
 
 # Kinds whose value may be short or guessable: an unkeyed hash of one would let any reader test
 # guesses, so the placeholder carries none.
@@ -488,7 +528,8 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
     combined, kinds = _shape_pass()
     spans = []
     for m in combined.finditer(s):
-        if m.group("_mprkeep") is not None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        # the same few-distinct rule as the shape pass, so a run that pass takes is seen here too (#784)
+        if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if not (skip_hex and kind == "hex"):
@@ -632,7 +673,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         if m.group("_mprkeep") is not None:
             return m.group(0)
-        if len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        if _shape_kept_for_few_distinct(m.group(0)):
             return m.group(0)
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if skip_hex and kind == "hex":
@@ -1759,6 +1800,102 @@ def _placeholder(kind: str, value: str) -> str:
     return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
 
 
+# Redaction provenance: the vendor kinds whose pattern anchors at its prefix with no left boundary. A run glued
+# before the prefix ("<head>ghp_…") is part of the same token as far as the text shows, and leaving it put a piece
+# of a longer secret in clear against the placeholder. Such a match is taken from the start of its run instead,
+# by the left boundary the sk-do-/sk- kinds already use (a character outside [A-Za-z0-9_-], a JSON escape
+# "\b" "\f" "\n" "\r" "\t" "\uXXXX", a URL escape "%XX"), and to the end of its run (a run character glued after
+# the match; an escape on that side starts with "\" or "%", which already end a run). A later match that starts
+# inside the take joins it, so one run is one placeholder. When the take is wider than the match its kind says
+# so: "<kind>cut", a lower-case word the placeholder grammar and its readers already accept. The guarded kinds (digitalocean, canvas, litellm, pat, blob) never
+# start mid-run, and the structured ones (otpauth, pem, ppk) do not end a run at their start.
+_WHOLE_RUN_KINDS = frozenset(
+    ("anthropic", "openai", "github", "slack", "aws", "google", "notion", "jwt", "bcrypt")
+)
+_RUN_CHARS = frozenset(string.ascii_letters + string.digits + "_-")
+_HEX_CHARS = frozenset(string.hexdigits)
+
+
+def _run_start(text: str, pos: int, floor: int) -> int:
+    """Where the run that ``text[pos]`` continues starts: walk left over run characters, never below ``floor``
+    (the end of the last match in this pass) and never into a JSON or URL escape: a take that ate an escape's
+    letter or hex left a lone backslash, and the JSON around it no longer parsed."""
+    p = pos
+    while p > floor and text[p - 1] in _RUN_CHARS:
+        if p - 2 >= floor and text[p - 2] == "\\" and text[p - 1] in "bfnrt":
+            break
+        if (
+            p - 6 >= floor
+            and text[p - 6] == "\\"
+            and text[p - 5] == "u"
+            and all(c in _HEX_CHARS for c in text[p - 4 : p])
+        ):
+            break
+        if (
+            p - 3 >= floor
+            and text[p - 3] == "%"
+            and text[p - 2] in _HEX_CHARS
+            and text[p - 1] in _HEX_CHARS
+        ):
+            break
+        p -= 1
+    return p
+
+
+def _run_end(text: str, pos: int) -> int:
+    """Where the run that ``text[pos - 1]`` belongs to ends: walk right over run characters. A JSON or URL
+    escape starts with "\\" or "%", neither a run character, so the walk never enters one."""
+    p = pos
+    while p < len(text) and text[p] in _RUN_CHARS:
+        p += 1
+    return p
+
+
+def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
+    """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
+    run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
+    quacks ``sub``: it keeps that call, unchanged."""
+    if not isinstance(combined, re.Pattern):
+
+        def replace(m: Any) -> str:
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            return _placeholder(kind, m.group(0))
+
+        return combined.sub(replace, text)
+    out = []
+    last = 0
+    matches = list(combined.finditer(text))
+    i = 0
+    while i < len(matches):
+        m = matches[i]
+        i += 1
+        if m.group("_mprkeep") is not None:
+            # Copied with the text around it. A placeholder starts with "[" and ends with "]", neither a run
+            # character, so no take walks into it from either side.
+            continue
+        kind = next(k for j, k in enumerate(kinds) if m.group(f"_mpr{j}") is not None)
+        start, end = m.start(), m.end()
+        if kind in _WHOLE_RUN_KINDS:
+            start = _run_start(text, start, last)
+            end = _run_end(text, end)
+            # A later match starting inside this take joins it (two vendor values glued into one run are one
+            # take); the take then runs to the end of that match's run too, so no part of it is left out. The walk
+            # runs only for a match that ends past the take (a JSON-dotted JWT can): one that ends inside it is in a
+            # run already walked, and re-walking it for every glued match was quadratic (Oracle H1 on #782).
+            while i < len(matches) and matches[i].start() < end:
+                end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
+                i += 1
+            if (start, end) != (m.start(), m.end()):
+                kind += "cut"
+        out.append(text[last:start])
+        out.append(_placeholder(kind, text[start:end]))
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def redact(
     text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
 ) -> str:
@@ -1776,14 +1913,7 @@ def redact(
     # secret (at a comma), and the passes below would not know what is left of it.
     clean = _redact_webhook_json(text, text_rules=False)
     for combined, kinds in passes:
-
-        def replace(m: re.Match, kinds=kinds) -> str:
-            if m.group("_mprkeep") is not None:
-                return m.group(0)
-            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-            return _placeholder(kind, m.group(0))
-
-        clean = combined.sub(replace, clean)
+        clean = _sub_pass(combined, kinds, clean)
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
