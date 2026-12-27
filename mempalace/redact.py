@@ -1833,9 +1833,11 @@ def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
             start = _run_start(text, start, last)
             end = _run_end(text, end)
             # A later match starting inside this take joins it (two vendor values glued into one run are one
-            # take); the take then runs to the end of that match's run too, so no part of it is left out.
+            # take); the take then runs to the end of that match's run too, so no part of it is left out. The walk
+            # runs only for a match that ends past the take (a JSON-dotted JWT can): one that ends inside it is in a
+            # run already walked, and re-walking it for every glued match was quadratic (Oracle H1 on #782).
             while i < len(matches) and matches[i].start() < end:
-                end = max(end, _run_end(text, matches[i].end()))
+                end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
                 i += 1
             if (start, end) != (m.start(), m.end()):
                 kind += "cut"
