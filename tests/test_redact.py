@@ -3790,6 +3790,57 @@ def test_an_escaped_newline_does_not_end_a_quoted_webhook_id(line, ids):
     assert redact(out) == out
 
 
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("escape", ["\n", "\r", "\t", "\r\n", "\\\n", "\n\n", "\n" * 40, "\u000b"])
+@pytest.mark.parametrize(
+    "wrap", [lambda s: {"m": s}, lambda s: {s: 1}, lambda s: {"o": json.dumps({"m": s})}]
+)
+def test_an_escape_inside_a_quoted_webhook_id_is_part_of_it(quote, escape, wrap):
+    text = "at webhook_id=" + quote + "ab12" + escape + "cd34" + quote + " end\nnext"
+    want = "at webhook_id=" + quote + _ASSIGN + quote + " end\nnext"
+    assert redact(json.dumps(wrap(text))) == json.dumps(wrap(want))
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("WEBHOOK_ID=ab12\nOTHER=foo7\nLAST=1", "WEBHOOK_ID=" + _ASSIGN + "\nOTHER=foo7\nLAST=1"),
+        ("webhook_id: ab12, cd34\nport: 81", "webhook_id: " + _ASSIGN + "\nport: 81"),
+        ("webhook id ab12\ncd34", "webhook id " + _ASSIGN + "\ncd34"),
+        (
+            "webhook_id:\n  name: door7",
+            "webhook_id:\n  name: door7",
+        ),  # the value is on the next line: not read
+    ],
+)
+def test_an_escaped_newline_still_ends_an_unquoted_webhook_id(text, want):
+    # as in the raw line, where the escape's backslash ends it: the lines after it are not the id's
+    assert redact(json.dumps({"m": text})) == json.dumps({"m": want})
+    assert redact(text) == want
+
+
+# Three choices nothing pinned (Oracle's read of #730, mutants G4, G10 and G11).
+def test_an_empty_string_under_a_webhook_key_is_kept():
+    for text in ('{"webhook_id": ""}', '{"webhook_ids": ["",  ""], "n": {"webhook_id" :""}}'):
+        assert redact(text) == text
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_a_line_with_a_constant_json_lacks_goes_to_the_text_rules(constant):
+    # not JSON, so the walk, which keeps true, must not read it; the text rules take any scalar after the label
+    line = '{"webhook_id": true, "n": ' + constant + ', "webhook_ids": "ab12"}'
+    want = (
+        '{"webhook_id": "' + _ASSIGN + '", "n": ' + constant + ', "webhook_ids": "' + _ASSIGN + '"}'
+    )
+    assert redact(line) == want
+
+
+def test_json_inside_a_key_is_read_by_the_text_rules_only():
+    line = json.dumps({'{"webhook_id": "ab12"}': 1, '{"webhook_ids": ["cd34"]}': 2})
+    want = json.dumps({'{"webhook_id": "' + _ASSIGN + '"}': 1, '{"webhook_ids": ["cd34"]}': 2})
+    assert redact(line) == want
+
+
 def test_a_placeholder_under_a_webhook_key_is_not_a_change():
     from mempalace.redact import _redact_webhook_json
 

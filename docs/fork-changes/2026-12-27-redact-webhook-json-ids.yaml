@@ -31,7 +31,7 @@ body: |
   Text that is not valid JSON, is longer than 4,194,304 characters or nests
   past 64 levels goes through the text rules as before.
 fork_pr: 730
-tests: test_redact.py (19 test items red first)
+tests: test_redact.py (23 test items red first)
 files:
 - mempalace/redact.py
 - tests/test_redact.py

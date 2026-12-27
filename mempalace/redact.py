@@ -1991,9 +1991,10 @@ def _redact_bare_key_values(text: str) -> str:
 # Two text rules (#692, narrowed by the lead after nine review rounds); JSON is parsed first (_redact_webhook_json,
 # below), and these rules run on what is not JSON and on the decoded strings inside JSON:
 # (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
-#     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
-#     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
-#     holds a digit. A quoted key with an unquoted value gets the placeholder in its own quotes, so JSON stays valid.
+#     backslash-escaped quote inside it does not close it, a newline does (not one escaped in JSON).
+#     An unquoted scalar goes up to the next blank, comma, semicolon, quote, backslash, bracket or brace, and so does
+#     each further scalar after ", " that holds a digit. A quoted key with an unquoted value gets the placeholder in
+#     its own quotes, so JSON stays valid.
 #     A value that opens "[" or "{" is not read here; a YAML "!secret <name>" reference is left.
 # (B) Prose: the label, then blanks only. The next blank-delimited token goes if it holds a digit, and so does each
 #     further token after one that ends in "," (HA lists several ids that way); "webhook id(s) are not registered"
@@ -2099,7 +2100,8 @@ def _scan_webhook_ids(text: str) -> str:
 # as a JSON object or array is walked, and every key, string and number under a webhook key is replaced. Only the
 # characters of the id itself change: writing the whole unit back would spell its other strings out ("\\u0031" as "1"),
 # and a secret or a PIN can then read as an exempt identifier (CodeRabbit on #730). Whatever does not parse, or passes
-# a cap, goes to the text rules, so no input fares worse than with the text rules alone.
+# a cap, goes to the text rules, and they read a decoded string as they read the raw line, so no labelled value fares
+# worse than with the text rules alone. (Only what counts as a label is better: raw, "\\nwebhook_id" reads "nwebhook_id".)
 # a key that ends in a webhook label ("Device with webhook id"), with the text rules' left boundary, so the JSON path
 # takes every value the text rules took after such a key, and "not-webhook_id" or "webhook_id_suffix" stay out
 _WEBHOOK_KEY = re.compile(
@@ -2177,7 +2179,9 @@ def _webhook_string_edits(
     if level < _WEBHOOK_JSON_LEVELS:
         edits = _webhook_json_edits(value, text_rules, depth + 1, level + 1)
     if edits is None:
-        edits = _webhook_text_edits(value) if text_rules else []
+        # A newline here was an escape in the line as written, which does not end a quoted value there. A vertical tab in
+        # its place keeps every index and still ends an unquoted one, so the next line of a log stays.
+        edits = _webhook_text_edits(value.replace("\n", "\v")) if text_rules else []
     return _in_json_string(raw, edits) if edits else []
 
 
