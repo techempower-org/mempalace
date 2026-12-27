@@ -83,11 +83,9 @@ A webhook id beside its label is replaced (#692). Its limits:
   when spelled with ``\u`` escapes) is replaced, keys too (a key may be an id; duplicate placeholder keys are kept, since the output is
   redacted text, not data read back); ``true``, ``false``, ``null`` and ``""`` there are kept. A string that is
   itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
-  through the text rules below, decoded. A line is written back only when something changed: duplicate keys,
-  key order and the text of every number are kept, but the changed line loses its original inner whitespace
-  (one separator style, sniffed from the line; a pretty-printed document comes back on one line). That is
-  accepted. A written-back unit spells its strings decoded, so it goes through every pass again. A unit past
-  4 MiB, nested past 64 levels, or that is not valid JSON goes through the text rules.
+  through the text rules below, decoded. Only the characters of an id are replaced; the rest of the unit stays
+  as written, escapes and whitespace too. A unit past 4,194,304 characters, nested past 64 levels, or that is
+  not valid JSON goes through the text rules.
 - An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
   unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
   values that hold a digit. Outside a JSON unit, a value that opens a list or an object (``[`` or ``&#123;``), or

@@ -3298,9 +3298,9 @@ def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
 def test_adversarial_webhook_separators_scan_in_linear_time(make, scales_linearly):
     """xreview r1 #1 on #692: the old "[ \\t]*[=:]?[ \\t]*" took 6 s on the first input. Flow fbc43bb9: growth from
     n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound."""
-    from mempalace.redact import _redact_webhook_ids
+    from mempalace.redact import _redact_webhook_json
 
-    scales_linearly(make, _redact_webhook_ids, n=1_250)
+    scales_linearly(make, _redact_webhook_json, n=1_250)
 
 
 @pytest.mark.parametrize(
@@ -3320,9 +3320,9 @@ def test_adversarial_webhook_separators_scan_in_linear_time(make, scales_linearl
     ],
 )
 def test_text_the_webhook_rule_must_leave(text):
-    from mempalace.redact import _redact_webhook_ids
+    from mempalace.redact import _redact_webhook_json
 
-    assert _redact_webhook_ids(text) == text
+    assert _redact_webhook_json(text) == text
 
 
 def test_the_fragment_was_the_gap():
@@ -3402,14 +3402,14 @@ def test_a_pretty_printed_document_is_parsed_whole():
 
 
 def test_a_line_that_does_not_parse_goes_to_the_text_scanner():
-    from mempalace.redact import _redact_webhook_ids, _scan_webhook_ids
+    from mempalace.redact import _redact_webhook_json, _scan_webhook_ids
 
     for text in ('{"webhook_id": "' + _WH_ID + '", ', '{"webhook_id": "' + _WH_ID + '"} trailing'):
-        assert _redact_webhook_ids(text) == _scan_webhook_ids(text) != text
+        assert _redact_webhook_json(text) == _scan_webhook_ids(text) != text
 
 
 def test_a_document_past_the_depth_cap_goes_to_the_text_scanner():
-    from mempalace.redact import _WEBHOOK_JSON_DEPTH, _redact_webhook_ids, _scan_webhook_ids
+    from mempalace.redact import _WEBHOOK_JSON_DEPTH, _redact_webhook_json, _scan_webhook_ids
 
     deep = (
         '{"webhook_ids": '
@@ -3420,16 +3420,16 @@ def test_a_document_past_the_depth_cap_goes_to_the_text_scanner():
         + "]" * (_WEBHOOK_JSON_DEPTH + 2)
         + "}"
     )
-    assert _redact_webhook_ids(deep) == _scan_webhook_ids(deep)
+    assert _redact_webhook_json(deep) == _scan_webhook_ids(deep)
     shallow = '{"webhook_ids": ' + "[" * 8 + '"' + _WH_ID + '"' + "]" * 8 + "}"
-    assert _WH_ID not in _redact_webhook_ids(shallow)
+    assert _WH_ID not in _redact_webhook_json(shallow)
 
 
 def test_a_line_past_the_size_cap_goes_to_the_text_scanner():
-    from mempalace.redact import _WEBHOOK_JSON_MAX, _redact_webhook_ids, _scan_webhook_ids
+    from mempalace.redact import _WEBHOOK_JSON_MAX, _redact_webhook_json, _scan_webhook_ids
 
     text = '{"webhook_ids": ["' + _WH_ID + '"], "pad": "' + "x" * _WEBHOOK_JSON_MAX + '"}'
-    assert _redact_webhook_ids(text) == _scan_webhook_ids(text)
+    assert _redact_webhook_json(text) == _scan_webhook_ids(text)
 
 
 def test_a_key_escaped_inside_json_in_a_string_passes_the_prefilter():
@@ -3527,6 +3527,13 @@ def test_a_placeholder_that_breaks_the_json_does_not_hide_a_webhook_id(first, _c
     assert redact(out) == out
 
 
+@pytest.mark.parametrize("wrap", ["%s", '{"log": "%s"}'])
+def test_the_early_walk_does_not_cut_a_longer_secret_short(wrap):
+    # the text rule for an unquoted value stops at the comma; the URL rule takes the whole password, so it goes first
+    out = redact(wrap % ("webhook_id=postgres://u:ab1" + ",xYzfakepassword@db.example/x"))
+    assert "xYzfakepassword" not in out
+
+
 @pytest.mark.parametrize("nested", [1, 2, 3, 4])
 @pytest.mark.parametrize(
     "key",
@@ -3589,31 +3596,11 @@ def test_a_placeholder_already_present_with_odd_spacing_is_byte_identical(text):
     assert redact(text) == text
 
 
-def test_the_rewrite_cap_keeps_the_latest_result_and_logs_without_text(monkeypatch, caplog):
-    import mempalace.redact as r
-
-    calls = []
-
-    def always_rewrites(text):  # a fake webhook pass that changes something every round
-        calls.append(1)
-        return text + "x", True
-
-    monkeypatch.setattr(r, "_redact_webhook_json", always_rewrites)
-    secret = "abcd" + "1234"
-    with caplog.at_level("WARNING", logger="mempalace.redact"):
-        out = r.redact("note " + secret)
-    assert len(calls) >= r._REWRITE_ROUNDS
-    assert out.endswith("x" * len(calls))  # the last round's result, not an earlier one
-    hits = [rec for rec in caplog.records if "rounds" in rec.getMessage()]
-    assert len(hits) == 1 and str(r._REWRITE_ROUNDS) in hits[0].getMessage()
-    assert secret not in hits[0].getMessage() and "note " not in hits[0].getMessage()
-
-
 def test_a_placeholder_under_a_webhook_key_is_not_a_change():
     from mempalace.redact import _redact_webhook_json
 
     out = redact(json.dumps({"webhook_ids": [_WH_ID, {"a": _WH_ID}], "n": 1}))
-    assert _redact_webhook_json(out) == (out, False)
+    assert _redact_webhook_json(out) == out
 
 
 @pytest.mark.parametrize(
@@ -3626,9 +3613,9 @@ def test_a_placeholder_under_a_webhook_key_is_not_a_change():
     ],
 )
 def test_the_json_path_scales_linearly(make, scales_linearly):
-    from mempalace.redact import _redact_webhook_ids
+    from mempalace.redact import _redact_webhook_json
 
-    scales_linearly(make, _redact_webhook_ids, n=1_250)
+    scales_linearly(make, _redact_webhook_json, n=1_250)
 
 
 # Flow a249396b: a bare key with no digit and no "+", "/" or "=" (the residual measured above). Keys are random,
