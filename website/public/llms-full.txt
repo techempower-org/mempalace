@@ -316,6 +316,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3 | — | [`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1) |
 | Every search path sanitizes the query and says what it changed | — | [`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb) |
 | vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public | — | [`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d) |
 | a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |

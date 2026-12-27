@@ -18,6 +18,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-27]
+
+
+### Fixed
+
+
+- **a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3** ([`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1))
+  A shape run with fewer than 8 distinct characters was always left as a
+  mask, so a key a person types as a head and a repeated unit stayed in
+  clear. It is now redacted from 5 distinct characters up, unless one
+  character makes half of it. A short prefix (`ab-`) is judged by the
+  text after it.
+
+  At exactly 64 hex characters, a WPA/WPA2 raw key's form, only a run of
+  1 or 2 distinct characters is left (`f` x 64, `ab` x 32): a repeated
+  short unit is still a key a person may choose. Cost: a zero-heavy
+  64-hex value, such as a padded address, is redacted too.
+
+  *Tests:* test_redact.py (test_784_*, test_619_*)
+  *Files:* `mempalace/redact.py`
+
+
 ## [2026-12-26]
 
 
