@@ -71,7 +71,9 @@ def test_a_declared_string_that_is_not_exactly_a_uuid_is_still_listed(almost):
 def test_a_declaration_in_a_hidden_field_does_not_count():
     # The hidden field lists the UUID itself, so count the entries: the password's must still be there.
     with_hidden = VH.secret_fields([_login(UUID, [_public(UUID, field_type=1)])])
-    hidden_only = VH.secret_fields([{"name": "n", "type": 2, "fields": [_public(UUID, field_type=1)]}])
+    hidden_only = VH.secret_fields(
+        [{"name": "n", "type": 2, "fields": [_public(UUID, field_type=1)]}]
+    )
     assert [v for v, _k in with_hidden].count(UUID) > [v for v, _k in hidden_only].count(UUID)
 
 
