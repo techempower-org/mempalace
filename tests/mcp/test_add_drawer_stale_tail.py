@@ -10,8 +10,7 @@ Throwaway palaces and made-up text only.
 
 import pytest
 from _mcp_server_helpers import _get_collection, _patch_mcp_server
-
-WORDS = " ".join(f"word{i}" for i in range(700))  # 5489 characters: 7 rows at 800, 4 at 1600
+from _stale_tail_palace import WORDS, Palace, chunks, with_token, words
 
 
 @pytest.fixture
@@ -20,58 +19,6 @@ def palace(monkeypatch, config, palace_path, kg):
     _client, col = _get_collection(palace_path, create=True)
     del _client
     return Palace(monkeypatch, config, col)
-
-
-class Palace:
-    def __init__(self, monkeypatch, config, col):
-        self.monkeypatch, self.config, self.col = monkeypatch, config, col
-
-    def add(self, text=WORDS, size=None):
-        from mempalace.mcp_server import tool_add_drawer
-
-        if size is not None:
-            self.monkeypatch.setattr(type(self.config), "chunk_size", property(lambda _s: size))
-        return tool_add_drawer(wing="w", room="r", content=text)
-
-    def rows(self, drawer_id):
-        """{id suffix: split_total} of every physical row of the drawer."""
-        got = self.col.get(include=["metadatas"])
-        return {
-            i[len(drawer_id) :]: (m or {}).get("split_total")
-            for i, m in zip(got["ids"], got["metadatas"])
-            if i.startswith(drawer_id)
-        }
-
-    @staticmethod
-    def text(drawer_id):
-        from mempalace.mcp_server import tool_get_drawer
-
-        return tool_get_drawer(drawer_id)["content"]
-
-    def wrap(self, **methods):
-        """Replace methods of the collection the tool sees; each gets the real method first."""
-        from mempalace import mcp_server
-
-        real = mcp_server._get_collection
-
-        class Wrapped:
-            def __init__(self, inner):
-                self._inner = inner
-
-            def __getattr__(self, name):
-                inner = getattr(self._inner, name)
-                if name not in methods:
-                    return inner
-                return lambda *a, **kw: methods[name](inner, *a, **kw)
-
-        self.monkeypatch.setattr(
-            mcp_server, "_get_collection", lambda *a, **kw: Wrapped(real(*a, **kw))
-        )
-        return lambda: self.monkeypatch.setattr(mcp_server, "_get_collection", real)
-
-
-def chunks(n):
-    return {f"_chunk_{i:06d}": n for i in range(n)}
 
 
 def test_a_larger_chunk_size_leaves_no_old_tail(palace):
@@ -231,22 +178,20 @@ def test_an_old_row_that_holds_a_placeholder_is_still_an_old_row(palace):
     assert palace.rows(did) == chunks(again["chunks"])
 
 
-def edited(palace, text):
+def edited(palace, text, stamped):
     """A drawer added as WORDS, then given ``text``, in a row count WORDS never has at 1600."""
-    from mempalace.mcp_server import tool_update_drawer
-
     did = palace.add(size=800)["drawer_id"]
-    assert tool_update_drawer(did, content=text)["success"] is True
+    palace.update(did, stamped, content=text)
     assert len(palace.rows(did)) != 4, (
         "4 rows would be taken for the new layout before the text is read"
     )
     return did
 
 
-def words(*span):
-    return " ".join(f"word{i}" for i in range(*span))
+STAMPED = pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "unstamped"])
 
 
+@STAMPED
 @pytest.mark.parametrize(
     "text",
     [
@@ -261,8 +206,8 @@ def words(*span):
         ),
     ],
 )
-def test_an_edit_made_of_the_first_texts_own_words_is_an_edit(palace, text):
-    did = edited(palace, text)
+def test_an_edit_made_of_the_first_texts_own_words_is_an_edit(palace, text, stamped):
+    did = edited(palace, text, stamped)
     assert palace.add(size=1600).get("reason") == "already_exists"
     assert palace.text(did) == text
 
@@ -280,3 +225,166 @@ def test_a_row_that_cannot_be_read_is_never_taken_for_a_copy(palace):
     restore()
     assert palace.rows(did) == chunks(7)
     assert palace.text(did) == WORDS
+
+
+@STAMPED
+@pytest.mark.parametrize("span", [(51, 300), (20, 51)], ids=["after", "before"])
+def test_an_edit_that_cut_words_beside_a_placeholder_is_an_edit(palace, span, stamped):
+    """Oracle r1 M1: the text a placeholder skips could be any length, so the cut read as redacted."""
+    did = palace.add(with_token(), size=800)["drawer_id"]
+    stored = palace.text(did)
+    cut = " ".join(w for w in stored.split(" ") if w not in {f"word{i}" for i in range(*span)})
+    palace.update(did, stamped, content=cut)
+    rows = palace.rows(did)
+    assert "[redacted github" in palace.text(did) and len(rows) != 4
+    assert palace.add(with_token(), size=1600).get("reason") == "already_exists"
+    assert palace.text(did) == cut and palace.rows(did) == rows
+
+
+def test_an_edit_that_put_a_placeholder_for_a_word_is_an_edit(palace):
+    """Its text is what a redaction would have stored: only the update's stamp tells it apart."""
+    did = palace.add(size=800)["drawer_id"]
+    palace.update(did, content=WORDS.replace("word300 ", "[redacted custom] "))
+    edit = palace.text(did)
+    assert palace.add(size=10_000).get("reason") == "already_exists"
+    assert palace.text(did) == edit and "" not in palace.rows(did)
+
+
+def test_new_tags_on_a_split_drawer_are_not_reset_by_a_replay(palace):
+    did = palace.add(size=800)["drawer_id"]
+    palace.update(did, tags=["kept"])
+    metas = palace.col.get(where={"parent_drawer_id": did}, include=["metadatas"])["metadatas"]
+    assert palace.add(size=1600).get("reason") == "already_exists"
+    after = palace.col.get(where={"parent_drawer_id": did}, include=["metadatas"])["metadatas"]
+    assert len(metas) == 7 and after == metas
+
+
+@STAMPED
+def test_a_shorter_run_of_the_same_letters_is_an_edit(palace, stamped):
+    """CodeRabbit 5066362925: it starts and ends as the first text does, with no placeholder in it."""
+    did = palace.add("a" * 9, size=4)["drawer_id"]
+    palace.update(did, stamped, content="a" * 8)
+    assert palace.add("a" * 9, size=4).get("reason") == "already_exists"
+    assert palace.text(did) == "a" * 8
+
+
+@STAMPED
+def test_an_edited_chunk_of_an_unmarked_layout_is_an_edit(palace, stamped):
+    """CodeRabbit 5066362931: every row is still a piece of the first text; together they are not it."""
+    did = palace.add(size=800)["drawer_id"]
+    got = palace.col.get(where={"parent_drawer_id": did}, include=["documents", "metadatas"])
+    palace.col.delete(ids=got["ids"])
+    bare = [{k: v for k, v in m.items() if k != "split_total"} for m in got["metadatas"]]
+    palace.col.upsert(ids=got["ids"], documents=got["documents"], metadatas=bare)
+    palace.update(f"{did}_chunk_000000", stamped, content="word0")
+    before = palace.text(did)
+    assert before.startswith("word0") and before != WORDS
+    assert palace.add(size=1600).get("reason") == "already_exists"
+    assert palace.text(did) == before and len(palace.rows(did)) == 7
+
+
+@STAMPED
+def test_an_edited_one_row_drawer_with_old_chunks_beside_it_is_an_edit(palace, stamped):
+    """CodeRabbit 5066362938: a failed delete leaves both; the row is the drawer, and it was edited since."""
+    did = palace.add(size=800)["drawer_id"]
+
+    def refuses(_real, **_kw):
+        raise RuntimeError("delete refused")
+
+    restore = palace.wrap(delete=refuses)
+    assert palace.add(size=10_000)["success"] is False
+    restore()
+    palace.update(did, stamped, content="a short edit")
+    assert palace.text(did) == "a short edit"
+    assert palace.add(size=10_000).get("reason") == "already_exists"
+    assert palace.text(did) == "a short edit"
+
+
+def test_a_redacted_secret_that_held_a_blank_keeps_the_old_layout(palace):
+    """The stated cost of the rule above: the gap has a blank, so the old rows read as an edit and stay."""
+    import mempalace.chunk_split as cs
+
+    before = cs.redact
+    text = WORDS.replace("word300 word301", "two words")
+    palace.monkeypatch.setattr(
+        cs, "redact", lambda t: before(t).replace("two words", "[redacted custom]")
+    )
+    did = palace.add(text, size=800)["drawer_id"]
+    rows = palace.rows(did)
+    assert "[redacted custom]" in palace.text(did) and len(rows) == 7
+    assert palace.add(text, size=1600).get("reason") == "already_exists"
+    assert palace.rows(did) == rows
+
+
+def test_a_row_of_the_group_under_a_foreign_id_is_spared(palace):
+    """Oracle r1 G4: only ``<drawer_id>_chunk_`` rows are this layout's to delete."""
+    did = palace.add(size=800)["drawer_id"]
+    got = palace.col.get(ids=[f"{did}_chunk_000006"], include=["documents", "metadatas"])
+    palace.col.upsert(ids=["foreign_row"], documents=got["documents"], metadatas=got["metadatas"])
+    again = palace.add(size=1600)
+    assert again["success"] is True and again.get("reason") != "already_exists"
+    assert palace.rows(did) == chunks(4)
+    kept = palace.col.get(ids=["foreign_row"], include=["documents"])
+    assert kept["documents"] == got["documents"]
+
+
+def test_a_legacy_oversized_row_answers_for_the_chunks_beside_it(palace):
+    """Oracle r1 G11: a row under drawer_id is the drawer, however many chunk rows lie beside it."""
+    did = palace.add(size=800)["drawer_id"]
+    got = palace.col.get(ids=[f"{did}_chunk_000000"], include=["metadatas"])
+    meta = {
+        k: v
+        for k, v in got["metadatas"][0].items()
+        if k not in ("parent_drawer_id", "split_total", "chunk_index")
+    }
+    palace.col.upsert(ids=[did], documents=[WORDS], metadatas=[meta])
+    rows = palace.rows(did)
+    assert len(rows) == 8
+    assert palace.add(size=1600).get("reason") == "already_exists"
+    assert palace.rows(did) == rows
+
+
+def test_one_row_that_holds_other_text_is_not_a_landed_write(palace):
+    """The one-row write is read back by its text, as the chunk rows are, before any chunk is deleted."""
+    did = palace.add(size=800)["drawer_id"]
+
+    def garbles(real, *, ids, documents, metadatas):
+        real(ids=ids, documents=["other text"], metadatas=metadatas)
+
+    restore = palace.wrap(upsert=garbles)
+    assert palace.add(size=10_000)["success"] is False
+    restore()
+    assert set(chunks(7)) <= set(palace.rows(did))
+
+
+def test_rows_a_second_add_wrote_before_the_delete_are_kept(palace):
+    """Oracle r1 L1: the other add stored its whole 7-row layout after this one's read-back."""
+    did = palace.add(size=800)["drawer_id"]
+    ran = palace.just_before_the_delete(lambda: palace.rewrite(did, 800))
+    assert palace.add(size=1600)["success"] is True and ran
+    assert palace.rows(did) == chunks(7)
+    assert palace.text(did) == WORDS
+
+
+def test_rows_an_update_wrote_before_the_delete_are_kept(palace):
+    did = palace.add(size=800)["drawer_id"]
+    ran = palace.just_before_the_delete(lambda: palace.update(did, content=EDITED))
+    assert palace.add(size=1600)["success"] is True and ran
+    assert palace.text(did) == EDITED
+
+
+def test_only_the_rows_still_as_they_were_read_go_on_a_backend_whose_delete_ignores_where(palace):
+    """sqlite_exact's delete takes ids and no condition with them: the re-read alone must spare new rows."""
+    did = palace.add(size=800)["drawer_id"]
+    raced = []
+
+    def get(real, *a, **kw):
+        if kw.get("ids") and kw.get("where") and not raced:
+            raced.append(kw)
+            restore()
+            palace.rewrite(did, 800)
+        return real(*a, **kw)
+
+    restore = palace.wrap(get=get)
+    assert palace.add(size=1600)["success"] is True and raced
+    assert palace.rows(did) == chunks(7) and palace.text(did) == WORDS

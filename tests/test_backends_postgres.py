@@ -1311,3 +1311,210 @@ def test_a_document_update_never_rolls_back_a_newer_verdict_on_postgres(monkeypa
         assert needs_rejudge(meta)
     finally:
         col.delete(ids=[rid])
+
+
+@pytest.fixture
+def stale_tail_palace(monkeypatch, config, kg):
+    """The MCP write tools on a Postgres table of the test's own, dropped afterwards."""
+    import uuid
+
+    import psycopg
+    from _mcp_server_helpers import _patch_mcp_server
+    from _stale_tail_palace import Palace
+
+    from mempalace import mcp_server
+
+    table = f"stale_tail_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setenv("MEMPALACE_BACKEND", "postgres")
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", POSTGRES_DSN)
+    monkeypatch.setenv("MEMPALACE_COLLECTION_NAME", table)
+    monkeypatch.delenv("MEMPALACE_KG_WRITETHROUGH", raising=False)
+    _patch_mcp_server(monkeypatch, config, kg)
+    col = mcp_server._get_collection(create=True)
+    assert isinstance(col, PostgresCollection) and col.table_name == table
+    try:
+        yield Palace(monkeypatch, config, col)
+    finally:
+        col.close()
+        with psycopg.connect(POSTGRES_DSN, autocommit=True) as conn:
+            conn.execute(f'DROP TABLE IF EXISTS "{table}"')
+
+
+def _new_layouts():
+    from _stale_tail_palace import chunks
+
+    return [
+        pytest.param(1600, chunks(4), id="fewer-chunks"),
+        pytest.param(10_000, {"": None}, id="one-row"),
+    ]
+
+
+def _stored(palace, drawer_id):
+    """{id suffix: text} of every row of the drawer, read from the table itself."""
+    got = palace.col.get(include=["documents"])
+    n = len(drawer_id)
+    return {i[n:]: d for i, d in zip(got.ids, got.documents) if i.startswith(drawer_id)}
+
+
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_add_drawer_removes_the_stale_tail_on_postgres(stale_tail_palace, size, rows):
+    from _stale_tail_palace import WORDS, chunks
+
+    palace = stale_tail_palace
+    other = palace.add("other " * 400, size=800)["drawer_id"]
+    others = _stored(palace, other)
+    did = palace.add(size=800)["drawer_id"]
+    assert palace.rows(did) == chunks(7)
+    again = palace.add(size=size)
+    assert again["success"] is True and again["drawer_id"] == did
+    assert palace.rows(did) == rows
+    assert palace.text(did) == WORDS
+    assert _stored(palace, other) == others, "another drawer's rows are not this one's to delete"
+    assert palace.add(size=size).get("reason") == "already_exists"
+
+
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_add_drawer_leaves_a_split_edit_alone_on_postgres(stale_tail_palace, size, rows):
+    from mempalace.mcp_server import tool_update_drawer
+
+    palace = stale_tail_palace
+    edit = " ".join(f"edited{i}" for i in range(900))
+    did = palace.add(size=800)["drawer_id"]
+    assert tool_update_drawer(did, content=edit)["success"] is True
+    before = _stored(palace, did)
+    assert len(before) > 1 and set(before) != set(rows), (
+        "precondition: a split edit, another layout"
+    )
+    assert palace.add(size=size).get("reason") == "already_exists"
+    assert _stored(palace, did) == before
+    assert palace.text(did) == edit
+
+
+@pytest.mark.parametrize("fault", ["last-row-not-written", "last-row-not-read"])
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_a_partial_read_back_leaves_the_old_rows_on_postgres(stale_tail_palace, size, rows, fault):
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    did = palace.add(size=800)["drawer_id"]
+    before = _stored(palace, did)
+    written, deleted = [], []
+
+    def upsert(real, *, ids, documents, metadatas):
+        n = len(ids) - (fault == "last-row-not-written")
+        written.append(ids)
+        if n:
+            real(ids=ids[:n], documents=documents[:n], metadatas=metadatas[:n])
+
+    def get(real, **kw):
+        got = real(**kw)
+        if fault == "last-row-not-read" and written and kw.get("ids"):
+            keep = [i for i, rid in enumerate(got.ids) if rid != written[-1][-1]]
+            for field in ("ids", "documents", "metadatas"):
+                values = getattr(got, field)
+                if values:
+                    setattr(got, field, [values[i] for i in keep])
+        return got
+
+    def delete(real, **kw):
+        deleted.append(kw)
+        real(**kw)
+
+    restore = palace.wrap(upsert=upsert, get=get, delete=delete)
+    assert palace.add(size=size)["success"] is False
+    restore()
+    assert written and deleted == []
+    after = _stored(palace, did)
+    replaced = {rid[len(did) :] for rid in written[-1]}
+    assert {k: after.get(k) for k in before if k not in replaced} == {
+        k: v for k, v in before.items() if k not in replaced
+    }
+    assert set(before) <= set(after)
+
+    assert palace.add(size=size)["success"] is True
+    assert palace.rows(did) == rows and palace.text(did) == WORDS
+
+
+@pytest.mark.parametrize("at", ["read-back", "delete"])
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_an_exception_before_the_delete_leaves_the_old_rows_on_postgres(
+    stale_tail_palace, size, rows, at
+):
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    did = palace.add(size=800)["drawer_id"]
+    before = _stored(palace, did)
+    written, deleted = [], []
+
+    def upsert(real, *, ids, **kw):
+        real(ids=ids, **kw)
+        written.append(ids)
+
+    def get(real, **kw):
+        if at == "read-back" and written:
+            raise RuntimeError("connection lost")
+        return real(**kw)
+
+    def delete(real, **kw):
+        deleted.append(kw)
+        if at == "delete":
+            raise RuntimeError("connection lost")
+        real(**kw)
+
+    restore = palace.wrap(upsert=upsert, get=get, delete=delete)
+    got = palace.add(size=size)
+    restore()
+    assert got["success"] is False and written, got
+    assert len(deleted) == (at == "delete")
+    after = _stored(palace, did)
+    replaced = {rid[len(did) :] for rid in written[-1]}
+    assert {k: v for k, v in after.items() if k not in replaced} == {
+        k: v for k, v in before.items() if k not in replaced
+    }
+
+    again = palace.add(size=size)
+    assert again["success"] is True and again.get("reason") != "already_exists"
+    assert palace.rows(did) == rows and palace.text(did) == WORDS
+
+
+@pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "unstamped"])
+def test_an_edit_beside_a_placeholder_is_left_alone_on_postgres(stale_tail_palace, stamped):
+    """Oracle r1 M1 on #834: words cut right after a placeholder read as text the redaction took."""
+    from _stale_tail_palace import with_token
+
+    palace = stale_tail_palace
+    did = palace.add(with_token(), size=800)["drawer_id"]
+    gone = {f"word{i}" for i in range(51, 300)}
+    cut = " ".join(w for w in palace.text(did).split(" ") if w not in gone)
+    palace.update(did, stamped, content=cut)
+    before = _stored(palace, did)
+    assert "[redacted github" in palace.text(did) and len(before) != 4
+    assert palace.add(with_token(), size=1600).get("reason") == "already_exists"
+    assert _stored(palace, did) == before and palace.text(did) == cut
+
+
+@pytest.mark.parametrize("second", ["add", "update"])
+@pytest.mark.parametrize("size", [1600, 10_000])
+def test_the_delete_is_a_compare_and_set_on_postgres(stale_tail_palace, size, second):
+    """Oracle r1 L1 on #834: rows a second writer stored after the read-back are not the old ones."""
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    edit = " ".join(f"edited{i}" for i in range(900))
+    did = palace.add(size=800)["drawer_id"]
+    landed = []
+
+    def write():
+        if second == "add":
+            palace.rewrite(did, 800)
+        else:
+            palace.rewrite(did, 800)
+            palace.col.delete(ids=[did])
+            palace.update(did, content=edit)
+        landed.append({k: v for k, v in _stored(palace, did).items() if k})
+
+    ran = palace.just_before_the_delete(write)
+    assert palace.add(size=size)["success"] is True and ran and landed
+    assert {k: v for k, v in _stored(palace, did).items() if k} == landed[0]
+    assert palace.text(did) == (WORDS if second == "add" else edit)
