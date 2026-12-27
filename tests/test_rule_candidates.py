@@ -375,3 +375,38 @@ def test_a_short_chunk_line_does_not_claim_a_rule_no_changed_chunk_holds(rc_env)
     items = [(_chunk("> what time is it\n\nuse the\nnoon"), "planning", "drawer_a")]
     n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
     assert n == 0
+
+
+def test_cr_a_short_tail_cut_into_the_only_changed_chunk_is_listed(rc_env):
+    """4677508082 follow-up: CodeRabbit's hard cut leaves 10 characters in the new drawer; it still holds the line."""
+    from mempalace.convo_miner import _split_bounded
+
+    out, _mem = rc_env
+    msg = "Always " + "x" * 791 + "y" * 10
+    head, tail = _split_bounded("> " + msg + "\nok", 800)
+    assert tail.startswith("y" * 10 + "\n")  # the cut the review describes
+    items = [(_chunk(tail), "planning", "drawer_b")]  # the first drawer is unchanged this pass
+    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    assert n == 1
+    assert "`drawer_b` · money/planning" in (out / "rule-candidates-2026-10-27.md").read_text()
+
+
+def test_a_short_head_cut_into_the_only_changed_chunk_is_listed(rc_env):
+    """The other side of a cut: a changed drawer that ends with the line's first words holds it."""
+    out, _mem = rc_env
+    msg = "Always run the tests before pushing."
+    items = [(_chunk("> what now\nok\n> Always run "), "planning", "drawer_a")]
+    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    assert n == 1
+    assert "`drawer_a` · money/planning" in (out / "rule-candidates-2026-10-27.md").read_text()
+
+
+def test_a_bare_marker_or_blank_edge_line_does_not_claim_a_rule(rc_env):
+    """A chunk ending with a lone '>' or starting with a blank line holds no piece of the rule."""
+    _out, _mem = rc_env
+    msg = "From now on always use the Dragon HD voices."
+    items = [
+        (_chunk("> what time is it\n>"), "planning", "drawer_a"),
+        (_chunk("\nnoon"), "planning", "drawer_b"),
+    ]
+    assert rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg]) == 0
