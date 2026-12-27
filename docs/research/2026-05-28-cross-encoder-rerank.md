@@ -95,7 +95,7 @@ deferred:
 1. The KG backfill is still in flight (Lucid is finishing #250 / the
    isotonic calibrator that depends on the backfill).
 2. The #162 RRF-vs-hybrid A/B is also queued against the same daemon
-   (Nebula is doing the mempalace/-corpus measurement).
+   (the mempalace/-corpus measurement is a separate run).
 3. Stacking a third A/B on top of those two would steal capacity from
    both, and the results wouldn't be apples-to-apples (rerank-on vs
    rerank-off needs a stable fused baseline to subtract).

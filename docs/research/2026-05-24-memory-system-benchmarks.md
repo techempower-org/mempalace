@@ -242,7 +242,7 @@ The multipass-structural-memory-eval (SME) framework currently has:
 - Cat 9 (The Handshake) -- harness integration (scaffolding stage)
 
 **Corpora:**
-- `jp_realm_v0_1` -- 30 personal knowledge questions (live readings: familiar 78.33%, daemon raw, RLM variants)
+- `personal_v0_1` -- 30 personal knowledge questions (live readings: a downstream reader 78.33%, daemon raw, RLM variants)
 - `standard_v0_1` -- seeded test corpus with vault
 - `good-dog-corpus` -- seeded corpus for Cat 4 testing (alias/entity resolution)
 - `longmemeval` -- LongMemEval-S 500-question loader (from HuggingFace dataset)
