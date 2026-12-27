@@ -1,0 +1,35 @@
+seq: 260
+id: redact-webhook-json-ids
+date: '2026-12-27'
+bucket: Fixed
+commit: HEAD
+area: Security
+summary: webhook ids inside JSON are redacted at any depth, and the text beside them is left as written
+body: |
+  The webhook text rules (#692) read a JSON value only as far as its first
+  bracket, quote or escape, so an id in a list, an object or JSON stored in a
+  string stayed. A line, or a whole document, that parses as JSON is now
+  walked, and every key, string and number under a webhook key is replaced:
+
+  - in JSON inside a string, up to 4 levels deep, also when the label is
+    spelled with `\u` escapes that are themselves escaped;
+  - beside a byte array, whose placeholder would break the JSON: the walk runs
+    before the passes that write placeholders.
+
+  Only the id itself is replaced; the text beside it stays byte-identical,
+  whitespace and escapes too. An earlier form of this change wrote the whole
+  line back with its escapes spelled out and then ran every pass a second
+  time. That second round is gone.
+
+  Not caught: a configured pattern does not match text that a JSON escape
+  splits. With `acme_[0-9]{8}` configured, `acme_\u00312345678` beside a
+  webhook id stays as written.
+
+  Text that is not valid JSON, is longer than 4,194,304 characters or nests
+  past 64 levels goes through the text rules as before.
+fork_pr: 730
+tests: test_redact.py (19 test items red first)
+files:
+- mempalace/redact.py
+- tests/test_redact.py
+- website/reference/python-api/redact.md
