@@ -54,6 +54,13 @@ _TOKEN = "Zq8" + "".join(_RND.choice(string.ascii_letters + string.digits) for _
         "tokenIssued_hash",
         "secretArn_id",
         "authOrigin_id",
+        "secretARN_id",
+        "tokenISO_id",
+        "authORG_id",
+        "SECRET_HASH",
+        "TOKEN_ID",
+        "AUTHORIZATION_ID",
+        "AUTHORISATION_ID",
     ],
 )
 def test_a_hex_value_under_a_credential_key_is_redacted(key, value):
