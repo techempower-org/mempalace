@@ -510,6 +510,35 @@ class TestSearchTool:
         assert "results" in result
         assert result.get("index_recovered") is True
 
+    def test_search_retry_searches_the_sanitized_query(self, monkeypatch, config, kg):
+        """The retry after the cache reset searches the cleaned query, as the first call did."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace import mcp_server
+
+        events = []
+
+        def fake_search(query, **kwargs):
+            events.append(query)
+            if len(events) == 1:
+                return {
+                    "error": "Search error: Error executing plan: Internal error: Error finding id"
+                }
+            return {"results": [{"text": "ok", "wing": "w", "room": "r"}]}
+
+        monkeypatch.setattr(mcp_server, "search_memories", fake_search)
+        monkeypatch.setattr(
+            mcp_server, "_force_chroma_cache_reset", lambda: events.append("<reset>")
+        )
+        monkeypatch.setattr(mcp_server.time, "sleep", lambda _: None)
+
+        result = mcp_server.tool_search(
+            query="You are a helpful assistant. " * 40 + "Where is the config?"
+        )
+
+        assert events == ["Where is the config", "<reset>", "Where is the config"]
+        assert result["index_recovered"] is True
+        assert result["sanitizer"]["clean_query"] == "Where is the config"
+
     def test_search_retry_preserves_collection_name(self, monkeypatch, config, kg):
         """Retry path must query the same configured collection both times."""
         _patch_mcp_server(monkeypatch, config, kg)
