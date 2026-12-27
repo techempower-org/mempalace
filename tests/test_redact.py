@@ -5625,3 +5625,11 @@ def test_known_hold_writer_text_in_the_exact_vault_form():
     digits stay. A PIN word outside it is still taken."""
     out = redact("PIN 1357 [redacted vault acct-4821] done")
     assert "[redacted vault acct-4821]" in out and "1357" not in out, out
+
+
+def test_a_deeply_nested_webhook_json_value_raises_nothing():
+    """`_WEBHOOK_JSON_DEPTH` keeps a RecursionError out of redact(): 500 nested lists under a webhook key
+    must come back as a string, not raise."""
+    text = '{"webhook_ids": ' + "[" * 500 + '"abc123def456"' + "]" * 500 + "}"
+    out = redact(text)
+    assert isinstance(out, str)
