@@ -386,7 +386,14 @@ def test_cr_a_short_tail_cut_into_the_only_changed_chunk_is_listed(rc_env):
     head, tail = _split_bounded("> " + msg + "\nok", 800)
     assert tail.startswith("y" * 10 + "\n")  # the cut the review describes
     items = [(_chunk(tail), "planning", "drawer_b")]  # the first drawer is unchanged this pass
-    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    n = rc.flag_chunks(
+        items,
+        "money",
+        "/x/session.jsonl",
+        today=DAY,
+        user_messages=[msg],
+        file_chunks=[(_chunk(head), "planning", "drawer_a"), *items],
+    )
     assert n == 1
     assert "`drawer_b` · money/planning" in (out / "rule-candidates-2026-10-27.md").read_text()
 
@@ -396,7 +403,15 @@ def test_a_short_head_cut_into_the_only_changed_chunk_is_listed(rc_env):
     out, _mem = rc_env
     msg = "Always run the tests before pushing."
     items = [(_chunk("> what now\nok\n> Always run "), "planning", "drawer_a")]
-    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    tail = (_chunk("the tests before pushing.\nok"), "planning", "drawer_b")
+    n = rc.flag_chunks(
+        items,
+        "money",
+        "/x/session.jsonl",
+        today=DAY,
+        user_messages=[msg],
+        file_chunks=[*items, tail],
+    )
     assert n == 1
     assert "`drawer_a` · money/planning" in (out / "rule-candidates-2026-10-27.md").read_text()
 
@@ -421,7 +436,18 @@ def test_a_middle_slice_of_a_line_cut_three_ways_is_listed(rc_env):
     slices = _split_bounded("> " + msg, 800)
     assert len(slices) == 3
     items = [(_chunk(slices[1]), "planning", "drawer_mid")]
-    n = rc.flag_chunks(items, "money", "/x/session.jsonl", today=DAY, user_messages=[msg])
+    n = rc.flag_chunks(
+        items,
+        "money",
+        "/x/session.jsonl",
+        today=DAY,
+        user_messages=[msg],
+        file_chunks=[
+            (_chunk(slices[0]), "planning", "drawer_head"),
+            *items,
+            (_chunk(slices[2]), "planning", "drawer_tail"),
+        ],
+    )
     assert n == 1
     assert "`drawer_mid` · money/planning" in (out / "rule-candidates-2026-10-27.md").read_text()
 
@@ -473,17 +499,20 @@ def test_a_secret_cut_across_two_drawers_is_listed_redacted(rc_env):
     assert rc.flag_chunks(items, "w", "/x/s.jsonl", today=DAY, user_messages=[msg]) == 1
     text = _listed(out)
     assert value[:7] not in text and value[7:] not in text
+    assert "on staging\n" in text  # the whole line, not only the first drawer's part
 
 
 def test_a_line_inside_a_multi_line_secret_is_not_listed(rc_env):
     """The redactor takes the whole key block, so no line of the redacted drawer is this one."""
     out, _mem = rc_env
     kind = "PRIVATE " + "KEY"
-    msg = f"here it is\n-----BEGIN {kind}-----\nnever {_fake_password()}\n-----END {kind}-----\nAlways rotate it."
+    # "/" is a base64 character and a word boundary, so this body line reads as a rule.
+    body = "MIIE" + "abCD12eF" * 7
+    msg = f"here it is\n-----BEGIN {kind}-----\n{body}\n{body[:30]}/never/{body[:27]}\n-----END {kind}-----\nAlways rotate it."
     items = [(_chunk("> " + msg), "planning", "drawer_a")]
     assert rc.flag_chunks(items, "w", "/x/s.jsonl", today=DAY, user_messages=[msg]) == 1
     text = _listed(out)
-    assert _fake_password() not in text
+    assert "/never/" not in text
     assert "  Always rotate it.\n" in text
 
 
@@ -555,22 +584,54 @@ def test_a_rule_that_is_part_of_another_line_is_not_placed_there(rc_env):
     assert "`drawer_right`" in _listed(out)
 
 
-def test_a_rule_line_with_any_part_in_a_private_drawer_is_not_listed(rc_env):
+def test_mining_never_lists_a_line_with_a_part_in_a_private_drawer(rc_env, tmp_path):
+    """The line is cut in two; the second drawer names a private directory, so it is filed privately."""
+    from mempalace.convo_miner import mine_convos
+
     out, _mem = rc_env
-    msg = "Always keep the family call out of the shared list."
-    private = (_chunk("> Always keep the family "), "r", "drawer_private")
-    shared = (_chunk("call out of the shared list.\nok"), "r", "drawer_shared")
-    n = rc.flag_chunks(
-        [shared],
-        "w",
-        "s",
-        today=DAY,
-        user_messages=[msg],
-        file_chunks=[private, shared],
-        private_ids={"drawer_private"},
-    )
-    assert n == 0
-    assert _listed(out) == ""
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    line = "Never read " + "the notes " * 78 + "in ~/private/notes aloud"
+    turns = [("user", "Every release gets a tag."), ("assistant", "Yes. " + "word " * 40)]
+    turns += [("user", "Go on."), ("assistant", "ok " * 40), ("user", line), ("assistant", "ok")]
+    (convo_dir / "session.jsonl").write_text(_claude_code_jsonl(turns))
+    mine_convos(str(convo_dir), str(tmp_path / "palace"), wing="w")
+    text = "".join(p.read_text() for p in rc.list_files())
+    assert "Every release gets a tag." in text
+    assert "the notes" not in text
+
+
+def test_mining_places_a_line_whose_first_drawer_did_not_change(rc_env, tmp_path):
+    """The transcript grows: only the drawer with the cut line's tail is new, and it is the one listed."""
+    import chromadb
+
+    from mempalace.convo_miner import mine_convos
+
+    out, _mem = rc_env
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    line = "Always " + "check " * 140 + "the log."
+    turns = [
+        ("user", "One?"),
+        ("assistant", "ok " * 40),
+        ("user", "Two?"),
+        ("assistant", "ok " * 40),
+    ]
+    turns += [("user", line)]
+    session = convo_dir / "session.jsonl"
+    palace_path = str(tmp_path / "palace")
+    session.write_text(_claude_code_jsonl(turns))
+    mine_convos(str(convo_dir), palace_path, wing="w")
+    for path in [*rc.list_files(), out / rc.SEEN_FILE]:
+        path.unlink()
+    session.write_text(_claude_code_jsonl(turns + [("assistant", "It was " + "fine " * 40)]))
+    mine_convos(str(convo_dir), palace_path, wing="w")
+    text = "".join(p.read_text() for p in rc.list_files())
+    assert f"  > {line}\n" in text
+    col = chromadb.PersistentClient(path=palace_path).get_collection("mempalace_drawers")
+    (listed,) = [i for i in col.get()["ids"] if f"`{i}`" in text]
+    doc = col.get(ids=[listed])["documents"][0]
+    assert "the log.\nIt was fine" in doc and "Always" not in doc
 
 
 def test_mining_lists_a_secret_redacted_and_no_private_line(rc_env, tmp_path):
@@ -599,3 +660,23 @@ def test_mining_lists_a_secret_redacted_and_no_private_line(rc_env, tmp_path):
     assert "Every release gets a tag." in text
     assert "Always use password=" in text and value not in text
     assert "about the call" not in text
+
+
+def test_an_unchanged_copy_of_a_line_does_not_hide_the_changed_one(rc_env):
+    """The same words stand in an unchanged drawer first; the new drawer's own line is listed."""
+    out, _mem = rc_env
+    line = "Always run the tests"
+    chunks = [
+        (_chunk(f"> {line}\nok"), "r", "drawer_old"),
+        (_chunk(f"> {line}\nok"), "r", "drawer_new"),
+    ]
+    n = rc.flag_chunks(
+        [chunks[1]],
+        "w",
+        "s",
+        today=DAY,
+        user_messages=[line],
+        file_chunks=chunks,
+    )
+    assert n == 1
+    assert "`drawer_new`" in _listed(out)

@@ -1308,9 +1308,15 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
         )
         # Lines of the user's that read as standing rules go to a per-day
         # review list (#584): checked on the user's messages (role still
-        # known), listed under this pass's new/changed chunks only; never
-        # raises.
-        flag_rule_candidates(changed, wing, source_file, user_messages=user_messages)
+        # known), listed under this pass's new/changed chunks only, redacted as
+        # the drawers are; ``planned`` holds no private chunk. Never raises.
+        flag_rule_candidates(
+            changed,
+            wing,
+            source_file,
+            user_messages=user_messages,
+            file_chunks=planned,
+        )
         if unchanged:
             print(
                 f"    = {len(unchanged)} unchanged drawer(s) kept, "

@@ -9,7 +9,7 @@ the palace verbatim, but nobody searches for it until it has already been
 broken. At mining time the convo miner hands every newly filed chunk, and the
 user's messages as :func:`mempalace.normalize.collect_user_messages` gathered
 them, to :func:`flag_chunks`; each line of a user message that reads like a
-standing rule is appended, verbatim and with the id of the drawer holding it,
+standing rule is appended, as stored and with the id of the drawer holding it,
 to a per-day review list ``rule-candidates-YYYY-MM-DD.md``. A reviewer turns
 each one into a memory plus a mechanism, or ticks it off. ``mempalace rules
 --since YYYY-MM-DD`` prints the lists.
@@ -22,7 +22,10 @@ user's. A format with no role record (a plain ``>``-quoted text file) falls
 back to the ``>`` lines of the chunks.
 
 Nothing here touches the palace: the list is a local markdown file, and any
-failure is logged and swallowed so it can never fail a mine.
+failure is logged and swallowed so it can never fail a mine. The file holds no
+more than the shared palace does: a line is listed as its drawer stores it,
+with secrets redacted (:mod:`mempalace.redact`), a line with any part in a
+private drawer is not listed, and only the owner can read the lists.
 
 Environment:
 
@@ -92,7 +95,7 @@ The first slug whose words (two or more) all appear, fuzzily, in ``line``.
 ### `flag_chunks`
 
 ```python
-def flag_chunks(items, wing: str, source_file: str, today: Optional[date] = None, user_messages: Optional[Iterable[str]] = None) -> int
+def flag_chunks(items, wing: str, source_file: str, today: Optional[date] = None, user_messages: Optional[Iterable[str]] = None, file_chunks = None) -> int
 ```
 
 Append rule candidates from ``items`` (``(chunk, room, drawer_id)``) to today's list.
@@ -105,6 +108,12 @@ unchanged drawer, or a sensitive chunk planned out of the pass, is never
 listed. ``None``, or an empty list whose ``had_roles`` is unset (a format
 with no role record), falls back to the ``>`` lines of the chunks; an
 empty list with ``had_roles`` set (no user turn at all) lists nothing.
+
+``file_chunks`` is every chunk of the file in order, the same tuples as
+``items`` (the default when not given). The chunker cuts a long line
+across drawers, and only the whole sequence says which drawers hold it.
+Leave the privately filed ones out: a line with a part in one of them is
+then not found, so it is not listed.
 
 Returns the number of entries written. Never raises.
 

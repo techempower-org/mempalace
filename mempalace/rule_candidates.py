@@ -5,7 +5,7 @@ the palace verbatim, but nobody searches for it until it has already been
 broken. At mining time the convo miner hands every newly filed chunk, and the
 user's messages as :func:`mempalace.normalize.collect_user_messages` gathered
 them, to :func:`flag_chunks`; each line of a user message that reads like a
-standing rule is appended, verbatim and with the id of the drawer holding it,
+standing rule is appended, as stored and with the id of the drawer holding it,
 to a per-day review list ``rule-candidates-YYYY-MM-DD.md``. A reviewer turns
 each one into a memory plus a mechanism, or ticks it off. ``mempalace rules
 --since YYYY-MM-DD`` prints the lists.
@@ -18,7 +18,10 @@ user's. A format with no role record (a plain ``>``-quoted text file) falls
 back to the ``>`` lines of the chunks.
 
 Nothing here touches the palace: the list is a local markdown file, and any
-failure is logged and swallowed so it can never fail a mine.
+failure is logged and swallowed so it can never fail a mine. The file holds no
+more than the shared palace does: a line is listed as its drawer stores it,
+with secrets redacted (:mod:`mempalace.redact`), a line with any part in a
+private drawer is not listed, and only the owner can read the lists.
 
 Environment:
 
@@ -32,6 +35,7 @@ Environment:
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import glob
 import hashlib
@@ -139,41 +143,120 @@ def rule_lines(user_messages: Iterable[str]) -> list:
     return out
 
 
-# A chunk line at least this long that appears inside a rule line is part of
-# it: the chunker cut the line and this chunk holds a piece.
-_MIN_PIECE = 20
+# What str.splitlines() ends a line on.
+_LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 
-def _locate(line: str, items) -> Optional[tuple]:
-    """The ``(room, drawer_id)`` of the first chunk in ``items`` that holds ``line``.
+class _FileChunks:
+    """A file's chunks as one text, to find the drawer that holds a line.
 
-    A chunk holds the line when it is one of the chunk's lines, or (a line
-    the chunker joined onto another) when its text appears in the chunk.
-    When no chunk holds the whole line (the chunker cut it), the first chunk
-    holding a piece of it is used: its first line ending the line or its last
-    line starting it (where a cut puts a piece, at any length; a lone ``>``
-    or a blank line is no piece), or any of its lines of at least
-    ``_MIN_PIECE`` characters inside the line (a middle slice).
-    ``None`` when no chunk holds any of it: the drawer is unchanged this
-    pass, or was planned out as sensitive.
+    The chunker cuts a long unit into slices that concatenate back to it, so
+    a line cut across drawers is whole again in the joined text, and the
+    drawers holding it are exactly the ones its span overlaps.
     """
-    text = line.strip()
-    for chunk, room, drawer_id in items:
-        content = chunk.get("content") or ""
-        if line in content.splitlines() or text in content:
-            return room, drawer_id
-    for chunk, room, drawer_id in items:
-        pieces = [piece.strip() for piece in (chunk.get("content") or "").splitlines()]
-        if not pieces:
-            continue
-        first, last = pieces[0], pieces[-1]
-        if first and text.endswith(first):
-            return room, drawer_id
-        if last.lstrip(">").strip() and text.startswith(last):
-            return room, drawer_id
-        if any(len(piece) >= _MIN_PIECE and piece in text for piece in pieces):
-            return room, drawer_id
-    return None
+
+    def __init__(self, file_chunks, changed_ids):
+        self.items = list(file_chunks)
+        self.changed = [drawer_id in changed_ids for _chunk, _room, drawer_id in self.items]
+        self.contents = [chunk.get("content") or "" for chunk, _room, _drawer_id in self.items]
+        self.text = "".join(self.contents)
+        self.starts = [0]
+        for content in self.contents:
+            self.starts.append(self.starts[-1] + len(content))
+        # Runs of consecutive changed chunks, as (start, end) in the joined
+        # text: only a line overlapping one is new, so only there is searched.
+        self.runs: list = []
+        for i, is_changed in enumerate(self.changed):
+            if not is_changed:
+                continue
+            if self.runs and i and self.changed[i - 1]:
+                self.runs[-1] = (self.runs[-1][0], self.starts[i + 1])
+            else:
+                self.runs.append((self.starts[i], self.starts[i + 1]))
+
+    def _starts_in(self, low: int, high: int) -> bool:
+        i = bisect.bisect_left(self.starts, low)
+        return i < len(self.starts) and self.starts[i] <= high
+
+    def _is_whole_line(self, start: int, end: int) -> bool:
+        """Whether only blanks stand between the span and a line break or a drawer's edge."""
+        before = start
+        while before and self.text[before - 1] in " \t":
+            before -= 1
+        after = end
+        while after < len(self.text) and self.text[after] in " \t":
+            after += 1
+        return (self._starts_in(before, start) or self.text[before - 1] in _LINE_BREAKS) and (
+            self._starts_in(end, after) or self.text[after] in _LINE_BREAKS
+        )
+
+    def locate(self, line: str) -> Optional[tuple]:
+        """``(first, last, offset)`` of the chunks holding ``line`` and where it starts in them.
+
+        ``None`` when no changed chunk holds any of it (the drawer is
+        unchanged this pass), or when part of it is in no chunk given here
+        (a private one).
+        """
+        text = line.strip()
+        if not text:
+            return None
+        for run_start, run_end in self.runs:
+            high = run_end + len(text) - 1
+            at = self.text.find(text, max(0, run_start - len(text) + 1), high)
+            while at != -1:
+                end = at + len(text)
+                first = bisect.bisect_right(self.starts, at) - 1
+                last = bisect.bisect_left(self.starts, end) - 1
+                if self._is_whole_line(at, end):
+                    return first, last, at - self.starts[first]
+                at = self.text.find(text, at + 1, high)
+        return None
+
+    def drawer(self, first: int, last: int) -> tuple:
+        """The ``(room, drawer_id)`` of the first changed chunk of the span."""
+        i = next(i for i in range(first, last + 1) if self.changed[i])
+        return self.items[i][1], self.items[i][2]
+
+
+def _as_stored(window: str, offset: int, line: str, cache: dict) -> Optional[str]:
+    """``line``, which starts at ``offset`` of ``window``, with its secrets redacted.
+
+    The palace redacts a drawer as it is written, after the chunk left the
+    miner, so the raw line may hold what the palace does not. ``window`` is
+    the text of the drawer (or drawers) holding the line: a secret is often
+    known only by what stands beside it. ``None`` when the redaction took the
+    line, or joined lines so that this one can no longer be told apart.
+    """
+    from .redact import redact
+
+    if window not in cache:
+        cache[window] = redact(window)
+    clean = cache[window]
+    if clean == window:
+        return line
+    raw_lines, clean_lines = window.splitlines(), clean.splitlines()
+    if len(raw_lines) == len(clean_lines):
+        out = clean_lines[len((window[:offset] + ".").splitlines()) - 1]
+    elif line.strip() in {text.strip() for text in clean_lines}:
+        out = line
+    else:
+        return None
+    return out if RULE_PATTERN.search(out) else None
+
+
+def _line_offset(content: str, line: str) -> int:
+    """Where ``line``, one of ``content``'s lines, starts in it."""
+    offset = 0
+    for raw in content.splitlines(keepends=True):
+        if raw.splitlines()[0] == line:
+            break
+        offset += len(raw)
+    return offset
+
+
+def _open_private(path, mode: str):
+    """Open ``path`` for writing, created readable by its owner only."""
+    return open(path, mode, encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600))
 
 
 def _slug_words(slug: str) -> list:
@@ -226,6 +309,7 @@ def flag_chunks(
     source_file: str,
     today: Optional[date] = None,
     user_messages: Optional[Iterable[str]] = None,
+    file_chunks=None,
 ) -> int:
     """Append rule candidates from ``items`` (``(chunk, room, drawer_id)``) to today's list.
 
@@ -238,6 +322,12 @@ def flag_chunks(
     with no role record), falls back to the ``>`` lines of the chunks; an
     empty list with ``had_roles`` set (no user turn at all) lists nothing.
 
+    ``file_chunks`` is every chunk of the file in order, the same tuples as
+    ``items`` (the default when not given). The chunker cuts a long line
+    across drawers, and only the whole sequence says which drawers hold it.
+    Leave the privately filed ones out: a line with a part in one of them is
+    then not found, so it is not listed.
+
     Returns the number of entries written. Never raises.
     """
     try:
@@ -245,16 +335,29 @@ def flag_chunks(
             # A subagent's user turns are its orchestrator's prompt, not the user's.
             return 0
         found = []
+        cache: dict = {}
         if user_messages or getattr(user_messages, "had_roles", False):
             items = list(items)
-            for line in rule_lines(user_messages):
-                where = _locate(line, items)
-                if where is not None:
-                    found.append((line, where[0], where[1]))
+            chunks = _FileChunks(
+                items if file_chunks is None else file_chunks,
+                {drawer_id for _chunk, _room, drawer_id in items},
+            )
+            for line in dict.fromkeys(rule_lines(user_messages)):
+                where = chunks.locate(line)
+                if where is None:
+                    continue
+                first, last, offset = where
+                window = "".join(chunks.contents[first : last + 1])
+                stored = _as_stored(window, offset, line, cache)
+                if stored is not None:
+                    found.append((stored, *chunks.drawer(first, last)))
         else:
             for chunk, room, drawer_id in items:
-                for line in candidate_lines(chunk.get("content") or ""):
-                    found.append((line, room, drawer_id))
+                content = chunk.get("content") or ""
+                for line in candidate_lines(content):
+                    stored = _as_stored(content, _line_offset(content, line), line, cache)
+                    if stored is not None:
+                        found.append((stored, room, drawer_id))
         if not found:
             return 0
         return _write(found, wing, source_file, today or date.today())
@@ -264,8 +367,11 @@ def flag_chunks(
 
 
 def _write(found, wing, source_file, today) -> int:
+    from .redact import redact
+
     out_dir = candidates_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source_name = redact(Path(str(source_file)).name)
     seen_path = out_dir / SEEN_FILE
     try:
         seen = set(seen_path.read_text(encoding="utf-8").split())
@@ -284,18 +390,16 @@ def _write(found, wing, source_file, today) -> int:
             slugs = memory_slugs()
         if matching_slug(line, slugs):
             continue  # already a memory: remembered as seen, not listed
-        entries.append(
-            f"- [ ] `{drawer_id}` · {wing}/{room} · {Path(str(source_file)).name}\n  {line}\n"
-        )
+        entries.append(f"- [ ] `{drawer_id}` · {wing}/{room} · {source_name}\n  {line}\n")
     if entries:
         day_path = out_dir / f"{FILE_PREFIX}{today.isoformat()}.md"
         new = not day_path.exists()
-        with open(day_path, "a", encoding="utf-8") as fh:
+        with _open_private(day_path, "a") as fh:
             if new:
                 fh.write(f"# Rule candidates {today.isoformat()}\n\n")
             fh.write("".join(entries))
     if keys:
-        with open(seen_path, "a", encoding="utf-8") as fh:
+        with _open_private(seen_path, "a") as fh:
             fh.write("\n".join(keys) + "\n")
     return len(entries)
 
