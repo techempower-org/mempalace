@@ -1211,6 +1211,41 @@ def test_784_a_repeated_unit_of_five_or_more_distinct_characters_is_redacted(val
     assert redact(out) == out
 
 
+# Oracle r2 on #784: a 64-hex raw PSK of 4 or fewer distinct characters is still a key a person may choose. At
+# exactly 64 hex characters only a run of 1 or 2 distinct ones is a fill; every other run keeps the floor of 5.
+IN_CONTEXT = pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["beef" * 16, "f00d" * 16, "a1b2" * 16, ("c0ffee" * 11)[:64]],
+    ids=["3-distinct", "f00d", "4-distinct", "c0ffee"],
+)
+@IN_CONTEXT
+def test_784_a_64_hex_key_of_three_or_four_distinct_characters_is_redacted(value, template):
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["f" * 64, "ab" * 32, "a1b2" * 8, "a1b2" * 17, "Aa1b" * 6],
+    ids=["one-character", "two-characters", "32-hex", "68-hex", "not-hex"],
+)
+@IN_CONTEXT
+def test_784_fills_and_other_runs_under_five_distinct_characters_are_kept(value, template):
+    plain = template.format(v=value)
+    assert redact(plain) == plain
+
+
 # Review on #784 (CodeRabbit at f3fc2ba1): a run with a short prefix is judged by the body after it alone. A
 # prefix of the body's most common letter must not make the whole run read as filler, and a prefix before a mask
 # keeps the mask. Neither value has 8 distinct characters, so the prefix check decides both (no vendor prefix).
