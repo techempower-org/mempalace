@@ -81,6 +81,7 @@ from mempalace.config import (
 from mempalace.convo_miner import file_conversation_exchange
 from mempalace.knowledge_graph import KnowledgeGraph
 from mempalace.layers import Layer0
+from mempalace.query_sanitizer import sanitize_query, sanitizer_report
 from mempalace.searcher import search_memories
 
 # When this plugin is loaded by Hermes, ``agent.memory_provider`` is on the
@@ -822,15 +823,27 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             return ""
         try:
             n = max(1, min(int(self._config.get("n_prefetch", 3)), 20))
+            # The turn text can carry a system prompt ahead of the question;
+            # prefetch searches what the sanitizer extracts, as the tool does.
+            sanitized = sanitize_query(query)
             result = search_memories(
-                query,
+                sanitized["clean_query"],
                 palace_path=self._palace_path,
                 n_results=n,
             )
             hits = result.get("results", []) if isinstance(result, dict) else []
             if not hits:
+                # No context is injected at all, so there is nothing for a notice to qualify.
                 return ""
             lines = ["## MemPalace — relevant context"]
+            report = sanitizer_report(sanitized)
+            if report:
+                # The context says which query found it, as the tool's result does.
+                lines.append(
+                    f"(the turn text was sanitized ({report['method']}, "
+                    f"{report['original_length']} -> {report['clean_length']} chars); "
+                    f"searched for: {report['clean_query']})"
+                )
             for r in hits:
                 wing = r.get("wing", "")
                 room = r.get("room", "")
@@ -1356,17 +1369,25 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         if not query:
             return {"error": "Missing required parameter: query"}
         n = max(1, min(int(n_results or 5), 50))
+        sanitized = sanitize_query(query)
         data = search_memories(
-            query,
+            sanitized["clean_query"],
             palace_path=self._palace_path,
             wing=wing or "",
             room=room or "",
             n_results=n,
         )
         if isinstance(data, dict) and "error" in data:
-            return data
-        hits = data.get("results", []) if isinstance(data, dict) else []
-        return {"results": hits, "count": len(hits)}
+            # The failed search still ran on the cleaned query: say so, as MCP does.
+            result = dict(data)
+        else:
+            hits = data.get("results", []) if isinstance(data, dict) else []
+            result = {"results": hits, "count": len(hits)}
+        report = sanitizer_report(sanitized)
+        if report:
+            result["query_sanitized"] = True
+            result["sanitizer"] = report
+        return result
 
     def _scan_metadatas(
         self, col: Any, where: Optional[Dict[str, Any]] = None

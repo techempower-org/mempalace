@@ -31,7 +31,7 @@ Make the postgres-backed palace stack survive a power event end-to-end: auto-rec
 Three small infra changes on disks:
 
 - `/opt/mediaserver/docker-compose.yml`: `mempalace-db.restart: unless-stopped` → `restart: always`. Adds `healthcheck:` block (`pg_isready -U palace -d mempalace_test`, 30s interval, 5 retries, 30s start_period).
-- `/etc/systemd/system/palace-daemon.service`: new `ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do nc -z 10.0.6.120 5433 && exit 0; sleep 1; done; exit 1'` before `ExecStart`. Prevents the daemon from cold-spamming connection-refused logs when it races postgres on boot.
+- `/etc/systemd/system/palace-daemon.service`: new `ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do nc -z <db-host> 5433 && exit 0; sleep 1; done; exit 1'` before `ExecStart`. Prevents the daemon from cold-spamming connection-refused logs when it races postgres on boot.
 - No `--no-deps` issues: the daemon is a host-level systemd unit, not in compose. Container and daemon are independently restartable.
 
 `restart: always` is the right policy here because `unless-stopped` deliberately honors any prior stop — including ones initiated by `docker compose down`, NUT-triggered graceful shutdowns, or manual maintenance. The container should always come back on boot; if JP wants it down, `docker compose stop` while the system is running is still effective during a session.
