@@ -3767,6 +3767,29 @@ def test_a_placeholder_already_present_with_odd_spacing_is_byte_identical(text):
     assert redact(text) == text
 
 
+# CodeRabbit 6520904700 on #730: the walk hands the text rules a decoded string, where the escaped newline is a real one,
+# and a quoted value ended there. The raw line has no newline in it, so the rules alone took the whole value.
+@pytest.mark.parametrize(
+    "line, ids",
+    [
+        (r"""{"message": "webhook_id=\"ab12\ncd34\""}""", ["ab12", "cd34"]),
+        (r"""{"message": "webhook_id: \"\nQ7k2x9\""}""", ["Q7k2x9"]),
+        (r"""{"message": "webhook_id='ab12\ncd34'"}""", ["ab12", "cd34"]),
+        (
+            r"""{"msg": "Device with webhook id=\"k3y9\nz8w7\" failed", "level": "error"}""",
+            ["k3y9", "z8w7"],
+        ),
+    ],
+)
+def test_an_escaped_newline_does_not_end_a_quoted_webhook_id(line, ids):
+    before = json.loads(line)
+    out = redact(line)
+    after = json.loads(out)
+    assert not [i for i in ids if i in out], out
+    assert _ASSIGN in out and after.keys() == before.keys()
+    assert redact(out) == out
+
+
 def test_a_placeholder_under_a_webhook_key_is_not_a_change():
     from mempalace.redact import _redact_webhook_json
 
