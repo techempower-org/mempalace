@@ -43,8 +43,10 @@ jobs:
   # cross-platform pass.
   #
   # Both platform jobs are continue-on-error (#515): the merge gate never
-  # reads them, so a dispatch must not paint a head red for them. Their
-  # failing steps stay red in the jobs' own logs. Known on 2026-09-17:
+  # reads them, so their failures do not fail the Tests run. The failed
+  # job's own check may still show red on the head. After a dispatch, read
+  # the two jobs' results: a green run does not mean they passed.
+  # Known on 2026-09-17:
   # Windows, 13 platform-specific test failures (see #515); macOS,
   # psycopg tracebacks (the [postgres] extra is not installed
   # here). Drop continue-on-error from a job once it passes.
