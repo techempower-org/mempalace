@@ -15,7 +15,7 @@ from mempalace.convo_miner import mine_convos
 @pytest.fixture(autouse=True)
 def _fresh_state(monkeypatch):
     monkeypatch.setattr(mine_phase, "_state", {"phase": None, "since": 0.0, "written": 0.0})
-    stack = {"file": None}
+    stack = {"file": None, "path": None}
     monkeypatch.setattr(mine_phase, "_stack", stack)
     yield
     if stack["file"]:
@@ -114,6 +114,10 @@ def test_sigusr1_dumps_every_thread_stack_to_the_named_file(tmp_path, monkeypatc
     # Armed once: later reports neither reopen nor truncate the file.
     mine_phase.report("validate")
     assert "test_sigusr1_dumps" in (tmp_path / "phase.json.stack").read_text()
+    # ...and still name it by path, not by the fd faulthandler holds (Oracle on d4254543).
+    later = _read(target)
+    assert later["phase"] == "validate"
+    assert (later["stack_file"], later["stack_signal"]) == (f"{target}.stack", "SIGUSR1")
 
 
 @_needs_usr1
