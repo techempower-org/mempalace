@@ -3,6 +3,9 @@
 > **Status:** proposed 2026-05-25
 > **Owner:** JP
 > **Depends on:** AGE backfill (complete), kg_writethrough (shipping), `add_triple` API (exists)
+> **Updated 2026-12-16:** open questions 1, 3 and 4 decided or narrowed in techempower-org/palace-daemon#251:
+> the predicate rule is the closed canonical vocabulary; a gateway runner (`mempalace-kg-gateway`,
+> [kg-gateway-runner.md](../kg-gateway-runner.md)) implements this spec for a bounded window.
 
 ## Problem
 
@@ -75,10 +78,14 @@ CREATE INDEX idx_kg_extraction_pending
   WHERE completed_at IS NULL AND started_at IS NULL;
 ```
 
-The writethrough hook inserts a row on every drawer write (ON CONFLICT
-DO NOTHING — re-mines of the same drawer don't re-queue). The worker
-claims batches with `UPDATE ... SET started_at = NOW() WHERE
-started_at IS NULL ... LIMIT N RETURNING drawer_id`.
+The writethrough hook upserts a row on every drawer write. On conflict
+it bumps `queued_at` and clears `started_at`, `completed_at`, `error`
+and `worker_id`, so a re-mine **re-queues** the drawer: a row that
+comes back after completion is a re-mine, not a duplicate (open
+question 4). A worker claims batches with `UPDATE ... SET started_at =
+NOW() WHERE started_at IS NULL ... LIMIT N RETURNING drawer_id`; since
+the upsert clears `worker_id`, a worker whose claim was re-queued can
+tell before it marks the row done.
 
 ### LLM extractor
 
@@ -90,7 +97,7 @@ Each triple: {"subject": "...", "predicate": "...", "object": "..."}
 
 Rules:
 - subject and object are entity names (people, projects, tools, concepts)
-- predicate is a lowercase verb phrase (works_on, depends_on, created_by, migrated_from, etc.)
+- predicate MUST be exactly one of these names: <the 39 kg_canonical_vocab.CANONICAL_RELATIONS names, in source order>. Use the closest one; if none fits, leave that fact out.
 - Only extract facts explicitly stated, not inferred
 - Skip meta-observations about the conversation itself
 - Maximum 10 triples per text
@@ -100,6 +107,26 @@ Text:
 
 Triples (JSON array):
 ```
+
+The predicate rule is the closed canonical list (decided 2026-12-16, open question 3). The
+local worker's built-in prompt (`kg_llm_extractor.PROMPT_TEMPLATE`) still carries the older
+open rule and relies on the write-time canonical mapping instead; the gateway runner sends the
+closed list.
+
+**Output contract.** Both write paths parse a JSON array of `{subject, predicate, object}`, at
+most 10 per drawer, validated as below, and write each edge with `confidence` 0.7 and
+`context = source = drawer:<id>`. What `relation_type` holds differs by path:
+
+- **Local worker.** With `PALACE_KG_CANONICAL_MAPPING=0` it writes the model's raw predicate
+  (for example `migrated_from`). With the mapping on, it writes the mapped name, which can be the
+  long-tail bucket `other`, and keeps the original as `raw_relation_type` when it differs. Its
+  `valid_from` is the model's value, else the drawer's authored time, as given.
+- **Gateway runner.** It refuses to start unless the mapping is on, and writes **only** the 39
+  canonical names: a predicate that maps to `other` is dropped and counted
+  (`dropped_noncanonical`). Its `valid_from` is the model's value only when it is a valid
+  `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` (the graph's temporal contract, `sanitize_iso_temporal`),
+  else the drawer's authored time normalised to that form, else none. Its edges carry
+  `extractor`. A test asserts this (`tests/test_kg_gateway_runner.py`).
 
 Model: Phi-4-mini Q4_K_M on the P102 GPU (10GB, currently idle).
 ~1-2s per drawer at Q4 quantization. Structured output via
@@ -182,8 +209,10 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
 
 ### Deduplication and quality
 
-- Same triple extracted from multiple drawers: `add_triple` uses MERGE,
-  so duplicates are idempotent.
+- Same triple extracted from multiple drawers: the write path MERGEs the
+  two entities but CREATEs the edge, so a repeated triple adds another edge
+  (one per witnessing drawer, each with its own `context`). It is not
+  idempotent, and a re-extracted drawer appends edges (open question 4).
 - Low-quality extractions: `confidence` field on RELATION edges. LLM
   extractions start at 0.7 (higher than regex MENTIONS at 0.5). Can
   be tuned after eval.
@@ -216,15 +245,35 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
 1. **Model choice**: Phi-4-mini (3.8B, fits P102 easily) vs Phi-4
    (14B, tighter fit). Smaller model = faster throughput, but may
    produce lower-quality triples. Eval in Phase 6 decides.
+   **2026-12-16:** for a bounded window (to 2027-01-06, with a spend cap), new drawers are
+   extracted by a hosted model (Claude Haiku) through an OpenAI-compatible gateway. This is
+   the operators' decision for that window, made 2026-12-16 in techempower-org/palace-daemon#251. It sends drawer
+   text off the host, with the exclusions in kg-gateway-runner.md (checked when the drawer is fetched and
+   again right before each send). The local Phi-4-mini stays this spec's default whenever a local
+   extractor runs.
+   - Its spend is settled from the gateway's reported token counts: tokens a gateway bills but does not
+     report there are not counted.
+   - Its day cap counts each call against the day it is confirmed, right before it is sent (a call
+     admitted before midnight and confirmed after it is admitted again against the new day), so a
+     calendar day's billed spend can exceed the cap by the calls in flight at midnight.
 2. **Fan-out cap**: How many triples per drawer is reasonable? 10 cap
    in prompt, but some drawers are session transcripts with dozens of
    facts. Consider splitting long drawers before extraction.
 3. **Predicate normalization**: LLMs produce varied predicates
    ("works_on", "is_working_on", "working_on"). Normalize to a
    canonical set, or let variety stand and normalize at query time?
+   **Decided 2026-12-16: the canonical set.** The prompt's predicate rule is the closed list of
+   `CANONICAL_RELATIONS`, and a fact that fits none is left out. The gateway runner writes only
+   the canonical names; the local worker's guarantee depends on its mapping flag (see the output
+   contract above). Decided 2026-12-16 in techempower-org/palace-daemon#251.
 4. **Re-extraction on drawer update**: When a drawer is re-mined
    (content changes), should we invalidate its old triples and
    re-extract? Probably yes — re-queue on upsert.
+   **State 2026-12-16:** the write-through does re-queue on upsert. The gateway runner keeps
+   a sha of each drawer's text and skips a re-queued drawer whose text is unchanged: no call,
+   no spend, counted as `skipped_unchanged`. A re-mine with **changed** text still appends a
+   new set of edges in both write paths, because old edges are not invalidated. That part is
+   still open.
 
 ## Success criteria
 
