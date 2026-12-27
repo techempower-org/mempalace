@@ -1246,6 +1246,14 @@ def test_784_fills_and_other_runs_under_five_distinct_characters_are_kept(value,
     assert redact(plain) == plain
 
 
+@IN_CONTEXT
+def test_784_a_64_hex_key_that_is_exactly_half_one_character_is_redacted(template):
+    value = "0" * 32 + ("dead" + "beef") * 4
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
 # Review on #784 (CodeRabbit at f3fc2ba1): a run with a short prefix is judged by the body after it alone. A
 # prefix of the body's most common letter must not make the whole run read as filler, and a prefix before a mask
 # keeps the mask. Neither value has 8 distinct characters, so the prefix check decides both (no vendor prefix).
