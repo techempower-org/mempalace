@@ -1150,6 +1150,100 @@ def test_619_idempotent_on_new_kinds():
     assert redact(once) == once
 
 
+# #619's own repetitive sample (Flow 5d700cc1), built at run time: a head and a repeated unit, 7 distinct
+# characters. A person types a key like this; it is not a mask.
+REPETITIVE = "Zx9" + "qW3e" * 8
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "why: the key {t} looks live",
+        "bare on a line\n{t}\nnext",
+        'cfg "{t}" end',
+        '{{"type":"text","text":"x\\n{t}"}}',
+    ],
+)
+def test_619_the_issues_repetitive_sample_is_redacted(template):
+    out = redact(template.format(t=REPETITIVE))
+    assert REPETITIVE not in out and "qW3eqW3e" not in out
+    assert "[redacted" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "mask " + "Ab1" * 8 + " here",  # one unit repeated from the start: a mask
+        'cfg "' + "xX1" * 7 + '" end',
+        # one letter is most of it: zero-heavy base64
+        'blob "' + "A" * 12 + "Qb1" + "A" * 6 + "z9" + '" end',
+        "filler " + "x" * 12 + "X1" * 4 + " end",
+        "Ordinary prose with Version2 and HTTPServer3 and a 2026-12-22 date stays as written.",
+    ],
+)
+def test_619_masks_and_prose_with_few_distinct_characters_are_kept(plain):
+    assert redact(plain) == plain
+
+
+# Review round 1 on #784: a WPA/WPA2 raw PSK is any 64 hex characters, and a person may choose one unit repeated.
+# Repetition is not evidence of a mask: a run of 5+ distinct characters is taken whatever its period (a repeat of
+# a unit of 4 or fewer characters has 4 or fewer distinct ones, which the distinct floor already keeps).
+WPA_REPEAT = ("dead" + "beef") * 8
+
+
+@pytest.mark.parametrize(
+    "value",
+    [WPA_REPEAT, "Ab1Cd" * 5, "xY2zW7" * 4, "sk-" + "Ab1x9" * 6],
+    ids=["wpa-psk-64-hex", "unit-5", "unit-6", "prefix-and-unit-5"],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_repeated_unit_of_five_or_more_distinct_characters_is_redacted(value, template):
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+# Review on #784 (CodeRabbit at f3fc2ba1): a run with a short prefix is judged by the body after it alone. A
+# prefix of the body's most common letter must not make the whole run read as filler, and a prefix before a mask
+# keeps the mask. Neither value has 8 distinct characters, so the prefix check decides both (no vendor prefix).
+PREFIX_HIDES_BODY = "a" * 8 + "-" + "a" * 9 + "B1cd" * 3
+PREFIX_BEFORE_MASK = "ab-" + "Ab1" * 7
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_prefixed_run_is_judged_by_its_body_alone(template):
+    out = redact(template.format(v=PREFIX_HIDES_BODY))
+    assert PREFIX_HIDES_BODY not in out and "[redacted" in out
+    assert redact(out) == out
+    kept = template.format(v=PREFIX_BEFORE_MASK)
+    assert redact(kept) == kept
+
+
+def test_619_long_low_distinct_runs_are_judged_in_linear_time(scales_linearly):
+    out = redact("a " + "Zx9" + "qW3e" * 5000 + " b")
+    assert "qW3eqW3e" not in out
+    scales_linearly(lambda n: "Zx9" + "qW3e" * n, redact, n=5_000)  # taken: head, then a unit
+    # taken: 8 distinct, the floor decides
+    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)
+    # kept: the prefix check judges the body
+    scales_linearly(lambda n: "ab-" + "Ab1" * n, redact, n=5_000)
+
+
 # The vault needle: config names vault item ids; the values are fetched in process, never on disk.
 VAULT_VALUE = "hunt" + "erpass"  # lower case only: no shape rule can catch it
 
@@ -2953,6 +3047,17 @@ def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
         out = redact(text)
         assert out == wrap.format(_ph("encoded", run)), text  # no byte of the run survives
         assert redact(out) == out
+
+
+def test_a_run_whose_inner_equals_tail_has_few_distinct_characters_is_taken_whole():
+    # #784 CodeRabbit: the tail is #619's repetitive sample (7 distinct), which the shape pass now takes;
+    # the inner-equals rule must see it too, or the head stays in clear and a second pass rewrites it.
+    head = _rand_seg(_random.Random(784), 18)
+    run = head + "=" + REPETITIVE
+    out = redact(f"k {run} k")
+    assert head not in out and "qW3eqW3e" not in out
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
 
 
 @pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
