@@ -13,6 +13,7 @@ Usage:
 
 import logging
 import os
+import re
 import stat as stat_module
 from collections import defaultdict
 from pathlib import Path
@@ -201,6 +202,12 @@ def _source_state(src: Path) -> Literal["present", "not_there", "unknown"]:
         # costs nothing next to letting one drawer end the run.
         return _STATE_UNKNOWN
     return _STATE_PRESENT
+
+
+# A placeholder the redactor wrote ("[redacted code]", "[redacted vault x]", "[redacted kind sha256:...]"). The
+# write boundary redacts source_file, so a stored path holding one names a file that was never on disk under that
+# name: its absence proves nothing, and a neighbour that answers cannot corroborate it (CodeRabbit on mempalace#812).
+_REDACTED_PLACEHOLDER: Final = re.compile(r"\[(?i:redacted)[ \]]")
 
 
 def _is_a_present_file(src: Path) -> bool:
@@ -942,7 +949,8 @@ def sync_palace(
                 # two ``stat`` calls do not.
                 identity_before = directory_identity(directory)
                 settled[source_file] = (
-                    any(_is_a_present_file(Path(w)) for w in witnesses)
+                    _REDACTED_PLACEHOLDER.search(source_file) is None
+                    and any(_is_a_present_file(Path(w)) for w in witnesses)
                     and _source_state(Path(source_file)) == _STATE_NOT_THERE
                 )
                 identity_now[source_file] = directory_identity(directory)

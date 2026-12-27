@@ -1234,22 +1234,10 @@ def _merge_bm25_union_candidates(
         return (full, ci) if full and ci is not None else None
 
     def _dedup_key(entry: dict):
-        drawer_id = entry.get("drawer_id")
-        path = _path_key(entry)
-        if drawer_id and path is not None:
-            # Drawers filed one at a time (``file_conversation_exchange``,
-            # the Hermes provider) share a ``source_file`` and all carry
-            # ``chunk_index`` 0, so the pair cannot tell them apart. The
-            # logical drawer id plus the full path and chunk index names one
-            # stored chunk: chunks of one chunked drawer share the id but not
-            # the index, and the path keeps apart rows of one parent filed
-            # under two sources (xreview 731 r1 2). Without a chunk index the
-            # id alone would collapse a parent's legacy rows, and without a
-            # full path it would collapse rows the basename kept apart
-            # (xreview 731 r2 3), so both take the old key below.
-            return ("drawer", drawer_id) + path
-        if path is not None:
-            return path
+        # The key the hybrid graph arm and RRF fusion share (ranking.py).
+        key = _candidate_drawer_key(entry)
+        if key is not None:
+            return key
         # Fall back to basename only when richer metadata is missing —
         # avoids silently dropping candidates on legacy data while still
         # giving chunk-precise dedup whenever the metadata is present.

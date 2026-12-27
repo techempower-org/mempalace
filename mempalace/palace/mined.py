@@ -237,17 +237,33 @@ def file_already_mined(
         # Tracks, per matching stored_mtime group, how many drawers have
         # been seen so far toward that group's own chunk_total (#21).
         group_counts: dict = {}
+        # By literal source_key, then the literal path for rows with no key (written before keys), as main
+        # reads them: a file whose path the write boundary rewrote is found by its key, and a row under the path
+        # with another key is another file's (row c06dd30a; Sen 02:41; xreview r2 on #815). A keyless row under a
+        # path holding a placeholder is a legacy row of an unknown file and proves nothing (xreview r5 on #815).
+        from mempalace.ids import source_key
+        from mempalace.redact import holds_redaction
+
+        key = source_key(source_file)
+        reads = [({"source_key": key}, True)]
+        if not holds_redaction(source_file):
+            reads.append(({"source_file": source_file}, False))
+        seen_ids: set = set()
+        where, keyed = reads.pop(0)
         while True:
             results = collection.get(
-                where={"source_file": source_file},
+                where=where,
                 limit=1000,
                 offset=offset,
                 include=["metadatas"],
             )
             ids = results.get("ids") or []
             metadatas = results.get("metadatas") or []
-            for meta in metadatas:
+            for rid, meta in zip(ids, metadatas):
                 meta = meta or {}
+                if rid in seen_ids or (not keyed and meta.get("source_key") not in (None, key)):
+                    continue
+                seen_ids.add(rid)
                 # extract_mode scoping (was the existing ``else`` branch):
                 if extract_mode is not None and not _metadata_matches_extract_mode(
                     meta, extract_mode
@@ -272,7 +288,11 @@ def file_already_mined(
                 if seen >= chunk_total:
                     return True
             if not ids:
-                break
+                if not reads:
+                    break
+                where, keyed = reads.pop(0)
+                offset = 0
+                continue
             offset += len(ids)
         return False
     except Exception:
@@ -430,7 +450,13 @@ def prefetch_mined_set(
 
 
 # The keys file_already_mined() reads when called without an extract_mode.
-_PROJECT_MINED_KEYS = ("source_file", "source_mtime", "chunk_total", "normalize_version")
+_PROJECT_MINED_KEYS = (
+    "source_file",
+    "source_mtime",
+    "chunk_total",
+    "normalize_version",
+    "source_key",
+)
 
 
 def _is_plain_number(value) -> bool:
@@ -463,6 +489,14 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
     if rows is None:
         return None
     wanted = set(source_files)
+    # a row under a path with another path's key is that other file's (a stored, redacted form): it proves nothing
+    # for this path, as in file_already_mined (row c06dd30a; xreview r3 on #815); nor does a keyless row under a
+    # path holding a placeholder (xreview r5 on #815). It reads by the stored path: a row stored under a redacted
+    # form is not counted here, and its file falls back to file_already_mined.
+    from ..ids import source_key
+    from ..redact import holds_redaction
+
+    wanted_keys = {src: source_key(src) for src in wanted}
     # Per source_file: stored mtime -> [drawer count, largest chunk_total,
     # whether some drawer has no chunk_total].
     groups: dict[str, dict] = {}
@@ -474,6 +508,10 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
             meta = meta or {}
             src = meta.get("source_file")
             if src not in wanted or src in unprovable:
+                continue
+            if meta.get("source_key") != wanted_keys[src] and (
+                meta.get("source_key") is not None or holds_redaction(src)
+            ):
                 continue
             version = meta.get("normalize_version", 1)
             stored_mtime = meta.get("source_mtime")

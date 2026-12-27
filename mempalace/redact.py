@@ -48,7 +48,9 @@ name and writes ``[redacted assignment]``; one printed alone passes through.
 A quoted value, or one after a tight ``=``, is replaced whatever it looks
 like; a bare value after ``: `` or `` = `` (YAML, prose, code) only when it is
 8+ characters of two or more kinds, so ``password: hunter2`` stays readable.
-A PIN name takes only a run of 4+ digits (grouped or spelled out). A Bitwarden
+A PIN name takes only a run of 4+ digits (grouped or spelled out). A PIN in
+prose ("Your PIN is 4821") is caught after "PIN", "PIN number" or "passcode",
+and an account number only beside such a word; a lower-case "pin" alone is left. A Bitwarden
 custom field is redacted by a secret-ish sibling ``name`` or a hidden
 ``"type": 1`` in its own object, in any key order, and an item's ``notes``
 only near ``"object": "item"`` (proximity: an adjacent ``notes`` may be
@@ -93,6 +95,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -691,8 +694,9 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # The key only protects the list from a reader who cannot also read the key: both files sit beside config.json,
 # mode 0600 in a directory only this user can write, never in a synced or mined tree. Written by
 # ``python -m mempalace.vault_hashes build`` (one vault CLI ``list items`` call, values in memory only).
-# What is matched (the contract, no wider): each write is cut into tokens three ways, as the 2026-12-10
+# What is matched (the contract, no wider): each write is cut into tokens four ways: three as the 2026-12-10
 # transcript matcher did (whitespace/quote/bracket runs; those cut again at = : @ /; pure [A-Za-z0-9_-] runs),
+# and runs of letters, digits and "_" (_HASH_ALNUM: a short value glued to a word by "-", "license-<v>"),
 # once with JSON escapes (\n, \", \b, \f, \uXXXX, ...) blanked in place and once without; a token of 6..512
 # characters, or the same token less up to three trailing . ! ? : characters, is hashed and looked up. A hit
 # becomes ``[redacted vault listed]`` (no hash: the value may be guessable). Not matched: a value holding
@@ -765,6 +769,12 @@ _HASH_TOKENS = tuple(
         r"[A-Za-z0-9_-]",
     )
 )
+# The redactor's fourth cut (not the list builder's: _note_secrets lists what the three cuts above produce):
+# runs of letters, digits and "_", so a listed value of _HASH_MIN+ characters glued to a word by "-"
+# ("license-<value>") is looked up on its own. "_" still joins (an identifier holding a value, "<value>_suffix",
+# is left, as before). Flow da26f153 (c), row 04f8aa07, 2026-12-26: a
+# city account number (8 digits, too short for the prefix probe) sat in 135 runs as "license-<value>".
+_HASH_ALNUM = re.compile(r"[A-Za-z0-9_]{%d,}" % _HASH_MIN)
 _HASH_TRAIL = ".!?:"
 # A context-only entry ("c <hex>", see vault_hashes.context_only)
 # is redacted only right after a credential cue, so "password=sunshine" goes and "sunshine" in prose stays:
@@ -1069,7 +1079,7 @@ class _HashPass:
         probed: Dict[str, List[Tuple[int, int]]] = {}
         windows: Dict[str, Tuple[int, ...]] = {}
         confirmed: Dict[str, bool] = {}
-        for view, rx in [(v, r) for v in (blank, raw) for r in _HASH_TOKENS]:
+        for view, rx in [(v, r) for v in (blank, raw) for r in (*_HASH_TOKENS, _HASH_ALNUM)]:
             for m in rx.finditer(view):
                 tok, end = m.group(0), m.end()
                 # The widest cut only: every other cut's tokens are pieces of its tokens, in the same view.
@@ -1795,6 +1805,7 @@ def redact(
         settled = clean
         clean = _redact_bare_key_values(clean)
         clean = _redact_webhook_ids(clean)
+        clean = _redact_pin_prose(clean)
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex)
         if not skip_bytes:
@@ -1939,6 +1950,13 @@ _CODE = re.compile(
     + r"[ \t]+code(?:[ \t]+is)?[ \t]*(?:[:=][ \t]*)?(?:G-)?(?P<b>[0-9]{4,8})(?![0-9]))"
 )
 CODE_PLACEHOLDER = "[redacted code]"
+
+
+def holds_redaction(value: str) -> bool:
+    """True when ``value`` holds the text every redaction placeholder starts with ("[redacted", any case): a stored
+    path that may be another path's rewritten form (#815). A superset of what the boundary writes, so a path that
+    could be one is never read as plainly its own."""
+    return "[redacted" in value.lower()
 
 
 # A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
@@ -2201,6 +2219,789 @@ def _redact_codes(text: str) -> str:
     if not out:
         return text
     out.append(text[pos:])
+    return "".join(out)
+
+
+# A PIN in prose (2026-12-24, row f295c831: a renewal notice read in a session printed a city account
+# number and its PIN as sentences, which the PIN-name rule, "PIN: 4821" / "pin=4821", does not take).
+# The word is "PIN" or "Pin" (also "PIN No."/"PIN #"), "PIN number"/"PIN code" or "passcode" in any case; a
+# lower-case "pin" alone is left (a header pin). The word takes EVERY run on both sides of it (#809's
+# xreview r1-r6 found the same secret on either side, in tables, after a notice line, after an account
+# number): before it, back to the start of its paragraph; after it, through its paragraph and the next
+# one ("Your PIN is shown below.", a blank line, "**4821**"). Each side reads at most _PIN_GAP characters
+# of content; whitespace (real or escaped in a raw JSONL line), table punctuation, the characters a separator is
+# made of, digits and placeholders already written ("[redacted code]") cost nothing, the same on both sides
+# (CodeRabbit on #812), so a second pass sees the same windows.
+# Inside a window every digit group is taken; outside them, a run is 4+ digits in all, one separator between groups
+# (see _PIN_SEP). An account number, after its
+# label or before "is your account number", is taken only beside a PIN word (within _PIN_PAIR_REACH
+# characters of content either side): alone it is an order or bill number and stays. Only the digits are
+# replaced, with no hash, as for a one-time code: a PIN is guessable. Bound in the safe direction: any run
+# in those windows is replaced, years and amounts included ("In 2024 I changed my PIN", "Your PIN is
+# 4821.", a blank line, "Rent is 1500.", "Connect PIN 1000 to ground"). The pass is its own fixed point
+# (xreview r3 on #811): every check reads the same before and after a run becomes a placeholder, so runs
+# and placeholders cost nothing in every distance, and a digit or a placeholder beside a word count alike.
+# Cost: the forward windows are one left-to-right walk; each backward window stops at the previous PIN
+# word, so no character is walked back twice; runs and placeholders are found in one scan each; the pair
+# check is a bisect over the sorted words (O(n log n) at worst).
+_PIN_GAP = 160
+# table punctuation, free in a PIN word's window (a markdown separator row of any width)
+_PIN_FREE = frozenset("|-:+=")
+_ACCOUNT_GAP = 24
+_PIN_PAIR_REACH = 200
+# a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821") or
+# after a JSON escape ("\\u201cPIN", CodeRabbit on #812); a digit may touch the word, as a placeholder may
+# ("4821PIN"), so replacing a run never makes a new word. A lookbehind cannot count backslashes, so a match
+# is kept only where _pin_word_start agrees: "\\\\u201cPIN" and "a\\\\nPIN" are a literal backslash and a word
+_PIN_LEFT = r"(?:(?<![A-Za-z_])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
+_PIN_END = r"(?![A-Za-z_])"
+_PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
+# between the words of the account reverse form: spaces, real line breaks, or escaped ones
+_PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
+# horizontal spaces: ASCII, no-break, ogham, en to hair, narrow no-break, math, ideographic (CodeRabbit on
+# #809, xreview r3 on #811), and a tab, real or escaped in a raw JSONL line (xreview r4). One class
+# everywhere: between digit groups, and free in both walks
+_PIN_SPACE_CHARS = " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+_PIN_MARK_CHARS = ",./-\u2010\u2011\u2012\u2013"
+_PIN_SPACE = "(?:[" + _PIN_SPACE_CHARS + "\t]|\\\\t)"
+_PIN_MARK = "[,./\\-\u2010\u2011\u2012\u2013]"
+# markup around one digit: a table cell's pipe, a backtick, bold or italic marks ("| 4 | 8 |", "`4` `8`",
+# "**4** **8**", xreview r5 on #811)
+_PIN_WRAP_CHARS = "|`*_"
+_PIN_GLUE = "(?:[" + _PIN_SPACE_CHARS + "\t|`*_]|\\\\t)"
+# one line break, real or escaped in a raw JSONL line: a digit per line or per table row (xreview r5)
+_PIN_LB = "(?:\r?\n|(?:\\\\r)?\\\\n)"
+# between the digit groups of a run (xreview r1-r3, r5 on #811): up to eight spaces or markup characters;
+# or one hyphen, dash, dot, slash or comma, or one line break, with up to four of them each side. Never two
+# line breaks: a blank line ends a run
+_PIN_SEP = (
+    "(?:"
+    + _PIN_GLUE
+    + "{1,8}|"
+    + _PIN_GLUE
+    + "{0,4}(?:"
+    + _PIN_MARK
+    + "|"
+    + _PIN_LB
+    + ")"
+    + _PIN_GLUE
+    + "{0,4})"
+)
+# the characters a separator is made of: free in both walks, so a run costs the same before and after it is
+# replaced (xreview r2 on #811; its line breaks are free there already), and a window reads as far after a PIN
+# word as before it (CodeRabbit on #812)
+_PIN_SEP_CHARS = frozenset(_PIN_SPACE_CHARS + _PIN_MARK_CHARS + _PIN_WRAP_CHARS)
+# whitespace in both walks; a line of only these is blank
+_PIN_HSPACE = frozenset(_PIN_SPACE_CHARS + "\t\r")
+# a run: 4+ digits in all, one separator between groups ("4821", "48 21", "4, 8, 2, 1", "123 / 456 / 789",
+# "4 | 8 | 2 | 1", "4\n8\n2\n1";
+# "1,500" is a run as "1500" is); letters after it do not matter, as letters before it do not
+# ("PIN 4821abc", CodeRabbit on #809)
+_PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
+# what a PIN word's window takes (xreview r6 on #811: a bullet list, padded cells): a run, or else ANY digit group,
+# a single digit included, so no layout between the digits matters. It starts at a group's first digit, also right
+# after a JSON escape ("\u00a04821"). Account numbers are still runs of 5+ digits.
+_PIN_TAKE_AT = re.compile(
+    r"(?:(?<![0-9])|(?<=\\u[0-9A-Fa-f]{4}))(?:" + _PIN_RUN.pattern + "|[0-9]+)"
+)
+# a placeholder an earlier pass wrote, and only in a form the redactor writes (_PLACEHOLDER: "[redacted code]",
+# "[redacted assignment]", "[redacted <kind> sha256:<8 hex>]", "[redacted vault <label>]" with a label of up to 63
+# characters, CodeRabbit on #809): free everywhere, never cut into. Writer text that only starts "[redacted" is no
+# placeholder, so a PIN in it is taken (CodeRabbit on #812, review 6507376537). Known hold: writer text in the exact
+# vault form ("[redacted vault acct-4821]") cannot be told from one the redactor wrote, and keeps its digits. Its
+# body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted" (xreview r4)
+_PIN_PLACEHOLDER = re.compile(
+    r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|vault "
+    + _VAULT_LABEL.pattern
+    + r")\]"
+)
+# held: a placeholder, or a JSON escape in a raw JSONL line ("\u2014", CodeRabbit on #809, Flow 8b70019a): free
+# everywhere, never cut into, and never a run (its hex digits stay). A backslash before "u" may itself be escaped:
+# "\\u4821" is a literal backslash, then "u4821", whose digits are digits (CodeRabbit on #812). _PIN_HELD is matched
+# only where a token starts (the forward walk reads escaped backslashes in pairs); _PIN_HELD_SCAN finds the held
+# spans from the start of the text, taking escaped backslashes in pairs so parity decides
+_PIN_ESCAPE = r"\\u[0-9A-Fa-f]{4}"
+_PIN_HELD = re.compile(_PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
+_PIN_HELD_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|" + _PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
+_PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
+# an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
+# "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
+_ACCOUNT_LABEL = re.compile(
+    _PIN_LEFT
+    + r"(?i:account|acct|customer|cust|client)"
+    + _PIN_END
+    + r"(?:[ \t]*(?i:number|num|no\.?|#|id)"
+    + _PIN_END
+    + ")?"
+    # a period only after an abbreviation ("(Customer No.)", "Acct. No.", xreview r5): a sentence end stays; a JSON
+    # escape in a raw JSONL line is one step ("Account number:\u00a0123456"), and an escaped backslash is a pair, so
+    # "\\u12345678" is a backslash, then "u", then the number (CodeRabbit on #812)
+    + r"(?:\\\\|\\u[0-9A-Fa-f]{4}|\\(?!\\|u[0-9A-Fa-f]{4})|[^0-9.\[\\]|"
+    + r"(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt])|(?<=[Cc][Uu][Ss][Tt]))\.){0,%d}?(?=[0-9])"
+    % _ACCOUNT_GAP
+)
+# the reverse form, read at a run's end: "123456 is your account number"
+_ACCOUNT_AFTER = re.compile(
+    _PIN_WS
+    + r"(?i:is|was)"
+    + _PIN_WS
+    + r"(?i:your|the|my)"
+    + _PIN_WS
+    + r"(?:[A-Za-z]+"
+    + _PIN_WS
+    + r"){0,2}(?i:account|acct)"
+    + _PIN_END
+)
+# the PIN reverse form, read at a run's end: "4821 is your PIN", also across a blank line ("4821\n\nis your PIN"),
+# as the merge base's explicit matcher took it; the backward window stops at a paragraph break (CodeRabbit on #812)
+_PIN_AFTER = re.compile(
+    _PIN_WS
+    + r"(?i:is|was)"
+    + _PIN_WS
+    + r"(?i:your|the|my)"
+    + _PIN_WS
+    + r"(?:[A-Za-z]+"
+    + _PIN_WS
+    + r"){0,2}"
+    + _PIN_WORD
+    + _PIN_END
+)
+# an account number has 5+ digits
+_ACCOUNT_DIGITS = 5
+
+
+def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
+    """The runs after each PIN word: through its paragraph and the next (a paragraph break is two or
+    more line breaks, real or escaped, with only whitespace between), at most _PIN_GAP characters of
+    content. One left-to-right walk: the content positions spent and the breaks passed are kept in queues
+    and a later word drops those before it, so each window ends where its own budget and breaks do and
+    no character is walked twice; a later word inside the walk looks again at the break it stopped on."""
+    from collections import deque
+
+    spans: List[Tuple[int, int]] = []
+    n, i = len(text), 0
+    spent: deque = deque()
+    breaks: deque = deque()
+    blank = in_break = (
+        False  # only whitespace since the last line break; inside a break's line breaks
+    )
+    for end in cue_ends:
+        if i < end:
+            i, blank, in_break = end, False, False
+            spent.clear()
+            breaks.clear()
+        else:
+            while spent and spent[0] < end:
+                spent.popleft()
+            while breaks and breaks[0] < end:
+                breaks.popleft()
+        while i < n and len(spent) < _PIN_GAP:
+            c = text[i]
+            esc = text[i + 1] if c == "\\" and i + 1 < n else ""
+            if c == "\n" or esc == "n":
+                if blank and not in_break:
+                    if breaks:  # a second break after the word: the next paragraph has ended
+                        break
+                    breaks.append(i)
+                    in_break = True
+                else:
+                    blank = True
+                i += 1 if c == "\n" else 2
+                continue
+            if c in _PIN_HSPACE or esc in ("t", "r"):
+                i += 1 if not esc else 2
+                continue
+            blank = in_break = False
+            if esc == "\\":
+                # an escaped backslash: two characters of content, and the next one starts a token
+                spent.append(i)
+                spent.append(i + 1)
+                i += 2
+                continue
+            if c in _PIN_FREE or c in _PIN_SEP_CHARS:
+                i += 1
+                continue
+            if "0" <= c <= "9":
+                m = _PIN_TAKE_AT.match(text, i)
+                if m:
+                    spans.append(m.span())
+                    i = m.end()
+                    continue
+                i += 1
+                continue
+            if c == "[" or esc == "u":
+                m = _PIN_HELD.match(text, i)
+                if m:
+                    i = m.end()
+                    continue
+            spent.append(i)
+            i += 1
+    return spans
+
+
+def _pin_escaped(text: str, k: int) -> bool:
+    """Whether text[k] follows an odd run of backslashes: an escape's letter, not a literal backslash's neighbour."""
+    b = k
+    while b > 0 and text[b - 1] == "\\":
+        b -= 1
+    return (k - b) % 2 == 1
+
+
+def _pin_before_runs(
+    text: str, cue_starts: List[int], held: List[Tuple[int, int]]
+) -> List[Tuple[int, int]]:
+    """The runs before each PIN word, back to the start of its paragraph, at most _PIN_GAP characters of
+    content, and never past the previous PIN word (whose own windows cover what lies after it): each
+    character is walked back at most once. held is _pin_free_spans' list, found from the start of the text, so
+    an escape's parity never depends on where a window starts."""
+    spans: List[Tuple[int, int]] = []
+    hstarts = [a for a, _ in held]
+    escape_at = {b: a for a, b in held if text[a] == "\\"}
+    lo = 0
+    for s in cue_starts:
+        j, spent, nl = s, 0, False
+        while j > lo and spent < _PIN_GAP:
+            c = text[j - 1]
+            esc = c in "nrt" and j - 2 >= lo and text[j - 2] == "\\" and _pin_escaped(text, j - 1)
+            if c == "\n" or (esc and c == "n"):
+                if nl:  # a paragraph break
+                    break
+                nl = True
+                j -= 2 if esc else 1
+                continue
+            if c in _PIN_HSPACE or esc:
+                j -= 2 if esc else 1
+                continue
+            nl = False
+            k = escape_at.get(j)
+            if k is not None and k >= lo:
+                j = k
+                continue
+            if c in _PIN_FREE or c in _PIN_SEP_CHARS or "0" <= c <= "9":
+                j -= 1
+                continue
+            if c == "]":
+                k = text.rfind("[", max(lo, j - 100), j)
+                if k >= 0 and _PIN_PLACEHOLDER.fullmatch(text, k, j):
+                    j = k
+                    continue
+            spent += 1
+            j -= 1
+        # digit groups in the window, none inside a placeholder ("[redacted vault acct-4821]") or an escape; a held
+        # span that starts before the window and ends inside it is still held
+        i0 = bisect.bisect_right(hstarts, j) - 1
+        if i0 < 0 or held[i0][1] <= j:
+            i0 += 1
+        spans += _pin_takes(text, j, s, held[i0 : bisect.bisect_left(hstarts, s)])
+        lo = s
+    return spans
+
+
+def _pin_takes(text: str, lo: int, hi: int, held: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """The takes in text[lo:hi], scanned only in the gaps between the held spans (sorted, inside [lo, hi)), so a
+    take never starts inside one nor runs into one ("\u20148821": 8821 is a take, 2014 is not)."""
+    out: List[Tuple[int, int]] = []
+    pos = lo
+    for a, b in held + [(hi, hi)]:
+        out.extend(m.span() for m in _PIN_TAKE_AT.finditer(text, pos, a))
+        pos = b
+    return out
+
+
+def _pin_word_start(text: str, x: int) -> bool:
+    """Whether a word may start at text[x]: after no letter, or after an escape whose backslash is not
+    itself escaped (an escaped line break or tab, or a JSON escape)."""
+    if x == 0 or not (text[x - 1].isascii() and (text[x - 1].isalpha() or text[x - 1] == "_")):
+        return True
+    if x >= 2 and text[x - 1] in "nrt" and text[x - 2] == "\\" and _pin_escaped(text, x - 1):
+        return True
+    # a JSON escape is "\\u" and four hex digits ("\\uA\\\\n" is not one, CodeRabbit on #812)
+    return (
+        x >= 6
+        and text[x - 6] == "\\"
+        and text[x - 5] == "u"
+        and all(c in "0123456789abcdefABCDEF" for c in text[x - 4 : x])
+        and _pin_escaped(text, x - 5)
+    )
+
+
+def _pin_matches(pattern: "re.Pattern[str]", text: str, held_end) -> List["re.Match[str]"]:
+    """pattern's matches at word starts and outside held spans, left to right without overlap. A match
+    rejected for starting inside a held span resumes at that span's end, and any other rejected match one
+    character on, so it never swallows a real match after it ("[redacted vault client] Account 12345",
+    CodeRabbit on #812)."""
+    out: List["re.Match[str]"] = []
+    pos, n = 0, len(text)
+    while pos <= n:
+        m = pattern.search(text, pos)
+        if m is None:
+            break
+        end = held_end(m.start())
+        if end is not None:
+            pos = max(end, m.start() + 1)
+        elif not _pin_word_start(text, m.start()):
+            pos = m.start() + 1
+        else:
+            out.append(m)
+            pos = max(m.end(), m.start() + 1)
+    return out
+
+
+def _pin_free_spans(text: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
+    """The held spans (placeholders, JSON escapes), and the takes outside them, each in one left-to-right scan:
+    what costs nothing anywhere in the pass."""
+    held = [m.span() for m in _PIN_HELD_SCAN.finditer(text) if m.group("pairs") is None]
+    return held, _pin_takes(text, 0, len(text), held)
+
+
+# an identifier: a hex token with a letter that is either the hash of a drawer reference ("drawer_<wing>_<room>_<hex>",
+# 12+ characters, any mix) or looks like a hash: 16+ characters whose digits and letters alternate, 3+ digit groups
+# and 3+ letter groups (a commit sha, a content hash). Its digits are part of it, never a PIN: a take is cut back to
+# what lies outside one, so an AAAK closet line's "→drawer_..." reference and a hash in prose near a PIN word stay
+# whole (CodeRabbit on #812, review 6502978925; Sen 19:53). A PIN glued into hex text that is neither
+# ("4821abcdefab2", "4821abcdefabcdef", "123456abcdef2", xreview r1 on #812) is taken. Bound: a PIN glued into a
+# 16+ character hex token that alternates as a hash does ("4821a1b2c3d4e5f6") is kept as an identifier. Tokens are
+# read on the view, with every escape it keeps blanked ("\n", "\t", "\\"), so those never join the token after them:
+# "\n98006c..." is a line break and a hash; an escape the view decodes is its character ("\u00a0" a space, so
+# "\u00a048214821" is a space and a PIN), and a token holding one is no identifier (xreview r5). A PIN glued to a word ("PIN
+# 4821abc", "PIN4821thankyou2") has letters that are not hex and is taken (CodeRabbit on #812 at 87ea9f73)
+_PIN_ID_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{12,}(?![A-Za-z0-9])")
+_PIN_ID_ESCAPE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|.)", re.S)
+_PIN_HEX = frozenset("0123456789abcdefABCDEF")
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+_HEX_LETTER_GROUP = re.compile(r"[A-Fa-f]+")
+# where a drawer reference's hash starts: right after "drawer_", its wing and room, and "_"
+_PIN_DRAWER_TAIL = re.compile(
+    r"(?<![A-Za-z0-9_])drawer_[A-Za-z0-9_]{0,80}?_(?=[0-9A-Fa-f]{12,}(?![A-Za-z0-9]))"
+)
+
+
+def _pin_identifiers(text: str, at: "List[int] | None" = None) -> List[Tuple[int, int]]:
+    """The identifiers' spans, sorted and disjoint. A drawer reference is one from "drawer_" through its hash, so
+    a digit in its wing or room ("drawer_diary_v2_<hash>", diary_ingest's ids) is part of it (CodeRabbit on #812,
+    review 6507376537). A token holding a character the view decoded from an escape (``at`` as :func:`_pin_view`
+    gives it) is none, and neither is a drawer prefix holding one: only an identifier written as itself keeps its
+    digits (xreview r5 on #812: "PIN 4821\\u0031a1b2c3d4e5f6" decoded to a hash that held the PIN; xreview r1 on
+    #818: "PIN drawer_a_b\\u005f4821abcdefab" decoded to a drawer reference)."""
+    plain = _PIN_ID_ESCAPE.sub(lambda m: " " * len(m.group()), text)
+    # the drawer prefixes and the tokens are each found in order, so each walks the decoded positions once (xreview
+    # r4 on #818)
+    tail_decoded = _pin_decoded_in_order(at) if at else None
+    tails = {
+        m.end(): m.start()
+        for m in _PIN_DRAWER_TAIL.finditer(plain)
+        if not (tail_decoded and tail_decoded(*m.span()))
+    }
+    token_decoded = _pin_decoded_in_order(at) if at else None
+    out: List[Tuple[int, int]] = []
+    for m in _PIN_ID_TOKEN.finditer(plain):
+        token = m.group()
+        if not (all(c in _PIN_HEX for c in token) and any(c.isalpha() for c in token)):
+            continue
+        if token_decoded and token_decoded(*m.span()):
+            continue
+        start = tails.get(m.start())
+        if start is None and (
+            len(token) >= 16
+            and len(_DIGIT_GROUP.findall(token)) >= 3
+            and len(_HEX_LETTER_GROUP.findall(token)) >= 3
+        ):
+            start = m.start()
+        if start is None:
+            continue
+        # a prefix may hold an identifier found before it: one span to the furthest end
+        while out and out[-1][1] > start:
+            start = min(start, out.pop()[0])
+        out.append((start, m.end()))
+    return out
+
+
+def _pin_outside(
+    text: str, a: int, e: int, ids: List[Tuple[int, int]], ends: List[int]
+) -> List[Tuple[int, int]]:
+    """The parts of the take text[a:e] outside every identifier, each cut to its first and last digit. ids are
+    sorted and disjoint and ends their ends, so the walk starts at the first identifier ending after a and stops
+    at the first starting at or after e: only the ones the take overlaps are looked at (CodeRabbit on #812)."""
+    pieces, pos = [], a
+    for k in range(bisect.bisect_right(ends, a), len(ids)):
+        lo, hi = ids[k]
+        if lo >= e:
+            break
+        pieces.append((pos, max(pos, lo)))
+        pos = max(pos, hi)
+    pieces.append((pos, e))
+    out = []
+    for x, y in pieces:
+        while x < y and not "0" <= text[x] <= "9":
+            x += 1
+        while y > x and not "0" <= text[y - 1] <= "9":
+            y -= 1
+        if x < y:
+            out.append((x, y))
+    return out
+
+
+# a JSON escape in a raw JSONL line spells its character: a digit "\u0034" or "\uFF14" (xreview r1 on #812), a letter
+# of a PIN word (xreview r4). An escaped backslash before it makes it a backslash and text (pairs are read first, so
+# parity decides)
+# a JSON escape, and a low surrogate after a high one: the pair is one character (an astral decimal digit such as
+# MATHEMATICAL BOLD DIGIT is written as two escapes in JSON)
+_PIN_DIGIT_ESCAPE_SCAN = re.compile(
+    r"(?P<pairs>(?:\\\\)+)|\\u(?P<hex>[0-9A-Fa-f]{4})"
+    r"(?:(?<=\\u[dD][89abAB][0-9A-Fa-f]{2})\\u(?P<lo>[dD][c-fC-F][0-9A-Fa-f]{2}))?"
+)
+# line and paragraph separators other than "\n" (Unicode's, and the ASCII control ones str.isspace counts): read as a
+# space, so they cost nothing and a run of them never pushes a PIN out of its window (xreview r2 on #812). Not as a
+# line break, so two of them never end a paragraph: a window runs on past them, which takes more, never less
+_PIN_OTHER_BREAKS = "\u2028\u2029\x85\v\f\x1c\x1d\x1e"
+_PIN_ASCII_BREAK = re.compile("[\v\f\x1c-\x1e]")
+
+
+def _pin_view(text: str, letters: bool = True) -> Tuple[str, List[int], List[int]]:
+    """The text the PIN pass reads: every decimal digit as its ASCII digit, at the same position (a fullwidth or
+    Arabic-Indic digit is one character either way), every line or paragraph separator but "\\n" as a space, and
+    every eligible Unicode escape (a "\\uXXXX" escape or a surrogate pair of them) as the one character it spells
+    (an astral one as its surrogate pair; a decimal digit as its ASCII digit), so every matcher reads what an
+    escape spells as it reads plain text (xreview r3 on #812: a digit and glue was a gap to the account run and the
+    reverse form; r4: an escaped "P" hid "PIN"). An escaped quote,
+    backslash or control character and a lone surrogate stay escapes, and a placeholder a decoded escape helped make
+    is no placeholder (:func:`_pin_unforge`). Returns the view and where it shifts: view index
+    ``i`` is text index ``i + shift[k]`` for the last ``k`` with ``at[k] <= i`` (none: ``i``), so a span found in
+    the view is cut from the text, and one ending on an escaped digit takes the whole escape (xreview r1 on #812:
+    "\u0034\u0038\u0032\u0031" and "４８２１" are a PIN). With ``letters`` false only an escape of a decimal digit is
+    decoded and only #812's length rule unforges (a bracket span too long as written): #812's view, every other
+    escape held whole (:func:`_redact_pin_prose` reads both)."""
+    if text.isascii() and "\\u" not in text and not _PIN_ASCII_BREAK.search(text):
+        return text, [], []
+    table = {ord(c): " " for c in _PIN_OTHER_BREAKS if c in text}
+    if not text.isascii():
+        table.update(
+            {
+                ord(c): str(unicodedata.decimal(c))
+                for c in set(text)
+                if not c.isascii() and c.isdecimal()
+            }
+        )
+    if table:
+        text = text.translate(table)
+    at: List[int] = []
+    shift: List[int] = []
+    if "\\u" in text:
+        parts, pos = [], 0
+        for m in _PIN_DIGIT_ESCAPE_SCAN.finditer(text):
+            if m.group("hex") is None:
+                continue
+            cp = int(m.group("hex"), 16)
+            if m.group("lo") is not None:
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (int(m.group("lo"), 16) - 0xDC00)
+            # an escape is the character it spells (xreview r4 on #812: an escaped "P" makes "PIN"), but not one
+            # that would change how the line reads: a lone surrogate, a quote, a backslash or a control character
+            # stays an escape, held whole as before
+            if (
+                0xD800 <= cp <= 0xDFFF
+                or cp in (0x22, 0x5C)
+                or unicodedata.category(chr(cp)) == "Cc"
+            ):
+                continue  # a lone surrogate, a quote, a backslash or any control character (C0, DEL, C1)
+            ch = chr(cp)
+            if not letters and not ch.isdecimal():
+                continue  # #812's view: an escape of anything but a decimal digit is held whole
+            if ch.isdecimal():
+                ch = str(unicodedata.decimal(ch))
+            elif ch in _PIN_OTHER_BREAKS:
+                ch = " "
+            a, b = m.span()
+            parts.append(text[pos:a])
+            parts.append(ch)
+            gone = (shift[-1] if shift else 0) + b - a - 1
+            at.append(a - (shift[-1] if shift else 0) + 1)
+            shift.append(gone)
+            pos = b
+        if at:
+            parts.append(text[pos:])
+            text = "".join(parts)
+            text = _pin_unforge(text, at, shift, letters)
+    return text, at, shift
+
+
+# what stands in the view for the "[" of a placeholder it must not hold: a character every walk charges as content, as
+# it does "["; and the longest placeholder written ("[redacted" and an 80-character label and "]")
+_PIN_UNFORGED = "\ufffd"
+_PIN_PLACEHOLDER_LEN = 90
+
+
+def _pin_decoded_in_order(at: List[int]):
+    """Whether view span [a, b) holds a character the view decoded from an escape (one sits at ``at[k] - 1``), for
+    spans asked in order of their starts: one cursor walks the decoded positions once, however many spans."""
+    d = 0
+
+    def decoded(a: int, b: int) -> bool:
+        nonlocal d
+        while d < len(at) and at[d] - 1 < a:
+            d += 1
+        return d < len(at) and at[d] - 1 < b
+
+    return decoded
+
+
+_PIN_OPEN = re.compile(r"\[")
+_PIN_CLOSE = re.compile(r"\]")
+
+
+def _pin_unforge(text: str, at: List[int], shift: List[int], letters: bool = True) -> str:
+    """The view with no placeholder it must not hold. A "[" is read as a plain character, at the same position, when the
+    span from it through the first "]" after it holds a decoded escape and either the view decodes letters or the
+    span is longer than _PIN_PLACEHOLDER_LEN as written. In #812's reading (digits only) a placeholder too long as
+    written is none however short its view (CodeRabbit on #812, review 6507376537: a label of 20 escaped digits is
+    146 characters written and 46 in the view, so the view held it and the PIN word in it was none; main holds
+    none). In the reading that decodes every eligible Unicode escape no placeholder a decoded escape helped make is
+    held, only one written as itself (xreview r5 on #812: "\\u005bredacted code 4821\\u005d" and "[\\u0072edacted
+    code 4821]" held the PIN). A placeholder match is such a span (its body holds no bracket), and an outer "["
+    reaching the same "]" holds the same decoded escape and is longer still, so it changes too (xreview r6 on #812:
+    with only the matches changed, "\\u005bredacted x \\u005bredacted code 4821]" lost its inner match and its outer
+    one then held the PIN). The cursors are linear: the brackets and the decoded positions are walked once each, in
+    order (xreview r2 on #818); in the digits-only reading each qualifying "[" also costs two binary searches of
+    ``at``, so that reading's bracket scan is O(n log n) at worst (xreview r6 on #818)."""
+    closes = [m.start() for m in _PIN_CLOSE.finditer(text)]
+    if not closes:
+        return text
+
+    def to_text(i: int) -> int:
+        k = bisect.bisect_right(at, i) - 1
+        return i if k < 0 else i + shift[k]
+
+    starts = []
+    k = d = 0
+    for m in _PIN_OPEN.finditer(text):
+        o = m.start()
+        while k < len(closes) and closes[k] <= o:
+            k += 1
+        if k == len(closes):
+            break
+        # the first decoded character at or after this "[" (one sits at at[d] - 1)
+        while d < len(at) and at[d] - 1 < o:
+            d += 1
+        if (
+            d < len(at)
+            and at[d] - 1 <= closes[k]
+            and (letters or to_text(closes[k] + 1) - to_text(o) > _PIN_PLACEHOLDER_LEN)
+        ):
+            starts.append(o)
+    if not starts:
+        return text
+    chars = list(text)
+    for i in starts:
+        chars[i] = _PIN_UNFORGED
+    return "".join(chars)
+
+
+def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int | None"]:
+    """Walk the content from a toward b as the windows count it (whitespace, line breaks, separators, digits,
+    the escapes the view holds and held spans cost nothing; an escaped backslash costs two). Returns the cost and, once it passes cap,
+    the index of the character that passed it (None if it never did before b)."""
+    cost, i, n = 0, a, len(text)
+    while i < b:
+        c = text[i]
+        if c == "\\" and i + 1 < n:
+            e = text[i + 1]
+            if e in "nrt":
+                i += 2
+                continue
+            if e == "\\":
+                cost += 2
+                if cost > cap:
+                    return cost, i
+                i += 2
+                continue
+        if c in "\\[":
+            end = held_end(i)
+            if end is not None:
+                i = end
+                continue
+        if (
+            c == "\n"
+            or c in _PIN_HSPACE
+            or c in _PIN_FREE
+            or c in _PIN_SEP_CHARS
+            or "0" <= c <= "9"
+        ):
+            i += 1
+            continue
+        cost += 1
+        if cost > cap:
+            return cost, i
+        i += 1
+    return cost, None
+
+
+def _pin_cost(text: str, a: int, b: int, cap: int, held_end) -> int:
+    """The content between a and b as the windows count it, stopping once it passes cap (xreview r1 on #812: the
+    account pairing counts as the windows do)."""
+    return _pin_walk(text, a, b, cap, held_end)[0]
+
+
+def _pin_reach(text: str, a: int, cap: int, held_end) -> int:
+    """How far the content from a stays within cap: ``_pin_cost(text, a, b, cap, held_end) <= cap`` exactly when
+    ``b <= _pin_reach(text, a, cap, held_end)``. The walk from a is the same for every b (b only ends it), so one
+    walk answers every b; the account pairing keeps one per cue instead of walking each account back through the
+    same free run (CI on e36a517c: 4000 accounts after 100,000 spaces took 58 s)."""
+    over = _pin_walk(text, a, len(text), cap, held_end)[1]
+    return len(text) if over is None else over
+
+
+# a JSONL line: one that starts with an object and ends with its close (prose that starts with "[" is prose)
+_PIN_JSONL_LINE = re.compile(r"[ \t]*\{")
+# what flips a JSON string's state: a quote; an escape is two characters and flips nothing
+_PIN_JSON_QUOTE = re.compile(r'\\.|"', re.S)
+_PIN_JSON_NUMBER_CHARS = frozenset("0123456789.+-eE")
+
+
+def _pin_replacements(text: str, merged: List[List[int]]) -> List[Tuple[int, int, str]]:
+    """Each span with what replaces it. In a JSONL line, a span outside every JSON string is a number (or several,
+    in an array): it is widened to the whole number and replaced by a quoted placeholder, so the line still parses
+    (xreview r1 on #812). One left-to-right scan of the quotes."""
+    out: List[Tuple[int, int, str]] = []
+    line_end, jsonl, pos, in_string = -1, False, 0, False
+    for start, end in merged:
+        if start > line_end:
+            line_start = text.rfind("\n", 0, start) + 1
+            nl = text.find("\n", start)
+            line_end = len(text) if nl < 0 else nl
+            jsonl = _PIN_JSONL_LINE.match(text, line_start) is not None and text[
+                line_start:line_end
+            ].rstrip(" \t\r").endswith("}")
+            pos, in_string = line_start, False
+        if jsonl:
+            for m in _PIN_JSON_QUOTE.finditer(text, pos, start):
+                if m.group() == '"':
+                    in_string = not in_string
+            pos = end
+            if not in_string:
+                # a span inside the last replacement joins it without walking the number again: each character
+                # is walked once, however many takes a number-looking run holds (xreview r3 on #812)
+                if out and start < out[-1][1]:
+                    start = out[-1][0]
+                    end = max(end, out[-1][1])
+                    out.pop()
+                else:
+                    # the last replacement ends at a character that is not part of a number (its own number's end,
+                    # or its string's closing quote), so this walk never enters it
+                    while start > 0 and text[start - 1] in _PIN_JSON_NUMBER_CHARS:
+                        start -= 1
+                while end < line_end and text[end] in _PIN_JSON_NUMBER_CHARS:
+                    end += 1
+                pos = end
+                out.append((start, end, '"' + CODE_PLACEHOLDER + '"'))
+                continue
+        out.append((start, end, CODE_PLACEHOLDER))
+    return out
+
+
+def _pin_text_spans(original: str, letters: bool) -> List[List[int]]:
+    """The spans one reading of the line takes, merged and in the text's positions (see :func:`_redact_pin_prose`)."""
+    text, at, shift = _pin_view(original, letters)
+    held, runs = _pin_free_spans(text)
+    # a PIN word inside a placeholder ("[redacted vault my-passcode]") is part of it
+    hstarts = [a for a, _ in held]
+
+    def held_end(x: int) -> "int | None":
+        k = bisect.bisect_right(hstarts, x) - 1
+        return held[k][1] if k >= 0 and x < held[k][1] else None
+
+    cue_matches = _pin_matches(_PIN_CUE, text, held_end)
+    if not cue_matches:
+        return []
+    cues = [m.start() for m in cue_matches]
+    spans = _pin_after_runs(text, [m.end() for m in cue_matches])
+    spans += _pin_before_runs(text, cues, held)
+    spans += [(a, e) for a, e in runs if _PIN_AFTER.match(text, e)]
+
+    def digits(a: int, b: int) -> int:
+        return sum(1 for c in text[a:b] if "0" <= c <= "9")
+
+    run_end = dict(runs)
+    accounts: List[Tuple[int, int, int, int]] = []  # (match start, run start, run end, match end)
+    # a label inside a placeholder ("[redacted vault client]") is part of it (CodeRabbit on #812)
+    for m in _pin_matches(_ACCOUNT_LABEL, text, held_end):
+        e = run_end.get(m.end())
+        if e is not None and digits(m.end(), e) >= _ACCOUNT_DIGITS:
+            accounts.append((m.start(), m.end(), e, e))
+    for a, e in runs:
+        if digits(a, e) >= _ACCOUNT_DIGITS:
+            m = _ACCOUNT_AFTER.match(text, e)
+            if m:
+                accounts.append((a, a, e, m.end()))
+    # an account pairs with the nearest PIN word on either side within _PIN_PAIR_REACH of content, counted as the
+    # windows count it (xreview r1 on #812: whitespace between them is free)
+    reach: Dict[int, int] = {}
+
+    def reach_from(cue: int) -> int:
+        if cue not in reach:
+            reach[cue] = _pin_reach(text, cue, _PIN_PAIR_REACH, held_end)
+        return reach[cue]
+
+    for ms, a, e, me in accounts:
+        k = bisect.bisect_left(cues, ms)
+        if (
+            (k < len(cues) and cues[k] < me)
+            or (k > 0 and ms <= reach_from(cues[k - 1]))
+            or (
+                k < len(cues)
+                and _pin_cost(text, me, cues[k], _PIN_PAIR_REACH, held_end) <= _PIN_PAIR_REACH
+            )
+        ):
+            spans.append((a, e))
+    ids = _pin_identifiers(text, at if letters else None)
+    if ids:
+        ends = [hi for _, hi in ids]
+        spans = [piece for a, e in spans for piece in _pin_outside(text, a, e, ids, ends)]
+    if not spans:
+        return []
+    # overlapping spans are one, to the furthest end (CodeRabbit on #809); then back to the text's positions, where
+    # a span ending on an escaped digit ends after the whole escape
+    merged: List[List[int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    if at:
+
+        def to_text(i: int) -> int:
+            k = bisect.bisect_right(at, i) - 1
+            return i if k < 0 else i + shift[k]
+
+        merged = [[to_text(a), to_text(e)] for a, e in merged]
+    return merged
+
+
+def _redact_pin_prose(original: str) -> str:
+    """Two readings of the line, and every span either takes. The first is #812's: an escape of a decimal digit is
+    its digit, every other escape is held whole and costs the windows nothing. The second, only for a line holding
+    a "\\u" escape, reads every eligible Unicode escape ("\\uXXXX" or a surrogate pair) as the character it spells
+    (a quote, backslash, control character or lone surrogate stays held; "\\/" and the other JSON escapes are not
+    decoded), so a PIN word or an account label written with an escaped letter is found (Flow 2b8610af); it
+    reads the line as the plain text it spells, a decoded letter costing what a letter does, and decoding makes no
+    held span (:func:`_pin_unforge`, :func:`_pin_identifiers`). So the pass takes everything #812's took (xreview
+    r1-r3 on #818: a decoded escape that hid a PIN word, used up a window or made an identifier is read the first
+    way too)."""
+    spans = _pin_text_spans(original, letters=False)
+    if "\\u" in original:
+        spans += _pin_text_spans(original, letters=True)
+    if not spans:
+        return original
+    merged: List[List[int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    out, pos = [], 0
+    for start, end, placeholder in _pin_replacements(original, merged):
+        out.append(original[pos:start])
+        out.append(placeholder)
+        pos = end
+    out.append(original[pos:])
     return "".join(out)
 
 
@@ -2830,6 +3631,8 @@ def _redact_value(value, skip_hex: bool = False):
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
 _PATH_FIELD = re.compile(r"source_file|source_path")
+# a drawer's source_key (mempalace.ids.source_key): kept verbatim, and only in that exact form (row c06dd30a)
+_SOURCE_KEY_VALUE = re.compile(r"[0-9a-f]{64}")
 # The byte-array exemption goes by value, not by key alone (post-merge review of #746): only a value that
 # reads as one path (absolute, home-relative or a drive letter, one line) keeps it. Any other value under
 # an identity key, a key literal written straight into source_file for one, goes through the byte pass.
@@ -2846,7 +3649,11 @@ def _redact_metadata(meta):
         return meta
     out = {}
     for k, v in meta.items():
-        if (
+        if k == "source_key" and isinstance(v, str) and _SOURCE_KEY_VALUE.fullmatch(v):
+            out[k] = (
+                v  # a sha256 of the path, set by the write boundary: no secret, and selects need it as is
+            )
+        elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
             and isinstance(v, str)
@@ -2859,6 +3666,14 @@ def _redact_metadata(meta):
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out
+
+
+def stored_identity(key: str, value: str) -> str:
+    """The value a write stores for metadata ``key`` (row c06dd30a): a path the boundary rewrites (a PIN cue in a
+    file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
+    reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815)."""
+    patterns()
+    return _redact_metadata({key: value})[key]
 
 
 def redact_metadatas(metadatas):

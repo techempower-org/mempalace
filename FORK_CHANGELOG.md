@@ -18,6 +18,244 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-26]
+
+
+### Fixed
+
+
+- **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
+  Flow da26f153 (c), row 04f8aa07. A city account number (8 digits) sat in
+  135 drawer runs as "license-<value>". The hash pass cut "license-<value>"
+  as one `[A-Za-z0-9_-]` token, and the prefix probe reaches only values of
+  10+ characters, so the listed value never matched. The pass now cuts each
+  write a fourth way, runs of letters, digits and `_` (`_HASH_ALNUM`), so a
+  listed value of 6+ characters between "-" marks is looked up on its own.
+  `_` still joins: an identifier holding a value (`<value>_suffix`,
+  `acct_<value>`) is left, as before. The list builder keeps its three cuts
+  (its note tokens are unchanged). Cost: one more regex pass per view; its
+  tokens are mostly the third cut's and are looked up once per call.
+
+  *Tests:* test_redact_vault_short_glued.py (red first at f1b25e78: 7 of 18); test_redact_vault_hashes.py's min-length equivalence covers the new cut
+  *Files:* `mempalace/redact.py`, `tests/test_redact_vault_short_glued.py`, `tests/test_redact_vault_hashes.py`
+
+
+## [2026-12-25]
+
+
+### Fixed
+
+
+- **escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder** ([`683546e`](https://github.com/techempower-org/mempalace/commit/683546e))
+  Split from #812 (Flow 2b8610af: the gap is on main). In a raw JSONL line the
+  prose PIN pass (redact-pin-every-digit) reads only an escape of a decimal
+  digit as its character; any other "\uXXXX" escape is held whole, so a PIN
+  word or an account label with an escaped letter ("\u0050IN: 4821",
+  "Account \u004Eo. 123456") was not found and its PIN and account stayed.
+  The pass now reads each line twice and takes every span either reading
+  takes. The first reading is #812's, unchanged. The second, only for a line
+  holding a `\u` escape, reads every eligible Unicode escape (`\uXXXX` or a
+  surrogate pair) as the character it spells (one that would change how the
+  line reads, a quote, backslash, control character or lone surrogate, stays
+  held; `\/` and the other JSON escapes are not decoded), so the label is found and its numbers are
+  taken; it reads the line as the plain text it spells, a decoded letter
+  costing a window what a letter does. So the pass takes everything #812's
+  takes, by construction (xreview r1-r3 on #818 found decoded escapes that
+  made an identifier, used up a window and hid a PIN word glued to a decoded
+  letter; each is taken by the first reading). The second reading makes no
+  held span from decoded escapes: a "[" is read as a plain character, at the
+  same position, when the span from it through the first "]" after it holds
+  a decoded character, so no placeholder whose brackets or letters came from
+  escapes holds a PIN ("\u005bredacted code 4821\u005d", "[\u0072edacted
+  code 4821]"), an outer "[" reaching the same "]" changes too
+  ("\u005bredacted x \u005bredacted code 4821]", xreview r6 on #812), and a
+  placeholder written as itself is still held, its digits kept; a token
+  holding a decoded character is no identifier, nor is a drawer reference
+  whose prefix holds one ("drawer_a_b\u005f4821abcdefab"). Bound: a PIN word
+  found only by the second reading (an escaped letter in it) has the window
+  plain text would give it, so decoded letters between it and its PIN count
+  as letters. Every control character stays held as its escape (C0, DEL and
+  C1, "\u0080" through "\u009f"), as in #812's view (xreview r4 on #818).
+  The drawer prefixes and the tokens each walk the decoded positions with
+  one cursor (xreview r4 on #818). Each reading costs what #812's pass
+  costs, n log n at worst: the first reading's bracket scan runs two binary
+  searches over the decoded positions per opening bracket that reaches a
+  closing one, as #812's does (xreview r5 on #818); a line with an escape is
+  read twice.
+
+  *Tests:* test_redact.py (red first at
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
+## [2026-12-24]
+
+
+### Fixed
+
+
+- **a PIN word takes every digit group on both sides of it, through the next paragraph** ([`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51))
+  The prose PIN pass (redact-pin-prose) is changed to a single model, after
+  two cross-model reviews kept finding the same secret in new layouts (an
+  account number before a paragraph break, a PIN read out digit by digit
+  before its label, one digit per table cell, line, backtick or bullet,
+  space-padded cells). A PIN word now takes what lies on both sides of it:
+  back to the start of its paragraph, and through its paragraph and the
+  next. Each side reads at most 160 characters of content (whitespace,
+  Unicode spaces and line or paragraph separators included, table punctuation, the characters a separator is
+  made of, digits, placeholders up to a 63-character vault label, and JSON
+  escapes in a raw JSONL line cost nothing, the same on both sides). Inside those windows every digit group is replaced, a single
+  digit included, so no layout between the digits matters. An account
+  number, a run of 5+ digits after an account, customer or client label
+  ("Account number:", "(Customer No.)", "Client ID") or before "is your
+  account number", is replaced only within 200 characters of content of a
+  PIN word, counted as the windows count content (whitespace free); alone
+  it is an order or bill number and stays. A "\uXXXX" escape of anything
+  but a decimal digit is held whole: never replaced, never cut into, and one step between an
+  account label and its number; an escaped backslash before it ("\\u4821")
+  makes it a backslash and text, whose digits are taken (parity decides, in
+  both walks and the account label). A PIN word or an account label starts a
+  word right after a JSON escape ("\u201cPIN: 4821", "\u" and four hex
+  digits), never right after a literal backslash's letters ("\\u201cPIN",
+  "a\\nPIN"); after a hex digit ("\\u2014PIN") it does, which takes more. The
+  reverse form ("4821 is your PIN") is also taken across a blank line, as the
+  explicit matcher before this change took it. Sync never prunes a drawer
+  whose stored source_file holds a redaction placeholder: the write boundary
+  redacts that path, so its absence on disk proves nothing, and the drawer is
+  kept and reported as unresolved. Digits are read as digits however they
+  are written: a fullwidth or other decimal digit, and in a raw JSONL line a
+  digit escape ("\u0034", "\uFF14"), which is replaced whole. In a JSONL
+  line (one that starts with "{" and ends with "}"), a take outside every
+  JSON string is a number: the whole number is replaced by a quoted
+  placeholder, so the line still parses. A digit group inside an identifier
+  (the hex hash of a drawer reference, `drawer_<wing>_<room>_<hex>`; or a hex
+  token of 16+ characters whose digits and letters alternate as a hash's do,
+  3+ groups of each: a commit sha, a content hash) is part of it and stays, so an AAAK closet line's drawer reference and a hash near a PIN
+  word are not cut into pieces; a run that reaches into one is cut back to the
+  part outside it. A drawer reference is protected from "drawer_" through its
+  hash, so a digit in its wing or room ("drawer_diary_v2_<hash>", the diary
+  ids) stays. Tokens are read with every escape the pass holds as a
+  boundary, so its characters never join the token after it (an escaped
+  digit is read as its digit and does: a PIN glued through one into a
+  hash-like token is kept, the bound below), and a PIN glued into a
+  token whose letters are not hex, or into hex text that is no hash
+  ("4821abcdefab2"), is taken. Bound: a PIN glued into a 16+ character hex
+  token that alternates as a hash does ("4821a1b2c3d4e5f6") is kept as an
+  identifier. A PIN word or an account label inside a
+  placeholder is part of it; a placeholder's 80-character label bound is
+  counted as written, so a label of escaped digits the pass reads shorter is
+  no placeholder when it is too long as written, as on main. The pass is its own fixed point: every check
+  reads the same before and after a group becomes a placeholder. Bound in
+  the safe direction: numbers in the paragraph after the PIN's go too
+  ("Rent is 1500."), and a short number beside a PIN word ("solder PIN 13 to
+  the header"); the paragraph after that, and a single digit outside every
+  window, stay. Near-linear: the forward windows are one walk and each
+  backward window stops at the previous PIN word; locating held spans and
+  identifiers adds O(n log n) bisects, and an account pairs through one
+  walk per PIN word, kept for every account after it, so a run of free
+  characters is walked once, not once per account (CI on e36a517c: 4000
+  accounts after 100,000 spaces took 58 s); in a JSONL line each number is
+  widened once, however many takes it holds (xreview r3 on #812).
+
+  *Tests:* test_redact.py (every finding of
+  *Files:* `mempalace/redact.py`, `mempalace/sync.py`, `tests/test_redact.py`, `tests/test_sync.py`
+
+
+- **each drawer keeps the sha256 of its source path; mining reaches only that file's rows** ([`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e))
+  The write boundary redacts metadata, source_file included, so a path whose
+  name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
+  operation that then selected by the path as the miner knows it missed those
+  rows: a failed mine left its first batches searchable, file_already_mined
+  never saw the file as mined (it was mined again every run), a re-mine kept
+  a shrunk file's obsolete tail, and the collision guard refused a re-mine of
+  the file (row c06dd30a; CodeRabbit on #812). Two paths can share one stored
+  form ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a stored form is no
+  identity (xreview r1-r2 on #815). One model (Sen 02:41): the write boundary
+  stores source_key = sha256 of the path as the miner knew it on every
+  drawer with a source_file (mempalace.ids.source_key), before redaction, and
+  redaction keeps a 64-hex source_key verbatim. A row's key comes from an
+  enclosing write that sent the row down as it arrives, same key and stored
+  path, when that write is on the same store (a backend's add calling its own
+  upsert) or on the collection wrapping it (EmbeddingCollection names its
+  backend as its write delegate; its write calling the backend's sees the
+  path already redacted); a write to any other store inherits nothing. The
+  store's key comes first: an upsert or update reads it for every row naming
+  a source_file whose owner no enclosing write has read, whatever path the
+  write gives it (a row's id comes from its file's path; an update, upsert or
+  rename_wing of rows read back carries their redacted path). An add reads
+  none, since no backend's add replaces a held row by itself (Chroma ignores
+  the id, postgres does nothing on conflict, sqlite_exact refuses it;
+  pgvector's and qdrant's add call their own upsert, which reads). Then the
+  enclosing write's key, then the row's own source_file. A row naming no
+  source_file gets no key: an update merges into the stored row and keeps
+  its key; an upsert on a replacing backend drops the path and the key
+  together, as main drops the path. The key a caller puts in its metadata is
+  always dropped, and a write whose metadatas do not line up with its ids
+  fails (xreview r3-r5 on #815).
+  The rebuild purge and the failed-mine cleanup of the sequential mine delete
+  where source_key is the file's key, then the rows under the literal path
+  with no key, by id, as main deletes them, every read first, so a failed
+  read deletes nothing; the postgres rebuild deletes the source's ids the
+  fresh chunks do not reuse, found the same two ways. The parallel mine path
+  has no failed-mine cleanup, on main as here (row 4edd1f72).
+  file_already_mined reads by literal source_key, then the literal path for
+  rows with no key; the project miner's prefetch shortcut reads by the stored
+  path and counts a row only when its key is the path's, or it has none,
+  so a file stored under a redacted form falls back to file_already_mined.
+  A row with no key under a path holding a redaction placeholder was written
+  before keys, and any file whose path redacts to it could own it, a file
+  literally named so included, and a legacy row read back and written again
+  under that path gets no key from it: no purge deletes it and no mined check counts
+  it; it is counted and logged by key prefix, never deleted by guess (xreview
+  r5 on #815). A keyless row under a plain path goes with that path, as main. The failed-mine
+  compensation first deletes the ids that run created (those absent before
+  their batch). The collision guard compares source_file in its stored form
+  (the drawer id is a hash of the real path, so two files never meet there).
+  Postgres indexes source_key. The stored-key read before a write finds nothing in a
+  collection not created yet (a new palace's first write on qdrant or pgvector). A
+  source adapter's unchanged-item check compares against the boundary's form, key
+  included, so an unchanged item is still not re-embedded. The 12 quarantined drawers
+  re-mine from #812's output.
+
+  *Tests:* test_redacted_source_path.py (36 tests — the stored path differs; every drawer stores the key of its path, the write boundary keys from the path it is given and a nested write keeps it, redaction keeps a source_key and only that; a failed mine removes the drawers it wrote, keeps a row stored before its batch, deletes by id when the path delete fails; a mined file is seen as mined by its own key; neither a read, a delete nor a rebuild by one path reaches another with the same stored form, nor a file named as another's stored form; a shrunk file, also in a redacted wing, loses its tail; an update, upsert, rename_wing or forged key keeps a row's owner; an unrelated write inside an outer write, the same id written to another store, or another store sent the enclosing write's very key and stored path, is keyed from its own path or keeps its own owner, while a write calling its own upsert passes the key down; an add over a held row (an add calling its own upsert) and an update naming no source keep the row's owner; metadatas that do not line up with ids fail the write; legacy keyless rows under a placeholder path survive a file named as that path and do not make it mined, also after an update or upsert of their read-back metadata; a partial update through a merging self upsert keeps the key; a later write with another plain path keeps a stored row's owner; the prefetch shortcut counts no other file's rows; a failed purge read deletes nothing; a failed re-mine leaves no mixed rows; a row without chunk_index goes with its source; legacy keyless rows under a redacted form are counted, never deleted; keyless rows under the literal path go on a re-mine as main; postgres indexes the key). test_miner.py, test_miner_single_file.py, test_mine_file_errors.py — the fakes that keyed a failing purge on a source_file delete key on the file's source_key. test_wing_split_metadata_merge.py, test_embeddinggemma2_repair.py expect the key on rows naming a source_file.
+  *Files:* `mempalace/backends/base.py`, `mempalace/backends/embedding_wrapper.py`, `mempalace/backends/judged.py`, `mempalace/backends/postgres.py`, `mempalace/collision_scan.py`, `mempalace/ids.py`, `mempalace/miner.py`, `mempalace/palace/mined.py`, `mempalace/redact.py`, `mempalace/sources/context.py`, `tests/test_embeddinggemma2_repair.py`, `tests/test_mine_file_errors.py`, `tests/test_miner.py`, `tests/test_miner_single_file.py`, `tests/test_redacted_source_path.py`, `tests/test_wing_split_metadata_merge.py`
+
+
+- **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))
+  A renewal notice read in a session printed a city account number and its PIN
+  as sentences. The PIN-name rule takes only an assignment ("PIN: 4821",
+  "pin=4821"), so both passed through (row f295c831). A new late pass,
+  _redact_pin_prose, takes:
+  - every 4+ digit run in the window after "PIN" or "Pin" (also "PIN No."/"PIN #"),
+    "PIN number"/"PIN code" or "passcode" (any case): the rest of the word's
+    paragraph, to a blank line (real or escaped) or 160 characters of content,
+    with whitespace, table punctuation, runs of 4+ digits and placeholders already
+    written free ("Your PIN for account 123456 is 4821", a table's
+    "| Account number | PIN |\n| --- | --- |\n| 123456 | 4821 |" with
+    separators of any width). A window that has taken no run since its word
+    crosses one paragraph break ("Your PIN is shown below.", a blank line,
+    "**4821**"). A run is 4+ digits with single spaces or hyphens, or 4+ single
+    digits read out with commas ("4, 8, 2, 1"; "1,500" is no run). A
+    placeholder hides nothing after it and counts as a run taken, so a second
+    pass sees the same window; each window spends its budget from its own PIN
+    word;
+  - a run before "is your PIN" (also across a real or escaped line break);
+  - an account number ("account", "acct", with number/no./#/id) of 5+ digits
+    within 24 characters (a period only after No, Nr, Num or Acct: "(Customer
+    No.)"), or before "is your account number", only when a PIN
+    word is within 200 characters either side (a bisect over the sorted PIN
+    words); alone it is an order or bill number and stays.
+  Only the digits are replaced, with "[redacted code]" and no hash. A lower-case
+  "pin" alone is left (a header pin). Bound in the safe direction: any 4+ digit
+  run in a PIN word's paragraph after it is replaced, electronics notes,
+  years and amounts included ("Connect PIN 1000 to ground", "Your PIN was
+  changed in 2024. Your rent is 1500 per month."). No quadratic scan: the
+  windows are one left-to-right walk and each reverse form starts only at a
+  digit run's first digit.
+
+  *Tests:* test_redact.py (PIN in prose in eight forms incl. a raw JSONL line; an account number beside a PIN in four forms; six leave-alone cases; an account number 200+ characters from a PIN word stays; xreview r1's bypasses — title-case Pin, real line breaks, a markdown table, a 33-character gap, a quoted JSONL value; xreview r2's — PIN No., wrapped reverse forms, an account number before its label; xreview r3's — an account-qualified PIN, a two-column table, a PIN after a placeholder; xreview r4's — a 53-character gap, 20-dash and 100-dash table separators, a padded table, a blank line ends the window; xreview r5's — a PIN below its notice after one or two blank lines (also escaped, also after an earlier PIN in the paragraph), Customer No. and Acct. No. labels, comma-spoken digits; an empty window crosses one break, not two; thousands separators are no run; dense PIN words do not stretch the window; six adversarial inputs under 10 s)
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 ## [2026-12-22]
 
 
@@ -135,6 +373,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source** ([`3262584`](https://github.com/techempower-org/mempalace/commit/3262584))
+  Drawers filed live (file_conversation_exchange, add_drawer, diary
+  writes) share a source_file and are each chunk 0. The union merger keys
+  a candidate on the resolved drawer id, full path and chunk index (fork
+  PR 731, upstream 83cb12ac), but the hybrid merger's graph arm and RRF
+  fusion still keyed on (source_file_full, chunk_index): a second live
+  drawer of one source was dropped from the graph arm and fused into the
+  first by RRF. The three sites now share one key, `_candidate_drawer_key`.
+  The graph arm reads the stored chunk row, so it resolves the parent id
+  the vector arm reports (_result_drawer_id) and its hits carry it as
+  drawer_id, as vector hits do; a chunk the vector arm already surfaced
+  is still not re-added, nor is a chunk a hit surfaced without a drawer
+  id: its path blocks the graph row, as on the union arm.
+
+  *Tests:* 9 cases (test_hybrid_graph_dedup.py), 4 red before the fix and 1 red against the shared key alone
+  *Files:* `mempalace/searcher/ranking.py`, `mempalace/searcher/candidates.py`, `mempalace/searcher/sqlite_bm25.py`, `tests/test_hybrid_graph_dedup.py`
 
 
 - **a key literal under source_file, source_path or an id is redacted unless the value is a path, and a conflicting quote tail never hides the next named byte array** ([`d156de0`](https://github.com/techempower-org/mempalace/commit/d156de0))

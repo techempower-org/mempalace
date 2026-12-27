@@ -109,14 +109,23 @@ def _merge_hybrid_candidates(
     # Collect existing dedup keys before graph expansion so we don't
     # re-add what BM25/vector already surfaced.
     def _dedup_key(entry):
-        full = entry.get("_source_file_full")
-        ci = entry.get("_chunk_index")
-        if full and ci is not None:
-            return (full, ci)
+        key = _candidate_drawer_key(entry)
+        if key is not None:
+            return key
         return entry.get("source_file") or entry.get("id")
 
     seen = {_dedup_key(h) for h in hits}
     seen_ids = {h.get("id") for h in hits if h.get("id")}
+    # A hit that names no drawer id keys on (path, chunk); a graph row for
+    # the same chunk carries a resolved id and so a different key. Its path
+    # blocks the row, as on the union arm (xreview 731 r2 2).
+    paths_no_id = {
+        (h.get("_source_file_full"), h.get("_chunk_index"))
+        for h in hits
+        if not h.get("drawer_id")
+        and h.get("_source_file_full")
+        and h.get("_chunk_index") is not None
+    }
 
     # Step 2: vector-seeded graph expansion. Use top-5 vector hits (those
     # with a real distance, not distance=None BM25-only entries).
@@ -174,13 +183,26 @@ def _merge_hybrid_candidates(
         if tags and not metadata_matches_all_tags(metadata, normalise_tags(tags)):
             continue  # graph-surfaced drawers obey the tag filter too
         full_source = (metadata or {}).get("source_file", "") or ""
-        entry_key = (full_source, (metadata or {}).get("chunk_index"))
-        if entry_key in seen or drawer_id in seen_ids:
+        chunk_index = (metadata or {}).get("chunk_index")
+        # The row is the stored chunk; report the resolved drawer id the
+        # vector arm reports, so the shared key matches a chunk the vector
+        # arm already surfaced and keeps a second live-filed drawer of one
+        # source. A legacy row without a chunk index keeps its path key.
+        resolved_id = _result_drawer_id(metadata, drawer_id)
+        entry_key = _candidate_drawer_key(
+            {
+                "drawer_id": resolved_id,
+                "_source_file_full": full_source,
+                "_chunk_index": chunk_index,
+            }
+        ) or (full_source, chunk_index)
+        if entry_key in seen or drawer_id in seen_ids or (full_source, chunk_index) in paths_no_id:
             continue
         # Determine which graph channel surfaced this for trace purposes
         via = "graph_seeded" if drawer_id in seed_expanded else "graph_ner"
         hit = {
             "id": drawer_id,
+            "drawer_id": resolved_id,
             "text": document,
             "wing": drawer_wing,
             "room": drawer_room,
@@ -194,7 +216,7 @@ def _merge_hybrid_candidates(
             "bm25_score": 0.0,
             "matched_via": via,
             "_source_file_full": full_source,
-            "_chunk_index": (metadata or {}).get("chunk_index"),
+            "_chunk_index": chunk_index,
         }
         # The date window applies to every candidate source (upstream #463):
         # graph expansion must not smuggle in out-of-window drawers either.

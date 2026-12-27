@@ -53,7 +53,7 @@ _WARNED_NO_SOURCE_FILE_INDEX: set = set()
 # lookup (searcher/query.py _PARENT_ID_KEYS), which asks for ids that are missing by construction, so without an
 # index it walked the primary key over every row until the statement timeout (2026-11-21: 104 cancellations in 24 h,
 # a 64.7 s search).
-LOOKUP_INDEX_KEYS = ("source_file", "parent_drawer_id", "parent_entry_id")
+LOOKUP_INDEX_KEYS = ("source_file", "parent_drawer_id", "parent_entry_id", "source_key")
 # Lookup keys whose index is ((metadata->>'<key>'), id) instead of the expression alone. get() orders every limited
 # read by id (`= %s ORDER BY id LIMIT n`), and a source_file value can hold tens of thousands of rows; with the
 # expression alone the planner priced a primary-key walk with a filter for the most common values, as if their

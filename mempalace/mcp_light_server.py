@@ -37,6 +37,22 @@ from .query_parser import (  # noqa: E402
 )
 from . import mcp_server  # noqa: E402
 
+# A first import of mcp_server just now ran under our redirect: it saved
+# sys.stderr as its _REAL_STDOUT and dup'd fd 1, which already points at
+# stderr. Left alone, any later mcp_server._restore_stdout() (the CLI's
+# _import_mcp_server repair calls it) would "restore" stdout to stderr.
+# Hand it our real stream now, and close its dup of stderr, rather than
+# waiting for main() (see _restore_stdout below). An mcp_server imported
+# before us saved a real stream and is left as it is.
+if mcp_server._REAL_STDOUT is sys.stderr:
+    mcp_server._REAL_STDOUT = _REAL_STDOUT
+    if mcp_server._REAL_STDOUT_FD is not None:
+        try:
+            os.close(mcp_server._REAL_STDOUT_FD)
+        except OSError:
+            pass
+        mcp_server._REAL_STDOUT_FD = None
+
 import inspect  # noqa: E402
 
 logger = logging.getLogger("mempalace_mcp_light")

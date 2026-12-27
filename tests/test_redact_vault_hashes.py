@@ -740,7 +740,9 @@ def test_min_length_token_runs_give_the_same_spans_as_plain_runs(_config):
     hp = _hash_pass()
     suffix = "{%d,}" % R._HASH_MIN
     assert all(r.pattern.endswith(suffix) for r in R._HASH_TOKENS)
+    assert R._HASH_ALNUM.pattern.endswith(suffix)
     plain = tuple(re.compile(r.pattern[: -len(suffix)] + "+") for r in R._HASH_TOKENS)
+    alnum, plain_alnum = R._HASH_ALNUM, re.compile(R._HASH_ALNUM.pattern[: -len(suffix)] + "+")
     rng = random.Random(49)
     alphabet = "ab1_-.!?:=@/\\ \n\"',;()[]{}<>|`" + PLAIN[:4]
     pieces = [PLAIN, SHORT, N_PLAIN, "\\n", "\\\\", "[redacted vault listed]"]
@@ -751,11 +753,11 @@ def test_min_length_token_runs_give_the_same_spans_as_plain_runs(_config):
             for _ in range(rng.randint(0, 120))
         )
         new = hp.spans(text)
-        R._HASH_TOKENS = plain
+        R._HASH_TOKENS, R._HASH_ALNUM = plain, plain_alnum
         try:
             old = hp.spans(text)
         finally:
-            R._HASH_TOKENS = tokens
+            R._HASH_TOKENS, R._HASH_ALNUM = tokens, alnum
         assert new == old, text
         with_spans += bool(new)
     assert with_spans > 100  # the texts do reach listed values
