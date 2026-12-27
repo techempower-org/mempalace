@@ -7,6 +7,8 @@ long been installed.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from mempalace.knowledge_graph_age import KnowledgeGraphAGE
@@ -75,6 +77,28 @@ def test_duplicates_still_block_the_index():
     kg = _kg({TABLE: (1,), INDEX: None, COUNT: (3,)})
     kg._ensure_drawer_unique_index()
     assert not any("CREATE UNIQUE INDEX" in q for q in kg._conn.cur.executed)
+
+
+def test_duplicates_blocking_the_index_are_logged_as_a_warning(caplog):
+    """No later setup builds the index until someone dedups, so the skip must
+    be visible at the default level and say what to do."""
+    kg = _kg({TABLE: (1,), INDEX: None, COUNT: (3,)})
+    with caplog.at_level(logging.DEBUG, logger="mempalace.knowledge_graph_age"):
+        kg._ensure_drawer_unique_index()
+    [rec] = [r for r in caplog.records if "duplicate" in r.getMessage()]
+    assert rec.levelno == logging.WARNING
+    msg = rec.getMessage()
+    assert kg.GRAPH_NAME in msg
+    assert "3 duplicate" in msg
+    assert "dedup" in msg and "rerun" in msg
+
+
+def test_a_missing_drawer_table_logs_no_warning(caplog):
+    """A new graph has no Drawer table yet: normal, nothing for an operator."""
+    kg = _kg({TABLE: None})
+    with caplog.at_level(logging.DEBUG, logger="mempalace.knowledge_graph_age"):
+        kg._ensure_drawer_unique_index()
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_no_drawer_table_does_nothing():
