@@ -1046,7 +1046,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
-- **opt-in KG extraction through a gateway, with hard spend caps, pacing, a kill switch and exclusions** (`HEAD` — pending resolution)
+- **opt-in KG extraction through a gateway, with hard spend caps, pacing, a kill switch and exclusions** ([`404445d`](https://github.com/techempower-org/mempalace/commit/404445d))
   mempalace-kg-gateway (mempalace/kg_gateway_runner.py) drains the
   extraction queue through a gateway model instead of a local one. It claims
   only rows queued at or after a configured cutoff, newest first. Each drawer
@@ -1070,7 +1070,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   across restarts. A parse failure is retried once, then the drawer is
   skipped and counted, with nothing written. Each attempt's edges and the
   queue row's completion (conditional on the claim) commit in one
-  transaction, so an edge never stands without its completion. A failed
+  transaction, so an attempt's edges never commit without its completion
+  (a later re-mine can clear the completion while the edges stay). A failed
   triple write (a database error) rolls the attempt back and never completes
   the row: it is held for the claim lease, then claimed again; the third
   failed attempt completes it as gw:write_failed, not remembered, so a
@@ -1094,15 +1095,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a call.
   The retry count rides on the queue row. A commit whose outcome is unknown
   is read back and settled, and the runner claims nothing until it is; a
-  restart needs no record of it (the row is done with its edges or
-  unfinished with none).
+  restart needs no record of it (unless a re-mine re-queued it meanwhile,
+  the row is done with its edges or unfinished with none from that
+  attempt).
   A rollback commit is database-wide: it takes the extractor tag's advisory
   lock exclusive (every runner holds it shared), re-queues the drawers it
   emptied as gw:rolled_back (never skipped as unchanged) and records its time
   per tag, which a runner with another state dir reads at start to forget its
-  records. A call billed above its reservation stops the runner (exit 3).
+  records. A runner whose lock connection alone is lost is fenced in the
+  database: each completing transaction (an extraction, or an unchanged-text
+  skip) takes the tag's lock shared for itself and checks the rollback time
+  it read at start, so after a rollback it was not stopped for it writes
+  nothing and exits 3. A committed rollback reports the edges it deleted, not
+  the drawers. A call billed above its reservation stops the runner (exit 3)
+  through one latch shared by the workers, checked before every admission
+  and send, so no call (a parse retry included) goes out after it, and
+  it decides the exit even beside another worker's cap stop or a failed
+  release (every row's release is tried), an interrupt after it, an
+  unwritable stop record or a failing close. A tag's
+  rollback time only moves forward, so the fence never mistakes a new
+  rollback for the one a runner read. A stop the unit must not restart
+  after replaces a restartable one on the latch, and every stop is latched
+  before its ledger settle. The runner claims, and counts as pending, only
+  rows with no error or one of its own (gw:), so the local worker's retry
+  (which moves queued_at to now) never makes a backlog row claimable.
 
-  *Tests:* 187 (test_kg_gateway_runner.py 185, test_kg_gateway_runner_live.py 2)
+  *Tests:* 215 (test_kg_gateway_runner.py 210, test_kg_gateway_runner_live.py 5)
   *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 
