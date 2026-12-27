@@ -469,3 +469,32 @@ def test_only_the_rows_still_as_they_were_read_go_on_a_backend_whose_delete_igno
     restore = palace.wrap(get=get)
     assert palace.add(size=1600)["success"] is True and raced
     assert palace.rows(did) == chunks(7) and palace.text(did) == WORDS
+
+
+def test_a_chunk_encoding_repair_changed_in_a_torn_group_is_kept(palace, tmp_path):
+    """The text holds one passage clean and as mojibake, so a repaired chunk is also a piece of the first
+    text. The rows of a torn group are judged one by one: only the stamp tells that chunk from an old copy."""
+    from mempalace.encoding_repair import repair_collection
+
+    clean = " ".join(f"café{i}" for i in range(260))
+    # Clean twice: the chunk across the seam repairs to words that follow each other in the clean half too.
+    text = " ".join([clean, clean, clean.replace("é", "Ã©")])
+    did = palace.add(text, size=800)["drawer_id"]
+    changed = []
+    report = repair_collection(
+        palace.col,
+        apply=True,
+        backup_path=tmp_path / "backup.jsonl",
+        on_change=lambda rid, _before, after: changed.append((rid, after)),
+    )
+    assert report["updated"] == len(changed) > 1
+    assert all(after in text for _rid, after in changed), "each repaired chunk must read as a copy"
+    assert f"{did}_chunk_000001" not in dict(changed)
+
+    palace.col.delete(ids=[f"{did}_chunk_000001"])
+    stored = palace.col.get(include=["documents"])
+    assert palace.add(text, size=800).get("reason") == "already_exists"
+    after = palace.col.get(include=["documents"])
+    assert dict(zip(after["ids"], after["documents"])) == dict(
+        zip(stored["ids"], stored["documents"])
+    )

@@ -2,6 +2,7 @@ import json
 import os
 import stat
 import unicodedata
+from datetime import datetime, timezone
 
 import pytest
 
@@ -296,6 +297,7 @@ class FakeCollection:
     ):
         self.ids = [f"drawer-{index}" for index in range(len(documents))]
         self.documents = list(documents)
+        self.metadatas = [{} for _ in documents]
         self.updates = []
 
     def get(
@@ -319,6 +321,7 @@ class FakeCollection:
         *,
         ids,
         documents,
+        metadatas=None,
     ):
         self.updates.append(
             {
@@ -334,6 +337,9 @@ class FakeCollection:
             documents,
         ):
             self.documents[positions[drawer_id]] = document
+
+        for drawer_id, metadata in zip(ids, metadatas or []):
+            self.metadatas[positions[drawer_id]].update(metadata)
 
 
 def test_dry_run_flags_only_damaged_documents():
@@ -397,6 +403,7 @@ def test_apply_writes_backup_before_update(
             *,
             ids,
             documents,
+            metadatas=None,
         ):
             lines = backup.read_text(encoding="utf-8").splitlines()
 
@@ -409,6 +416,7 @@ def test_apply_writes_backup_before_update(
             super().update(
                 ids=ids,
                 documents=documents,
+                metadatas=metadatas,
             )
 
     collection = BackupCheckingCollection(["cafÃ©"])
@@ -426,6 +434,36 @@ def test_apply_writes_backup_before_update(
     if os.name != "nt":
         mode = stat.S_IMODE(backup.stat().st_mode)
         assert mode & 0o077 == 0
+
+
+def test_apply_stamps_the_rows_it_changes_and_keeps_their_other_metadata(tmp_path):
+    from mempalace.palace import get_collection
+
+    filed = "2026-01-01T00:00:00"
+    meta = {"wing": "w", "room": "r", "filed_at": filed, "last_modified": filed}
+    collection = get_collection(str(tmp_path / "palace"))
+    collection.upsert(
+        ids=["damaged", "clean"],
+        documents=["cafÃ©", "café"],
+        metadatas=[dict(meta), dict(meta)],
+    )
+
+    repair_collection(collection, page_size=1, backup_path=tmp_path / "dry.jsonl")
+    got = collection.get(ids=["damaged"], include=["metadatas"])
+    assert got["metadatas"][0]["last_modified"] == filed, "a dry run writes nothing"
+
+    repair_collection(collection, apply=True, page_size=1, backup_path=tmp_path / "b.jsonl")
+    got = collection.get(ids=["damaged", "clean"], include=["metadatas"])
+    after = dict(zip(got["ids"], got["metadatas"]))
+    assert after["damaged"]["last_modified"] != filed
+    stamp = datetime.fromisoformat(after["damaged"]["last_modified"])
+    assert abs((datetime.now(timezone.utc) - stamp).total_seconds()) < 600
+    assert {k: after["damaged"][k] for k in ("wing", "room", "filed_at")} == {
+        "wing": "w",
+        "room": "r",
+        "filed_at": filed,
+    }
+    assert after["clean"]["last_modified"] == filed, "a row it did not change keeps its time"
 
 
 def test_apply_refuses_to_overwrite_existing_backup(
