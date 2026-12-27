@@ -3721,14 +3721,18 @@ _ID_FIELD = re.compile(
 # a lower-case letter starts a new word there ("secretArn", "tokenIssued", "authOrigin"). Each is told by the letters
 # after it ("ary", "ize", "or" but not "orize" or "origin"), so "SECRETARN" and "TOKENISSUED" are not taken for them.
 # "Or" is one capital in odd casing, not the end of a lower-case "author", so "AUTHOrIZATION" is no author's either.
-# No new word may start inside those letters: "TOKENIsActive" and "SECRETAriaLabel" are "is active" and "aria label".
+# No new word may start anywhere inside such a word: "TOKENIsActive" and "SECRETAriaLabel" are "is active" and "aria
+# label", and "AUTHoR" is no author.
 # palace-daemon's CHECK secret-drawers reads this name: keep it one compiled pattern.
-_SAME_WORD = r"(?:(?<![a-z])|(?![A-Z]))"  # no new word starts here
+_S = r"(?-i:(?<![a-z])|(?![A-Z]))"  # the same word goes on: no capital after a lower-case letter
+_ONLY_STARTS_LIKE_ONE = (
+    rf"(?i:{_S.join('author')}(?-i:(?!(?:(?<![a-z]{{2}})|(?![A-Z]))(?i:i[gsz])))"
+    rf"|{_S.join('tokeni')}{_S}[sz]{_S}[aei]"
+    rf"|{_S.join('secretar')}{_S}(?:y|i{_S}e|i{_S}a{_S}[lt]))"
+)
 _CREDENTIAL_KEY = re.compile(
     r"(?i:webhook|passw|passphrase|credential|bearer|(?:api|private|access)[-_]?key)"
-    rf"|(?i:secret)(?!{_SAME_WORD}(?i:ar){_SAME_WORD}(?:(?i:y|ie)|(?i:ia){_SAME_WORD}(?i:[lt])))"
-    rf"|(?i:token)(?!{_SAME_WORD}(?i:i[sz]){_SAME_WORD}(?i:[aei]))"
-    rf"|(?i:auth)(?!{_SAME_WORD}(?i:or)(?!(?:(?<![a-z]{{2}})|(?![A-Z]))(?i:i[gsz])))"
+    rf"|(?!{_ONLY_STARTS_LIKE_ONE})(?i:secret|token|auth)"
 )
 _ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its digests
 
