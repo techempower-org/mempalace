@@ -78,3 +78,66 @@ def test_a_file_that_became_a_link_out_of_the_project_is_not_read(
     text, _ = _documents(palace)
     assert "head line 0" in text  # the mine ran
     assert "outside text" not in text
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW on this platform")
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_file_that_became_a_link_inside_the_project_is_not_read(project, monkeypatch, workers):
+    """The link's target is in the project, so only O_NOFOLLOW stops it: the root check lets it through."""
+    root, source, palace = project
+    (root / "other.md").write_text(HEAD)
+    skipped = root / "hidden.bin"
+    skipped.write_text("the hidden text names the zebra crossing\n" * 20)
+    real_scan = miner.scan_project
+
+    def scan_then_swap(*args, **kwargs):
+        files = real_scan(*args, **kwargs)
+        names = {f.name for f in files}
+        assert source.name in names and skipped.name not in names
+        source.unlink()
+        source.symlink_to(skipped)
+        return files
+
+    monkeypatch.setattr(miner, "scan_project", scan_then_swap)
+    miner.mine(str(root), str(palace), workers=workers)
+    text, _ = _documents(palace)
+    assert "head line 0" in text  # the mine ran
+    assert "hidden text" not in text
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_the_stamp_is_taken_before_the_read(project, monkeypatch, workers):
+    """An append as soon as the read has returned: a stat after the read would stamp it as mined."""
+    root, source, palace = project
+    real_fdopen = os.fdopen
+    appended = []
+
+    def fdopen(fd, *args, **kwargs):
+        fh = real_fdopen(fd, *args, **kwargs)
+        if not appended and os.path.samestat(os.fstat(fd), os.stat(source)):
+            real_read = fh.read
+
+            def read_then_append(*a):
+                content = real_read(*a)
+                if not appended:
+                    appended.append(True)
+                    with open(source, "a") as out:
+                        out.write(TAIL)
+                    os.utime(source, (1_700_000_999, 1_700_000_999))
+                return content
+
+            fh.read = read_then_append
+        return fh
+
+    with monkeypatch.context() as during:
+        during.setattr(os, "fdopen", fdopen)
+        miner.mine(str(root), str(palace), workers=workers)
+    assert appended
+    text, mtimes = _documents(palace)
+    assert "head line 0" in text and TAIL.strip() not in text  # the append came after the read
+    assert mtimes == {1_700_000_000}
+
+    miner.mine(str(root), str(palace), workers=workers)
+    text, mtimes = _documents(palace)
+    assert TAIL.strip() in text
+    assert mtimes == {1_700_000_999}
