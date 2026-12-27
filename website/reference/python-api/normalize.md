@@ -90,7 +90,9 @@ def collect_user_messages()
 
 Collect every user message text that :func:`_messages_to_transcript`
 renders inside the block, after spellcheck, exactly as it stands in the
-transcript minus the leading ``> `` marker.
+transcript minus the leading ``> `` marker. A user turn the harness wrote
+(a compaction summary, a skill's or command's body) is rendered but not
+collected.
 
 A format with no role record (a plain ``>``-quoted text file) leaves the
 list empty with ``had_roles`` False.

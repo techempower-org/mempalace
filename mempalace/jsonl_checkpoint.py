@@ -11,7 +11,8 @@ What is stored is a function of the file's bytes, at a byte offset that
 ends on a line feed: the transcript of the blocks that can no longer change
 (every block but the last; see ``normalize._final_block_start``) as pieces,
 the :class:`~mempalace.normalize._ClaudeCodeFold` state of the last block
-(its one or two messages, and tool_use_map), and the newest ``timestamp``.
+(its one or two messages, which of them the harness wrote, and
+tool_use_map), and the newest ``timestamp``.
 Nothing about the palace is in it, so a mine that fails after the read leaves
 a checkpoint that is still true, and the drawer reconcile in
 ``convo_miner._file_chunks_locked`` is unchanged.
@@ -158,7 +159,7 @@ SCRUB_LOCK_TIMEOUT_S = 5.0
 _WINDOW = 4096
 _INNER_WINDOWS = 7
 _MAGIC = b"MPCK3\n"
-_KINDS = ("u", "l")
+_KINDS = ("u", "h", "l")
 _MAC_HEX = 64
 _KEY_NAME = "checkpoint.key"
 _KEY_BYTES = 32
@@ -635,6 +636,8 @@ def _valid_header(rec) -> bool:
             and (rec["latest"] is None or isinstance(rec["latest"], str))
             and isinstance(rec["open"], list)
             and len(rec["open"]) <= 2
+            and isinstance(rec["open_harness"], list)
+            and all(_is_int(i) and 0 <= i < len(rec["open"]) for i in rec["open_harness"])
             and isinstance(rec["tool_use_map"], list)
             and isinstance(rec["pieces"], list)
         ):
@@ -658,13 +661,13 @@ def _valid_header(rec) -> bool:
             ):
                 return False
         for item in rec["pieces"]:
-            # a user piece is a message's text, never empty
+            # a user or harness piece is a message's text, never empty
             if not (
                 isinstance(item, list)
                 and len(item) == 2
                 and item[0] in _KINDS
                 and _is_int(item[1])
-                and item[1] >= (1 if item[0] == "u" else 0)
+                and item[1] >= (0 if item[0] == "l" else 1)
             ):
                 return False
     except (KeyError, TypeError):
@@ -743,6 +746,7 @@ def _load(
         verbatim=verbatim,
         messages=[(role, text) for role, text in rec["open"]],
         tool_use_map={k: v for k, v in rec["tool_use_map"]},
+        harness=rec["open_harness"],
     )
     return fold, pieces, _TimestampFold(rec["latest"]), offset
 
@@ -799,10 +803,22 @@ def _utf8_len(text: str) -> int:
 
 
 def _save(
-    dfd, source_file, verbatim, st, fd, offset, pieces, open_messages, tool_use_map, latest, now
+    dfd,
+    source_file,
+    verbatim,
+    st,
+    fd,
+    offset,
+    pieces,
+    open_messages,
+    open_harness,
+    tool_use_map,
+    latest,
+    now,
 ) -> bool:
     """Publish the state at ``offset``: the closed blocks' ``pieces`` and the
-    last block's ``open_messages``. Called under the transcript's lock;
+    last block's ``open_messages`` (``open_harness``: the indexes of those the
+    harness wrote). Called under the transcript's lock;
     returns False (nothing written) when the path no longer names the inode
     that was read. Written as a stream, a piece at a time."""
     try:
@@ -827,6 +843,7 @@ def _save(
         "saved_at": now,
         "latest": latest,
         "open": [[role, text] for role, text in open_messages],
+        "open_harness": open_harness,
         "tool_use_map": [[k, v] for k, v in tool_use_map.items()],
         "pieces": [[kind, _utf8_len(text)] for kind, text in pieces],
     }
@@ -1023,6 +1040,7 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_
 
     # the state at complete_end (the messages are immutable tuples)
     messages, tool_use_map, latest = list(fold.messages), dict(fold.tool_use_map), tsfold.latest
+    harness = set(fold.harness)
     if partial:
         _feed_line(fold, tsfold, partial, at_start=complete_end == 0)
     if not prefix and len(fold.messages) < 2:
@@ -1033,7 +1051,7 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_
     # them held three transcripts at once: the stored text, the rendered text and the join; #759 r1).
     # A save takes them in a second pass from the checkpoint, unchanged under the lock held here.
     stored = len(prefix)
-    pieces = prefix + _normalize._transcript_pieces(fold.messages)
+    pieces = prefix + _normalize._transcript_pieces(fold.messages, harness=fold.harness)
     prefix = None
     transcript = _normalize._render_pieces_draining(pieces)
     saved = False
@@ -1049,7 +1067,7 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_
             # Not expected under the lock; a read in full next time costs time, not data.
             logger.warning("mine checkpoint: the stored pieces could not be read again; not saved")
             return (transcript, tsfold.latest), cut_early, False
-        closed = prefix + _normalize._transcript_pieces(messages[:cut], last=False)
+        closed = prefix + _normalize._transcript_pieces(messages[:cut], False, harness)
         prefix = None
         try:
             # _save says False, without raising, when it published nothing (the path no longer names the
@@ -1063,6 +1081,7 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_
                 complete_end,
                 closed,
                 messages[cut:],
+                sorted(i - cut for i in harness if i >= cut),
                 tool_use_map,
                 latest,
                 now,

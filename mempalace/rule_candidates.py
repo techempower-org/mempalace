@@ -17,11 +17,18 @@ apart, and an assistant blockquote starts with ``>`` without being the
 user's. A format with no role record (a plain ``>``-quoted text file) falls
 back to the ``>`` lines of the chunks.
 
+The list is a prompt for a review, not a capture of the rules: the check is a
+handful of words, so it lists lines that are no rule ("never mind") and misses
+a rule phrased without them ("please stop announcing progress").
+
 Nothing here touches the palace: the list is a local markdown file, and any
 failure is logged and swallowed so it can never fail a mine. The file holds no
 more than the shared palace does: a line is listed as its drawer stores it,
 with secrets redacted (:mod:`mempalace.redact`), a line with any part in a
-private drawer is not listed, and only the owner can read the lists.
+private drawer is not listed, and only the owner can read the lists (their
+directory is made 0700 and the files written are 0600, also when they exist).
+It is not filtered by wing: a consumer that sends a list to a cloud model must
+apply the knowledge-graph runner's skip wings and private path prefixes itself.
 
 Environment:
 
@@ -77,7 +84,9 @@ def _reads_as_rule(text: str) -> bool:
     """Whether one line of the user's reads as a standing rule.
 
     Harness-injected turns (``<task-notification>``, ``<system-reminder>``,
-    ``[Request interrupted ...]``) are not the user's words and never match.
+    ``[Request interrupted ...]``) are not the user's words and never match. A
+    compaction summary and a skill's or command's body carry no such mark in
+    their text: :mod:`mempalace.normalize` keeps them out by their record.
     """
     text = text.strip()
     if not text or text[0] in "<[":
@@ -173,6 +182,7 @@ class _FileChunks:
                 self.runs[-1] = (self.runs[-1][0], self.starts[i + 1])
             else:
                 self.runs.append((self.starts[i], self.starts[i + 1]))
+        self.found_to = 0  # where the last line found ends
 
     def _starts_in(self, low: int, high: int) -> bool:
         i = bisect.bisect_left(self.starts, low)
@@ -196,20 +206,34 @@ class _FileChunks:
         ``None`` when no changed chunk holds any of it (the drawer is
         unchanged this pass), or when part of it is in no chunk given here
         (a private one).
+
+        The lines come in the order of the transcript, so each search starts
+        where the last line found ends, and what stands before is searched only
+        when that finds nothing: a file whose every chunk changed is read about
+        once, not once per line.
         """
         text = line.strip()
         if not text:
             return None
+        at = self._find(text, self.found_to, len(self.text))
+        if at is None:
+            at = self._find(text, 0, self.found_to)
+        if at is None:
+            return None
+        self.found_to = at + len(text)
+        first = bisect.bisect_right(self.starts, at) - 1
+        last = bisect.bisect_left(self.starts, self.found_to) - 1
+        return first, last, at - self.starts[first]
+
+    def _find(self, text: str, low: int, high: int) -> Optional[int]:
+        """Where ``text`` stands as a whole line in ``low:high``, overlapping a changed run."""
         for run_start, run_end in self.runs:
-            high = run_end + len(text) - 1
-            at = self.text.find(text, max(0, run_start - len(text) + 1), high)
+            end = min(high, run_end + len(text) - 1)
+            at = self.text.find(text, max(low, run_start - len(text) + 1), end)
             while at != -1:
-                end = at + len(text)
-                first = bisect.bisect_right(self.starts, at) - 1
-                last = bisect.bisect_left(self.starts, end) - 1
-                if self._is_whole_line(at, end):
-                    return first, last, at - self.starts[first]
-                at = self.text.find(text, at + 1, high)
+                if self._is_whole_line(at, at + len(text)):
+                    return at
+                at = self.text.find(text, at + 1, end)
         return None
 
     def drawer(self, first: int, last: int) -> tuple:
@@ -255,8 +279,14 @@ def _line_offset(content: str, line: str) -> int:
 
 
 def _open_private(path, mode: str):
-    """Open ``path`` for writing, created readable by its owner only."""
-    return open(path, mode, encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600))
+    """Open ``path`` for writing, readable by its owner only, also when it already exists."""
+    fh = open(path, mode, encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600))
+    try:
+        os.fchmod(fh.fileno(), 0o600)
+    except BaseException:
+        fh.close()
+        raise
+    return fh
 
 
 def _slug_words(slug: str) -> list:
@@ -371,6 +401,10 @@ def _write(found, wing, source_file, today) -> int:
 
     out_dir = candidates_dir()
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(out_dir, 0o700)
+    except OSError:
+        pass  # another user's directory: the lists themselves are still the owner's only
     source_name = redact(Path(str(source_file)).name)
     seen_path = out_dir / SEEN_FILE
     try:

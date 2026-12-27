@@ -369,7 +369,9 @@ class _ClaudeCodeFold:
     """The Claude Code JSONL parse as a left fold over lines.
 
     The whole state between two lines is ``messages`` (a list of
-    ``(role, text)`` tuples) and ``tool_use_map`` (tool_use_id -> tool name):
+    ``(role, text)`` tuples), ``tool_use_map`` (tool_use_id -> tool name) and
+    ``harness`` (the indexes in ``messages`` of the user turns the harness
+    wrote: a compaction summary, a skill's or command's body):
     nothing else carries from one line to the next. That is what lets
     :mod:`mempalace.jsonl_checkpoint` store the state at a line boundary and
     resume there with the result a full parse would give. Any new state a
@@ -378,17 +380,20 @@ class _ClaudeCodeFold:
     so an edit here already invalidates every stored state).
     """
 
-    __slots__ = ("verbatim", "messages", "tool_use_map")
+    __slots__ = ("verbatim", "messages", "tool_use_map", "harness")
 
-    def __init__(self, verbatim: bool = False, messages=None, tool_use_map=None):
+    def __init__(self, verbatim: bool = False, messages=None, tool_use_map=None, harness=()):
         self.verbatim = verbatim
         self.messages = messages if messages is not None else []
         self.tool_use_map = tool_use_map if tool_use_map is not None else {}
+        self.harness = set(harness)
 
     def copy(self) -> "_ClaudeCodeFold":
         # Messages are immutable tuples and the fold only appends or replaces
         # the last one, so a shallow copy is independent of the original.
-        return _ClaudeCodeFold(self.verbatim, list(self.messages), dict(self.tool_use_map))
+        return _ClaudeCodeFold(
+            self.verbatim, list(self.messages), dict(self.tool_use_map), self.harness
+        )
 
     def feed(self, line) -> None:
         line = line.strip()
@@ -433,6 +438,8 @@ class _ClaudeCodeFold:
                     prev_role, prev_text = messages[-1]
                     messages[-1] = (prev_role, prev_text + "\n" + text)
                 elif not is_tool_only:
+                    if entry.get("isMeta") or entry.get("isCompactSummary"):
+                        self.harness.add(len(messages))
                     messages.append(("user", text))
         elif msg_type == "assistant":
             text = _extract_content(msg_content, tool_use_map=tool_use_map, verbatim=verbatim)
@@ -449,7 +456,7 @@ class _ClaudeCodeFold:
 
     def result(self) -> Optional[str]:
         if len(self.messages) >= 2:
-            return _messages_to_transcript(self.messages)
+            return _messages_to_transcript(self.messages, harness=self.harness)
         return None
 
 
@@ -1152,10 +1159,11 @@ def _format_tool_result(content, tool_name: str, verbatim: bool = False) -> str:
     return "→ " + text
 
 
-def _transcript_pieces(messages: list, last: bool = True) -> list:
+def _transcript_pieces(messages: list, last: bool = True, harness=()) -> list:
     """The transcript of ``messages`` as pieces, in order: ``("u", text)`` is a
-    user turn, rendered as ``"> " + spellchecked text + "\\n"``, and ``("l",
-    text)`` is literal text. Rendered and joined they give
+    user turn, rendered as ``"> " + spellchecked text + "\\n"``, ``("h", text)``
+    is one the harness wrote (its index is in ``harness``), rendered the same
+    but not collected as the user's words, and ``("l", text)`` is literal text. Rendered and joined they give
     :func:`_messages_to_transcript` exactly; with ``last=False`` the text keeps
     the newline that function drops at the very end, so the pieces of a
     prefix of whole blocks can be followed by the pieces of the rest.
@@ -1169,7 +1177,7 @@ def _transcript_pieces(messages: list, last: bool = True) -> list:
     while i < n:
         role, text = messages[i]
         if role == "user":
-            pieces.append(("u", text))
+            pieces.append(("h" if i in harness else "u", text))
             if i + 1 < n and messages[i + 1][0] == "assistant":
                 pieces.append(("l", messages[i + 1][1]))
                 pieces.append(("l", "\n\n"))
@@ -1213,13 +1221,13 @@ def _user_text_fixer(spellcheck: bool = True):
 
 
 def _render_piece(kind: str, text: str, fix) -> str:
-    if kind != "u":
+    if kind == "l":
         return text
     text = fix(text) if fix is not None else text
     # The incremental Claude Code read renders here, not through _messages_to_transcript: a caller collecting the
     # user's messages (#584) must see them on this path too.
     sink = USER_MESSAGE_SINK.get()
-    if sink is not None:
+    if sink is not None and kind == "u":
         sink.append(text)
     return "> " + text + "\n"
 
@@ -1280,7 +1288,9 @@ def _mark_roles_seen() -> None:
 def collect_user_messages():
     """Collect every user message text that :func:`_messages_to_transcript`
     renders inside the block, after spellcheck, exactly as it stands in the
-    transcript minus the leading ``> `` marker.
+    transcript minus the leading ``> `` marker. A user turn the harness wrote
+    (a compaction summary, a skill's or command's body) is rendered but not
+    collected.
 
     A format with no role record (a plain ``>``-quoted text file) leaves the
     list empty with ``had_roles`` False.
@@ -1293,8 +1303,12 @@ def collect_user_messages():
         USER_MESSAGE_SINK.reset(token)
 
 
-def _messages_to_transcript(messages: list, spellcheck: bool = True) -> str:
-    """Convert [(role, text), ...] to transcript format with > markers."""
+def _messages_to_transcript(messages: list, spellcheck: bool = True, harness=()) -> str:
+    """Convert [(role, text), ...] to transcript format with > markers.
+
+    ``harness`` holds the indexes of the user turns the harness wrote: they are
+    rendered like any other, but not collected as the user's words.
+    """
     if spellcheck:
         try:
             from mempalace.spellcheck import spellcheck_user_text
@@ -1314,7 +1328,7 @@ def _messages_to_transcript(messages: list, spellcheck: bool = True) -> str:
         if role == "user":
             if _fix is not None:
                 text = _fix(text)
-            if sink is not None:
+            if sink is not None and i not in harness:
                 sink.append(text)
             lines.append(f"> {text}")
             if i + 1 < len(messages) and messages[i + 1][0] == "assistant":

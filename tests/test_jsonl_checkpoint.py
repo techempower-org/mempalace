@@ -592,7 +592,7 @@ def test_a_record_changed_without_the_key_is_dropped(tmp_path, cp_dir, fed):
         lambda r: r["pieces"].append(["l", 1.5]),
         lambda r: r["pieces"].append(["h", 0]),  # an empty harness turn
         lambda r: r.pop("open_harness"),
-        lambda r: r.__setitem__("open_harness", 0),
+        lambda r: r.__setitem__("open_harness", {}),
         lambda r: r["open_harness"].append(True),
         lambda r: r["open_harness"].append(-1),
         lambda r: r["open_harness"].append(len(r["open"])),

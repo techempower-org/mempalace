@@ -762,6 +762,16 @@ def test_an_incremental_read_does_not_collect_a_harness_record(tmp_path, small_c
     assert result[0] == normalize_conversations(str(path))[0]
 
 
+def test_a_copied_fold_keeps_its_own_harness_marks():
+    from mempalace.normalize import _ClaudeCodeFold
+
+    fold = _ClaudeCodeFold()
+    fold.feed(_record("user", _SKILL, isMeta=True))
+    other = fold.copy()
+    fold.feed(_record("user", _COMPACTION, isCompactSummary=True))
+    assert (other.harness, fold.harness) == ({0}, {0, 1})
+
+
 @pytest.mark.parametrize("in_two_mines", [False, True])
 def test_mining_does_not_list_a_harness_record(rc_env, tmp_path, small_checkpoints, in_two_mines):
     import chromadb
@@ -857,3 +867,9 @@ def test_a_line_that_stands_before_the_last_one_found_is_still_found(rc_env):
     assert chunks.locate("> Never skip the log")[0] == 0
     assert chunks.locate("> Always run the tests")[0] == 1
     assert chunks.locate("Never seen") is None
+    # the longer line stands right before the shorter one
+    chunks = rc._FileChunks(
+        [(_chunk("> Always run every test there is\nNever skip"), "r", "d0")], {"d0"}
+    )
+    assert chunks.locate("Never skip") is not None
+    assert chunks.locate("> Always run every test there is") == (0, 0, 0)

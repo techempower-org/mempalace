@@ -21,11 +21,18 @@ apart, and an assistant blockquote starts with ``>`` without being the
 user's. A format with no role record (a plain ``>``-quoted text file) falls
 back to the ``>`` lines of the chunks.
 
+The list is a prompt for a review, not a capture of the rules: the check is a
+handful of words, so it lists lines that are no rule ("never mind") and misses
+a rule phrased without them ("please stop announcing progress").
+
 Nothing here touches the palace: the list is a local markdown file, and any
 failure is logged and swallowed so it can never fail a mine. The file holds no
 more than the shared palace does: a line is listed as its drawer stores it,
 with secrets redacted (:mod:`mempalace.redact`), a line with any part in a
-private drawer is not listed, and only the owner can read the lists.
+private drawer is not listed, and only the owner can read the lists (their
+directory is made 0700 and the files written are 0600, also when they exist).
+It is not filtered by wing: a consumer that sends a list to a cloud model must
+apply the knowledge-graph runner's skip wings and private path prefixes itself.
 
 Environment:
 

@@ -17,22 +17,30 @@ body: |
   A line whose words cover an existing memory's `name:` slug
   (`MEMPALACE_RULE_MEMORY_GLOB`, default `~/.claude/projects/*/memory/*.md`) is
   dropped, and a line already listed on an earlier day is not listed again.
-  Subagent transcripts and harness-injected turns are skipped. The check runs on
+  Subagent transcripts and harness-injected turns are skipped, compaction
+  summaries and skill or command bodies too: the palace keeps those as before,
+  but their record says the harness wrote them. The check runs on
   the user's messages as `normalize.collect_user_messages` gathers them, not on
   the rendered chunk text: the transcript marks only a message's first line with
   `>`, so a rule on its third line would otherwise be missed and an assistant
   blockquote taken for the user's. The flagging never fails a mine.
   The list holds no more than the shared palace does: a line is written as its
   drawer stores it, with secrets redacted, a line with any part in a private
-  drawer is not listed, and the files are readable by their owner only. A line
+  drawer is not listed, and the files are readable by their owner only, also
+  when they or their directory existed with wider modes. A line
   the chunker cut is found in the file's joined chunks, so it is listed under a
   drawer that does hold part of it.
   `mempalace rules --since YYYY-MM-DD` prints the lists.
-tests: '37 (tests/test_rule_candidates.py)'
+  The list is a prompt for a review, not a capture of the rules: a rule phrased
+  without those words is missed. It is not filtered by wing, so a consumer that
+  sends it to a cloud model must apply the knowledge-graph runner's skip wings
+  and private path prefixes itself.
+tests: '56 (tests/test_rule_candidates.py)'
 fork_pr: 658
 files:
 - mempalace/rule_candidates.py
 - mempalace/normalize.py
+- mempalace/jsonl_checkpoint.py
 - mempalace/convo_miner.py
 - mempalace/cli/parser.py
 - mempalace/cli/cmd_serve.py
