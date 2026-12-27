@@ -488,49 +488,78 @@ def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int)
 def _is_copy_of(stored: str, content: str, whole: bool) -> bool:
     """Whether ``stored`` is ``content`` as some redaction stored it, or with ``whole`` false a piece of it.
 
-    Its text between placeholders must run through ``content`` in order; a whole copy also starts and
-    ends where ``content`` does, so a trimmed edit is not one.
+    Its text between placeholders must run through ``content`` in order, and what a placeholder stands
+    for must hold no blank: a gap with one is taken for words an edit cut beside it. A redacted secret
+    that did hold a blank therefore reads as an edit too, and its rows stay. A whole copy also starts
+    and ends where ``content`` does.
     """
     from ..chunk_split import _PLACEHOLDER_RX
 
-    parts = _PLACEHOLDER_RX.split(stored)
-    if whole and not (content.startswith(parts[0]) and content.endswith(parts[-1])):
+    if stored == content or (not whole and stored in content):
+        return True
+    first, *rest = _PLACEHOLDER_RX.split(stored)
+    if not rest:
         return False
-    at = 0
-    for part in parts:
-        at = content.find(part, at)
-        if at < 0:
+    if not whole:
+        # What a placeholder at either end of a piece stands for lies outside the text compared.
+        parts = [first, *rest]
+        while parts and not parts[0]:
+            parts.pop(0)
+        while parts and not parts[-1]:
+            parts.pop()
+        if not parts:
+            return True
+        first, *rest = parts
+    at = content.find(first)
+    if at < 0 or (whole and at > 0):
+        return False
+    at += len(first)
+    for n, part in enumerate(rest, 1):
+        end = len(content) - len(part) if whole and n == len(rest) else content.find(part, at)
+        if end < at or not content.startswith(part, end):
             return False
-        at += len(part)
+        if any(c.isspace() for c in content[at:end]):
+            return False
+        at = end + len(part)
     return True
 
 
-def _holds_an_edit(col, chunk_ids: set, content: str) -> bool:
-    """Whether a drawer's chunk rows hold a text other than ``content`` (update_drawer keeps the id).
+def _written_since(meta) -> bool:
+    """Whether something wrote this row after the add that filed it: only an add stores the two times equal."""
+    changed = (meta or {}).get("last_modified")
+    return bool(changed) and changed != (meta or {}).get("filed_at")
 
-    Rows that make up one whole layout are judged joined: a cut can fall where an edit moved text, and
-    each row alone would still be a piece of the first one. Rows of a torn write or of two layouts
-    make no whole, and rows from before ``split_total`` cannot say: those are judged one by one.
+
+def _holds_an_edit(rows: dict, drawer_id: str, content: str) -> bool:
+    """Whether a drawer's stored ``rows`` ({id: (document, metadata)}) are more than copies of ``content``.
+
+    ``update_drawer`` keeps the id and stamps ``last_modified``, so a stamped row is one whatever its text
+    is. A writer that sets no stamp is told by the text. The row under ``drawer_id`` is a whole text of
+    its own. Chunk rows that make up one layout are judged joined: a cut can fall where an edit moved
+    text, and each row alone would still be a piece of the first one. Rows of a torn write or of two
+    layouts make no whole and are judged one by one.
     """
-    got = col.get(ids=sorted(chunk_ids), include=["documents", "metadatas"])
-    rows = sorted(
-        zip(_get_result_ids(got), _get_result_documents(got), _get_result_metadatas(got)),
-        key=lambda row: row[0],
-    )
-    if len(rows) != len(chunk_ids):
-        return True  # a row that cannot be read is never taken for a copy
-    docs = [doc or "" for _rid, doc, _meta in rows]
-    if {(meta or {}).get("split_total") for _rid, _doc, meta in rows} == {len(rows)}:
+    if any(_written_since(meta) for _doc, meta in rows.values()):
+        return True
+    if drawer_id in rows and not _is_copy_of(rows[drawer_id][0], content, whole=True):
+        return True
+    ids = sorted(rid for rid in rows if rid != drawer_id)
+    docs = [rows[rid][0] for rid in ids]
+    totals = {(rows[rid][1] or {}).get("split_total") for rid in ids}
+    if totals in (
+        {len(ids)},
+        {None},
+    ):  # {None}: rows from before the marker, as whole as can be told
         return not _is_copy_of("".join(docs), content, whole=True)
     return not all(_is_copy_of(doc, content, whole=False) for doc in docs)
 
 
 def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
-    """``(already stored, chunk ids stored)`` for an add of ``content`` under ``drawer_id``.
+    """``(already stored, chunk rows stored)`` for an add of ``content`` under ``drawer_id``.
 
-    ``layouts`` holds the id sets a split of ``content`` can have, none when it fits one row. The
-    chunk ids are only those a new write replaces, so it may delete the ones it does not reuse.
-    ``tool_add_drawer`` says what counts as stored.
+    ``layouts`` holds the id sets a split of ``content`` can have, none when it fits one row. The chunk
+    rows are ``{id: metadata}``, and only those a new write replaces, so it may delete the ones it does
+    not reuse. ``tool_add_drawer`` says what counts as stored.
     """
     prefix = f"{drawer_id}_chunk_"
     # The first chunk always: every split layout has it, so new text needs no lookup of the group.
@@ -540,9 +569,9 @@ def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
     found = set(found_ids)
     chunks = {rid for rid in found if rid.startswith(prefix)}
     if not chunks:
-        return bool(found), chunks  # nothing, or the drawer_id row
+        return bool(found), {}  # nothing, or the drawer_id row
     if layouts and drawer_id in found:
-        return True, chunks
+        return True, {}
     group = col.get(where={"parent_drawer_id": drawer_id}, include=[])
     chunks |= {rid for rid in _get_result_ids(group) if rid.startswith(prefix)}
 
@@ -553,26 +582,45 @@ def _add_replay(col, drawer_id: str, content: str, layouts: list) -> tuple:
     if any(
         chunks == ids and all(totals.get(rid) in (None, len(ids)) for rid in ids) for ids in layouts
     ):
-        return True, chunks
+        return True, {}
 
     # Another layout or a torn write is written again. An edit's rows are its only copy.
-    if _holds_an_edit(col, chunks, content):
+    wanted = chunks | (found & {drawer_id})
+    got = col.get(ids=sorted(wanted), include=["documents", "metadatas"])
+    rows = {
+        rid: (doc or "", meta or {})
+        for rid, doc, meta in zip(
+            _get_result_ids(got), _get_result_documents(got), _get_result_metadatas(got)
+        )
+    }
+    # A row that cannot be read is never taken for a copy.
+    if set(rows) != wanted or _holds_an_edit(rows, drawer_id, content):
         logger.info("Drawer %s holds edited text: this add leaves it as it is", drawer_id)
-        return True, chunks
-    return False, chunks
+        return True, {}
+    return False, {rid: rows[rid][1] for rid in chunks}
 
 
-def _drop_stale_chunks(col, drawer_id: str, stored: set, written: list) -> None:
+def _drop_stale_chunks(col, drawer_id: str, stored: dict, written: list) -> None:
     """Delete the rows an older layout left past a write that has been read back whole.
 
-    Every row in ``stored`` is a copy of some of the text just written (``_holds_an_edit``), so none
-    is an only copy. A failure propagates: the add is reported as failed, and the next one finds the
-    rows again.
+    Every row in ``stored`` was a copy of some of the text just written (``_holds_an_edit``), so none was
+    an only copy. A second writer can have stored its own rows under these ids since. Every add and
+    update sets a new ``last_modified``, so only rows that still carry the time read then are deleted.
+    The condition goes with the delete itself (one statement on Postgres), and the ids are read again
+    first for a backend whose delete ignores it when given ids (sqlite_exact). A failure propagates:
+    the add is reported as failed, and the next one finds the rows again.
     """
-    stale = sorted(stored - set(written))
-    if stale:
-        col.delete(ids=stale)
-        logger.info("Removed %s stale chunk row(s) of %s", len(stale), drawer_id)
+    stale: dict = {}
+    for rid in sorted(set(stored) - set(written)):
+        # Rows with neither time are older than both keys: only their parent can be asked for.
+        key = next((k for k in ("last_modified", "filed_at") if stored[rid].get(k)), None)
+        as_read = (key, stored[rid][key]) if key else ("parent_drawer_id", drawer_id)
+        stale.setdefault(as_read, []).append(rid)
+    for (key, value), ids in stale.items():
+        same = _get_result_ids(col.get(ids=ids, where={key: value}, include=[]))
+        if same:
+            col.delete(ids=list(same), where={key: value})
+        logger.info("Removed %s of %s stale chunk row(s) of %s", len(same), len(ids), drawer_id)
 
 
 def tool_add_drawer(
@@ -721,8 +769,8 @@ def tool_add_drawer(
     #     text, so a larger chunk_size or a new redaction rule brings the same id back in
     #     fewer rows, and get_drawer would join the old tail after the new text. That write
     #     is made again, and its stale rows deleted once it has landed.
-    #     A drawer update_drawer gave another text keeps this id: it is left as it is, on
-    #     this path as on (a), and the add answers already_exists.
+    #     A drawer update_drawer changed keeps this id: it is left as it is, on this path as
+    #     on (a), and the add answers already_exists.
     # (c) Legacy pre-#1539 single-row write of oversized content under drawer_id:
     #     probed alongside, so a re-call does not add chunks beside the legacy row.
     from ..chunk_split import legacy_chunk_count, storage_chunks
@@ -766,10 +814,12 @@ def tool_add_drawer(
                 documents=[content],
                 metadatas=[{**base_meta, "chunk_index": 0}],
             )
-            inserted = col.get(ids=[drawer_id], include=[])
-            if not _get_result_ids(inserted):
+            from ..redact import redact_documents
+
+            inserted = col.get(ids=[drawer_id], include=["documents"])
+            if list(_get_result_documents(inserted)) != redact_documents([content]):
                 raise RuntimeError(
-                    "Drawer write was acknowledged but the new ID is not readable. "
+                    "Drawer write was acknowledged but the new row does not read back as written. "
                     "The palace index may be stale; run reconnect or repair."
                 )
             _drop_stale_chunks(col, drawer_id, stored_chunks, [])
