@@ -375,6 +375,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources)** (`HEAD` — pending resolution)
+  Issue 768. The hybrid merger seeded AGE expansion with h.get("id"),
+  but vector hits carry the parent-resolved drawer_id and no id, so
+  vector-seeded expansion never ran. Vector hits now keep the stored row
+  id (a chunk's own id, the graph's node id) as the internal
+  _stored_drawer_id, stripped before results are returned, and the seeds
+  come from it. The triple worker writes a RELATION's source as
+  "drawer:<stored id>": seeds now match that form as well as a plain id,
+  and both expansions (seeded and query NER) return plain drawer ids, so
+  the drawer fetch (WHERE id = ANY) finds the rows. Before, the
+  prefixed ids matched no row and both graph arms added nothing. The
+  live palace was sampled read-only on 2026-12-20: every sampled source
+  was drawer:drawer_...
+
+  *Tests:* 3 cases (test_hybrid_graph_seeds.py), all red before the fix
+  *Files:* `mempalace/searcher/query.py`, `mempalace/searcher/candidates.py`, `mempalace/searcher/sqlite_bm25.py`, `tests/test_hybrid_graph_seeds.py`
+
+
 - **The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source** ([`3262584`](https://github.com/techempower-org/mempalace/commit/3262584))
   Drawers filed live (file_conversation_exchange, add_drawer, diary
   writes) share a source_file and are each chunk 0. The union merger keys

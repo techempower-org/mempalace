@@ -1,4 +1,4 @@
-seq: 250
+seq: 257
 id: hybrid-vector-seed-graph
 date: '2026-12-20'
 bucket: Fixed
@@ -19,6 +19,7 @@ body: |
   live palace was sampled read-only on 2026-12-20: every sampled source
   was drawer:drawer_...
 tests: 3 cases (test_hybrid_graph_seeds.py), all red before the fix
+fork_pr: 773
 files:
 - mempalace/searcher/query.py
 - mempalace/searcher/candidates.py

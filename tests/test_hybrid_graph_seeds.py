@@ -76,6 +76,41 @@ def test_hybrid_search_seeds_graph_expansion_with_the_stored_ids_of_real_vector_
     assert all(not any(k == "_stored_drawer_id" for k in hit) for hit in result["results"])
 
 
+def test_a_bm25_only_hit_among_the_top_five_is_not_a_seed():
+    """The seeds are vector hits: an entry the union arm added carries ``distance=None``."""
+    seen_seeds = []
+
+    def union(hits, *a, **k):
+        hits.insert(
+            0,
+            {
+                "id": "bm25-only",
+                "drawer_id": "bm25-only",
+                "text": "keyword text",
+                "wing": "work",
+                "room": "notes",
+                "source_file": "keyword.md",
+                "distance": None,
+            },
+        )
+
+    def record(seeds, dsn, *a, **k):
+        seen_seeds.append(list(seeds))
+        return []
+
+    with (
+        patch("mempalace.searcher.get_collection", return_value=_vector_collection()),
+        patch("mempalace.searcher.get_closets_collection", side_effect=RuntimeError("no closets")),
+        patch("mempalace.searcher._merge_bm25_union_candidates", side_effect=union),
+        patch("mempalace.config.MempalaceConfig", return_value=_postgres_config()),
+        patch("mempalace.searcher._graph_expand_from_seeds", side_effect=record),
+        patch("mempalace.searcher._ner_from_query", return_value=[]),
+    ):
+        search_memories("drawer identity", "/unused", n_results=5, candidate_strategy="hybrid")
+
+    assert seen_seeds == [["logical-parent_chunk_000001", "single-drawer"]]
+
+
 class _Cur:
     def __init__(self, rows_for):
         self.rows_for, self.sql, self.last = rows_for, [], ""
@@ -182,6 +217,8 @@ def test_bm25_only_fallback_never_carries_the_stored_id(tmp_path):
     # The BM25-only fallback (vector search disabled; cli_search) is a public response: the internal stored id is
     # never carried (each hit is rebuilt from named fields; the stored id lives only on the intermediate row). A pin, green at base.
     _one_drawer_sqlite(tmp_path)
-    out = searcher._bm25_only_via_sqlite("cat sat", str(tmp_path), n_results=5, collection_name="mempalace_drawers")
+    out = searcher._bm25_only_via_sqlite(
+        "cat sat", str(tmp_path), n_results=5, collection_name="mempalace_drawers"
+    )
     assert out["results"], "the fixture drawer was not found"
     assert all("_stored_drawer_id" not in h for h in out["results"])
