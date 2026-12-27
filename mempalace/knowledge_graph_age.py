@@ -401,7 +401,16 @@ class KnowledgeGraphAGE:
         Skips silently if (a) the Drawer label hasn't been created yet
         (no writethrough or backfill has fired). Skips with a warning if
         (b) the table still has duplicate ids (cleanup hasn't run): no
-        later setup builds the index until an operator dedups the graph.
+        later setup builds the index until an operator dedups the graph,
+        each one counts every Drawer row again, and without the index any
+        two overlapping MERGEs on one id add a duplicate. No tool dedups
+        the graph yet (Flow f5f6c631). This lists the duplicated ids, for
+        the default graph::
+
+            SELECT (properties::text)::jsonb->>'id' AS id, COUNT(*) AS copies
+            FROM "mempalace_kg"."Drawer"
+            GROUP BY 1 HAVING COUNT(*) > 1 ORDER BY copies DESC, id;
+
         Also skips (c) when a writer holds the Drawer table past the lock
         timeout, logged at info; the next setup retries (#556).
         """
@@ -451,7 +460,7 @@ class KnowledgeGraphAGE:
         if dup_excess and dup_excess > 0:
             logger.warning(
                 "Drawer unique index not installed on graph %s: %d duplicate Drawer rows exist; "
-                "dedup the graph, then rerun KG setup",
+                "dedup the graph (no tool yet: Flow f5f6c631), then rerun KG setup",
                 graph,
                 dup_excess,
             )
