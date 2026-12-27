@@ -1195,7 +1195,7 @@ WPA_REPEAT = ("dead" + "beef") * 8
 @pytest.mark.parametrize(
     "value",
     [WPA_REPEAT, "Ab1Cd" * 5, "xY2zW7" * 4, "sk-" + "Ab1x9" * 6],
-    ids=["wpa-psk-64-hex", "unit-5", "unit-6", "prefix-and-unit-5"],
+    ids=["wpa-psk-64-hex", "unit-5", "unit-6", "vendor-prefix-8-distinct"],
 )
 @pytest.mark.parametrize(
     "template",
