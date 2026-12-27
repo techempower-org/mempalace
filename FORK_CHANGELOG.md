@@ -24,6 +24,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public** ([`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d))
+  Two rulings of Sen (2026-12-26). (1) An item whose name starts with
+  "RETIRED-" or "REVOKED-" (case-insensitive, after leading whitespace)
+  holds a dead value, not a leak: it contributes no values, whatever field
+  holds them. The prefix must start the name ("Retiredness notes" and
+  "api RETIRED-x" list as before). (2) Flow e22be5bf: "palace-public" also
+  covers a login password, but only on a login item (type 1) whose password,
+  trimmed, is a whole 8-4-4-4-12 hex UUID listed in that item's plain text
+  palace-public field (an id stored as a password). Every other login
+  password stays listed, as do the same UUID in the password history or the
+  TOTP, and a declaration made in a hidden field declares nothing.
+
+  *Tests:* test_vault_hashes_retired.py (red first: 5 of 12) and test_vault_hashes_declared_uuid.py (red first: 4 of 22); 15 of 15 mutants red
+  *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_retired.py`, `tests/test_vault_hashes_declared_uuid.py`
+
+
 - **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
   Flow da26f153 (c), row 04f8aa07. A city account number (8 digits) sat in
   135 drawer runs as "license-<value>". The hash pass cut "license-<value>"

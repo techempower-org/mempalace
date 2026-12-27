@@ -2,7 +2,7 @@ seq: 257
 id: vault-hashes-retired-and-declared-uuid
 date: '2026-12-26'
 bucket: Fixed
-commit: HEAD
+commit: dbc4d2d
 area: Security
 summary: vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public
 body: |
