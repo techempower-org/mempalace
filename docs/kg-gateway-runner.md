@@ -13,7 +13,10 @@ changes that path.
   claimed. Rows in skip wings are not claimed either, nor rows another worker marked with its own
   error: the local worker's retry sets its error and moves `queued_at` to now, which would otherwise
   make a backlog row look new. A re-mine clears the error. Run one of the two workers on a queue, not
-  both: the local worker completes rows by id alone, whatever the runner's claim. The write-through hook fills the queue when
+  both: the local worker completes rows by id alone, whatever the runner's claim. Several gateway
+  runners may share a queue, each with its own `STATE_DIR`: a claim takes its rows with `FOR UPDATE
+  SKIP LOCKED` under the runner's `worker_id`, and a row completes only for the worker that claimed
+  it. Their limits do not add up on their own (see Guards). The write-through hook fills the queue when
   `MEMPALACE_KG_EXTRACTION_QUEUE=1`.
 - **The call.** One chat call per drawer, using the write-through prompt with one change: the
   predicate rule is closed to the 39 canonical relations (`kg_canonical_vocab`). It uses the same
@@ -51,6 +54,12 @@ changes that path.
 | more than `RATE_PER_MIN` call starts in the trailing 60 s (ceiling 50) | waits |
 | in flight | at most `CONCURRENCY` calls (ceiling 2) |
 | one runner per ledger | a lock beside the ledger; a second runner exits 2 |
+
+Every guard counts one ledger. `TOTAL_CAP_USD`, `DAY_CAP_USD`, `RATE_PER_MIN` and `CONCURRENCY`
+apply to each runner on its own, and a runner pointed at a new `STATE_DIR` starts with no recorded
+spend, so its caps apply again in full. For a combined budget across runners, or across a new
+`STATE_DIR`, divide the caps between the runners (less the spend already recorded), or enforce
+the total at the gateway key.
 
 **Spend** is metered at the configured gateway price, from each response's `usage`. Before each call
 is sent, the ledger (`$STATE_DIR/ledger.sqlite3`) reserves that call's worst case: every prompt
