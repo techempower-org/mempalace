@@ -1,0 +1,40 @@
+seq: 258
+id: sanitize-every-search-path
+date: '2026-12-22'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: Every search path sanitizes the query and says what it changed
+body: |
+  Only the MCP `mempalace_search` tool ran `sanitize_query`. CLI
+  `mempalace search` (daemon and local routes), the Hermes search tool,
+  Hermes prefetch and Layer 3 (`MemoryStack.search`, `Layer3.search`,
+  `Layer3.search_raw`) searched the raw text, so a system prompt pasted
+  ahead of the question was searched as a whole. They now search the
+  cleaned query.
+
+  A changed query is reported: on stderr by the CLI and by `search_raw`,
+  in the text by Layer 3 `search` and Hermes prefetch, and as
+  `query_sanitized` plus `sanitizer` by the MCP and Hermes tools, errors
+  included. The report adds `truncated` (part of the query's content was
+  dropped) and `replaced_lone_surrogates`. Edge whitespace is trimmed
+  from every query and is not reported. When the daemon's own pass
+  changes the CLI's cleaned query again, the CLI names the query the
+  daemon searched on stderr.
+
+  A cleaned query can now be short enough to forward to a local hub, so
+  a CLI search that asks for JSON output, filters by `--tag` or sets
+  `--limit` apart from `--results` stays on the direct path: the hub
+  hand-off renders text only, sends no tags and sizes the result by
+  `--results`.
+
+  Ports the sanitizer parts of upstream 8dd706ab and 96169415.
+fork_pr: 783
+tests: test_layers_sanitized_search.py; new cases in test_query_sanitizer.py, test_cli.py, test_hermes_integration.py, test_hub_forward.py and mcp/test_search.py
+files:
+- mempalace/query_sanitizer.py
+- mempalace/cli/cmd_query.py
+- mempalace/cli/_hub.py
+- mempalace/integrations/hermes/__init__.py
+- mempalace/layers.py
+- mempalace/mcp_server/tools_read.py
