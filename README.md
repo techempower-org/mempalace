@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| adding the same text again in fewer rows no longer leaves the old layout's last rows behind | — | [`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b) |
 | a hex credential under a metadata key like webhook_id or api_key_id is redacted | — | [`fd2875f`](https://github.com/techempower-org/mempalace/commit/fd2875f) |
 | a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3 | — | [`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1) |
 | Every search path sanitizes the query and says what it changed | — | [`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb) |
