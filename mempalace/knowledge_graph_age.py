@@ -399,9 +399,9 @@ class KnowledgeGraphAGE:
         """Install the Drawer.id unique index if the table exists and is dedup'd.
 
         Skips silently if (a) the Drawer label hasn't been created yet
-        (no writethrough or backfill has fired), or (b) the table still
-        has duplicate ids (cleanup hasn't run). Logs at debug for both.
-        Callers can re-invoke after dedup to install the index then.
+        (no writethrough or backfill has fired). Skips with a warning if
+        (b) the table still has duplicate ids (cleanup hasn't run): no
+        later setup builds the index until an operator dedups the graph.
         Also skips (c) when a writer holds the Drawer table past the lock
         timeout, logged at info; the next setup retries (#556).
         """
@@ -449,8 +449,10 @@ class KnowledgeGraphAGE:
         )
         dup_excess = cur.fetchone()[0]
         if dup_excess and dup_excess > 0:
-            logger.debug(
-                "skipping Drawer unique index: %d duplicate rows exist; run dedup first",
+            logger.warning(
+                "Drawer unique index not installed on graph %s: %d duplicate Drawer rows exist; "
+                "dedup the graph, then rerun KG setup",
+                graph,
                 dup_excess,
             )
             return
