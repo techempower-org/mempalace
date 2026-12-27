@@ -18,10 +18,121 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-27]
+
+
+### Fixed
+
+
+- **adding the same text again in fewer rows no longer leaves the old layout's last rows behind** ([`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b))
+  A drawer's id comes from its text, not from how the text was split. The
+  same text added again after `chunk_size` grew, or after a new redaction
+  rule shortened it, was written in fewer rows over the first old ones.
+  The rest stayed: `get_drawer` returned the text with an old tail after
+  it, a new rule's secret stayed readable in that tail, and the next
+  replay answered `already_exists`.
+
+  `add_drawer` now deletes those rows once the new ones have been read
+  back, as `update_drawer` already did, and a replay is `already_exists`
+  only when no row lies past the layout. A tail left by an earlier
+  version goes the next time that text is added.
+
+  A drawer that `update_drawer` changed keeps the id of its first text.
+  Adding that text again used to overwrite part of an edit; it now leaves
+  the drawer alone and answers `already_exists`, as it already did for a
+  one-row drawer. An edit is told by the `last_modified` it sets, or by its
+  text when a writer set none.
+
+  A delete that failed left the old rows beside the drawer's one new row, and
+  the next add answered `already_exists` when the first of them was gone or
+  when the text was split at the size in force. That add now deletes them and
+  keeps the one row, unless a row was edited since.
+
+  The delete takes only rows that still carry the time the add read, so rows
+  a second writer stored in between are kept on Postgres, Chroma and
+  sqlite_exact. `delete(ids=, where=)` on sqlite_exact used to ignore `where`;
+  now both must hold. On Postgres the graph hook is told only of the rows that
+  delete took.
+
+  Limits:
+
+  - An update that lands between the add's first read and its write is
+    overwritten: the write has no such condition.
+  - pgvector, Qdrant and Milvus read the matching ids and then delete by id, so
+    a row stored between those two calls is still deleted.
+  - A new redaction rule that keeps the row count leaves the old unredacted
+    rows in place, since the add still answers `already_exists`.
+  - An old layout also stays when the drawer was changed since (new tags are
+    enough), or when a secret redacted in it held a blank.
+
+  *Tests:* tests/mcp/test_add_drawer_stale_tail.py, tests/test_backends_postgres.py, tests/test_sqlite_exact_backend.py
+  *Files:* `mempalace/backends/postgres.py`, `mempalace/backends/sqlite_exact.py`, `mempalace/mcp_server/tools_write.py`
+
+
+- **a hex credential under a metadata key like webhook_id or api_key_id is redacted** ([`fd2875f`](https://github.com/techempower-org/mempalace/commit/fd2875f))
+  Flow 5a8f7157. A whole-hex metadata value under a key that ends like a
+  digest or an id skips the hex shape, because a content hash is needed for
+  dedup. `webhook_id` and `api_key_id` end that way too, so a 64-hex webhook
+  id, a bearer credential, was stored as written.
+
+  The exemption no longer applies to a key that names a credential (webhook,
+  secret, token, password, passphrase, credential, bearer, api, private or
+  access key, auth), at any depth. Inside such a key an id loses it at any
+  depth too (`{"webhooks": {"living_room": {"id": ...}}}`); a digest loses it
+  only directly inside, so `{"webhook": {"event": {"content_hash": ...}}}` is
+  kept. `author_id`, `tokenizer_sha256` and `secretary_id` only start like a
+  credential and keep it; `authOrigin_id`, `tokenIssued_hash` and
+  `secretArn_id` do not.
+
+  A digest under such a key (`secret_hash`, `token_sha256`) is redacted too:
+  an unkeyed hash of a short secret can be guessed offline.
+
+  Unchanged: a 40-hex value is read as a git sha under any key, a hex value
+  under 32 characters has no shape, and generated ids under a top-level `id`,
+  `ids` or `drawer_id` are kept. `pin_hash`, `session_key_id` and
+  `hmac_key_id` are kept: those words are too broad to count as credentials.
+  Rows already stored are not rewritten.
+
+  *Tests:* test_redact_credential_id_keys.py (156 of 188 fail on main)
+  *Files:* `mempalace/redact.py`, `tests/test_redact_credential_id_keys.py`
+
+
+- **a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3** ([`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1))
+  A shape run with fewer than 8 distinct characters was always left as a
+  mask, so a key a person types as a head and a repeated unit stayed in
+  clear. It is now redacted from 5 distinct characters up, unless one
+  character makes half of it. A short prefix (`ab-`) is judged by the
+  text after it.
+
+  At exactly 64 hex characters, a WPA/WPA2 raw key's form, only a run of
+  1 or 2 distinct characters is left (`f` x 64, `ab` x 32): a repeated
+  short unit is still a key a person may choose. Cost: a zero-heavy
+  64-hex value, such as a padded address, is redacted too.
+
+  *Tests:* test_redact.py (test_784_*, test_619_*)
+  *Files:* `mempalace/redact.py`
+
+
 ## [2026-12-26]
 
 
 ### Fixed
+
+
+- **vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public** ([`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d))
+  Two rulings of Sen (2026-12-26). (1) An item whose name starts with
+  "RETIRED-" or "REVOKED-" (case-insensitive, after leading whitespace)
+  holds a dead value, not a leak: it contributes no values, whatever field
+  holds them. The prefix must start the name ("Retiredness notes" and
+  "api RETIRED-x" list as before). (2) Flow e22be5bf: "palace-public" also
+  covers a login password, but only on a login item (type 1) whose password,
+  trimmed, is a whole 8-4-4-4-12 hex UUID listed in that item's plain text
+  palace-public field (an id stored as a password). Every other login
+  password stays listed, as do the same UUID in the password history or the
+  TOTP, and a declaration made in a hidden field declares nothing.
+
+  *Tests:* test_vault_hashes_retired.py (red first: 5 of 12) and test_vault_hashes_declared_uuid.py (red first: 4 of 22); 15 of 15 mutants red
+  *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_retired.py`, `tests/test_vault_hashes_declared_uuid.py`
 
 
 - **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
@@ -260,6 +371,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **Every search path sanitizes the query and says what it changed** ([`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb))
+  Only the MCP `mempalace_search` tool ran `sanitize_query`. CLI
+  `mempalace search` (daemon and local routes), the Hermes search tool,
+  Hermes prefetch and Layer 3 (`MemoryStack.search`, `Layer3.search`,
+  `Layer3.search_raw`) searched the raw text, so a system prompt pasted
+  ahead of the question was searched as a whole. They now search the
+  cleaned query.
+
+  A changed query is reported: on stderr by the CLI and by `search_raw`,
+  in the text by Layer 3 `search` and Hermes prefetch, and as
+  `query_sanitized` plus `sanitizer` by the MCP and Hermes tools, errors
+  included. The report adds `truncated` (part of the query's content was
+  dropped) and `replaced_lone_surrogates`. Edge whitespace is trimmed
+  from every query and is not reported. When the daemon's own pass
+  changes the CLI's cleaned query again, the CLI names the query the
+  daemon searched on stderr.
+
+  A cleaned query can now be short enough to forward to a local hub, so
+  a CLI search that asks for JSON output, filters by `--tag` or sets
+  `--limit` apart from `--results` stays on the direct path: the hub
+  hand-off renders text only, sends no tags and sizes the result by
+  `--results`.
+
+  Ports the sanitizer parts of upstream 8dd706ab and 96169415.
+
+  *Tests:* test_layers_sanitized_search.py; new cases in test_query_sanitizer.py, test_cli.py, test_hermes_integration.py, test_hub_forward.py and mcp/test_search.py
+  *Files:* `mempalace/query_sanitizer.py`, `mempalace/cli/cmd_query.py`, `mempalace/cli/_hub.py`, `mempalace/integrations/hermes/__init__.py`, `mempalace/layers.py`, `mempalace/mcp_server/tools_read.py`
 
 
 - **sync refuses a missing or database-less palace with exit 2, like purge, prune and mined** ([`7b8d0c0`](https://github.com/techempower-org/mempalace/commit/7b8d0c0))
@@ -1028,6 +1168,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Added
+
+
+- **opt-in KG extraction through a gateway, with hard spend caps, pacing, a kill switch and exclusions** ([`404445d`](https://github.com/techempower-org/mempalace/commit/404445d))
+  mempalace-kg-gateway (mempalace/kg_gateway_runner.py) drains the
+  extraction queue through a gateway model instead of a local one. It claims
+  only rows queued at or after a configured cutoff, newest first. Each drawer
+  gets one call with the write-through prompt, its predicate rule closed to
+  the 39 canonical relations. Triples go through the local worker's write
+  path and carry a new optional edge property, extractor, which is omitted by
+  default, so the local worker's Cypher is unchanged. Before every call,
+  retries included, the runner checks a kill-switch file, a deadline, a total
+  cap and a day cap, then a pacer (at most 50 starts in any 60 s, at most 2
+  in flight; both are ceilings). Right before the send the kill switch, the
+  deadline, the pacer (confirmed sends only) and the day are checked again: a
+  call admitted before local midnight and confirmed after it is admitted
+  again, against the new day's cap. A call counts on the day it is
+  confirmed: its request's connection setup may cross midnight, so at most
+  CONCURRENCY calls can land on the gateway's next day booked on the day
+  before (the day cap paces; the total cap and the key budget are the money
+  limits). Each call's worst case (prompt bytes as
+  tokens plus max_tokens out) is reserved in a SQLite ledger before the call
+  is sent and settled from the response's usage. A timeout, a 5xx, or missing or
+  incomplete usage keeps the reservation, so the caps hold with calls in flight and
+  across restarts. A parse failure is retried once, then the drawer is
+  skipped and counted, with nothing written. Each attempt's edges and the
+  queue row's completion (conditional on the claim) commit in one
+  transaction, so an attempt's edges never commit without its completion
+  (a later re-mine can clear the completion while the edges stay). A failed
+  triple write (a database error) rolls the attempt back and never completes
+  the row: it is held for the claim lease, then claimed again; the third
+  failed attempt completes it as gw:write_failed, not remembered, so a
+  re-queue extracts again. A value the literal check refuses is dropped and
+  counted. A claim lost during the writes rolls them back. A committed rollback
+  marks the ledger before its graph delete and a runner refuses to start
+  until the ledger clear has finished.
+  Exclusions:
+  skip wings, a secret judgement, private source paths, secret-pattern hits
+  and text that redaction changes. These drawers are never sent; the
+  exclusions run again on the row right before each send, the parse retry
+  included, and a drawer whose text changed meanwhile is not sent. The key
+  comes only from a private file; logs carry fingerprints and counts. Ships
+  with a disabled user unit, an example env, --check/--status for a daily
+  check, and --rollback-edges (counts only unless --commit) to remove exactly
+  the tagged edges. All limits are required config. Output follows
+  docs/specs/kg-triple-extraction.md, which this change updates (open
+  questions 1, 3 and 4): canonical mapping must be on, only the 39 canonical
+  relations are written (a predicate mapping to other is dropped and
+  counted), and a re-queued drawer whose text is unchanged is skipped without
+  a call.
+  The retry count rides on the queue row. A commit whose outcome is unknown
+  is read back and settled, and the runner claims nothing until it is; a
+  restart needs no record of it (unless a re-mine re-queued it meanwhile,
+  the row is done with its edges or unfinished with none from that
+  attempt).
+  A rollback commit is database-wide: it takes the extractor tag's advisory
+  lock exclusive (every runner holds it shared), re-queues the drawers it
+  emptied as gw:rolled_back (never skipped as unchanged) and records its time
+  per tag, which a runner with another state dir reads at start to forget its
+  records. A runner whose lock connection alone is lost is fenced in the
+  database: each completing transaction (an extraction, or an unchanged-text
+  skip) takes the tag's lock shared for itself and checks the rollback time
+  it read at start, so after a rollback it was not stopped for it writes
+  nothing and exits 3. A committed rollback reports the edges it deleted, not
+  the drawers. A call billed above its reservation stops the runner (exit 3)
+  through one latch shared by the workers, checked before every admission
+  and send, so no call (a parse retry included) goes out after it, and
+  it decides the exit even beside another worker's cap stop or a failed
+  release (every row's release is tried), an interrupt after it, an
+  unwritable stop record or a failing close. A tag's
+  rollback time only moves forward, so the fence never mistakes a new
+  rollback for the one a runner read. A stop the unit must not restart
+  after replaces a restartable one on the latch, and every stop is latched
+  before its ledger settle. The runner claims, and counts as pending, only
+  rows with no error or one of its own (gw:), so the local worker's retry
+  (which moves queued_at to now) never makes a backlog row claimable.
+
+  *Tests:* 215 (test_kg_gateway_runner.py 210, test_kg_gateway_runner_live.py 5)
+  *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 
 - **--json on every CLI verb; text-only verbs answer it with one JSON envelope** ([`476dd45`](https://github.com/techempower-org/mempalace/commit/476dd45))
@@ -3284,7 +3502,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   consumer rather than of the mechanism — which is precisely what retrieval keys
   on.
 
-  *Tests:* none (shell script + docs); both controls reproducible via scratch/refuted-claims-provenance/nebula-505b-matcher-control.sh
+  *Tests:* none (shell script + docs); both controls reproducible with a local control script
   *Files:* `scripts/check-docs.sh`, `docs/specs/2026-09-17-failure-shape-index.md`
 
 

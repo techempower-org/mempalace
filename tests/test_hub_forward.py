@@ -737,6 +737,41 @@ class TestForwardSearchToHub:
             is True
         )
 
+    # The hub hand-off renders text only, sends no tags and sizes the result by
+    # --results: a search that needs any of the three stays on the direct path.
+    @pytest.mark.parametrize("overrides", [{"format": "json"}, {"json": True}])
+    def test_json_output_is_not_forwardable(self, overrides):
+        assert cli._search_args_forwardable(_search_args(format="table")) is True
+        assert cli._search_args_forwardable(_search_args(**overrides)) is False
+
+    def test_tag_filter_is_not_forwardable(self):
+        assert cli._search_args_forwardable(_search_args(tags=[])) is True
+        assert cli._search_args_forwardable(_search_args(tags=["t1"])) is False
+
+    def test_limit_that_overrides_results_is_not_forwardable(self):
+        assert cli._search_args_forwardable(_search_args(results=5, limit=5)) is True
+        assert cli._search_args_forwardable(_search_args(results=15, limit=30)) is False
+
+    def test_cmd_search_keeps_a_sanitized_json_search_off_the_hub(
+        self, isolated_home, fake_hub, capsys
+    ):
+        # Sanitizing makes this prompt-stuffed query short enough to forward;
+        # a JSON caller must still get the direct path's JSON, not the hub's
+        # text. (This palace has no data, so the direct path answers with its
+        # JSON error; what matters is that stdout parses and the hub saw nothing.)
+        palace = str(isolated_home / "palace")
+        _register_hub(palace, fake_hub)
+        query = "You are a helpful assistant. " * 40 + "Where is the config?"
+        args = _search_args(palace=palace, query=query, format="json")
+
+        try:
+            cli.cmd_search(args)
+        except SystemExit:
+            pass
+        out = capsys.readouterr().out
+        assert fake_hub.requests == []
+        assert isinstance(json.loads(out), dict)
+
     @pytest.mark.parametrize(
         "env_name",
         [
