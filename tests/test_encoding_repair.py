@@ -314,6 +314,7 @@ class FakeCollection:
         return {
             "ids": self.ids[offset:end],
             "documents": self.documents[offset:end],
+            "metadatas": [dict(meta) for meta in self.metadatas[offset:end]],
         }
 
     def update(
@@ -411,6 +412,7 @@ def test_apply_writes_backup_before_update(
             assert json.loads(lines[1]) == {
                 "id": "drawer-0",
                 "original_document": ("cafÃ©"),
+                "original_last_modified": None,
             }
 
             super().update(
@@ -544,6 +546,76 @@ def test_backup_restores_original_documents(
         CLEAN_MULTILINGUAL[1],
         "arrow â†’",
     ]
+
+
+def _restorable(tmp_path):
+    """A real palace with a row filed and later edited, one filed with no last_modified, and one with no metadata."""
+    from mempalace.palace import get_collection
+
+    collection = get_collection(str(tmp_path / "palace"))
+    collection.upsert(
+        ids=["edited", "untimed", "bare"],
+        documents=["cafÃ© 1", "cafÃ© 2", "cafÃ© 3"],
+        metadatas=[
+            {
+                "wing": "w",
+                "filed_at": "2026-01-01T00:00:00",
+                "last_modified": "2026-02-02T00:00:00",
+            },
+            {"wing": "w"},
+            None,
+        ],
+    )
+
+    def rows():
+        got = collection.get(ids=["edited", "untimed", "bare"], include=["documents", "metadatas"])
+        return {i: (d, m or {}) for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])}
+
+    return collection, rows
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 500])
+def test_restore_puts_each_rows_own_last_modified_back(tmp_path, batch_size):
+    collection, rows = _restorable(tmp_path)
+    before = rows()
+    backup = tmp_path / "b.jsonl"
+    repair_collection(collection, apply=True, page_size=2, backup_path=backup)
+    assert all(meta["last_modified"] for _doc, meta in rows().values())
+    assert restore_collection(collection, backup, batch_size=batch_size)["restored"] == 3
+    assert rows() == before
+
+
+@pytest.mark.parametrize("old", [("edited", "untimed", "bare"), ("untimed",)])
+def test_a_backup_record_without_the_time_restores_the_text_alone(tmp_path, old):
+    """A backup written before the field, or a file holding both kinds: such a row keeps the time it has."""
+    collection, rows = _restorable(tmp_path)
+    before = rows()
+    backup = tmp_path / "b.jsonl"
+    repair_collection(collection, apply=True, backup_path=backup)
+    stamped = rows()
+    header, *records = backup.read_text(encoding="utf-8").splitlines()
+    lines = [json.loads(line) for line in records]
+    for record in lines:
+        if record["id"] in old:
+            record.pop("original_last_modified", None)
+    backup.write_text("\n".join([header, *(json.dumps(r) for r in lines)]) + "\n", encoding="utf-8")
+    assert restore_collection(collection, backup) == {"validated": 3, "restored": 3}
+    for rid, (doc, meta) in rows().items():
+        assert doc == before[rid][0]
+        assert meta == (stamped if rid in old else before)[rid][1]
+
+
+def test_restore_refuses_a_time_that_is_no_text(tmp_path):
+    backup = tmp_path / "backup.jsonl"
+    backup.write_text(
+        '{"format":"mempalace-encoding-repair","version":1}\n'
+        '{"id":"drawer-0","original_document":"cafÃ©","original_last_modified":{"a":1}}\n',
+        encoding="utf-8",
+    )
+    collection = FakeCollection(["café"])
+    with pytest.raises(ValueError, match="line 2"):
+        restore_collection(collection, backup)
+    assert collection.updates == []
 
 
 def test_restore_validates_whole_backup_before_writing(
@@ -726,6 +798,7 @@ def test_backup_header_resolves_wrapped_chroma_collection_name(
     assert lines[1] == {
         "id": "drawer-0",
         "original_document": "cafÃ©",
+        "original_last_modified": None,
     }
 
 

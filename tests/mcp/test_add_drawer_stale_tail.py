@@ -498,3 +498,22 @@ def test_a_chunk_encoding_repair_changed_in_a_torn_group_is_kept(palace, tmp_pat
     assert dict(zip(after["ids"], after["documents"])) == dict(
         zip(stored["ids"], stored["documents"])
     )
+
+
+def test_a_torn_group_heals_after_the_repair_was_restored(palace, tmp_path):
+    """A restore puts the first text back, so its rows are old copies again: the next add brings a lost chunk back."""
+    from mempalace.encoding_repair import repair_collection, restore_collection
+
+    text = " ".join(f"cafÃ©{i}" for i in range(400))
+    did = palace.add(text, size=800)["drawer_id"]
+    whole = palace.rows(did)
+    backup = tmp_path / "backup.jsonl"
+    assert repair_collection(palace.col, apply=True, backup_path=backup)["updated"] == len(whole)
+    assert restore_collection(palace.col, backup)["restored"] == len(whole)
+    assert palace.text(did) == text
+
+    palace.col.delete(ids=[f"{did}_chunk_000001"])
+    again = palace.add(text, size=800)
+    assert again["success"] is True and again.get("reason") is None
+    assert palace.rows(did) == whole
+    assert palace.text(did) == text
