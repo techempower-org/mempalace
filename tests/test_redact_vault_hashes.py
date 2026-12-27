@@ -1030,3 +1030,88 @@ def test_a_timestamp_under_an_identity_key_is_typed(_config):
     assert (
         D6 not in R.redact_metadatas({"id": "x " + STAMP})["id"]
     )  # control: not typed, the pass runs
+
+
+# ---- Oracle round 1 on #728 (head 41e097aa): the forms main redacted and the head kept -----------------------------
+# Synthetic values only; the listed value is a made-up 6-digit password built through _vault_items.
+CRED_KEYS = [
+    "passcode",
+    "pinCode",
+    "pin_code",
+    "pin-code",
+    "PINCODE",
+    "otp",
+    "cvv",
+    "cvv2",
+    "pins",
+    "passwords",
+    "mypin",
+    "myPassword",
+    "userPasscode",
+]
+
+
+@pytest.mark.parametrize("key", CRED_KEYS)
+def test_a_short_digit_value_under_more_credential_key_names_is_redacted(_config, monkeypatch, key):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    out = R.redact_metadatas([{key: D6}])[0][key]
+    assert D6 not in out and GONE in out, (key, out)
+
+
+@pytest.mark.parametrize(
+    "key", ["code", "login", "pinned", "spinning", "compass", "pincher", "otpx"]
+)
+def test_the_same_digits_under_names_that_are_no_credential_stay(_config, monkeypatch, key):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    assert R.redact_metadatas([{key: D6}])[0][key] == D6, key
+
+
+CUED_FORMS = [
+    "sshpass -p {v} ssh ops@host.example",
+    "sshpass -p{v} ssh ops@host.example",
+    "curl -u admin:{v} https://host.example/api",
+    "curl --user admin:{v} https://host.example/api",
+    "echo {v} | sudo -S systemctl restart x",
+    "echo '{v}' | sudo -S -k true",
+    "login admin / {v}",
+    "the pin was: {v}",
+    "the pin is: {v}",
+    "the password for the router is {v}",
+    "the password for my home wifi router was {v}",
+    "password -> {v}",
+    "password => {v}",
+    "password - {v}",
+    "| password | {v} |",
+    "password({v})",
+    "unlock code {v}",
+    "the door code is {v}",
+]
+
+
+@pytest.mark.parametrize("form", CUED_FORMS)
+def test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted(
+    _config, monkeypatch, form
+):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    out = R.redact(form.format(v=D6))
+    assert D6 not in out and GONE in out, (form, out)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{v} rows were loaded",
+        "build -p {v} of the batch",  # -p without sshpass
+        "ls -u {v}",
+        "echo {v} | wc -l",
+        "echo {v} | sudo true",  # sudo without -S
+        "the password for the router is set",  # no value
+        "code {v} was shipped",
+        "order {v} - shipped",
+        "| id | {v} |",
+        "total({v})",
+    ],
+)
+def test_the_same_digits_without_a_credential_cue_stay(_config, monkeypatch, text):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    assert R.redact(text.format(v=D6)) == text.format(v=D6), text
