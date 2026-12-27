@@ -22,12 +22,19 @@ body: |
   changes the CLI's cleaned query again, the CLI names the query the
   daemon searched on stderr.
 
+  A cleaned query can now be short enough to forward to a local hub, so
+  a CLI search that asks for JSON output, filters by `--tag` or sets
+  `--limit` apart from `--results` stays on the direct path: the hub
+  hand-off renders text only, sends no tags and sizes the result by
+  `--results`.
+
   Ports the sanitizer parts of upstream 8dd706ab and 96169415.
 fork_pr: 783
-tests: test_layers_sanitized_search.py; new cases in test_query_sanitizer.py, test_cli.py, test_hermes_integration.py and mcp/test_search.py
+tests: test_layers_sanitized_search.py; new cases in test_query_sanitizer.py, test_cli.py, test_hermes_integration.py, test_hub_forward.py and mcp/test_search.py
 files:
 - mempalace/query_sanitizer.py
 - mempalace/cli/cmd_query.py
+- mempalace/cli/_hub.py
 - mempalace/integrations/hermes/__init__.py
 - mempalace/layers.py
 - mempalace/mcp_server/tools_read.py
