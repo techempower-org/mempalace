@@ -304,13 +304,20 @@ _SHAPE_MIN_DISTINCT = 8
 # sample, a key a person typed as a head and a repeated unit (Flow 5d700cc1). A repeated unit alone is not read
 # as a mask: a WPA/WPA2 raw PSK is any 64 hex characters, and one unit repeated ("dead" "beef" x 8) is a key a
 # person may choose (review round 1); a unit of 4 or fewer characters has 4 or fewer distinct ones, which the
-# floor below already keeps. Measured 2026-12-23 over five repos' source (2287 distinct token-shape runs, 1728
-# quoted): 10 have fewer than 8 distinct characters; 9 stay kept (base64 font data dominated by one letter, and
-# one run of 3 distinct) and 1, a mask repeated from its start, is now taken: the cost of taking a repeated key.
+# floor below keeps, except at exactly 64 hex characters (_HEX64, next).
+# Measured 2026-12-23 over five repos' source (2287 distinct token-shape runs, 1728 quoted): 10 have fewer than 8
+# distinct characters; 9 stay kept (base64 font data dominated by one letter, and one run of 3 distinct) and 1, a
+# mask repeated from its start, is now taken: the cost of taking a repeated key.
 _SHAPE_LOW_DISTINCT = 5
+# 64 hex characters are a WPA/WPA2 raw PSK's exact form, so neither the floor nor the half rule keeps one: only a
+# run of 1 or 2 distinct characters is a fill there ("f" x 64, "ab" x 32). Cost: a zero-heavy 64-hex value (a
+# padded address, a hash with a long run of zeros) is redacted (Oracle r2 on #784).
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def _reads_as_filler(s: str) -> bool:
+    if _HEX64.fullmatch(s):
+        return len(set(s)) <= 2
     if len(set(s)) < _SHAPE_LOW_DISTINCT:
         return True
     # one character makes half the run: a filler or zero-heavy base64

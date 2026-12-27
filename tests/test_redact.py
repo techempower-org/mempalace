@@ -1188,7 +1188,7 @@ def test_619_masks_and_prose_with_few_distinct_characters_are_kept(plain):
 
 # Review round 1 on #784: a WPA/WPA2 raw PSK is any 64 hex characters, and a person may choose one unit repeated.
 # Repetition is not evidence of a mask: a run of 5+ distinct characters is taken whatever its period (a repeat of
-# a unit of 4 or fewer characters has 4 or fewer distinct ones, which the distinct floor already keeps).
+# a unit of 4 or fewer characters has 4 or fewer distinct ones, which the distinct floor keeps, but for 64 hex).
 WPA_REPEAT = ("dead" + "beef") * 8
 
 
