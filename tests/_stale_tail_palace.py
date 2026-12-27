@@ -43,6 +43,19 @@ class Palace:
                 metadatas=[{"last_modified": m["filed_at"]} for _i, m in rows],
             )
 
+    def unfinished(self, text=WORDS):
+        """A drawer split at 800, then added whole while the delete fails: its one row and 7 old chunks."""
+
+        def refuses(_real, **_kw):
+            raise RuntimeError("delete refused")
+
+        did = self.add(text, size=800)["drawer_id"]
+        restore = self.wrap(delete=refuses)
+        assert self.add(text, size=10_000)["success"] is False
+        restore()
+        assert set(self.rows(did)) == {"", *chunks(7)}
+        return did
+
     def rewrite(self, drawer_id, size):
         """Store WORDS' ``size`` layout as a second writer's add would, whatever is there now."""
         from mempalace.mcp_server import _build_chunk_rows

@@ -1518,3 +1518,64 @@ def test_the_delete_is_a_compare_and_set_on_postgres(stale_tail_palace, size, se
     assert palace.add(size=size)["success"] is True and ran and landed
     assert {k: v for k, v in _stored(palace, did).items() if k} == landed[0]
     assert palace.text(did) == (WORDS if second == "add" else edit)
+
+
+@pytest.mark.parametrize("size", [10_000, 1600], ids=["one-row", "split"])
+@pytest.mark.parametrize("first_chunk", ["there", "gone"])
+def test_chunks_beside_the_one_row_go_with_the_next_add_on_postgres(
+    stale_tail_palace, size, first_chunk
+):
+    """Oracle's A4 on #834: what a failed delete left, whichever chunks are left and whatever the size."""
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    did = palace.unfinished()
+    if first_chunk == "gone":
+        palace.col.delete(ids=[f"{did}_chunk_000000"])
+    again = palace.add(size=size)
+    assert again["success"] is True and again.get("reason") != "already_exists", again
+    assert _stored(palace, did) == {"": WORDS}
+    assert palace.add(size=size).get("reason") == "already_exists"
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["copy", "edit"])
+def test_rows_with_no_last_modified_are_told_by_their_text_on_postgres(stale_tail_palace, edit):
+    import psycopg
+    from _stale_tail_palace import WORDS, chunks, words
+
+    palace = stale_tail_palace
+    did = palace.add(size=800)["drawer_id"]
+    if edit:
+        palace.update(did, content=words(200, 700))
+    with psycopg.connect(POSTGRES_DSN, autocommit=True) as conn:
+        conn.execute(
+            f"UPDATE \"{palace.col.table_name}\" SET metadata = metadata - 'last_modified'"
+        )
+    metas = palace.col.get(include=["metadatas"]).metadatas
+    assert metas and not any("last_modified" in m for m in metas)
+    before = _stored(palace, did)
+    again = palace.add(size=1600)
+    if edit:
+        assert again.get("reason") == "already_exists" and _stored(palace, did) == before
+    else:
+        assert again["success"] is True and again.get("reason") != "already_exists"
+        assert palace.rows(did) == chunks(4) and palace.text(did) == WORDS
+
+
+def test_the_kg_delete_hook_hears_only_of_rows_that_went_on_postgres(stale_tail_palace):
+    """A row the condition spared keeps its graph node; ids alone still go to the hook as given."""
+    col = stale_tail_palace.col
+    did = stale_tail_palace.add(size=800)["drawer_id"]
+    ids = [f"{did}_chunk_{i:06d}" for i in range(3)]
+    col.update(ids=ids[:1], metadatas=[{"last_modified": "2030-01-01T00:00:00"}])
+    then = col.get(ids=ids[1:2], include=["metadatas"]).metadatas[0]["last_modified"]
+    told = []
+    col.set_kg_deletethrough(lambda drawer_ids: told.append(sorted(drawer_ids)))
+    try:
+        col.delete(ids=ids, where={"last_modified": then})
+        col.delete(where={"last_modified": "2030-01-01T00:00:00"})
+        col.delete(ids=["never_stored"])
+        col.delete(ids=["never_stored"], where={"last_modified": then})
+    finally:
+        col.set_kg_deletethrough(None)
+    assert told == [ids[1:], ids[:1], ["never_stored"]]
