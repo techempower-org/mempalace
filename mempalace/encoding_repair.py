@@ -7,6 +7,7 @@ import os
 import re
 import unicodedata
 from datetime import datetime, timezone
+from itertools import groupby, islice
 from pathlib import Path
 from typing import Callable, Iterator, Optional, TextIO, Union
 
@@ -396,7 +397,11 @@ def _read_backup_header(
 
 def _iter_backup_records(
     path: Path,
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[tuple[str, str, Optional[dict]]]:
+    """Yield (id, original document, the metadata a restore writes back) per record.
+
+    That metadata is None for a record written before the backup held the row's time.
+    """
     _read_backup_header(path)
 
     with path.open(
@@ -430,7 +435,17 @@ def _iter_backup_records(
             ):
                 raise ValueError(f"invalid repair backup record at line {line_number}")
 
-            yield drawer_id, document
+            metadata = None
+
+            if "original_last_modified" in record:
+                # A None value takes the key off the row again.
+                metadata = {"last_modified": record["original_last_modified"]}
+
+                # Any plain value a row can hold: what the repair wrote must restore.
+                if isinstance(metadata["last_modified"], (dict, list)):
+                    raise ValueError(f"invalid repair backup record at line {line_number}")
+
+            yield drawer_id, document, metadata
 
 
 def repair_collection(
@@ -462,7 +477,7 @@ def repair_collection(
             page = collection.get(
                 limit=page_size,
                 offset=offset,
-                include=["documents"],
+                include=["documents", "metadatas"],
             )
             ids = list(
                 _result_field(
@@ -479,17 +494,27 @@ def repair_collection(
                 or []
             )
 
-            if len(ids) != len(documents):
-                raise RuntimeError("collection returned misaligned ids and documents")
+            metadatas = list(
+                _result_field(
+                    page,
+                    "metadatas",
+                )
+                or []
+            )
+
+            if not len(ids) == len(documents) == len(metadatas):
+                raise RuntimeError("collection returned misaligned ids, documents and metadatas")
 
             if not ids:
                 break
 
             page_changes = []
+            times = []
 
-            for drawer_id, document in zip(
+            for drawer_id, document, metadata in zip(
                 ids,
                 documents,
+                metadatas,
             ):
                 scanned += 1
 
@@ -510,6 +535,7 @@ def repair_collection(
                     repaired,
                 )
                 page_changes.append(item)
+                times.append((metadata or {}).get("last_modified"))
                 changed += 1
 
                 if on_change is not None:
@@ -530,12 +556,13 @@ def repair_collection(
                     drawer_id,
                     original,
                     _repaired,
-                ) in page_changes:
+                ), last_modified in zip(page_changes, times):
                     _write_json_line(
                         backup_handle,
                         {
                             "id": drawer_id,
                             "original_document": (original),
+                            "original_last_modified": last_modified,
                         },
                     )
 
@@ -576,7 +603,7 @@ def restore_collection(
     *,
     batch_size: int = 500,
 ) -> dict:
-    """Restore original documents from an encoding-repair backup."""
+    """Restore original documents, and each row's own last_modified, from an encoding-repair backup."""
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
 
@@ -595,33 +622,21 @@ def restore_collection(
     validated = sum(1 for _record in _iter_backup_records(path))
 
     restored = 0
-    batch_ids = []
-    batch_documents = []
 
-    for (
-        drawer_id,
-        document,
-    ) in _iter_backup_records(path):
-        batch_ids.append(drawer_id)
-        batch_documents.append(document)
-
-        if len(batch_ids) < batch_size:
-            continue
-
-        collection.update(
-            ids=batch_ids,
-            documents=batch_documents,
-        )
-        restored += len(batch_ids)
-        batch_ids = []
-        batch_documents = []
-
-    if batch_ids:
-        collection.update(
-            ids=batch_ids,
-            documents=batch_documents,
-        )
-        restored += len(batch_ids)
+    # Records with a time and records without one go in separate updates: a row
+    # restored without its time keeps the one it has.
+    for has_time, records in groupby(
+        _iter_backup_records(path),
+        key=lambda record: record[2] is not None,
+    ):
+        while batch := list(islice(records, batch_size)):
+            ids, documents, metadatas = (list(column) for column in zip(*batch))
+            collection.update(
+                ids=ids,
+                documents=documents,
+                **({"metadatas": metadatas} if has_time else {}),
+            )
+            restored += len(batch)
 
     return {
         "validated": validated,

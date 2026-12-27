@@ -605,7 +605,19 @@ def test_a_backup_record_without_the_time_restores_the_text_alone(tmp_path, old)
         assert meta == (stamped if rid in old else before)[rid][1]
 
 
-def test_restore_refuses_a_time_that_is_no_text(tmp_path):
+def test_a_time_that_is_a_number_is_restored_too(tmp_path):
+    """The backup must restore whatever the repair wrote into it."""
+    collection = FakeCollection(["cafÃ©"])
+    collection.metadatas = [{"last_modified": 1767225600}]
+    backup = tmp_path / "b.jsonl"
+    repair_collection(collection, apply=True, backup_path=backup)
+    assert collection.metadatas[0]["last_modified"] != 1767225600
+    restore_collection(collection, backup)
+    assert collection.documents == ["cafÃ©"]
+    assert collection.metadatas == [{"last_modified": 1767225600}]
+
+
+def test_restore_refuses_a_time_that_is_no_plain_value(tmp_path):
     backup = tmp_path / "backup.jsonl"
     backup.write_text(
         '{"format":"mempalace-encoding-repair","version":1}\n'
@@ -672,6 +684,20 @@ def test_collection_rejects_misaligned_results():
         match="misaligned",
     ):
         repair_collection(MisalignedCollection([]))
+
+
+def test_collection_rejects_rows_with_no_metadata_entry(tmp_path):
+    """Paired row by row, a short list would drop the rows past its end from the scan."""
+
+    class ShortMetadata(FakeCollection):
+        def get(self, **kwargs):
+            page = super().get(**kwargs)
+            return {**page, "metadatas": page["metadatas"][:-1]}
+
+    collection = ShortMetadata(["cafÃ©", "cafÃ©"])
+    with pytest.raises(RuntimeError, match="misaligned"):
+        repair_collection(collection, apply=True, backup_path=tmp_path / "b.jsonl")
+    assert collection.updates == []
 
 
 def test_real_chromadb_repair_path_preserves_review_cases(

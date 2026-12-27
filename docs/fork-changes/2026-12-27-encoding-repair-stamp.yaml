@@ -14,13 +14,21 @@ body: |
   the first text again wrote the damaged text back over it.
 
   The repair now sets `last_modified` on every row it changes. The row's
-  other metadata stays, and so do rows it does not change.
+  other metadata stays, and so do rows it does not change. The backup now
+  holds each row's own `last_modified`, and `--restore-backup` puts it back
+  with the text, so a restored drawer counts as unchanged again.
 
   Limits:
 
   - A program outside mempalace that changes a row and sets no
     `last_modified` is still told by its text alone, so in such a drawer its
     change can be written over.
+  - Run `--apply` with writers paused, or run it again after: an add that
+    read the rows before the repair writes its own layout over the repaired
+    rows.
+  - Rows repaired by an `--apply` before this change carry no such time, so
+    adding the text again to a drawer with a missing chunk can still
+    overwrite them. A backup from before it restores the text alone.
 tests: tests/mcp/test_add_drawer_stale_tail.py, tests/test_encoding_repair.py
 files:
 - mempalace/encoding_repair.py
