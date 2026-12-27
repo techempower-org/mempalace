@@ -41,8 +41,9 @@ _MIN_INTERVAL_S = 2.0
 _state = {"phase": None, "since": 0.0, "written": 0.0}
 
 # The open stack file faulthandler writes into (it keeps the fd, so the file
-# object must outlive the mine), or False once arming has been tried and failed.
-_stack = {"file": None}
+# object must outlive the mine), or False once arming has been tried and failed;
+# and its path, for every later record (the file object's ``name`` is the fd).
+_stack = {"file": None, "path": None}
 
 
 def _arm_stack_dump(path: str):
@@ -54,7 +55,7 @@ def _arm_stack_dump(path: str):
     if _stack["file"] is False:
         return None
     if _stack["file"] is not None:
-        return _stack["file"].name
+        return _stack["path"]
     stack_path = f"{path}.stack"
     try:
         if not (hasattr(faulthandler, "register") and hasattr(signal, "SIGUSR1")):
@@ -71,6 +72,7 @@ def _arm_stack_dump(path: str):
         _stack["file"] = False
         return None
     _stack["file"] = f
+    _stack["path"] = stack_path
     return stack_path
 
 
