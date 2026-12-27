@@ -3716,14 +3716,17 @@ _ID_FIELD = re.compile(
     r"(?i)(?:^|_)(?:hash|sha\d*|digest|ids?|ino|checksum|etag|fingerprint|recipe)\Z"
 )  # \Z, not $: "$" also matches before a final newline ("content_hash\n" is not this key)
 # Not when the key names a credential (Flow 5a8f7157): "webhook_id" ends like an id, but a webhook id is a bearer
-# credential (#692), and an unkeyed hash of a short secret ("password_hash") can be guessed offline. Author,
-# authority, tokenizer, tokenization and secretary only start like one, in one case: a capital after lower case
-# starts a new word ("secretArn", "tokenIssued", "authOrigin").
+# credential (#692), and an unkeyed hash of a short secret ("password_hash") can be guessed offline. Author, authority,
+# tokenizer, tokenization and secretary only start like one, in any case ("AUTHOr", "TOKENIzer"), unless a capital after
+# a lower-case letter starts a new word there ("secretArn", "tokenIssued", "authOrigin"). Each is told by the letters
+# after it ("ary", "ize", "or" but not "orize" or "origin"), so "SECRETARN" and "TOKENISSUED" are not taken for them.
+# palace-daemon's CHECK secret-drawers reads this name: keep it one compiled pattern.
+_SAME_WORD = r"(?:(?<![a-z])|(?![A-Z]))"  # no new word starts here
 _CREDENTIAL_KEY = re.compile(
     r"(?i:webhook|passw|passphrase|credential|bearer|(?:api|private|access)[-_]?key)"
-    r"|(?i:secret)(?!ar|(?<=SECRET)AR)"
-    r"|(?i:token)(?!i[sz]|(?<=TOKEN)I[SZ])"
-    r"|(?i:auth)(?!or(?!i[sz])|(?<=AUTH)OR(?!I[SZ]))"
+    rf"|(?i:secret)(?!{_SAME_WORD}(?i:ar[iy]))"
+    rf"|(?i:token)(?!{_SAME_WORD}(?i:i[sz][aei]))"
+    rf"|(?i:auth)(?!{_SAME_WORD}(?i:or)(?!{_SAME_WORD}(?i:i[gsz])))"
 )
 _ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its digests
 

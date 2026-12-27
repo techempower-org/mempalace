@@ -167,6 +167,7 @@ def test_a_40_hex_value_is_a_git_sha_everywhere(key):
         # a new word
         "secretArn_id",
         "SecretARN_id",
+        "secretAriaLabel_id",
         "authOrigin_id",
         "authORIGIN_id",
         "tokenIssued_hash",
