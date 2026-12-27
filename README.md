@@ -298,6 +298,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | Description | Upstream PR | Fork commit |
 |---|---|---|
 | Every search path sanitizes the query and says what it changed | — | `HEAD` — pending resolution |
+| vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public | — | [`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d) |
 | a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |
 | escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder | — | [`683546e`](https://github.com/techempower-org/mempalace/commit/683546e) |
 | a PIN word takes every digit group on both sides of it, through the next paragraph | — | [`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51) |
