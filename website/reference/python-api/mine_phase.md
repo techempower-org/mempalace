@@ -17,6 +17,14 @@ written, the pid, and any counts the caller passes. The spawner reads it on
 its own schedule. A stuck mine shows up as one ``phase`` whose ``updated``
 stops advancing; ``since`` says how long it has been in that phase.
 
+The phase says *where*, not *what it is waiting on*. The 11-hour wait left
+no stack either: ``strace`` lost the race and ``py-spy`` was not installed.
+So the first report also arms :mod:`faulthandler` on ``SIGUSR1``: ``kill
+-USR1 &lt;pid>`` writes every thread's stack to ``&lt;phase file>.stack``. The dump
+runs from C, so it works while the main thread is blocked in a socket read,
+needs no ptrace permission and no extra tool. The record names the file and
+the signal (``stack_file``, ``stack_signal``) so the spawner need not guess.
+
 Unset, every call is a no-op. Reporting must never break a mine, so every
 failure here is swallowed.
 
