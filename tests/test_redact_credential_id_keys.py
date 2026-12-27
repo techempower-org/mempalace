@@ -181,6 +181,19 @@ def test_a_40_hex_value_is_a_git_sha_everywhere(key):
         "tokenissued_hash",
         "AUTHOrigin_id",
         "AUTHORIGIN_ID",
+        # "Or" inside a word is not the end of "author" (Oracle round 1 on #837)
+        "AUTHOrIZATION_id",
+        "AUTHOrIzation_id",
+        "AUTHOrIZE_hash",
+        "AUTHOrISATION_ID",
+        "AUTHOrIGIN_id",
+        # a new word inside the letters that tell the exempt word (CodeRabbit 5067368411)
+        "TOKENIsActive_id",
+        "TOKENIsExpired_hash",
+        "tokenisActive_id",
+        "SECRETAriaLabel_id",
+        "SECRETAriaTitle_id",
+        "SECRETArYear_id",
     ],
 )
 def test_a_credential_key_is_one_in_any_casing(key):
