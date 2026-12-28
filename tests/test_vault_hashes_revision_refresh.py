@@ -120,7 +120,8 @@ def test_one_newer_item_among_old_ones_is_enough(vault, position):
 
 def test_an_edit_made_while_a_build_runs_is_caught_by_the_next_refresh(vault, monkeypatch):
     # The fetch has answered, the list is not written yet: the edit is older than the file, but not in it.
-    clock = [time.time()]
+    # It starts in the past, so the file's own write time (the real clock) is later than the edit.
+    clock = [time.time() - 600]
     monkeypatch.setattr(VH.time, "time", lambda: clock[0])
     vault.items = {PLAIN: clock[0] - 9 * HOUR}
 
