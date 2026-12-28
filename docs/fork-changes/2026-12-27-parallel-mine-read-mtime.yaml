@@ -15,7 +15,7 @@ body: |
   Both halves use one reader now, so the parallel mine no longer follows a link
   put in a file's place after the scan, and it skips a named pipe or a file
   over the size cap as the serial mine does.
-tests: tests/test_parallel_mine_read_mtime.py (8; 4 fail before the change, all with 2 workers; the serial cases are the control)
+tests: tests/test_parallel_mine_read_mtime.py (10; 5 fail before the change, all with 2 workers; the serial cases are the control)
 files:
 - mempalace/miner.py
 - tests/test_parallel_mine_read_mtime.py

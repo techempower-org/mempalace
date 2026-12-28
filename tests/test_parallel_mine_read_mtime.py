@@ -141,3 +141,31 @@ def test_the_stamp_is_taken_before_the_read(project, monkeypatch, workers):
     text, mtimes = _documents(palace)
     assert TAIL.strip() in text
     assert mtimes == {1_700_000_999}
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_file_whose_directory_became_a_link_out_of_the_project_is_not_read(
+    project, tmp_path, monkeypatch, workers
+):
+    """The root check refuses a parent replaced after the scan."""
+    root, source, palace = project
+    sub = root / "sub"
+    sub.mkdir()
+    (sub / "deep.md").write_text(HEAD)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "deep.md").write_text("the outside text names the zebra crossing\n" * 20)
+    real_scan = miner.scan_project
+
+    def scan_then_swap(*args, **kwargs):
+        files = real_scan(*args, **kwargs)
+        assert "deep.md" in {f.name for f in files}
+        sub.rename(tmp_path / "moved")
+        sub.symlink_to(outside, target_is_directory=True)
+        return files
+
+    monkeypatch.setattr(miner, "scan_project", scan_then_swap)
+    miner.mine(str(root), str(palace), workers=workers)
+    text, _ = _documents(palace)
+    assert "head line 0" in text  # the mine ran: notes.md is still in place
+    assert "outside text" not in text
