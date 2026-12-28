@@ -24,6 +24,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run** ([`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca))
+  The vault hash list was rebuilt on a 3 h timer only, so a secret added or
+  changed between two builds was stored raw until the next one (2026-12-16:
+  7 tokens in 5 drawers). `python -m mempalace.vault_hashes refresh` syncs
+  the vault CLI and compares each item's revisionDate, stored in the clear
+  in the CLI's local copy, with the list's time. It builds when an item is
+  newer, when the dates cannot be read, or when the list is over 3 h old.
+  Otherwise it decrypts and writes nothing.
+
+  A list's mtime is now the time its build began to fetch, so an edit made
+  while a build runs counts as newer. Two drop-ins
+  (`deploy/systemd/mempalace-vault-hashes.{service,timer}.d/zz-refresh.conf`)
+  run `refresh` every 10 min. Existing installs change only once they are
+  copied in.
+
+  Limits:
+
+  - `redact()` itself never asks the vault, so a write made between an edit
+    and the next refresh (about 11 min plus the CLI calls) can still hold the
+    new value raw.
+
+  *Tests:* tests/test_vault_hashes_revision_refresh.py
+  *Files:* `mempalace/vault_hashes.py`, `deploy/systemd/mempalace-vault-hashes.service`, `deploy/systemd/mempalace-vault-hashes.service.d/zz-refresh.conf`, `deploy/systemd/mempalace-vault-hashes.timer.d/zz-refresh.conf`
+
+
+- **`mine --workers N` no longer loses text appended to a file while it is being mined** ([`183a250`](https://github.com/techempower-org/mempalace/commit/183a250))
+  Flow 500f0d7a. The parallel mine read a file and took its mtime only after
+  chunking it. Text appended in between was stored under the newer mtime
+  without being read, so the next mine took the file as unchanged and never
+  filed it. The mtime now comes from the open file itself, before the read, as
+  the serial mine (#22) and the conversation miner (#734, #805) already do.
+
+  Both halves use one reader now, so the parallel mine no longer follows a link
+  put in a file's place after the scan, and it skips a named pipe or a file
+  over the size cap as the serial mine does.
+
+  *Tests:* tests/test_parallel_mine_read_mtime.py (10; 5 fail before the change, all with 2 workers; the serial cases are the control)
+  *Files:* `mempalace/miner.py`, `tests/test_parallel_mine_read_mtime.py`
+
+
 - **adding a drawer's first text again no longer undoes an encoding repair** ([`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95))
   `scripts/mempalace_repair_encoding.py --apply` rewrote damaged rows but
   left their `last_modified` alone. `add_drawer` reads that time to tell a
@@ -894,6 +934,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/auto_query/__init__.py`, `mempalace/auto_query/signals.py`, `mempalace/auto_query/router.py`, `mempalace/auto_query/formatter.py`, `tests/test_auto_query_signals.py`, `tests/test_auto_query_router.py`, `tests/test_auto_query_quality.py`, `mempalace/auto_query/runner.py`
 
 
+### Changed
+
+
+- **CI: the dispatch-only Windows and macOS jobs no longer fail the Tests run** ([`39854ad`](https://github.com/techempower-org/mempalace/commit/39854ad))
+  `test-windows` and `test-macos` run only on a manual dispatch, so the merge
+  gate never reads them, but a dispatch on a PR branch painted the head red
+  for platform failures unrelated to the change: on Windows 13 test
+  failures (POSIX path assumptions, a non-UTF-8 read, a file lock), on macOS
+  psycopg tracebacks because the `[postgres]` extra is not installed there. Both jobs
+  are now `continue-on-error`; their failing steps stay red in the jobs' own
+  logs, and the workflow comment says to drop the flag once a job passes.
+
+  *Tests:* none (workflow change; test_version_consistency.py still reads ci.yml)
+  *Files:* `.github/workflows/ci.yml`
+
+
 ### Fixed
 
 
@@ -1636,6 +1692,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ## [2026-11-23]
+
+
+### Added
+
+
+- **the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where** ([`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d))
+  The phase file (#548) said `file` for everything between chunking a
+  transcript and finishing it: waiting on the per-file lock, reading what
+  the palace already holds, the metadata refresh, embedding and writing,
+  and the stale-drawer purge. A drain mine is one transcript, so the
+  11 h 26 m wait in #548 would still have read only "phase file".
+
+  Each of those steps now reports its own phase with the file counts
+  (`file`, `files_total`, `chunks`) carried through, plus `written` /
+  `changed` while writing and `orphans` while purging. `lock` is written
+  before the blocking flock, so a wait on another holder reads as `lock`,
+  not as embedding. The palace-daemon heartbeat prints the phase name
+  as-is, so no daemon change is needed.
+
+  *Tests:* 2 new, 1 updated (test_mine_phase: the phase file reads lock with the file counts while the per-file lock is entered; a re-mine of a shrunk file walks lock, reconcile, refresh, purge in order with an orphan count; the walk-order test now expects lock, reconcile and write inside file). Removing the lock, reconcile or purge report each turns one red
+  *Files:* `mempalace/convo_miner.py`, `tests/test_mine_phase.py`
 
 
 ### Fixed
