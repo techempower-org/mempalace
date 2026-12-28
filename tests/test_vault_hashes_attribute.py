@@ -28,6 +28,9 @@ SHORT = "zq7" + "vk2"
 MARKED = "zq" + "!7vk2"
 OTHER = "violet" + "Anchor" + "36"
 AWS_SHAPED = "AKIA" + "QX7ZB2MN" + "4LKD9TRW"
+QUOTED = "slate" + '"' + "Willow" + "84"
+ACCENTED = "caf\u00e9" + "Orchard" + "52"
+PIN = "48" + "13"
 FIELD = "rotor api secret"
 ROW_TEXT = "the harvest festival starts at noon"
 
@@ -268,6 +271,74 @@ def test_a_name_a_configured_pattern_takes_is_withheld(lab):
     assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
 
 
+def _once(value, ascii_only=True):
+    return json.dumps(value, ensure_ascii=ascii_only)[1:-1]
+
+
+@pytest.mark.parametrize(
+    "value, spelled",
+    [
+        (QUOTED, _once(QUOTED)),
+        (QUOTED, _once(_once(QUOTED))),
+        (ACCENTED, _once(ACCENTED)),
+        (ACCENTED, _once(_once(ACCENTED))),
+        (ACCENTED + '"', _once(ACCENTED + '"', ascii_only=False)),
+        (f" {QUOTED} ", _once(QUOTED)),
+    ],
+    ids=["quote", "quote-twice", "accent", "accent-twice", "accent-kept", "trimmed"],
+)
+@pytest.mark.parametrize("glue", ["Router {}", "x{}y"])
+def test_a_name_holding_an_escaped_secret_is_withheld(lab, value, spelled, glue):
+    lab.secret |= {value, spelled}
+    assert spelled != value
+    a = item(1, glue.format(spelled), value, **hidden(PASSWORD))
+    lab.build(a)
+    lab.rows(row(PASSWORD))
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"login": {"password": PIN}},
+        {"login": {"password": f" {PIN} "}},
+        {"passwordHistory": [{"password": PIN}]},
+        {"notes": f"pin: {PIN}"},
+        {"card": {"code": PIN}},
+    ],
+    ids=["password", "trimmed", "history", "note", "card"],
+)
+@pytest.mark.parametrize("where", ["same item", "another item"])
+def test_a_name_holding_a_secret_too_short_to_list_is_withheld(lab, more, where):
+    lab.secret.add(PIN)
+    a = item(1, f"Router PIN {PIN}", **hidden(PASSWORD))
+    items = [a | more] if where == "same item" else [a, item(2, "Door") | more]
+    lab.build(*items)
+    # Only names are judged by it: a row holding it alone is no match.
+    lab.rows(row(PASSWORD), row(f"password={PIN}"))
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+def test_a_name_holding_a_secret_too_long_to_list_is_withheld(lab):
+    long = "ab, " * 150
+    lab.secret.add(long.strip())
+    a = item(1, f"note {long}", long, **hidden(PASSWORD))
+    lab.build(a)
+    lab.rows(row(PASSWORD))
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+def test_a_short_value_that_is_no_secret_withholds_no_name(lab):
+    public = [
+        {"name": "ssid", "type": 1, "value": PIN},
+        {"name": "palace-public", "type": 0, "value": PIN},
+    ]
+    a = item(1, f"Router {PIN} at home", PASSWORD, fields=public)
+    lab.build(a, item(2, "RETIRED-Door", PIN), item(3, "Blank", " "), item(4, "Empty", ""))
+    lab.rows(row(PASSWORD))
+    assert lab.run()[:2] == (0, line(a, 1))
+
+
 @pytest.mark.parametrize(
     "name, shown",
     [("two\tparts\nhere\x1b[2J", "two parts here [2J"), (None, "<no name>"), ("", "<no name>")],
@@ -410,6 +481,35 @@ def test_exit_4_when_the_key_is_missing_or_not_the_lists(lab, how):
     assert sorted(p.name for p in lab.cfg.iterdir()) == before  # no key is ever made here
 
 
+@pytest.mark.parametrize("how", ["gone", "another-build", "malformed", "open"])
+def test_exit_4_when_redaction_would_refuse_the_prefix_file(lab, how):
+    lab.build(item(1, "Harbor login", PASSWORD))
+    lab.rows(row(PASSWORD))
+    path = lab.cfg / R.VAULT_PREFIX_FILE
+    if how == "gone":
+        path.unlink()
+    elif how == "another-build":
+        path.write_text(path.read_text().replace("p ", "p 0", 1)[:-1] + "\n")
+    elif how == "malformed":
+        path.write_text("junk\n")
+    else:
+        path.chmod(0o644)
+    with pytest.raises(R.SecretPatternsUnavailable):
+        R._hash_passes(True)
+    _failed(lab, 4)
+    assert lab.calls() == []
+
+
+def test_exit_4_names_a_stale_list_as_a_possible_cause(lab):
+    # Short values only, so the list has no mark; every one of them has been replaced since the build.
+    lab.build(item(1, "Pin", SHORT))
+    lab.items(item(1, "Pin", MARKED))
+    lab.rows(row(MARKED))
+    rc, out, err = lab.run()
+    assert (rc, out) == (4, "")
+    assert "key" in err and "stale" in err and "run build" in err
+
+
 def test_exit_4_when_only_the_vault_can_show_the_key_is_wrong(lab):
     # Short values only: the list has no prefix file and so no mark of its key. No value of the vault is on it.
     lab.build(item(1, "Pin", SHORT))
@@ -446,3 +546,25 @@ def test_exit_5_on_anything_unforeseen_names_the_type_only(lab, monkeypatch):
 
     monkeypatch.setattr(VH, "secret_fields", boom)
     _failed(lab, 5)
+
+
+@pytest.mark.parametrize("rows", [1, 3000])
+def test_exit_5_when_nobody_reads_the_output(lab, rows):
+    # A few lines fail only at the flush, and Python would flush them again at exit (rc 120).
+    lab.build(*(item(n, f"Item {n} " + "x" * 60, PASSWORD) for n in range(rows)))
+    lab.rows(row(PASSWORD))
+    r, w = os.pipe()
+    os.close(r)
+    try:
+        p = subprocess.run(
+            [sys.executable, "-m", "mempalace.vault_hashes", "attribute", str(lab.file)],
+            stdout=w,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+        )
+    finally:
+        os.close(w)
+    lab.clean(p.stderr)
+    assert (p.returncode, p.stderr) == (5, "vault_hashes attribute: failed (BrokenPipeError)\n")
