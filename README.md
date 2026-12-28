@@ -297,12 +297,19 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
-| `mempalace mined-status`: per session transcript, whether the palace holds a complete current mine of it | — | `HEAD` — pending resolution |
+| the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run | — | [`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca) |
+| `mine --workers N` no longer loses text appended to a file while it is being mined | — | [`183a250`](https://github.com/techempower-org/mempalace/commit/183a250) |
+| adding a drawer's first text again no longer undoes an encoding repair | — | [`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95) |
+| KG setup waits at most 2 s for the Drawer table before building its unique index | — | [`aba2b94`](https://github.com/techempower-org/mempalace/commit/aba2b94) |
+| a metadata key that names a credential is told in any casing | — | [`975c413`](https://github.com/techempower-org/mempalace/commit/975c413) |
 | adding the same text again in fewer rows no longer leaves the old layout's last rows behind | — | [`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b) |
 | a hex credential under a metadata key like webhook_id or api_key_id is redacted | — | [`fd2875f`](https://github.com/techempower-org/mempalace/commit/fd2875f) |
 | a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3 | — | [`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1) |
 | Every search path sanitizes the query and says what it changed | — | [`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb) |
 | vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public | — | [`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d) |
+| CI: the dispatch-only Windows and macOS jobs no longer fail the Tests run | — | [`39854ad`](https://github.com/techempower-org/mempalace/commit/39854ad) |
+| The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key | — | [`a1e489c`](https://github.com/techempower-org/mempalace/commit/a1e489c) |
+| the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where | — | [`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d) |
 | a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |
 | escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder | — | [`683546e`](https://github.com/techempower-org/mempalace/commit/683546e) |
 | a PIN word takes every digit group on both sides of it, through the next paragraph | — | [`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51) |

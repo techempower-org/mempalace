@@ -36,4 +36,4 @@ Scan a collection and optionally repair high-confidence mojibake.
 def restore_collection(collection, backup_path: Union[str, Path], *, batch_size: int = 500) -> dict
 ```
 
-Restore original documents from an encoding-repair backup.
+Restore original documents, and each row's own last_modified, from an encoding-repair backup.

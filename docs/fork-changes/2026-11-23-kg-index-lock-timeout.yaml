@@ -1,0 +1,44 @@
+seq: 264
+id: kg-index-lock-timeout
+date: '2026-11-23'
+bucket: Fixed
+commit: aba2b94
+area: Knowledge graph
+summary: KG setup waits at most 2 s for the Drawer table before building its unique index
+body: |
+  When the `drawer_id_unique` index was missing, every KnowledgeGraphAGE
+  init issued `CREATE UNIQUE INDEX IF NOT EXISTS` on the Drawer table.
+  That takes a SHARE lock, so it waited behind any open write-through
+  transaction, and while it waited every later writer queued behind it.
+  On familiar (2026-09-28, #556) the daemon's kg_stats init sat there until
+  statement_timeout cancelled it: "KnowledgeGraphAGE init failed".
+
+  The build now runs under `SET LOCAL lock_timeout = '2s'`. When the
+  lock is not free in time, setup rolls back, logs at info and carries on;
+  the next setup tries again. Any other error still raises.
+
+  Checked against Postgres 16 with AGE, a writer holding Drawer and an 8 s
+  statement limit: setup failed after 8.0 s before, and now returns in 2.1 s.
+  A second writer waited 7.5 s before and 1.5 s now.
+
+  Limits:
+
+  - A setup that gives up on the lock leaves the graph without the unique
+    index. If it and the busy writer then write the same drawer id at the
+    same time, the graph gets a duplicate Drawer.
+  - Once a duplicate exists, the index stays off at every setup until the
+    graph is deduplicated. Duplicates can keep growing meanwhile: any two
+    overlapping writes of one id add one, with no 2 s wait needed. Setup
+    logs a warning each time. No tool deduplicates the graph yet.
+  - While the index is missing, every setup counts all Drawer rows and
+    their distinct ids first, which reads the whole table.
+
+  The rest of #556 had already landed: the write-through commits once per
+  batch (#491) of at most 100 drawers (#644), each drawer's mentions go in
+  one UNWIND (#581), and setup skips the index work entirely once the
+  index exists (#570, #574).
+tests: test_the_index_build_waits_for_the_drawer_table_only_briefly and test_a_busy_drawer_table_skips_the_index_and_rolls_back fail on the previous code; test_other_index_errors_still_raise keeps every other error loud; test_kg_setup_does_not_wait_for_a_writer_to_build_the_drawer_index holds a real lock (needs AGE)
+files:
+- mempalace/knowledge_graph_age.py
+- tests/test_knowledge_graph_age_drawer_index.py
+- tests/test_knowledge_graph_age.py
