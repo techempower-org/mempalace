@@ -15,11 +15,15 @@ body: |
   `<phase file>.stack`, and the phase record names it (`stack_file`,
   `stack_signal`). `kill -USR1 <pid>` then dumps the stack; the handler runs
   from C, so it works while the main thread is blocked in a socket read and
-  needs no ptrace permission. The stack file is opened O_NOFOLLOW; where it
-  cannot be armed (no SIGUSR1, open failed) the phase report still lands
-  without the two fields. Unset, nothing changes and SIGUSR1 keeps its
-  default action. The daemon side that sends the signal is palace-daemon's.
-tests: '2 new in test_mine_phase (SIGUSR1 writes a stack naming the running test into the named file, and later reports neither truncate it nor stop naming it by path; a link planted at the stack name is not written through and the phase report still lands). Dropping O_NOFOLLOW or the arming each turns one or more red'
+  needs no ptrace permission. The stack file is created fresh for each mine,
+  and only in a directory that belongs to the miner's user and that nobody
+  else can write to. Where it cannot be armed (no SIGUSR1, another kind of
+  directory, open failed) the phase report still lands without the two
+  fields, and SIGUSR1 keeps its default action, which ends the mine: signal
+  only a mine whose record names `stack_file`. A forked child shares the
+  stack file, so signal the `pid` in the record. Unset, nothing changes.
+  The daemon side that sends the signal is palace-daemon's.
+tests: '10 new in test_mine_phase (SIGUSR1 writes a stack naming the running test into the named file, and later reports neither truncate it nor stop naming it by path; the dump holds every thread; an existing entry at the stack name gives way to a fresh file; a directory that is not the miner''s own is not armed; a bare file name works)'
 files:
 - mempalace/mine_phase.py
 - tests/test_mine_phase.py

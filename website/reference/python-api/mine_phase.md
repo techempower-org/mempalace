@@ -25,6 +25,14 @@ runs from C, so it works while the main thread is blocked in a socket read,
 needs no ptrace permission and no extra tool. The record names the file and
 the signal (``stack_file``, ``stack_signal``) so the spawner need not guess.
 
+Signal only a mine whose record has ``stack_file``. Where the dump could not
+be armed the record lacks it, ``SIGUSR1`` keeps its default action, and that
+action ends the mine. It is armed only in a directory that belongs to the
+miner's user and that nobody else can write to, and the stack file is made
+fresh for each mine. A child the mine forks inherits the handler and the open
+file, so signalling the child writes its stack into the same file: signal the
+``pid`` in the record.
+
 Unset, every call is a no-op. Reporting must never break a mine, so every
 failure here is swallowed.
 
