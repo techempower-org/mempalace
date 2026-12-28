@@ -181,6 +181,31 @@ def test_seed_expansion_matches_drawer_prefixed_sources_and_returns_plain_drawer
     assert not any(d.startswith("drawer:") for d in out)
 
 
+def test_seed_ids_with_unexpected_characters_are_skipped(caplog):
+    mod, cur = _fake_psycopg(_rows)
+    with (
+        patch.dict(sys.modules, {"psycopg": mod}),
+        caplog.at_level("DEBUG", logger=searcher.logger.name),
+    ):
+        out = searcher._graph_expand_from_seeds(
+            ["seed-drawer", "odd$one", "second-seed"], "postgresql://unused"
+        )
+    seed_sql = [s for s in cur.sql if "WHERE r.source IN" in s]
+    assert seed_sql, "no seed Cypher ran"
+    assert not any("odd$one" in s for s in cur.sql)
+    assert all("'drawer:seed-drawer'" in s and "'drawer:second-seed'" in s for s in seed_sql)
+    assert "other-drawer" in out
+    assert "skipped 1 seed" in caplog.text
+    assert "odd$one" not in caplog.text
+
+
+def test_no_query_runs_when_every_seed_id_is_skipped():
+    mod, cur = _fake_psycopg(_rows)
+    with patch.dict(sys.modules, {"psycopg": mod}):
+        assert searcher._graph_expand_from_seeds(["odd$one"], "postgresql://unused") == []
+    assert cur.sql == []
+
+
 def test_entity_expansion_returns_plain_drawer_ids():
     mod, _cur = _fake_psycopg(_rows)
     with patch.dict(sys.modules, {"psycopg": mod}):
