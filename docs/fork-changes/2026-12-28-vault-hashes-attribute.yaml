@@ -11,12 +11,14 @@ body: |
   id, item name, number of rows. It takes the same fields of each item as
   `build` and matches with the redactor's own hash pass, under the list's key.
 
-  No value, hash, field name or row text is printed. A name that itself holds
-  a vault secret of any length, as it is or JSON-escaped, is printed as
-  `<name withheld>`. Nothing is written. Each kind of failure has its own exit
+  No value, hash, field name or row text is printed. A name is printed as
+  `<name withheld>` when `redact()` would change it, or when it holds any
+  vault secret of any length: as it is, percent-, HTML- or backslash-encoded,
+  in other letter case, or split by spaces. Base64 is not recognised. Nothing is written. Each kind of failure has its own exit
   code (2 the vault, 3 the file, 4 the list, key or prefix file, 5 anything
   else), and prints no item line, except that output failing part way (a
-  closed pipe, exit 5) may be partly out.
+  closed pipe, exit 5) may be partly out. A rows file with a JSON key given
+  twice is refused, and one that other users can open is said on stderr.
 
   Limits:
 

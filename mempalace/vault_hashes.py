@@ -9,15 +9,21 @@
 ``attribute`` reads a file of drawer rows, one ``{"id", "document", "metadata", ...}`` JSON object per line, and prints
 one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
 ``build``, takes the same fields of each item and matches with the redactor's own hash pass under the list's key; it
-writes nothing. No value, hash, field name or row text is printed, and a name that itself holds a secret is printed as
-``<name withheld>``; counts go to stderr. Every row is judged before the first item line is printed, so a failure
+writes nothing. No value, hash, field name or row text is printed; counts go to stderr. A name is printed as
+``<name withheld>`` when ``redact()`` would change it, or when it holds any vault secret of any length: as it is,
+percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
+characters. Not recognised in a name: base64, and what ``build`` leaves out (a declared-public value, a RETIRED- or
+REVOKED- item, an SSH key item's key, a note's unlabelled value that is not token-shaped). Every row is judged before the first item line is printed, so a failure
 prints none, unless it is the writing of the output that fails (exit 5): part of it may be out by then. Exit codes:
 
     0   done: the matching items, or none
     2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
     3   the rows file is unreadable or malformed
-    4   the list, its key or its prefix file is missing or unusable, or they are not of one build, or the list is stale
+    4   the list, its key or its prefix file is missing or unusable, or they are not of one build; or no vault value is
+        on a list that has no prefix file, so the key cannot be told from a wrong one (a list that has only fallen
+        behind is no error: the vault's own values are matched, and stderr counts those the list lacks)
     5   anything else (an unusable palace config, output nobody reads, an unforeseen error, named by its type)
+    22  a wrong command line
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
 (report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
@@ -50,6 +56,7 @@ in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere
 from __future__ import annotations
 
 import glob
+import html
 import json
 import math
 import os
@@ -59,10 +66,13 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
+import urllib.parse
 from datetime import datetime
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from .redact import (
+    HASH_KIND,
     _CIPHERS_KEY,
     _PREFIX_LEN,
     VAULT_HASHES_HEADER,
@@ -82,6 +92,7 @@ from .redact import (
     _prefix_file,
     _prefix_key,
     _prefix_marks,
+    _redact_with,
     _secret_field,
     _spellings,
     private_dir_problem,
@@ -740,21 +751,31 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(v)
 
 
-def _rows(path: str) -> List[List[str]]:
-    """The strings of each row's document and metadata (an object, or its JSON text). Any doubt refuses the whole
-    file: a row left out would read as a row with no match."""
+def _unique_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """A JSON object whose keys are all different: json would keep the last of two and drop the other unread."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a key occurs twice")
+    return out
+
+
+def _rows(path: str) -> Tuple[List[List[str]], bool]:
+    """(the strings of each row's document and metadata (an object, or its JSON text), whether other users can open
+    the file). Any doubt refuses the whole file: a row or a value left out would read as no match."""
     rows = []
+    is_open = False
     n = 0
     why = None
     try:
         with open(path, encoding="utf-8") as f:
+            is_open = bool(os.fstat(f.fileno()).st_mode & 0o077)
             for n, text in enumerate(f, 1):
                 if not text.strip():
                     continue
-                row = json.loads(text)
+                row = json.loads(text, object_pairs_hook=_unique_keys)
                 doc, meta = row["document"], row["metadata"]
                 if isinstance(meta, str):
-                    meta = json.loads(meta)
+                    meta = json.loads(meta, object_pairs_hook=_unique_keys)
                 if not (
                     isinstance(row["id"], str)
                     and isinstance(doc, (str, type(None)))
@@ -773,7 +794,7 @@ def _rows(path: str) -> List[List[str]]:
         why = "the rows file holds no row"
     if why is not None:  # raised outside the except: no chained exception holding row text
         raise AttributeFailed(EXIT_ROWS, why)
-    return rows
+    return rows, is_open
 
 
 class _RecordingPass(_HashPass):
@@ -808,19 +829,64 @@ def _hashes_met(first: _RecordingPass, texts: List[str]) -> Set[str]:
         p = _RecordingPass(p._key, p._hashes - met, p._contextual - met, p._prefixes)
 
 
-def _shown_name(name: Any, passes: List[Any], secret: Set[str]) -> str:
-    """An item's name on one line; withheld when a strong pass would take any of it, or when it holds any of
-    ``secret``, the spellings of every vault value of any length (a value with a space or a quote, a short one, or an
-    ordinary word, is one no pass takes)."""
+_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", re.S)
+_ESCAPED_CONTROL = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
+_NAME_FORMS_MAX = 100
+
+
+def _unescaped(text: str) -> str:
+    """``text`` less one level of backslash escapes, of any character: ``\\u0041``, ``\\x41``, ``\\n``, ``\\@``."""
+
+    def char(m: re.Match) -> str:
+        e = m.group(1)
+        return chr(int(e[1:], 16)) if len(e) > 1 else _ESCAPED_CONTROL.get(e, e)
+
+    # A surrogate pair becomes its character, and half of one a replacement character: that half cannot be hashed.
+    plain = _ESCAPE.sub(char, text)
+    return plain.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def _name_forms(*texts: str) -> Optional[Set[str]]:
+    """``texts`` and all that percent-, HTML- and backslash-decoding make of them, in any order and number. Each
+    decoding that changes a text shortens it, so this ends; None past ``_NAME_FORMS_MAX`` forms."""
+    forms = set(texts)
+    todo = list(forms)
+    while todo:
+        text = todo.pop()
+        for decode in (urllib.parse.unquote, html.unescape, _unescaped):
+            form = decode(text)
+            if form not in forms:
+                forms.add(form)
+                todo.append(form)
+        if len(forms) > _NAME_FORMS_MAX:
+            return None
+    return forms
+
+
+def _folded(text: str) -> str:
+    """``text`` without letter case, compatibility forms, spaces and invisible format characters."""
+    plain = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+    return "".join(c for c in plain if not c.isspace() and unicodedata.category(c) != "Cf")
+
+
+def _shown_name(name: Any, passes: List[Any], secret: Set[str], folded: Set[str]) -> str:
+    """An item's name on one line; withheld when the redactor, with ``passes``, would change any form of it, or when
+    a form holds any of ``secret``, the spellings of every vault value of any length, or folded any of ``folded``,
+    the same folded (a value with a space or a quote, a short one, or an ordinary word, is one no pass takes)."""
     if not isinstance(name, str) or not name.strip():
         return "<no name>"
     shown = " ".join("".join(c if c.isprintable() else " " for c in name).split())
-    for text in (name, shown):
-        if any(v in text for v in secret):
+    forms = _name_forms(name, shown)
+    if forms is None:
+        return _NAME_WITHHELD
+    for text in forms:
+        plain = _folded(text)
+        if (
+            any(v in text for v in secret)
+            or any(v in plain for v in folded)
+            or _redact_with(passes, text) != text
+        ):
             return _NAME_WITHHELD
-        for combined, _kinds in passes:
-            if combined.sub(lambda _m: "\0", text) != text:
-                return _NAME_WITHHELD
     return shown
 
 
@@ -838,7 +904,7 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     listed = strong | cue
     # A list with a prefix file carries a mark only its own key makes; one without can be checked only by its values.
     marked = _prefix_marks(key, None)[0] in listed
-    rows = _rows(path)
+    rows, is_open = _rows(path)
     _config, passes = _pattern_passes()
 
     try:
@@ -891,19 +957,21 @@ def _attribute(path: str) -> Tuple[List[str], str]:
         matched_rows += sum(counts.values()) > before
 
     found = []
-    name_passes = [*passes, (whole, [])]
+    name_passes = [*passes, (whole, [HASH_KIND])]
     whole.met = set()
     secret = {s for v, _kind in secret_fields(items, words, any_length=True) for s in _spellings(v)}
+    folded = {f for f in map(_folded, secret) if f}
     for n, count in counts.items():
         it = owned[n][0]
         raw_id = it.get("id")
         shown_id = raw_id if isinstance(raw_id, str) and _ITEM_ID.fullmatch(raw_id) else "<no id>"
-        found.append((shown_id, _shown_name(it.get("name"), name_passes, secret), count))
+        found.append((shown_id, _shown_name(it.get("name"), name_passes, secret, folded), count))
     found.sort(key=lambda f: (-f[2], f[0]))
     return (
         [f"{i}\t{name}\t{count}" for i, name, count in found],
         f"{len(found)} items match, in {matched_rows} of {len(rows)} rows"
-        + (f"; {missing} vault values are not on the list yet (run build)" if missing else ""),
+        + (f"; {missing} vault values are not on the list yet (run build)" if missing else "")
+        + ("; the rows file is open to other users (chmod 600 it)" if is_open else ""),
     )
 
 

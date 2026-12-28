@@ -13,15 +13,21 @@ Build the vault hash list that ``mempalace.redact`` checks every write against.
 ``attribute`` reads a file of drawer rows, one ``&#123;"id", "document", "metadata", ...}`` JSON object per line, and prints
 one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
 ``build``, takes the same fields of each item and matches with the redactor's own hash pass under the list's key; it
-writes nothing. No value, hash, field name or row text is printed, and a name that itself holds a secret is printed as
-``&lt;name withheld>``; counts go to stderr. Every row is judged before the first item line is printed, so a failure
+writes nothing. No value, hash, field name or row text is printed; counts go to stderr. A name is printed as
+``&lt;name withheld>`` when ``redact()`` would change it, or when it holds any vault secret of any length: as it is,
+percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
+characters. Not recognised in a name: base64, and what ``build`` leaves out (a declared-public value, a RETIRED- or
+REVOKED- item, an SSH key item's key, a note's unlabelled value that is not token-shaped). Every row is judged before the first item line is printed, so a failure
 prints none, unless it is the writing of the output that fails (exit 5): part of it may be out by then. Exit codes:
 
     0   done: the matching items, or none
     2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
     3   the rows file is unreadable or malformed
-    4   the list, its key or its prefix file is missing or unusable, or they are not of one build, or the list is stale
+    4   the list, its key or its prefix file is missing or unusable, or they are not of one build; or no vault value is
+        on a list that has no prefix file, so the key cannot be told from a wrong one (a list that has only fallen
+        behind is no error: the vault's own values are matched, and stderr counts those the list lacks)
     5   anything else (an unusable palace config, output nobody reads, an unforeseen error, named by its type)
+    22  a wrong command line
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
 (report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The

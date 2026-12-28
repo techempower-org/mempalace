@@ -1907,7 +1907,18 @@ def redact(
     ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else, and
     ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
     one identifier in an identity metadata field (``_redact_metadata``)."""
-    passes = patterns()
+    return _redact_with(patterns(), text, skip_hex, skip_shapes, skip_bytes)
+
+
+def _redact_with(
+    passes: List[Pass],
+    text: str,
+    skip_hex: bool = False,
+    skip_shapes: bool = False,
+    skip_bytes: bool = False,
+) -> str:
+    """:func:`redact` with the given pattern passes, for a caller that must not cause ``patterns()``'s vault
+    fetches; every other rule runs the same."""
     if not text:
         return text
     clean = text
