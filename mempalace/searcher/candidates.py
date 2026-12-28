@@ -195,6 +195,8 @@ def _merge_hybrid_candidates(
         if tags and not metadata_matches_all_tags(metadata, normalise_tags(tags)):
             continue  # graph-surfaced drawers obey the tag filter too
         full_source = (metadata or {}).get("source_file", "") or ""
+        if source_file and full_source != source_file:
+            continue  # and the source_file filter, as on the union arm
         chunk_index = (metadata or {}).get("chunk_index")
         # The row is the stored chunk; report the resolved drawer id the
         # vector arm reports, so the shared key matches a chunk the vector

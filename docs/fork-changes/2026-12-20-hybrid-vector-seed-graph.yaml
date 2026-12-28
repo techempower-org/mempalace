@@ -17,8 +17,9 @@ body: |
   the drawer fetch (WHERE id = ANY) finds the rows. Before, the
   prefixed ids matched no row and both graph arms added nothing. The
   live palace was sampled read-only on 2026-12-20: every sampled source
-  was `drawer:drawer_...`
-tests: 3 cases (test_hybrid_graph_seeds.py), all red before the fix
+  was `drawer:drawer_...`. Now that these arms add rows, a graph row also
+  obeys the caller's `source_file` filter, as the keyword arm's rows do.
+tests: 9 cases (test_hybrid_graph_seeds.py), 5 red before their fix, 4 pins
 fork_pr: 773
 files:
 - mempalace/searcher/query.py
