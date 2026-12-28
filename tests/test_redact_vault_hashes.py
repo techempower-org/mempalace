@@ -1150,3 +1150,78 @@ def test_the_content_hash_exemption_is_by_key_and_is_stated(_config):
         / "2026-12-17-vault-hash-short-digits-typed-metadata.yaml"
     ).read_text()
     assert "content_hash" in entry and "by key" in entry
+
+
+# ---- CodeRabbit on #728 (head 41e097aa): a long metadata key, and a timestamp under content_hash -------------------
+# The cue pattern was searched over the whole key: quadratic for a key of many segments or humps (3.6 s at 8,000
+# characters), cubic when they are cue words themselves (1.4 s at 1,000), with vault-hash matching off as well.
+LONG_KEYS = {
+    "segments": (lambda n: "a_" * n, 250),
+    "camel-humps": (lambda n: "a" + "Key" * n + "!", 250),
+    "cue-words-that-do-not-end-the-key": (lambda n: "key_" * n + "!", 30),
+}
+
+
+@pytest.mark.parametrize("make,n", list(LONG_KEYS.values()), ids=list(LONG_KEYS))
+def test_a_long_metadata_key_is_judged_in_linear_time(make, n, scales_linearly):
+    scales_linearly(make, lambda key: R.redact_metadatas({key: "x"}), n=n)
+
+
+FAR = (
+    "_" + "x" * 60
+)  # further from the end of the key than the vault-hash pass looks back for a cue
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        w + FAR
+        for w in ("api_key", "apikey", "private-key", "key", "creds", "credentials", "auth", "ssid")
+    ]
+    + [w + FAR for w in ("wifi", "wiFi", "WLAN", "network", "db.password", "my_token")]
+    + [w + "For" + "x" * 60 for w in ("dbApiKey", "myURLToken", "homeWifi", "userAuth", "dbCreds")]
+    + ["the door code is", "home wifi", "ssid is"],
+)
+def test_a_cue_anywhere_in_a_long_metadata_key_still_cues_its_value(_config, monkeypatch, key):
+    _free_short_digits(_config, monkeypatch)
+    out = R.redact_metadatas({key: D6})[key]
+    assert D6 not in out and GONE in out, (key, out)
+
+
+def test_every_key_the_cue_pattern_names_is_a_credential_key():
+    # The linear rule may name more keys than the document cue pattern, never fewer: every way of joining these
+    # pieces that the whole-key search finds, _credential_key finds too.
+    pieces = [
+        "db",
+        "x1",
+        "password",
+        "Token",
+        "KEY",
+        "wiFi",
+        "URLPin",
+        "api",
+        "Api",
+        "Key",
+        "code",
+        "is",
+        "monkey",
+    ]
+    joins = ["", "_", "-", ".", " ", "__", "/"]
+    keys = [
+        a + i + b + j + c
+        for a in pieces
+        for i in joins
+        for b in pieces
+        for j in joins
+        for c in pieces
+    ]
+    named = [k for k in keys if R._HASH_CRED_CUE.search(k + ": ")]
+    assert len(named) > 10_000  # control: the corpus holds keys the pattern names
+    assert [k for k in named if not R._credential_key(k)] == []
+
+
+def test_a_timestamp_under_content_hash_is_typed(_config):
+    # 5063510671: under content_hash only a digest list was typed, so a timestamp there lost its fraction.
+    _write(_config, values=(PLAIN, D6))
+    assert R.redact_metadatas({"content_hash": STAMP}) == {"content_hash": STAMP}
+    assert D6 not in R.redact_metadatas({"content_hash": STAMP + " x"})["content_hash"]  # not typed
