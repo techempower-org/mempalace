@@ -1054,6 +1054,12 @@ CRED_KEYS = [
     "mypin",
     "myPassword",
     "userPasscode",
+    "totp",
+    "authorization",  # CodeRabbit 5072951349
+    "Authorization",
+    "proxy_authorization",
+    "bearer",
+    "bearerValue",
 ]
 
 
@@ -1065,7 +1071,18 @@ def test_a_short_digit_value_under_more_credential_key_names_is_redacted(_config
 
 
 @pytest.mark.parametrize(
-    "key", ["code", "login", "pinned", "spinning", "compass", "pincher", "otpx"]
+    "key",
+    [
+        "code",
+        "login",
+        "pinned",
+        "spinning",
+        "compass",
+        "pincher",
+        "otpx",
+        "authorized_by",
+        "forbearer",
+    ],
 )
 def test_the_same_digits_under_names_that_are_no_credential_stay(_config, monkeypatch, key):
     _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
@@ -1078,6 +1095,24 @@ CUED_FORMS = [
     "curl --user admin:{v} https://host.example/api",
     "echo {v} | sudo -S systemctl restart x",
     "echo '{v}' | sudo -S -k true",
+    # CodeRabbit 5070703596: an option's own argument stood between sudo and -S
+    "echo {v} | sudo -u root -S true",
+    "echo {v} | sudo -u root -g wheel --stdin true",
+    "echo {v} | sudo -nu root -S true",
+    "echo {v} | sudo --user root -S true",
+    "echo {v} | sudo --user=root -S true",
+    "echo {v} | sudo -p '' -S true",
+    'echo {v} | sudo -p "sudo password: " -S true',
+    'echo {v} | sudo -p \\"sudo password: \\" -S true',  # the same in a raw JSONL line
+    # CodeRabbit 5070703600: labels that cue a metadata key and not a line of text
+    "otp: {v}",
+    "totp: {v}",
+    "TOTP={v}",
+    "passwords: {v}",
+    "passcode: {v}",
+    "userOtp: {v}",
+    "backup_otp = {v}",
+    "the otp is {v}",
     "login admin / {v}",
     "the pin was: {v}",
     "the pin is: {v}",
@@ -1110,6 +1145,11 @@ def test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted(
         "ls -u {v}",
         "echo {v} | wc -l",
         "echo {v} | sudo true",  # sudo without -S
+        "echo {v} | sudo -u root true",
+        "echo {v} | sudo -u root true -S",  # the command's own -S
+        "echo {v} | sudo -u root; sort -S 1",
+        "otpx: {v}",
+        "tokens: {v}",  # a count, in every usage log
         "the password for the router is set",  # no value
         "code {v} was shipped",
         "order {v} - shipped",
@@ -1235,3 +1275,21 @@ def test_a_credential_key_is_judged_before_the_typed_value_rule(_config, key):
     assert D6 not in out and GONE in out, (key, out)
     # control: the same value under a key that names no credential is typed
     assert R.redact_metadatas({"filed_at": STAMP}) == {"filed_at": STAMP}
+
+
+def test_a_credential_name_inside_nested_metadata_cues_its_value(_config, monkeypatch):
+    _free_short_digits(_config, monkeypatch)
+    for key in ("authorization", "bearer"):
+        out = R.redact_metadatas({"headers": [{key: D6}], "n": D6})
+        assert GONE in out["headers"][0][key] and out["n"] == D6, out
+    # not credential names: a time under them is still a system timestamp
+    _write(_config, values=(PLAIN, D6))
+    for key in ("authorized_at", "authored_at"):
+        assert R.redact_metadatas({key: STAMP}) == {key: STAMP}
+
+
+@pytest.mark.parametrize(
+    "option", [" -u root", " -p 'a b'", ' -p "a b"', " -n", " -u", " --user x", ' -p "']
+)
+def test_a_long_run_of_sudo_options_is_read_in_linear_time(option, scales_linearly):
+    scales_linearly(lambda n: "' | sudo" + option * n + " true", R._HASH_CRED_AFTER.match, n=250)
