@@ -3,6 +3,7 @@ id: source-manifest-rewritten-path
 date: '2026-12-28'
 bucket: Fixed
 commit: HEAD
+fork_pr: 847
 area: Privacy
 summary: The postgres source manifest records no row for a path the write boundary rewrites
 body: |
