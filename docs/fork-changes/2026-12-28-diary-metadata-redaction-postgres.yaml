@@ -3,6 +3,7 @@ id: diary-metadata-redaction-postgres
 date: '2026-12-28'
 bucket: Added
 commit: HEAD
+fork_pr: 845
 area: Tests
 summary: A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend
 body: |
