@@ -25,7 +25,9 @@ Signal only a mine whose record has ``stack_file``. Where the dump could not
 be armed the record lacks it, ``SIGUSR1`` keeps its default action, and that
 action ends the mine. It is armed only in a directory that belongs to the
 miner's user and that nobody else can write to, and the stack file is made
-fresh for each mine. A child the mine forks inherits the handler and the open
+fresh for each mine: whatever had its name is removed, never opened. Give each
+mine a phase file of its own. With a shared one the record and the stack file
+are the last mine's, and an earlier mine's dump can no longer be read. A child the mine forks inherits the handler and the open
 file, so signalling the child writes its stack into the same file: signal the
 ``pid`` in the record.
 

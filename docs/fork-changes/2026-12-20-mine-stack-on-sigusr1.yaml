@@ -23,7 +23,7 @@ body: |
   only a mine whose record names `stack_file`. A forked child shares the
   stack file, so signal the `pid` in the record. Unset, nothing changes.
   The daemon side that sends the signal is palace-daemon's.
-tests: '10 new in test_mine_phase (SIGUSR1 writes a stack naming the running test into the named file, and later reports neither truncate it nor stop naming it by path; the dump holds every thread; an existing entry at the stack name gives way to a fresh file; a directory that is not the miner''s own is not armed; a bare file name works)'
+tests: '13 new cases in test_mine_phase (the record is complete with and without a stack file; SIGUSR1 writes a stack naming the running test into the named file, and later reports neither truncate it nor stop naming it by path; the dump holds every thread; an existing entry at the stack name, a pipe too, gives way to a fresh private file; a directory that is not the miner''s own is not armed; a bare file name works)'
 files:
 - mempalace/mine_phase.py
 - tests/test_mine_phase.py
