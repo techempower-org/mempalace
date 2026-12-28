@@ -719,6 +719,8 @@ _USERS_OWN = [
     "From now on use the Dragon voices.",
     "Never push on a Friday.",
 ]
+# where each of them stands in _harness_session()
+_USERS_OWN_AT = (0, 3, 7)
 
 
 @pytest.fixture
@@ -758,6 +760,14 @@ def test_an_incremental_read_does_not_collect_a_harness_record(tmp_path, small_c
             fh.write("".join(records[upto : upto + 1]))
         with collect_user_messages() as got:
             result = read_claude_code_jsonl(str(path))
+        # every resumed read collects what a full read of the same bytes collects (a lone first turn is no transcript
+        # yet: nothing), and that is the user's own turns written so far, never a harness record
+        full_copy = tmp_path / f"full-{cut}-{upto}.jsonl"
+        full_copy.write_text(path.read_text())
+        with collect_user_messages() as full:
+            read_claude_code_jsonl(str(full_copy))
+        own_so_far = [own for own, at in zip(_USERS_OWN, _USERS_OWN_AT) if at <= upto]
+        assert got == full == (own_so_far if upto else []), upto
     assert got == _USERS_OWN
     assert result[0] == normalize_conversations(str(path))[0]
 
@@ -873,3 +883,148 @@ def test_a_line_that_stands_before_the_last_one_found_is_still_found(rc_env):
     )
     assert chunks.locate("Never skip") is not None
     assert chunks.locate("> Always run every test there is") == (0, 0, 0)
+
+
+# CodeRabbit round on 232dcdb4 (mempalace#658)
+
+
+@pytest.mark.parametrize("segment", ["Subagents", "SUBAGENTS", "subAgents"])
+def test_a_subagent_directory_in_any_case_is_not_the_users(rc_env, segment):
+    """The scanner takes a ``Subagents`` directory as a subagent's (convo_miner): its user turns are the orchestrator's."""
+    out, _mem = rc_env
+    items = [(_chunk("> always run the tests"), "r", "drawer_a")]
+    path = f"/p/abc/{segment}/agent-1.jsonl"
+    assert rc.flag_chunks(items, "w", path, today=DAY, user_messages=["always run the tests"]) == 0
+    assert rc.flag_chunks(items, "w", path, today=DAY) == 0
+    assert not out.exists()
+    # the exact segment still counts: a directory that only contains the word is not one
+    assert rc.flag_chunks(items, "w", "/p/my-subagents-notes/main.jsonl", today=DAY) == 1
+
+
+def test_an_empty_since_is_an_invalid_date(rc_env):
+    import os
+
+    rc.flag_chunks([(_chunk("> from now on use dragon"), "r", "drawer_x")], "w", "s", today=DAY)
+    env = dict(os.environ)
+    ident = ("--host", "mac", "--harness", "claude-code", "--project", "p")
+    for argv in (("rules", "--since", ""), ("rules", "--since", "", *ident)):
+        got = _cli(*argv, env=env)
+        assert got.returncode == 2, (argv, got.returncode, got.stdout[:200])
+        assert "--since wants YYYY-MM-DD" in got.stderr
+        assert "drawer_x" not in got.stdout
+    assert rc.run_list("") == 2
+
+
+def test_many_unmatched_openers_are_indexed_once():
+    """A pasted HTML message (12,000 ``<br>`` lines) took 2.7 s when each opener searched the rest for its closer."""
+    import time
+
+    lines = ["<br>"] * 12000 + ["<note>", "Always hidden", "</note>", "<b>open", "Never shown"]
+    t0 = time.perf_counter()
+    skip = rc._injected_line_indexes(lines)
+    took = time.perf_counter() - t0
+    # complete blocks are still skipped, unmatched openers are not blocks
+    assert skip == {12000, 12001, 12002}
+    assert took < 1.0, f"{took:.2f}s for 12,000 unmatched openers"
+
+
+def test_a_closer_on_the_opener_line_and_nested_names_keep_their_blocks():
+    lines = ["<a>x</a>", "Always one", "<a>", "<ab>", "</ab>", "Always two", "</a>", "<a>"]
+    assert rc._injected_line_indexes(lines) == {0, 2, 3, 4, 5, 6}
+
+
+def test_lines_no_changed_chunk_holds_are_not_each_searched_through_the_file(rc_env):
+    """A private section's lines reach the lookup but stand in no chunk given: each must not re-read the shared text."""
+    shared = [
+        (_chunk(f"> Always check item {i} of the list\n" + "word " * 60), "r", f"d{i}")
+        for i in range(400)
+    ]
+    chunks = rc._FileChunks(shared, {f"d{i}" for i in range(400)})
+    chunks.text = _CountingText(chunks.text)
+    absent = [f"Never share private note number {i} with anyone" for i in range(400)]
+    assert all(chunks.locate(line) is None for line in absent)
+    assert chunks.text.looked < 2 * len(chunks.text)
+
+
+def _old_find(chunks, text, low, high):
+    """The search before the index (232dcdb4), kept here as the reference."""
+    for run_start, run_end in chunks.runs:
+        end = min(high, run_end + len(text) - 1)
+        at = str.find(chunks.text, text, max(low, run_start - len(text) + 1), end)
+        while at != -1:
+            if chunks._is_whole_line(at, at + len(text)):
+                return at
+            at = str.find(chunks.text, text, at + 1, end)
+    return None
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_indexed_search_finds_what_the_full_search_found(seed):
+    import random
+
+    rnd = random.Random(seed)
+    words = ["Always", "run", "tests", "never", "x", " ", "\t", "\n", "\r\n", "ab", "Always run"]
+    contents = [
+        "".join(rnd.choice(words) for _ in range(rnd.randint(0, 12)))
+        for _ in range(rnd.randint(1, 8))
+    ]
+    items = [(_chunk(c), "r", f"d{i}") for i, c in enumerate(contents)]
+    changed = {f"d{i}" for i in range(len(items)) if rnd.random() < 0.6}
+    chunks = rc._FileChunks(items, changed)
+    text = chunks.text
+    probes = {
+        text[a:b].strip(" \t")
+        for a in range(len(text))
+        for b in range(a + 1, min(len(text), a + 24) + 1)
+    }
+    probes = sorted(p for p in probes if p and not any(c in "\n\r" for c in p))
+    for probe in probes:
+        for low, high in (
+            (0, len(text)),
+            (rnd.randint(0, len(text)), len(text)),
+            (0, rnd.randint(0, len(text))),
+        ):
+            assert chunks._find(probe, low, high) == _old_find(chunks, probe, low, high), (
+                contents,
+                changed,
+                probe,
+                low,
+                high,
+            )
+
+
+def test_two_mines_sharing_the_list_directory_append_a_line_once(rc_env, monkeypatch):
+    """The .seen read, the check and both appends are one step: a second mine waits for the first."""
+    import threading
+
+    out, _mem = rc_env
+    a_inside, b_done = threading.Event(), threading.Event()
+    calls = []
+    real = rc.memory_slugs
+
+    def slow_first(pattern=None):
+        calls.append(1)
+        if len(calls) == 1:
+            a_inside.set()
+            b_done.wait(1.0)  # the second mine, unserialized, finishes in here
+        return real(pattern)
+
+    monkeypatch.setattr(rc, "memory_slugs", slow_first)
+    items = [(_chunk("> from now on use dragon"), "r", "drawer_x")]
+    got = {}
+
+    def mine(name):
+        got[name] = rc.flag_chunks(items, "w", f"/p/{name}.jsonl", today=DAY)
+        if name == "b":
+            b_done.set()
+
+    a = threading.Thread(target=mine, args=("a",))
+    a.start()
+    assert a_inside.wait(5)
+    b = threading.Thread(target=mine, args=("b",))
+    b.start()
+    a.join(10)
+    b.join(10)
+    assert (got["a"], got["b"]) == (1, 0)
+    listed = "".join(p.read_text() for p in out.glob(f"{rc.FILE_PREFIX}*.md"))
+    assert listed.count("> from now on use dragon") == 1
