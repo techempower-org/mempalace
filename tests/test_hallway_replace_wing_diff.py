@@ -420,6 +420,26 @@ def test_a_pair_that_differs_in_one_column_alone_is_updated(table, column, chang
     assert [c for c in COLUMNS if was[c] != now[c]] == [column]
 
 
+@pytest.mark.parametrize(
+    "custom",
+    [
+        {1: "x", "b": "y"},
+        {2: "x", 10: "y"},
+        {None: "x", True: "y", 1.5: "z"},
+        {"deep": [{1: "x", "b": "y"}]},
+    ],
+    ids=["mixed", "numbers", "constants", "nested"],
+)
+def test_a_record_whose_json_keys_are_not_strings_is_unchanged_the_second_time(table, custom):
+    """JSON keys are strings: the stored row holds "1" where the record holds 1 (CodeRabbit 5069816892)."""
+    store = table.store
+    store.replace_wing("kiyo", [_kiyo_record(custom=custom)])
+    again = store.replace_wing("kiyo", [_kiyo_record(custom=custom)])
+    assert again == {"inserted": 0, "updated": 0, "deleted": 0, "unchanged": 1}
+    changed = {**custom, "new": "value"}
+    assert store.replace_wing("kiyo", [_kiyo_record(custom=changed)])["updated"] == 1
+
+
 def test_the_one_column_cases_cover_every_compared_column():
     marks = test_a_pair_that_differs_in_one_column_alone_is_updated.pytestmark
     covered = {case[0] for mark in marks for case in mark.args[1]}
