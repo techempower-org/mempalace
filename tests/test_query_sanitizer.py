@@ -8,11 +8,14 @@ Tests cover all 4 pipeline stages:
   Step 4: tail truncation (fallback)
 """
 
+import pytest
+
 from mempalace.query_sanitizer import (
     MAX_QUERY_LENGTH,
     MIN_QUERY_LENGTH,
     SAFE_QUERY_LENGTH,
     sanitize_query,
+    sanitizer_report,
 )
 
 
@@ -249,3 +252,72 @@ class TestRealWorldScenarios:
         assert result["original_length"] > 2000
         assert result["clean_length"] <= MAX_QUERY_LENGTH
         assert result["method"] == "question_extraction"
+
+
+class TestSanitizerSaysWhatItChanged:
+    """D-26: the sanitizer may truncate, but its result must say it did."""
+
+    def test_a_short_query_is_not_truncated(self):
+        result = sanitize_query("what did we decide about the cache?")
+        assert result["truncated"] is False
+        assert result["replaced_lone_surrogates"] is False
+        assert result["was_sanitized"] is False
+
+    def test_an_extracted_query_reports_truncation(self):
+        result = sanitize_query("You are a helpful assistant. " * 40 + "Where is the config?")
+        assert result["truncated"] is True
+        assert result["clean_length"] < result["original_length"]
+
+    def test_a_replaced_lone_surrogate_is_reported(self):
+        result = sanitize_query("cafe \udcff menu")
+        assert result["clean_query"] == "cafe � menu"
+        assert result["was_sanitized"] is True
+        assert result["replaced_lone_surrogates"] is True
+        assert result["truncated"] is False
+
+    def test_a_long_query_kept_whole_is_not_truncated(self):
+        """Over the safe length, tail-sentence extraction can keep every character; nothing was dropped."""
+        query = "a" * 201
+        result = sanitize_query(query)
+        assert result["method"] != "passthrough"
+        assert result["clean_query"] == query
+        assert result["truncated"] is False
+
+    def test_original_length_counts_the_raw_input(self):
+        assert sanitize_query("  short query  ")["original_length"] == 15
+
+
+class TestSanitizerReport:
+    def test_no_report_when_nothing_changed(self):
+        assert sanitizer_report(sanitize_query("what did we decide?")) is None
+
+    def test_a_changed_query_reports_what_changed(self):
+        report = sanitizer_report(
+            sanitize_query("You are a helpful assistant. " * 40 + "Where is the config?")
+        )
+        assert report["truncated"] is True
+        assert report["clean_query"] == "Where is the config"
+        assert report["original_length"] > report["clean_length"]
+
+    def test_an_empty_query_has_every_field(self):
+        assert sanitize_query("")["truncated"] is False
+        assert sanitize_query("   ")["replaced_lone_surrogates"] is False
+
+
+# Review round 1: the contract for edge whitespace. ``truncated`` says whether CONTENT was dropped;
+# leading and trailing whitespace is trimmed from every query, carries no search intent, and is
+# neither reported nor counted. Every caller searches ``clean_query``, so the trimmed form is what
+# is searched (the CLI tests pin that).
+@pytest.mark.parametrize("raw", ["  short query  ", "\tshort query\n", "short query\r\n"])
+def test_edge_whitespace_is_trimmed_and_not_counted_as_truncation(raw):
+    result = sanitize_query(raw)
+    assert result["clean_query"] == "short query"
+    assert result["truncated"] is False
+    assert result["was_sanitized"] is False
+    assert sanitizer_report(result) is None
+
+
+def test_dropped_content_is_counted_even_with_edge_whitespace():
+    result = sanitize_query("  " + "You are a helpful assistant. " * 40 + "Where is the config?  ")
+    assert result["clean_query"] == "Where is the config"
+    assert result["truncated"] is True and result["was_sanitized"] is True
