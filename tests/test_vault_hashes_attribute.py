@@ -314,9 +314,11 @@ def test_a_name_holding_a_secret_too_short_to_list_is_withheld(lab, more, where)
     a = item(1, f"Router PIN {PIN}", **hidden(PASSWORD))
     items = [a | more] if where == "same item" else [a, item(2, "Door") | more]
     lab.build(*items)
-    # Only names are judged by it: a row holding it alone is no match.
+    # Only names are judged by it: a row holding it alone is no match, and it is not missing from the list.
     lab.rows(row(PASSWORD), row(f"password={PIN}"))
-    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+    rc, out, err = lab.run()
+    assert (rc, out) == (0, line(a, 1, "<name withheld>"))
+    assert "not on the list" not in err
 
 
 def test_a_name_holding_a_secret_too_long_to_list_is_withheld(lab):
