@@ -5,12 +5,14 @@ Source: [`mempalace/vault_hashes.py`](https://github.com/techempower-org/mempala
 Build the vault hash list that ``mempalace.redact`` checks every write against.
 
     python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
-(report-only) or ``build`` every 3 h. The daemon needs no reload: ``redact.patterns()`` re-reads the
-list whenever its inode, mtime, ctime or size changes.
+(report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
+daemon needs no reload: ``redact.patterns()`` re-reads the list whenever its inode, mtime, ctime or size changes.
+The list's mtime is when the build that wrote it began to fetch, so an item revised during a build is newer than it.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
 seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
@@ -124,6 +126,16 @@ Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary
 ```python
 def build() -> int
 ```
+
+### `refresh`
+
+```python
+def refresh() -> int
+```
+
+Build when the list may lack a vault item: an item revised since the list's fetch began, revisions that cannot
+be read, no list, or a list older than ``_REFRESH_BACKSTOP``. Otherwise only the CLI's ``sync`` runs, and nothing
+is decrypted or written.
 
 ### `diff`
 

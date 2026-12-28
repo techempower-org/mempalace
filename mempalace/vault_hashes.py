@@ -1,12 +1,14 @@
 """Build the vault hash list that ``mempalace.redact`` checks every write against.
 
     python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
-(report-only) or ``build`` every 3 h. The daemon needs no reload: ``redact.patterns()`` re-reads the
-list whenever its inode, mtime, ctime or size changes.
+(report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
+daemon needs no reload: ``redact.patterns()`` re-reads the list whenever its inode, mtime, ctime or size changes.
+The list's mtime is when the build that wrote it began to fetch, so an item revised during a build is newer than it.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
 seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
@@ -43,9 +45,11 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime
 from typing import Any, Iterable, List, Optional, Tuple
 
 from .redact import (
+    _CIPHERS_KEY,
     _PREFIX_LEN,
     VAULT_HASHES_HEADER,
     VAULT_PREFIX_HEADER,
@@ -54,7 +58,9 @@ from .redact import (
     _HASH_TOKENS,
     _HASH_TRAIL,
     SecretPatternsUnavailable,
+    _cli_data_path,
     _hash_files,
+    _keep_revision_keys,
     _load_hashes,
     _prefix_file,
     _prefix_key,
@@ -595,6 +601,7 @@ def build() -> int:
             "a list exists without its key; remove the list to start over; nothing written"
         )
     _remove_leftovers(list_path, key_path)
+    started = time.time()
     items = (
         _vault_items()
     )  # before any key is made: a failed fetch makes no key and keeps the old list
@@ -620,6 +627,8 @@ def build() -> int:
             f.write("".join("c " + h + "\n" for h in cue_hashes))
             f.flush()
             os.fsync(f.fileno())
+        # refresh() compares revisions with this: an edit made since the fetch began may not be in the list.
+        os.utime(tmp, (started, started))
         os.replace(tmp, list_path)
     finally:
         _unlink_quiet(tmp)
@@ -629,6 +638,70 @@ def build() -> int:
         f"{'none' if not marks else f'{prefix_text.count(chr(10)) - 1} prefixes, at most {most} lengths under one'}"
     )
     return 0
+
+
+# refresh() also rebuilds a list this old with no newer item: an item can appear with an old revision (shared into
+# the account), and the vault's clock can be further off than the slack.
+_REFRESH_BACKSTOP = 3 * 3600.0
+# revisionDate is the vault server's clock, the list's mtime this host's. An item this much older than the list still
+# counts as newer; at worst that is one build too many.
+_CLOCK_SLACK = 120.0
+
+
+def _newest_revision() -> Optional[float]:
+    """The latest revisionDate (POSIX time) in the vault CLI's local copy, or None on any doubt: an unreadable file,
+    an unknown shape, more than one account, no item, or an item whose date is missing, malformed or has no zone.
+    No CLI call and no decryption: the date is stored in the clear, and every other field is dropped as it is parsed
+    (``redact._keep_revision_keys``)."""
+    try:
+        with open(_cli_data_path(), "rb") as f:
+            doc = json.load(f, object_pairs_hook=_keep_revision_keys)
+        (items,) = (v for k, v in doc.items() if _CIPHERS_KEY.fullmatch(k))
+        dates = [
+            datetime.fromisoformat(it["revisionDate"].replace("Z", "+00:00"))
+            for it in items.values()
+        ]
+        if not all(d.tzinfo for d in dates):
+            return None
+        return max(d.timestamp() for d in dates)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ):
+        return None  # the caller rebuilds, and says why
+
+
+def refresh() -> int:
+    """Build when the list may lack a vault item: an item revised since the list's fetch began, revisions that cannot
+    be read, no list, or a list older than ``_REFRESH_BACKSTOP``. Otherwise only the CLI's ``sync`` runs, and nothing
+    is decrypted or written."""
+    list_path, _key_path = _hash_files()
+    try:
+        built = os.stat(list_path).st_mtime
+    except FileNotFoundError:
+        built = None
+    if built is None:
+        why = "no list"
+    elif time.time() - built > _REFRESH_BACKSTOP:
+        why = f"the list is over {_REFRESH_BACKSTOP / 3600:g} h old"
+    else:
+        # The local copy changes only on an unlock, a sync or an edit made here.
+        _cli(["sync"], "sync ")
+        newest = _newest_revision()
+        if newest is None:
+            why = "vault item revisions unreadable"
+        elif newest > built - _CLOCK_SLACK:
+            why = "a vault item is newer than the list"
+        else:
+            print("vault_hashes refresh: current: no vault item is newer than the list")
+            return 0
+    print(f"vault_hashes refresh: {why}; building", flush=True)
+    return build()
 
 
 EXIT_STALE = 1
@@ -719,12 +792,14 @@ def _guarded(fn, what: str) -> int:
         return EXIT_FAILED
 
 
-USAGE = "usage: python -m mempalace.vault_hashes build | diff | status [--max-age HOURS]"
+USAGE = "usage: python -m mempalace.vault_hashes build | refresh | diff | status [--max-age HOURS]"
 
 
 def main(argv: List[str]) -> int:
     if argv == ["build"]:
         return _guarded(build, "build")
+    if argv == ["refresh"]:
+        return _guarded(refresh, "refresh")
     if argv == ["diff"]:
         return _guarded(diff, "diff")
     if argv == ["status"]:
