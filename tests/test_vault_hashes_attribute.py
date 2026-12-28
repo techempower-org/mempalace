@@ -31,6 +31,8 @@ AWS_SHAPED = "AKIA" + "QX7ZB2MN" + "4LKD9TRW"
 QUOTED = "slate" + '"' + "Willow" + "84"
 ACCENTED = "caf\u00e9" + "Orchard" + "52"
 PIN = "48" + "13"
+AT = "Fern" + "@Gully" + "77"
+FOREIGN = "Moss" + "%Gate" + "5"  # in no vault item
 FIELD = "rotor api secret"
 ROW_TEXT = "the harvest festival starts at noon"
 
@@ -131,7 +133,9 @@ def test_a_password_in_a_document_names_its_item_only(lab):
 
 
 @pytest.mark.parametrize(
-    "metadata", [{"note": HIDDEN}, {"a": [{"b": f"x {HIDDEN}"}]}, {f"k {HIDDEN}": 1}]
+    "metadata",
+    [{"note": HIDDEN}, {"a": [{"b": f"x {HIDDEN}"}]}, {f"k {HIDDEN}": 1}],
+    ids=["value", "nested", "key"],
 )
 @pytest.mark.parametrize("as_text", [True, False])
 def test_a_hidden_field_in_metadata_at_any_depth(lab, metadata, as_text):
@@ -230,6 +234,18 @@ def test_a_word_another_item_lists_as_strong_is_strong_for_both(lab):
         f"{SHORT}_suffix",
         f"user:{SHORT}@host",
     ],
+    ids=[
+        "alone",
+        "dash-before",
+        "marks-after",
+        "escape-before",
+        "placeholder",
+        "cut-short",
+        "lower-case",
+        "short-after-dash",
+        "short-before-underscore",
+        "short-in-url",
+    ],
 )
 def test_a_hit_here_is_a_hit_of_the_redactors_own_pass(lab, text):
     a = item(1, "Pair", PASSWORD, **hidden(SHORT))
@@ -254,7 +270,9 @@ def test_a_value_newer_than_the_list_is_named_and_the_gap_is_counted(lab):
 
 
 @pytest.mark.parametrize(
-    "name", [f"old {PASSWORD}", f"x{OTHER}y", f"key {AWS_SHAPED}", "Porch sunshine"]
+    "name",
+    [f"old {PASSWORD}", f"x{OTHER}y", f"key {AWS_SHAPED}", "Porch sunshine"],
+    ids=["own", "glued", "provider-shape", "word"],
 )
 def test_a_name_holding_a_secret_is_withheld(lab, name):
     a = item(1, name, PASSWORD)
@@ -267,6 +285,95 @@ def test_a_name_a_configured_pattern_takes_is_withheld(lab):
     a = item(1, "ticket HX-4471", PASSWORD)
     lab.build(a)
     (lab.cfg / "config.json").write_text(json.dumps({"secret_patterns": [r"HX-[0-9]{4}"]}))
+    lab.rows(row(PASSWORD))
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        f"https://admin:{FOREIGN}@router.lan",
+        f"Router password={FOREIGN}",
+        f"password = {list(AT.encode())}",
+    ],
+    ids=["url-password", "assignment", "byte-array"],
+)
+def test_a_name_the_redactor_changes_is_withheld(lab, name):
+    lab.secret |= {AT, FOREIGN, str(list(AT.encode()))}
+    assert R.redact(name) != name
+    a = item(1, name, AT)
+    lab.build(a)
+    lab.rows(row(AT))
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+def _percent(value):
+    return "".join(f"%{b:02X}" for b in value.encode())
+
+
+@pytest.mark.parametrize(
+    "value, spelled",
+    [
+        (AT, AT.replace("@", "%40")),
+        (AT, _percent(AT)),
+        (AT, _percent(_percent(AT))),
+        (AT, "\\u0046" + AT[1:]),
+        (AT, "\\x46" + AT[1:]),
+        (AT, AT.replace("@", "\\@")),
+        (AT, AT.lower()),
+        (AT, AT.upper()),
+        (AT, AT.replace("@", "&#64;")),
+        (AT, AT.replace("@", "%40").lower()),
+        (AT, AT.replace("@", "%5Cu0040")),
+        (AT, AT[:6] + " " + AT[6:]),
+        (AT, AT[:6] + "\u200b" + AT[6:]),
+        (ACCENTED, ACCENTED.replace("\u00e9", "e\u0301")),
+        ("orchardCaf" + "e", "orchardCaf" + "e\u0301"),
+        ("nova" + '"' + "Slate" + "66", "\\nova" + '\\"' + "Slate" + "66"),
+    ],
+    ids=[
+        "percent-one",
+        "percent-all",
+        "percent-twice",
+        "backslash-u",
+        "backslash-x",
+        "backslash-char",
+        "lower",
+        "upper",
+        "html",
+        "percent-and-lower",
+        "percent-then-backslash-u",
+        "split-by-space",
+        "split-by-zero-width",
+        "decomposed",
+        "accent-after-the-end",
+        "escape-that-eats-the-first-letter",
+    ],
+)
+@pytest.mark.parametrize("glue", ["Router {}", "x{}y"], ids=["apart", "glued"])
+def test_a_name_holding_a_secret_spelled_another_way_is_withheld(lab, value, spelled, glue):
+    lab.secret |= {value, spelled}
+    assert value not in spelled or value.endswith("e")
+    a = item(1, glue.format(spelled), value, **hidden(PASSWORD))
+    lab.build(a)
+    lab.rows(row(PASSWORD))
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["100% wool & co", "50%25 off \\o/ caf\u00e9", "C:\\new\\ud800 &amp; more", "ROUTER at Home"],
+)
+def test_a_name_that_only_looks_encoded_is_printed_as_it_is(lab, name):
+    a = item(1, name, PASSWORD)
+    lab.build(a, item(2, "Blank", "\u200b" * 7))
+    lab.rows(row(PASSWORD))
+    assert lab.run()[:2] == (0, line(a, 1))
+
+
+def test_a_name_with_too_many_decodings_to_judge_is_withheld(lab):
+    a = item(1, "%" + "25" * 7 + " &" + "amp;" * 7 + " " + "\\" * 128, PASSWORD)
+    lab.build(a)
     lab.rows(row(PASSWORD))
     assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
 
@@ -287,7 +394,7 @@ def _once(value, ascii_only=True):
     ],
     ids=["quote", "quote-twice", "accent", "accent-twice", "accent-kept", "trimmed"],
 )
-@pytest.mark.parametrize("glue", ["Router {}", "x{}y"])
+@pytest.mark.parametrize("glue", ["Router {}", "x{}y"], ids=["apart", "glued"])
 def test_a_name_holding_an_escaped_secret_is_withheld(lab, value, spelled, glue):
     lab.secret |= {value, spelled}
     assert spelled != value
@@ -399,6 +506,17 @@ def test_a_wrong_call_prints_the_usage(lab, args, capfd):
     assert "attribute" in capfd.readouterr().err
 
 
+@pytest.mark.parametrize("mode, said", [(0o600, False), (0o640, True), (0o604, True)])
+def test_a_rows_file_open_to_others_is_said_on_stderr(lab, mode, said):
+    a = item(1, "Harbor login", PASSWORD)
+    lab.build(a)
+    lab.rows(row(PASSWORD))
+    lab.file.chmod(mode)
+    rc, out, err = lab.run()
+    assert (rc, out) == (0, line(a, 1))
+    assert ("the rows file is open to other users" in err) is said
+
+
 # --- each failure has its own exit code, prints no line, and names no value ----------------------------------
 
 
@@ -442,6 +560,9 @@ GOOD = json.dumps(row(PASSWORD)).encode()
         b'{"id": "a", "document": "b", "metadata": 7}',
         b'{"id": "a", "document": "b", "metadata": "[]"}',
         b'{"id": "a", "document": "\xff\xfe", "metadata": "{}"}',
+        b'{"id": "a", "document": "first", "document": "b", "metadata": "{}"}',
+        b'{"id": "a", "document": "b", "metadata": {"k": "first", "k": 1}}',
+        b'{"id": "a", "document": "b", "metadata": "{\\"a\\": {\\"k\\": 1, \\"k\\": 2}}"}',
         b'{"id": "a", "document": "\\ud800 lone", "metadata": "{}"}',
         b'{"id": "a", "document": "b", "metadata": {"k": "\\ud800"}}',
         b'{"id": "a", "document": "b", "metadata": ' + b'{"k":' * 200000 + b"1" + b"}" * 200001,
