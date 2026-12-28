@@ -800,7 +800,11 @@ def _graph_expand_from_seeds(
     def _esc(s: str) -> str:
         return s.replace("\\", "\\\\").replace("'", "\\'")
 
-    seeds = [s for s in seed_drawer_ids if isinstance(s, str)][:20]
+    # Check seed ids before building the clause: one with "$" is skipped.
+    seeds = [s for s in seed_drawer_ids if isinstance(s, str) and "$" not in s][:20]
+    skipped = sum(1 for s in seed_drawer_ids if isinstance(s, str) and "$" in s)
+    if skipped:
+        logger.debug("graph expansion: skipped %d seed id(s)", skipped)
     if not seeds:
         return []
     # Match the worker's "drawer:<id>" sources and a plain stored id.
