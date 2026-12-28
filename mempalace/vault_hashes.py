@@ -10,13 +10,14 @@
 one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
 ``build``, takes the same fields of each item and matches with the redactor's own hash pass under the list's key; it
 writes nothing. No value, hash, field name or row text is printed, and a name that itself holds a secret is printed as
-``<name withheld>``; counts go to stderr. Exit codes, with no item line for any but 0:
+``<name withheld>``; counts go to stderr. Every row is judged before the first item line is printed, so a failure
+prints none, unless it is the writing of the output that fails (exit 5): part of it may be out by then. Exit codes:
 
     0   done: the matching items, or none
     2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
     3   the rows file is unreadable or malformed
-    4   the list or its key is missing or unusable, or the key is not the list's
-    5   anything else (an unusable palace config, an unforeseen error, named by its type)
+    4   the list, its key or its prefix file is missing or unusable, or they are not of one build, or the list is stale
+    5   anything else (an unusable palace config, output nobody reads, an unforeseen error, named by its type)
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
 (report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
@@ -76,11 +77,13 @@ from .redact import (
     _hash_files,
     _keep_revision_keys,
     _load_hashes,
+    _load_prefixes,
     _pattern_passes,
     _prefix_file,
     _prefix_key,
     _prefix_marks,
     _secret_field,
+    _spellings,
     private_dir_problem,
     prefix_hash,
     read_private,
@@ -337,19 +340,22 @@ def secret_values(items: Iterable[Any]) -> List[str]:
 FREE, FIXED = "free", "fixed"
 
 
-def secret_fields(items: Iterable[Any], words: Optional[frozenset] = None) -> List[Tuple[str, str]]:
+def secret_fields(
+    items: Iterable[Any], words: Optional[frozenset] = None, any_length: bool = False
+) -> List[Tuple[str, str]]:
     """(value, kind) for every secret string. FREE: a login password, current or in its history, a hidden field, a
     text field under a secret label or a note's labelled value (a person chose it, so it can be an ordinary word);
     FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
     field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10).
     ``words``: ``dictionary_words()``, for a caller that has read them (the slug rule of token_shaped); by default they
-    are read once, at the first note."""
+    are read once, at the first note. ``any_length``: every value that is not blank, also one too short or too long for
+    the list."""
     out: List[Tuple[str, str]] = []
 
     def add(v: Any, kind: str = FREE) -> None:
         if isinstance(v, str):
             for s in {v, v.strip()}:
-                if _HASH_MIN <= len(s) <= _HASH_MAX:
+                if s.strip() if any_length else _HASH_MIN <= len(s) <= _HASH_MAX:
                     out.append((s, kind))
 
     for it in items:
@@ -802,14 +808,15 @@ def _hashes_met(first: _RecordingPass, texts: List[str]) -> Set[str]:
         p = _RecordingPass(p._key, p._hashes - met, p._contextual - met, p._prefixes)
 
 
-def _shown_name(name: Any, passes: List[Any], values: Set[str]) -> str:
-    """An item's name on one line; withheld when a strong pass would take any of it, or when it holds a vault value
-    in any form (a value with a space, or an ordinary word, is one no pass takes)."""
+def _shown_name(name: Any, passes: List[Any], secret: Set[str]) -> str:
+    """An item's name on one line; withheld when a strong pass would take any of it, or when it holds any of
+    ``secret``, the spellings of every vault value of any length (a value with a space or a quote, a short one, or an
+    ordinary word, is one no pass takes)."""
     if not isinstance(name, str) or not name.strip():
         return "<no name>"
     shown = " ".join("".join(c if c.isprintable() else " " for c in name).split())
     for text in (name, shown):
-        if any(v in text for v in values):
+        if any(v in text for v in secret):
             return _NAME_WITHHELD
         for combined, _kinds in passes:
             if combined.sub(lambda _m: "\0", text) != text:
@@ -822,15 +829,15 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     why = None
     try:
         key, strong, cue = _load_hashes()
+        # Checked as redaction checks it, not used: the vault's own values make the prefixes below.
+        _load_prefixes(key, strong)
     except SecretPatternsUnavailable:
-        why = "the vault hash list or its key is missing or unusable (run build)"
+        why = "the vault hash list, its key or its prefix file is missing, unusable or not of one build (run build)"
     if why is not None:
         raise AttributeFailed(EXIT_KEY, why)
     listed = strong | cue
     # A list with a prefix file carries a mark only its own key makes; one without can be checked only by its values.
     marked = _prefix_marks(key, None)[0] in listed
-    if not marked and os.path.lexists(_prefix_file()):
-        raise AttributeFailed(EXIT_KEY, "the key does not match the vault hash list")
     rows = _rows(path)
     _config, passes = _pattern_passes()
 
@@ -858,7 +865,9 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     by_cue -= always  # as build() lists them: strong for one item is strong for all
     missing = len(values.keys() - listed)
     if not marked and missing == len(values):
-        raise AttributeFailed(EXIT_KEY, "the key does not match the vault hash list")
+        raise AttributeFailed(
+            EXIT_KEY, "the key does not match the vault hash list, or the list is stale (run build)"
+        )
 
     lengths = _prefix_lengths((values[h] for h in always), key)
     prefixes = {p: tuple(sorted(ns)) for p, ns in lengths.items()}
@@ -884,13 +893,12 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     found = []
     name_passes = [*passes, (whole, [])]
     whole.met = set()
+    secret = {s for v, _kind in secret_fields(items, words, any_length=True) for s in _spellings(v)}
     for n, count in counts.items():
         it = owned[n][0]
         raw_id = it.get("id")
         shown_id = raw_id if isinstance(raw_id, str) and _ITEM_ID.fullmatch(raw_id) else "<no id>"
-        found.append(
-            (shown_id, _shown_name(it.get("name"), name_passes, set(values.values())), count)
-        )
+        found.append((shown_id, _shown_name(it.get("name"), name_passes, secret), count))
     found.sort(key=lambda f: (-f[2], f[0]))
     return (
         [f"{i}\t{name}\t{count}" for i, name, count in found],
@@ -899,14 +907,23 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     )
 
 
+def _print_lines(lines: List[str]) -> None:
+    try:
+        sys.stdout.write("".join(ln + "\n" for ln in lines))
+        sys.stdout.flush()
+    except OSError:
+        # What is still buffered would fail again at exit, and Python would exit 120: let it go nowhere.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        raise
+
+
 def attribute(path: str) -> int:
     """Print the vault items whose values occur in the rows of the JSONL file ``path``, one line each: id, TAB, name,
     TAB, number of rows (most first). The exit codes are in the module docstring; nothing is printed on stdout until
-    every row has been judged."""
+    every row has been judged, but output that fails part way may be partly out."""
     try:
         lines, summary = _attribute(path)
-        sys.stdout.write("".join(ln + "\n" for ln in lines))
-        sys.stdout.flush()
+        _print_lines(lines)
         code = 0
     except AttributeFailed as exc:
         summary, code = str(exc), exc.code

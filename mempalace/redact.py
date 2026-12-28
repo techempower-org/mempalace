@@ -1237,13 +1237,11 @@ def _vault_fetch(item_id: str) -> str:
     return value
 
 
-def _needle_pattern(value: str) -> str:
+def _spellings(value: str) -> set:
     """The spellings of ``value`` a drawer commonly holds: as is, its whitespace-trimmed core, and
     the JSON-escaped forms (once, as in a JSON string; twice, as in a raw JSONL line holding JSON),
     each with ASCII escapes and with UTF-8 kept. Other equivalent JSON escapes (a letter written as
-    ``\\u0061``) are not generated; no JSON writer in the mining path emits them.
-    Word boundaries apply only at an alphanumeric edge, and a raw JSONL escape (``\\n`` etc.) right
-    before the value counts as a boundary, as in the shape rules."""
+    ``\\u0061``) are not generated; no JSON writer in the mining path emits them."""
     import json as _json
 
     spellings = {value, value.strip()}
@@ -1253,8 +1251,14 @@ def _needle_pattern(value: str) -> str:
             spellings.add(once)
             for ascii_twice in (True, False):
                 spellings.add(_json.dumps(once, ensure_ascii=ascii_twice)[1:-1])
+    return spellings
+
+
+def _needle_pattern(value: str) -> str:
+    """A pattern for the ``_spellings`` of ``value``. Word boundaries apply only at an alphanumeric edge, and a raw
+    JSONL escape (``\\n`` etc.) right before the value counts as a boundary, as in the shape rules."""
     alts = []
-    for v in sorted((v for v in spellings if len(v.strip()) >= 6), key=len, reverse=True):
+    for v in sorted((v for v in _spellings(value) if len(v.strip()) >= 6), key=len, reverse=True):
         head = r"(?:(?<![A-Za-z0-9%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))" if v[0].isalnum() else ""
         tail = r"(?![A-Za-z0-9])" if v[-1].isalnum() else ""
         alts.append(f"{head}{re.escape(v)}{tail}")

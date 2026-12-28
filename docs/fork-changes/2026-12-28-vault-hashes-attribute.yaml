@@ -2,7 +2,7 @@ seq: 272
 id: vault-hashes-attribute
 date: '2026-12-28'
 bucket: Added
-commit: b68d27bc
+commit: HEAD
 area: Security
 summary: '`vault_hashes attribute` names the vault items whose values occur in a file of drawer rows'
 body: |
@@ -12,9 +12,11 @@ body: |
   `build` and matches with the redactor's own hash pass, under the list's key.
 
   No value, hash, field name or row text is printed. A name that itself holds
-  a secret is printed as `<name withheld>`. Nothing is written. Each kind of
-  failure has its own exit code (2 the vault, 3 the file, 4 the list or key,
-  5 anything else), and prints no item line.
+  a vault secret of any length, as it is or JSON-escaped, is printed as
+  `<name withheld>`. Nothing is written. Each kind of failure has its own exit
+  code (2 the vault, 3 the file, 4 the list, key or prefix file, 5 anything
+  else), and prints no item line, except that output failing part way (a
+  closed pipe, exit 5) may be partly out.
 
   Limits:
 

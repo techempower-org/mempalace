@@ -14,13 +14,14 @@ Build the vault hash list that ``mempalace.redact`` checks every write against.
 one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
 ``build``, takes the same fields of each item and matches with the redactor's own hash pass under the list's key; it
 writes nothing. No value, hash, field name or row text is printed, and a name that itself holds a secret is printed as
-``&lt;name withheld>``; counts go to stderr. Exit codes, with no item line for any but 0:
+``&lt;name withheld>``; counts go to stderr. Every row is judged before the first item line is printed, so a failure
+prints none, unless it is the writing of the output that fails (exit 5): part of it may be out by then. Exit codes:
 
     0   done: the matching items, or none
     2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
     3   the rows file is unreadable or malformed
-    4   the list or its key is missing or unusable, or the key is not the list's
-    5   anything else (an unusable palace config, an unforeseen error, named by its type)
+    4   the list, its key or its prefix file is missing or unusable, or they are not of one build, or the list is stale
+    5   anything else (an unusable palace config, output nobody reads, an unforeseen error, named by its type)
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
 (report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
@@ -103,7 +104,7 @@ Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimm
 ### `secret_fields`
 
 ```python
-def secret_fields(items: Iterable[Any], words: Optional[frozenset] = None) -> List[Tuple[str, str]]
+def secret_fields(items: Iterable[Any], words: Optional[frozenset] = None, any_length: bool = False) -> List[Tuple[str, str]]
 ```
 
 (value, kind) for every secret string. FREE: a login password, current or in its history, a hidden field, a
@@ -111,7 +112,8 @@ text field under a secret label or a note's labelled value (a person chose it, s
 FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
 field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10).
 ``words``: ``dictionary_words()``, for a caller that has read them (the slug rule of token_shaped); by default they
-are read once, at the first note.
+are read once, at the first note. ``any_length``: every value that is not blank, also one too short or too long for
+the list.
 
 ### `dictionary_words`
 
@@ -162,7 +164,7 @@ def attribute(path: str) -> int
 
 Print the vault items whose values occur in the rows of the JSONL file ``path``, one line each: id, TAB, name,
 TAB, number of rows (most first). The exit codes are in the module docstring; nothing is printed on stdout until
-every row has been judged.
+every row has been judged, but output that fails part way may be partly out.
 
 ### `diff`
 
