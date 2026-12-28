@@ -2,18 +2,18 @@
 
 Source: [`mempalace/vault_hashes.py`](https://github.com/techempower-org/mempalace/blob/main/mempalace/vault_hashes.py)
 
-Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
+Build the vault hash list that ``mempalace.redact`` checks every write against.
 
     python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
-(report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
+(report-only) or ``build`` every 3 h. The daemon needs no reload: ``redact.patterns()`` re-reads the
 list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
-seed, every hidden custom field (less one the item declares "palace-public") and every text field under a secret label, a card's number and code, an identity's
+seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a

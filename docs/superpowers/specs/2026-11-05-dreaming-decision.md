@@ -1,6 +1,6 @@
 # Dreaming for the fleet: decision
 
-2026-11-05 · morpheus-palace · for JP (relayed by jp-eb): "decide if we should use karta, or another product, or write our own."
+2026-11-05 · for JP: "decide if we should use karta, or another product, or write our own."
 
 "Dreaming" here means a background job that reads what agents and JP produce and proposes merged or retired rules, contradictions and daily digests, without touching the verbatim record.
 
@@ -51,7 +51,7 @@ Don't revive Karta, and don't adopt a product. Leave Auto Dream on for now; the 
 
 ## Cost to start
 
-About 3 lane-days for morpheus-palace, all on familiar. qwen36-coder does the bulk pass; Opus reviews about 20–40K tokens a night. No sign-ups, no spend, nothing for JP to click.
+About 3 lane-days, all on the palace host. qwen36-coder does the bulk pass; Opus reviews about 20–40K tokens a night. No sign-ups, no spend, nothing for JP to click.
 
 ## First week
 
