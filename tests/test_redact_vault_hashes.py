@@ -1225,3 +1225,13 @@ def test_a_timestamp_under_content_hash_is_typed(_config):
     _write(_config, values=(PLAIN, D6))
     assert R.redact_metadatas({"content_hash": STAMP}) == {"content_hash": STAMP}
     assert D6 not in R.redact_metadatas({"content_hash": STAMP + " x"})["content_hash"]  # not typed
+
+
+@pytest.mark.parametrize("key", ["password", "pin", "dbPassword", "api_key", "otp"])
+def test_a_credential_key_is_judged_before_the_typed_value_rule(_config, key):
+    # The typed exemption is for values the system stamps; what stands under a credential key is a credential.
+    _write(_config, values=(PLAIN, D6))
+    out = R.redact_metadatas({key: STAMP})[key]
+    assert D6 not in out and GONE in out, (key, out)
+    # control: the same value under a key that names no credential is typed
+    assert R.redact_metadatas({"filed_at": STAMP}) == {"filed_at": STAMP}
