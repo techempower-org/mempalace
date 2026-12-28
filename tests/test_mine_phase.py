@@ -4,6 +4,7 @@ import faulthandler
 import json
 import os
 import signal
+import stat
 import sys
 
 import pytest
@@ -147,18 +148,75 @@ def test_the_dump_holds_a_thread_other_than_the_one_the_signal_lands_on(tmp_path
 
 
 @_needs_usr1
-def test_a_link_planted_at_the_stack_name_is_not_written_through(tmp_path, monkeypatch):
+@pytest.mark.parametrize("make", ["plain", "second_name", "alias"])
+def test_an_existing_entry_at_the_stack_name_gives_way_to_a_fresh_file(tmp_path, monkeypatch, make):
     target = tmp_path / "phase.json"
-    victim = tmp_path / "victim.txt"
-    victim.write_text("keep me")
-    (tmp_path / "phase.json.stack").symlink_to(victim)
+    stack = tmp_path / "phase.json.stack"
+    other = tmp_path / "other.txt"
+    other.write_text("keep me")
+    held = None
+    if make == "plain":
+        stack.write_text("an earlier dump")
+        held = open(stack, encoding="utf-8")
+    elif make == "second_name":
+        os.link(other, stack)
+    else:
+        stack.symlink_to(other)
     monkeypatch.setenv(mine_phase.ENV_VAR, str(target))
     mine_phase.report("open")
-    assert victim.read_text() == "keep me"
+
+    assert _read(target)["stack_file"] == str(stack)  # armed, or the signal below ends the run
+    os.kill(os.getpid(), signal.SIGUSR1)
+    assert other.read_text() == "keep me"
+    if held is not None:
+        with held:
+            assert held.read() == "an earlier dump"  # the earlier file itself was not rewritten
+    assert not stack.is_symlink()
+    assert stack.stat().st_nlink == 1
+    assert stat.S_IMODE(stack.stat().st_mode) == 0o600
+    assert "test_an_existing_entry_at_the_stack_name" in stack.read_text()
+
+
+@_needs_usr1
+@pytest.mark.parametrize("kind", ["group_writable", "other_writable", "alias", "other_owner"])
+def test_a_directory_the_miner_does_not_own_alone_is_not_armed(tmp_path, monkeypatch, caplog, kind):
+    folder = tmp_path / "phases"
+    folder.mkdir(mode=0o700)
+    if kind == "group_writable":
+        folder.chmod(0o770)
+    elif kind == "other_writable":
+        folder.chmod(0o707)
+    elif kind == "alias":
+        (tmp_path / "alias").symlink_to(folder)
+        folder = tmp_path / "alias"
+    else:
+        uid = os.geteuid()
+        monkeypatch.setattr(mine_phase.os, "geteuid", lambda: uid + 1)
+    earlier = folder / "phase.json.stack"
+    earlier.write_text("an earlier dump")
+    target = folder / "phase.json"
+    monkeypatch.setenv(mine_phase.ENV_VAR, str(target))
+    with caplog.at_level("WARNING"):
+        mine_phase.report("open")
+        mine_phase.report("chunk")
+
     rec = _read(target)
-    assert rec["phase"] == "open"
-    assert "stack_file" not in rec  # unarmed, and the phase report still lands
+    assert rec["phase"] == "chunk"  # the phase report still lands
+    assert "stack_file" not in rec and "stack_signal" not in rec
     assert mine_phase._stack["file"] is False
+    assert earlier.read_text() == "an earlier dump"
+    warned = [r.getMessage() for r in caplog.records if r.name == mine_phase.__name__]
+    assert len(warned) == 1 and "open" in warned[0]  # once, naming the phase and no path
+    assert str(tmp_path) not in warned[0]
+
+
+@_needs_usr1
+def test_a_bare_phase_file_name_is_armed_in_the_working_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(mine_phase.ENV_VAR, "phase.json")
+    mine_phase.report("open")
+    assert _read(tmp_path / "phase.json")["stack_file"] == "phase.json.stack"
+    assert (tmp_path / "phase.json.stack").exists()
 
 
 def test_convo_mine_walks_its_phases_in_order(tmp_path, monkeypatch, capsys):
