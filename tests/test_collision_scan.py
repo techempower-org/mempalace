@@ -268,3 +268,10 @@ def test_one_unasked_id_returned_with_two_chunks_is_still_named():
     rows = [("seed_0", {"source_file": "/b.md", "chunk_index": k}) for k in (0, 1)]
     with pytest.raises(CollisionError, match="seed_0"):
         assert_no_collisions(proposed, _ReturnsMore(rows))
+
+
+def test_a_stored_row_with_no_metadata_under_a_proposed_id_is_a_collision():
+    """The backend may hand back ``None`` for a row's metadata; nothing says it is the same chunk."""
+    proposed = [("drawer_a", {"source_file": "/a.md", "chunk_index": 0})]
+    with pytest.raises(CollisionError, match="drawer_a"):
+        assert_no_collisions(proposed, _ReturnsMore([("drawer_a", None)]))

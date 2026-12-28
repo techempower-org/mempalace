@@ -46,8 +46,8 @@ tests: >-
   test_a_short_digit_password_is_listed_context_only,
   test_a_value_that_only_looks_typed_still_goes_through_the_pass,
   test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted and
-  test_a_credential_key_is_judged_before_the_typed_value_rule; 3 in
-  test_collision_scan.py for rows a collection returns beyond the ids asked for
+  test_a_credential_key_is_judged_before_the_typed_value_rule; 4 in
+  test_collision_scan.py for rows a collection returns unasked or with no metadata
 files:
 - mempalace/collision_scan.py
 - mempalace/redact.py
