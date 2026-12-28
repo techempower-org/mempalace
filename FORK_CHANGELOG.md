@@ -24,6 +24,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **adding a drawer's first text again no longer undoes an encoding repair** ([`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95))
+  `scripts/mempalace_repair_encoding.py --apply` rewrote damaged rows but
+  left their `last_modified` alone. `add_drawer` reads that time to tell a
+  changed row from an old copy of the text being added. When a split drawer
+  had a chunk missing, or rows of two layouts, a repaired chunk whose text
+  also stands elsewhere in the drawer passed for an old copy, and adding
+  the first text again wrote the damaged text back over it.
+
+  The repair now sets `last_modified` on every row it changes. The row's
+  other metadata stays, and so do rows it does not change. The backup now
+  holds each row's own `last_modified`, and `--restore-backup` puts it back
+  with the text, so a restored drawer counts as unchanged again.
+
+  Limits:
+
+  - A program outside mempalace that changes a row and sets no
+    `last_modified` is still told by its text alone, so in such a drawer its
+    change can be written over.
+  - Run `--apply` with writers paused, or run it again after: an add that
+    read the rows before the repair writes its own layout over the repaired
+    rows.
+  - Rows repaired by an `--apply` before this change carry no such time, so
+    adding the text again to a drawer with a missing chunk can still
+    overwrite them. A backup from before it restores the text alone.
+
+  *Tests:* tests/mcp/test_add_drawer_stale_tail.py, tests/test_encoding_repair.py
+  *Files:* `mempalace/encoding_repair.py`
+
+
+- **a metadata key that names a credential is told in any casing** ([`975c413`](https://github.com/techempower-org/mempalace/commit/975c413))
+  Flow d183a707, a follow-up to #835. A metadata key that names a credential
+  gets no hex exemption, but `author_id`, `tokenizer_sha256` and
+  `secretary_id` only start like one and keep it. That was told apart in two
+  fixed casings, so a key whose capitals end inside a word went wrong both
+  ways: a 64-hex value under `AUTHORization_id` was stored as written, and a
+  digest under `AUTHOr_id`, `TOKENIzer_sha256` or `SECRETAry_id` was redacted.
+
+  The words are now read in any case. Only a capital after a lower-case letter
+  starts a new word, so `secretArn_id` and `authOrigin_id` still name a
+  credential. The words are also told by more of their letters: `secretarn_id`,
+  `TOKENISSUED_HASH` and `AUTHORIGIN_ID` are no longer taken for "secretary",
+  "tokenise" and "author", and their hex values are redacted. So are those
+  under `AUTHOrIZATION_id`, `TOKENIsActive_id` and `SECRETAriaLabel_id`, and
+  under any key with a new word inside the exempt one, such as `AUTHoR_id`.
+
+  Limits: a compound whose second word has no capital of its own reads as the
+  exempt word it starts like. `TOKENISACTIVE_ID` and `secretarialabel_id` keep
+  a hex value, as before, and so now do odd casings such as `TOKENIsactive_id`.
+  An exempt word cut by a capital, `tokenIZER_id` or `tokenizAtion_id`, is
+  redacted.
+
+  *Tests:* test_redact_credential_id_keys.py (52 test items red first)
+  *Files:* `mempalace/redact.py`, `tests/test_redact_credential_id_keys.py`
+
+
 - **adding the same text again in fewer rows no longer leaves the old layout's last rows behind** ([`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b))
   A drawer's id comes from its text, not from how the text was split. The
   same text added again after `chunk_size` grew, or after a new redaction
@@ -133,6 +188,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* test_vault_hashes_retired.py (red first: 5 of 12) and test_vault_hashes_declared_uuid.py (red first: 4 of 22); 15 of 15 mutants red
   *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_retired.py`, `tests/test_vault_hashes_declared_uuid.py`
+
+
+- **The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key** ([`a1e489c`](https://github.com/techempower-org/mempalace/commit/a1e489c))
+  `.claude-plugin/hooks/hooks.json` declared the same `SessionEnd` block three
+  times. JSON keeps only the last duplicate key, so two copies were dead text
+  that an edit could make disagree with the one that loads. A test now parses
+  the file with a duplicate-key check. (The backfill_age DSN half of this PR
+  landed separately in #724.)
+
+  *Tests:* 1 (tests/test_claude_plugin_hook_config.py)
+  *Files:* `.claude-plugin/hooks/hooks.json`, `tests/test_claude_plugin_hook_config.py`
 
 
 - **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
@@ -1567,6 +1633,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waits on the vault. palace-daemon starts it at startup.
   `refresh_vault_needles()` reports each label as ok, kept, expired or
   none; `vault_status()` gives each label's age.
+
+
+## [2026-11-23]
+
+
+### Fixed
+
+
+- **KG setup waits at most 2 s for the Drawer table before building its unique index** ([`aba2b94`](https://github.com/techempower-org/mempalace/commit/aba2b94))
+  When the `drawer_id_unique` index was missing, every KnowledgeGraphAGE
+  init issued `CREATE UNIQUE INDEX IF NOT EXISTS` on the Drawer table.
+  That takes a SHARE lock, so it waited behind any open write-through
+  transaction, and while it waited every later writer queued behind it.
+  On familiar (2026-09-28, #556) the daemon's kg_stats init sat there until
+  statement_timeout cancelled it: "KnowledgeGraphAGE init failed".
+
+  The build now runs under `SET LOCAL lock_timeout = '2s'`. When the
+  lock is not free in time, setup rolls back, logs at info and carries on;
+  the next setup tries again. Any other error still raises.
+
+  Checked against Postgres 16 with AGE, a writer holding Drawer and an 8 s
+  statement limit: setup failed after 8.0 s before, and now returns in 2.1 s.
+  A second writer waited 7.5 s before and 1.5 s now.
+
+  Limits:
+
+  - A setup that gives up on the lock leaves the graph without the unique
+    index. If it and the busy writer then write the same drawer id at the
+    same time, the graph gets a duplicate Drawer.
+  - Once a duplicate exists, the index stays off at every setup until the
+    graph is deduplicated. Duplicates can keep growing meanwhile: any two
+    overlapping writes of one id add one, with no 2 s wait needed. Setup
+    logs a warning each time. No tool deduplicates the graph yet.
+  - While the index is missing, every setup counts all Drawer rows and
+    their distinct ids first, which reads the whole table.
+
+  The rest of #556 had already landed: the write-through commits once per
+  batch (#491) of at most 100 drawers (#644), each drawer's mentions go in
+  one UNWIND (#581), and setup skips the index work entirely once the
+  index exists (#570, #574).
+
+  *Tests:* test_the_index_build_waits_for_the_drawer_table_only_briefly and test_a_busy_drawer_table_skips_the_index_and_rolls_back fail on the previous code; test_other_index_errors_still_raise keeps every other error loud; test_kg_setup_does_not_wait_for_a_writer_to_build_the_drawer_index holds a real lock (needs AGE)
+  *Files:* `mempalace/knowledge_graph_age.py`, `tests/test_knowledge_graph_age_drawer_index.py`, `tests/test_knowledge_graph_age.py`
 
 
 ## [2026-11-21]
