@@ -621,6 +621,78 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources)** ([`61bfdec`](https://github.com/techempower-org/mempalace/commit/61bfdec))
+  Issue 768. The hybrid merger seeded AGE expansion with h.get("id"),
+  but vector hits carry the parent-resolved drawer_id and no id, so
+  vector-seeded expansion never ran. Vector hits now keep the stored row
+  id (a chunk's own id, the graph's node id) as the internal
+  `_stored_drawer_id`, stripped before results are returned, and the seeds
+  come from it. The triple worker writes a RELATION's source as
+  "drawer:<stored id>": seeds now match that form as well as a plain id,
+  and both expansions (seeded and query NER) return plain drawer ids, so
+  the drawer fetch (WHERE id = ANY) finds the rows. Before, the
+  prefixed ids matched no row and both graph arms added nothing. The
+  live palace was sampled read-only on 2026-12-20: every sampled source
+  was `drawer:drawer_...`. Now that these arms add rows, a graph row also
+  obeys the caller's `source_file` filter, as the keyword arm's rows do,
+  and seed ids, and the entity names read back for the second query, are
+  checked before the graph clause is built.
+
+  *Tests:* 12 cases (test_hybrid_graph_seeds.py), 8 red before their fix, 4 pins
+  *Files:* `mempalace/searcher/query.py`, `mempalace/searcher/candidates.py`, `mempalace/searcher/sqlite_bm25.py`, `tests/test_hybrid_graph_seeds.py`
+
+
+- **`--mode auto` tries hybrid when bm25-fast filled the limit but found nothing curated** ([`50b4370`](https://github.com/techempower-org/mempalace/commit/50b4370))
+  `--mode auto` picked its route on hit count alone: when bm25-fast
+  returned at least `--limit` hits it was served as-is, even when its deep
+  fetch held no curated (`file`/`memory`) hit. Measured on wing `2g`, the
+  query `cmhs inbound parameter handler binary` had no curated hit within
+  depth 30 on bm25-fast and curated hits at ranks 14, 15, 24, 25 and 30
+  on hybrid.
+
+  Now a full fast list with `curated_first_rank: null` also tries hybrid,
+  and hybrid is returned (labelled "hybrid (auto-fallback from
+  bm25-fast)") only when it found a curated hit. Otherwise the fast list
+  stands; a hybrid error keeps it and adds a "hybrid fallback unavailable"
+  warning. Whichever list is returned, on a short fast list too, carries
+  the other call's warnings after its own, each once. A degraded hybrid
+  answer is named that way, since the daemon puts its reason in
+  `warnings`. `--mode fast` never reaches this path.
+
+  Cost: the fast list is already a complete answer there, so the try is
+  one hybrid call at depth 30 under a 0.75 s wall-clock deadline, also
+  sent to the daemon as `budget_ms` (a lower `--budget-ms` wins). When it
+  runs out, the fast list is printed with a warning. So such a search takes
+  up to 0.75 s longer than before, and on a wing where hybrid is slower
+  than that (6.2 s was measured on `2g`, for two calls) the curated
+  document is still not found by default. That is the trade for
+  `palace-pre-mutation-query.sh`, which runs the auto route under a 2 s
+  limit. `PALACE_AUTO_CURATED_TIMEOUT` sets the seconds; 0 turns the try
+  off.
+
+  *Tests:* test_auto_curated_deadline.py; 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
+  *Files:* `mempalace/cli/cmd_sync.py`, `tests/test_auto_curated_deadline.py`, `tests/test_cli_daemon.py`
+
+
+- **The batched KG write-through commits once its open transaction is 5 s old** ([`5c8a325`](https://github.com/techempower-org/mempalace/commit/5c8a325))
+  The batched MENTIONS write-through committed once per write-through call.
+  On the production graph one KG transaction stayed open 3-4 minutes
+  (familiar, 2026-09-28), and its lock on the Drawer table queued the
+  CREATE UNIQUE INDEX of a new KG connection and timed out the daemon's
+  kg_stats. Slices of at most 100 drawers (#644) and one UNWIND per drawer
+  (#581) shortened that, but the bound was still drawers times per-drawer
+  cost, which a loaded host stretches.
+  The hook now also commits as soon as its open transaction is 5 s old
+  (max_transaction_seconds): a fast slice still costs one commit (the #491
+  win), a slow one a commit every 5 s, and a statement error's rollback loses
+  at most that window's edges instead of the slice's.
+  Not changed: the mine lock is still held while the write-through runs, so
+  total mine time is the same; the setup-time index lock_timeout is #657.
+
+  *Tests:* 3 new cases (test_kg_writethrough_batch.py)
+  *Files:* `mempalace/kg_writethrough.py`, `tests/test_kg_writethrough_batch.py`
+
+
 - **The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source** ([`3262584`](https://github.com/techempower-org/mempalace/commit/3262584))
   Drawers filed live (file_conversation_exchange, add_drawer, diary
   writes) share a source_file and are each chunk 0. The union merger keys

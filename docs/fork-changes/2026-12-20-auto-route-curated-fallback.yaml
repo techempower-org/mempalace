@@ -2,7 +2,7 @@ seq: 256
 id: auto-route-curated-fallback
 date: '2026-12-20'
 bucket: Fixed
-commit: HEAD
+commit: 50b4370
 area: Search
 summary: '`--mode auto` tries hybrid when bm25-fast filled the limit but found nothing curated'
 body: |
@@ -32,8 +32,8 @@ body: |
   `palace-pre-mutation-query.sh`, which runs the auto route under a 2 s
   limit. `PALACE_AUTO_CURATED_TIMEOUT` sets the seconds; 0 turns the try
   off.
-fork_pr: 763
 tests: test_auto_curated_deadline.py; 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
+fork_pr: 763
 files:
 - mempalace/cli/cmd_sync.py
 - tests/test_auto_curated_deadline.py

@@ -305,8 +305,11 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | adding the same text again in fewer rows no longer leaves the old layout's last rows behind | — | [`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b) |
 | a hex credential under a metadata key like webhook_id or api_key_id is redacted | — | [`fd2875f`](https://github.com/techempower-org/mempalace/commit/fd2875f) |
 | a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3 | — | [`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1) |
+| The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources) | — | [`61bfdec`](https://github.com/techempower-org/mempalace/commit/61bfdec) |
 | Every search path sanitizes the query and says what it changed | — | [`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb) |
 | vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public | — | [`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d) |
+| `--mode auto` tries hybrid when bm25-fast filled the limit but found nothing curated | — | [`50b4370`](https://github.com/techempower-org/mempalace/commit/50b4370) |
+| The batched KG write-through commits once its open transaction is 5 s old | — | [`5c8a325`](https://github.com/techempower-org/mempalace/commit/5c8a325) |
 | CI: the dispatch-only Windows and macOS jobs no longer fail the Tests run | — | [`39854ad`](https://github.com/techempower-org/mempalace/commit/39854ad) |
 | The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key | — | [`a1e489c`](https://github.com/techempower-org/mempalace/commit/a1e489c) |
 | the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where | — | [`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d) |
