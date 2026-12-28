@@ -12,6 +12,7 @@ def tool_diary_write(
     topic: str = "general",
     wing: str = "",
     session_id: str = "",
+    idempotency_key: str = "",
 ):
     """
     Write a diary entry for this agent. Entries are timestamped and
@@ -71,15 +72,48 @@ def tool_diary_write(
     from ..room_taxonomy import validate_room
 
     warnings = validate_room(room)
+    # A key the caller names its write with (palace-daemon Flow 60c93fdc). Without one the entry id comes from this
+    # server's clock, so a client whose write timed out cannot find it, and its resend files the entry twice. With
+    # one the id is the key's (below): a write whose rows are all filed answers success with that id and writes
+    # nothing; one with some rows missing writes only those.
+    idempotency_key = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
+    if len(idempotency_key) > _DIARY_IDEMPOTENCY_KEY_MAX:
+        return {
+            "success": False,
+            "error": f"idempotency_key is longer than {_DIARY_IDEMPOTENCY_KEY_MAX} characters",
+        }
+
     col = _get_collection(create=True)
     if not col:
         return _collection_error_or_no_palace()
 
     now = datetime.now()
-    entry_id = (
-        f"diary_{wing}_{now.strftime('%Y%m%d_%H%M%S%f')}_"
-        f"{hashlib.sha256(entry.encode()).hexdigest()[:12]}"
-    )
+    filed_ids: set = set()
+    if idempotency_key:
+        # Named by the key, not the clock: a resend under the same key reaches the same id, so finding what is
+        # filed is a read by id on every backend (never a metadata filter, which no index serves on postgres), and
+        # two writes racing under one key meet on the id, where postgres' add() keeps the first row.
+        entry_id = f"diary_{wing}_key_{hashlib.sha256(idempotency_key.encode()).hexdigest()[:32]}"
+        planned = _diary_row_ids(entry_id, entry, _config.chunk_size)
+        filed_ids = _diary_rows_filed(col, planned)
+        if len(filed_ids) == len(planned):
+            logger.info(
+                "Diary entry: %s already filed under its idempotency key; nothing written", entry_id
+            )
+            return {
+                "success": True,
+                "entry_id": entry_id,
+                "duplicate": True,
+                "agent": agent_name,
+                "topic": topic,
+                "warnings": warnings,
+                "sanitize_flags": diary_sanitize_flags,
+            }
+    else:
+        entry_id = (
+            f"diary_{wing}_{now.strftime('%Y%m%d_%H%M%S%f')}_"
+            f"{hashlib.sha256(entry.encode()).hexdigest()[:12]}"
+        )
 
     _wal_log(
         "diary_write",
@@ -117,6 +151,8 @@ def tool_diary_write(
         session_id = sanitize_session_id(session_id)
         if session_id:
             base_metadata["session_id"] = session_id
+        if idempotency_key:
+            base_metadata["idempotency_key"] = idempotency_key  # every chunk carries it
         # Verbatim guarantee: preserve the raw AAAK source whenever the
         # embed text was augmented so ``diary_read`` and search hits can
         # surface the original line, not the decoded sidecar.
@@ -166,6 +202,9 @@ def tool_diary_write(
         # clash that should surface as an error rather than silently
         # overwrite the prior entry (cf. ``tool_add_drawer`` whose
         # content-hash ids are deliberately idempotent and use upsert).
+        # A keyed entry's ids are the key's: the rows already filed under it
+        # (``filed_ids``) are not sent again, so a replay of a partly filed
+        # entry adds only the missing ones.
         # Redacted whole, then split off words and placeholders: a secret across a
         # fixed offset would reach the per-document redaction as two fragments (#667).
         from ..chunk_split import storage_chunks
@@ -186,7 +225,12 @@ def tool_diary_write(
             )
         for chunk_meta in chunk_metas:
             chunk_meta["split_total"] = len(chunk_metas)  # the split's own count
-        col.add(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
+        todo = [i for i, cid in enumerate(chunk_ids) if cid not in filed_ids]
+        col.add(
+            ids=[chunk_ids[i] for i in todo],
+            documents=[chunk_docs[i] for i in todo],
+            metadatas=[chunk_metas[i] for i in todo],
+        )
         # Not every backend commits a batch whole: success only for an entry that landed whole,
         # as add_drawer and update_drawer check (xreview r3).
         missing = _unlanded_rows(col, chunk_ids, chunk_docs)
@@ -226,6 +270,23 @@ def tool_diary_write(
         }
     except Exception as e:
         return {**_embed_failure(e, success=False), "warnings": warnings}
+
+
+_DIARY_IDEMPOTENCY_KEY_MAX = 512
+
+
+def _diary_row_ids(entry_id: str, entry: str, chunk_size: int) -> list:
+    """The drawer ids ``entry`` is filed under: ``entry_id`` itself, or one per storage chunk."""
+    if len(entry) <= chunk_size:
+        return [entry_id]
+    from ..chunk_split import storage_chunks
+
+    return [f"{entry_id}_chunk_{i:06d}" for i in range(len(storage_chunks(entry, chunk_size)))]
+
+
+def _diary_rows_filed(col, row_ids: list) -> set:
+    """The ids of ``row_ids`` already filed, read by id (the primary key on postgres; no metadata index needed)."""
+    return set(_get_result_ids(col.get(ids=list(row_ids), include=["metadatas"])))
 
 
 def _diary_read_response(agent_name: str, entries: list, total: int, wing: str = "") -> dict:

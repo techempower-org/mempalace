@@ -878,6 +878,10 @@ TOOLS = {
                     "type": "string",
                     "description": "Harness session id (optional) — stored in the diary drawer's metadata so a session's entries can be queried as a set.",
                 },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "A key the caller names this write with (optional, at most 512 characters). The entry's id is derived from the key: a write whose entry is already filed returns success with that id and writes nothing, so a client can resend a write that timed out.",
+                },
             },
             # 'entry' (or its alias 'content') is enforced at dispatch, not via a
             # top-level anyOf: Anthropic rejects schemas with a top-level

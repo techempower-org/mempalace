@@ -1,0 +1,22 @@
+seq: 271
+id: diary-write-idempotency-key
+date: '2026-12-28'
+bucket: Added
+commit: HEAD
+area: Diary
+summary: diary_write takes an idempotency_key, so a client can resend a write that timed out without filing it twice
+body: |
+  A diary entry's id came from the server's clock, so a client whose write
+  timed out could not tell whether it landed, and a resend filed the entry
+  a second time. With an `idempotency_key` (palace-daemon's hook sends
+  session, trigger and its own timestamp, Flow 60c93fdc) the entry's id is
+  derived from the key and the key is kept in each drawer's metadata. A
+  write whose rows are all filed answers success with `duplicate: true`
+  and writes nothing. One with a chunk missing files only that chunk. The
+  check reads by id, so it needs no metadata index on postgres. Two
+  writes racing under one key meet on the id, and postgres keeps the
+  first. Without a key nothing changes.
+tests: tests/mcp/test_diary_idempotency_key.py
+files:
+- mempalace/mcp_server/tools_diary.py
+- mempalace/mcp_server/schemas.py
