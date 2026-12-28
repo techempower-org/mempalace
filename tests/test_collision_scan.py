@@ -238,7 +238,10 @@ class _ReturnsMore:
         self._rows = rows
 
     def get(self, ids=None, include=None, **kwargs):
-        return {"ids": [did for did, _ in self._rows], "metadatas": [meta for _, meta in self._rows]}
+        return {
+            "ids": [did for did, _ in self._rows],
+            "metadatas": [meta for _, meta in self._rows],
+        }
 
 
 def test_a_returned_row_nobody_asked_for_is_no_collision():

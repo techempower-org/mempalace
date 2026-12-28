@@ -121,9 +121,11 @@ def assert_no_collisions(
 
     # Merge existing metadata into the incoming map. A real collision is
     # a drawer_id whose incoming + existing metadata key tuples are not
-    # all the same.
+    # all the same. A collection may return rows nobody asked for: they have no
+    # incoming metadata to be compared with.
     for drawer_id, meta in zip(existing_ids, existing_metas):
-        if not _same_chunk(metas[drawer_id], meta or {}):
+        new = metas.get(drawer_id)
+        if new is None or not _same_chunk(new, meta or {}):
             incoming[drawer_id].add(_metadata_key(meta or {}))
 
     collisions = {did: keys for did, keys in incoming.items() if len(keys) > 1}
