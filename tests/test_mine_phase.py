@@ -231,8 +231,31 @@ def test_a_bare_phase_file_name_is_armed_in_the_working_directory(tmp_path, monk
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(mine_phase.ENV_VAR, "phase.json")
     mine_phase.report("open")
-    assert _read(tmp_path / "phase.json")["stack_file"] == "phase.json.stack"
-    assert (tmp_path / "phase.json.stack").exists()
+    stack = os.path.join(os.getcwd(), "phase.json.stack")
+    assert _read(tmp_path / "phase.json")["stack_file"] == stack
+    assert os.path.exists(stack)
+    # A later record, written from another directory, still names the file that exists.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    mine_phase.report("chunk")
+    assert _read(elsewhere / "phase.json")["stack_file"] == stack
+
+
+@pytest.mark.parametrize("armed", [pytest.param(True, marks=_needs_usr1), False])
+def test_a_count_never_replaces_a_field_the_spawner_acts_on(tmp_path, monkeypatch, armed):
+    if not armed:
+        monkeypatch.delattr(faulthandler, "register", raising=False)
+    target = tmp_path / "phase.json"
+    monkeypatch.setenv(mine_phase.ENV_VAR, str(target))
+    mine_phase.report("open", stack_file="x", stack_signal="y", pid=1, since=0, updated=0, file=3)
+    rec = _read(target)
+    assert rec["file"] == 3
+    assert rec["pid"] == os.getpid() and 0 < rec["since"] <= rec["updated"]
+    if armed:
+        assert (rec["stack_file"], rec["stack_signal"]) == (f"{target}.stack", "SIGUSR1")
+    else:
+        assert "stack_file" not in rec and "stack_signal" not in rec
 
 
 def test_convo_mine_walks_its_phases_in_order(tmp_path, monkeypatch, capsys):
