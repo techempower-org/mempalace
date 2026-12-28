@@ -162,3 +162,39 @@ def test_hybrids_warnings_reach_the_fast_list_that_is_kept():
 def test_no_warnings_field_is_added_when_hybrid_had_none():
     out, _ = _auto(_Recorder(_hits(30)))
     assert "warnings" not in out
+
+
+DEGRADED = "hybrid exceeded budget_ms=750; answered from BM25 /search/fast (no vector or graph leg, no rerank)"
+
+
+@pytest.mark.parametrize("fast_hits, hybrid_hits", [(3, _hits(30, {14})), (1, _hits(3, {2}))])
+def test_the_fast_warnings_stay_when_hybrid_wins(fast_hits, hybrid_hits):
+    """Review 8141515724, N1: the fast list was replaced whole, its warnings with it. Hybrid's come first."""
+    fast = _fast(fast_hits)
+    fast["warnings"] = ["fast said this", "both said this"]
+
+    def post(path, body):
+        return {
+            "results": [dict(h) for h in hybrid_hits[: body["limit"]]],
+            "warnings": ["hybrid said this", "both said this"],
+        }
+
+    out, _ = _auto(post, fast=fast)
+    assert out["source"] == "hybrid (auto-fallback from bm25-fast)"
+    said = [w for w in out["warnings"] if "said this" in w]
+    assert said == ["hybrid said this", "both said this", "fast said this"]
+
+
+@pytest.mark.parametrize("fast_hits, hybrid_hits", [(3, 30), (2, 2)])
+def test_a_degraded_hybrid_is_named_when_the_fast_list_is_kept(fast_hits, hybrid_hits):
+    """Review 8141515724, N2: palace-daemon puts the reason for ``degraded`` in ``warnings`` too
+    (search_routes._hybrid_degraded_to_fast), so carrying the warnings carries the marker."""
+
+    def post(path, body):
+        hits = _hits(hybrid_hits)[: body["limit"]]
+        return {"results": hits, "degraded": "bm25-fast", "warnings": [DEGRADED]}
+
+    fast = _fast(fast_hits)
+    out, _ = _auto(post, fast=fast)
+    assert out is fast and out["source"] == "bm25-fast"
+    assert out["warnings"].count(DEGRADED) == 1
