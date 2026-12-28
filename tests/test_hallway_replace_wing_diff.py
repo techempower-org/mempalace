@@ -49,7 +49,7 @@ class _Cursor:
         rows = self.conn.view()
         if text.startswith("SELECT pg_advisory_xact_lock"):
             self.result = [(None,)]
-        elif text.startswith(f"SELECT {', '.join(COLUMNS)} FROM {TABLE} WHERE wing = %s"):
+        elif text == f"SELECT {', '.join(COLUMNS)} FROM {TABLE} WHERE wing = %s":
             self.result = [
                 tuple(r[c] for c in COLUMNS) for r in rows.values() if r["wing"] == params[0]
             ]
@@ -389,6 +389,44 @@ def _kiyo_record(**over):
     return record
 
 
+_FULL = dict(strength=0.5, stability=1.0, last_activated="t0", access_count=1, note="n")
+
+
+@pytest.mark.parametrize(
+    "column, change",
+    [
+        ("entity_a", {"entity_a": "Aya B"}),
+        ("entity_b", {"entity_b": "Lumi B"}),
+        ("co_occurrence_count", {"co_occurrence_count": 4}),
+        ("rooms", {"rooms": ["letters", "diary"]}),  # the same rooms in another order
+        ("label", {"label": "another label"}),
+        ("created_by", {"created_by": "someone"}),
+        ("dynamics", {"access_count": 2}),
+        ("extra", {"note": "another note"}),
+    ],
+)
+def test_a_pair_that_differs_in_one_column_alone_is_updated(table, column, change):
+    record = _kiyo_record(rooms=["diary", "letters"], **_FULL)
+    other = _kiyo_record(id="hallway_kiyo_other", entity_b="Kiyo", **_FULL)
+    table.store.replace_wing("kiyo", [record, other])
+    before = _snapshot(table)
+    table.writes.clear()
+
+    counts = table.store.replace_wing("kiyo", [dict(record, **change), other])
+
+    assert counts == {"inserted": 0, "updated": 1, "deleted": 0, "unchanged": 1}
+    assert table.writes == [("insert", record["id"])]
+    was, now = before[record["id"]], table.rows[record["id"]]
+    assert [c for c in COLUMNS if was[c] != now[c]] == [column]
+
+
+def test_the_one_column_cases_cover_every_compared_column():
+    marks = test_a_pair_that_differs_in_one_column_alone_is_updated.pytestmark
+    covered = {case[0] for mark in marks for case in mark.args[1]}
+    # wing: a record of another wing is refused. created_at: the stored value is kept.
+    assert covered == set(hs.PostgresHallwayStore._DIFF_COLUMNS) - {"wing", "created_at"}
+
+
 def test_a_caller_connection_in_autocommit_is_refused_before_any_statement(table):
     """In autocommit each statement commits alone: the advisory lock would end with its SELECT and
     a failure part-way would leave the wing half-written. So such a connection is refused."""
@@ -562,6 +600,11 @@ def test_live_autocommit_is_refused_and_a_cross_wing_id_stays_put():
             )
         assert wing_of(held["id"]) == other, "the other wing's row is not moved"
         assert wing_of(f"new_{tag}") is None, "and the failed replace committed nothing"
+
+        # A row stored in another wing is outside this wing's read: an empty replace, which deletes
+        # every row it reads, reports 0 and leaves that row in place.
+        assert store.replace_wing(wing, [])["deleted"] == 0
+        assert wing_of(held["id"]) == other
     finally:
         for w in (wing, other):
             store._run([(f"DELETE FROM {TABLE} WHERE wing = %s", [w])])
