@@ -645,6 +645,14 @@ def cmd_daemon(args):
         sys.exit(1)
 
 
+def _carry_warnings(kept: dict, other: dict | None) -> None:
+    """Add to ``kept`` the warnings of the answer that is not returned, each once."""
+    own = list(kept.get("warnings") or [])
+    more = [w for w in (other or {}).get("warnings") or [] if w not in own]
+    if more:
+        kept["warnings"] = own + more
+
+
 def _daemon_search_auto(args, n_results: int, tags):
     """``--mode auto``: BM25-fast first, hybrid fallback when fast under-shoots.
 
@@ -712,23 +720,17 @@ def _daemon_search_auto(args, n_results: int, tags):
             f"hybrid fallback unavailable: {getattr(e, 'detail', None) or e}"
         ]
     fb_hits = (fb.get("results") or []) if fb else []
-    if covered:
-        if fb_hits and fb.get("curated_first_rank"):
-            fb["source"] = "hybrid (auto-fallback from bm25-fast)"
-            return fb
-        # hybrid's own warnings say why it may have missed a curated document
-        if fb and fb.get("warnings"):
-            data["warnings"] = list(data.get("warnings") or []) + list(fb["warnings"])
-        return data
-    if fb_hits and len(fb_hits) > len(bm25_hits):
+    better = (fb or {}).get("curated_first_rank") if covered else len(fb_hits) > len(bm25_hits)
+    if fb_hits and better:
         fb["source"] = "hybrid (auto-fallback from bm25-fast)"
+        _carry_warnings(fb, data)
         return fb
+    # hybrid's own warnings say why it may have found nothing better. They name a
+    # ``degraded`` answer too: palace-daemon puts its reason in ``warnings``.
+    _carry_warnings(data, fb)
     if fb is not None and not bm25_hits:
         # ``source`` stays "bm25-fast" — it is a stable machine-read field
         # (hooks and tests key on it). The fact that hybrid was tried and
-        # also came back empty goes in its own field, and hybrid's warnings
-        # are carried so the header shows the daemon's diagnostic.
+        # also came back empty goes in its own field.
         data["fallback"] = "hybrid also returned 0 hits"
-        if fb.get("warnings"):
-            data["warnings"] = list(fb.get("warnings") or [])
     return data
