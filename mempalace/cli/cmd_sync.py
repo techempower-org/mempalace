@@ -716,6 +716,9 @@ def _daemon_search_auto(args, n_results: int, tags):
         if fb_hits and fb.get("curated_first_rank"):
             fb["source"] = "hybrid (auto-fallback from bm25-fast)"
             return fb
+        # hybrid's own warnings say why it may have missed a curated document
+        if fb and fb.get("warnings"):
+            data["warnings"] = list(data.get("warnings") or []) + list(fb["warnings"])
         return data
     if fb_hits and len(fb_hits) > len(bm25_hits):
         fb["source"] = "hybrid (auto-fallback from bm25-fast)"

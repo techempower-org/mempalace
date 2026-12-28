@@ -16,8 +16,9 @@ body: |
   Now a full fast list with `curated_first_rank: null` also tries hybrid,
   and hybrid is returned (labelled "hybrid (auto-fallback from
   bm25-fast)") only when it found a curated hit. Otherwise the fast list
-  stands; a hybrid error keeps it and adds a "hybrid fallback
-  unavailable" warning. `--mode fast` never reaches this path.
+  stands, with hybrid's own warnings added to it; a hybrid error keeps it
+  and adds a "hybrid fallback unavailable" warning. `--mode fast` never
+  reaches this path.
 
   Cost: the fast list is already a complete answer there, so the try is
   one hybrid call at depth 30 under a 0.75 s wall-clock deadline, also
