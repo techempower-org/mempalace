@@ -24,6 +24,101 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run** ([`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca))
+  The vault hash list was rebuilt on a 3 h timer only, so a secret added or
+  changed between two builds was stored raw until the next one (2026-12-16:
+  7 tokens in 5 drawers). `python -m mempalace.vault_hashes refresh` syncs
+  the vault CLI and compares each item's revisionDate, stored in the clear
+  in the CLI's local copy, with the list's time. It builds when an item is
+  newer, when the dates cannot be read, or when the list is over 3 h old.
+  Otherwise it decrypts and writes nothing.
+
+  A list's mtime is now the time its build began to fetch, so an edit made
+  while a build runs counts as newer. Two drop-ins
+  (`deploy/systemd/mempalace-vault-hashes.{service,timer}.d/zz-refresh.conf`)
+  run `refresh` every 10 min. Existing installs change only once they are
+  copied in.
+
+  Limits:
+
+  - `redact()` itself never asks the vault, so a write made between an edit
+    and the next refresh (about 11 min plus the CLI calls) can still hold the
+    new value raw.
+
+  *Tests:* tests/test_vault_hashes_revision_refresh.py
+  *Files:* `mempalace/vault_hashes.py`, `deploy/systemd/mempalace-vault-hashes.service`, `deploy/systemd/mempalace-vault-hashes.service.d/zz-refresh.conf`, `deploy/systemd/mempalace-vault-hashes.timer.d/zz-refresh.conf`
+
+
+- **`mine --workers N` no longer loses text appended to a file while it is being mined** ([`183a250`](https://github.com/techempower-org/mempalace/commit/183a250))
+  Flow 500f0d7a. The parallel mine read a file and took its mtime only after
+  chunking it. Text appended in between was stored under the newer mtime
+  without being read, so the next mine took the file as unchanged and never
+  filed it. The mtime now comes from the open file itself, before the read, as
+  the serial mine (#22) and the conversation miner (#734, #805) already do.
+
+  Both halves use one reader now, so the parallel mine no longer follows a link
+  put in a file's place after the scan, and it skips a named pipe or a file
+  over the size cap as the serial mine does.
+
+  *Tests:* tests/test_parallel_mine_read_mtime.py (10; 5 fail before the change, all with 2 workers; the serial cases are the control)
+  *Files:* `mempalace/miner.py`, `tests/test_parallel_mine_read_mtime.py`
+
+
+- **adding a drawer's first text again no longer undoes an encoding repair** ([`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95))
+  `scripts/mempalace_repair_encoding.py --apply` rewrote damaged rows but
+  left their `last_modified` alone. `add_drawer` reads that time to tell a
+  changed row from an old copy of the text being added. When a split drawer
+  had a chunk missing, or rows of two layouts, a repaired chunk whose text
+  also stands elsewhere in the drawer passed for an old copy, and adding
+  the first text again wrote the damaged text back over it.
+
+  The repair now sets `last_modified` on every row it changes. The row's
+  other metadata stays, and so do rows it does not change. The backup now
+  holds each row's own `last_modified`, and `--restore-backup` puts it back
+  with the text, so a restored drawer counts as unchanged again.
+
+  Limits:
+
+  - A program outside mempalace that changes a row and sets no
+    `last_modified` is still told by its text alone, so in such a drawer its
+    change can be written over.
+  - Run `--apply` with writers paused, or run it again after: an add that
+    read the rows before the repair writes its own layout over the repaired
+    rows.
+  - Rows repaired by an `--apply` before this change carry no such time, so
+    adding the text again to a drawer with a missing chunk can still
+    overwrite them. A backup from before it restores the text alone.
+
+  *Tests:* tests/mcp/test_add_drawer_stale_tail.py, tests/test_encoding_repair.py
+  *Files:* `mempalace/encoding_repair.py`
+
+
+- **a metadata key that names a credential is told in any casing** ([`975c413`](https://github.com/techempower-org/mempalace/commit/975c413))
+  Flow d183a707, a follow-up to #835. A metadata key that names a credential
+  gets no hex exemption, but `author_id`, `tokenizer_sha256` and
+  `secretary_id` only start like one and keep it. That was told apart in two
+  fixed casings, so a key whose capitals end inside a word went wrong both
+  ways: a 64-hex value under `AUTHORization_id` was stored as written, and a
+  digest under `AUTHOr_id`, `TOKENIzer_sha256` or `SECRETAry_id` was redacted.
+
+  The words are now read in any case. Only a capital after a lower-case letter
+  starts a new word, so `secretArn_id` and `authOrigin_id` still name a
+  credential. The words are also told by more of their letters: `secretarn_id`,
+  `TOKENISSUED_HASH` and `AUTHORIGIN_ID` are no longer taken for "secretary",
+  "tokenise" and "author", and their hex values are redacted. So are those
+  under `AUTHOrIZATION_id`, `TOKENIsActive_id` and `SECRETAriaLabel_id`, and
+  under any key with a new word inside the exempt one, such as `AUTHoR_id`.
+
+  Limits: a compound whose second word has no capital of its own reads as the
+  exempt word it starts like. `TOKENISACTIVE_ID` and `secretarialabel_id` keep
+  a hex value, as before, and so now do odd casings such as `TOKENIsactive_id`.
+  An exempt word cut by a capital, `tokenIZER_id` or `tokenizAtion_id`, is
+  redacted.
+
+  *Tests:* test_redact_credential_id_keys.py (52 test items red first)
+  *Files:* `mempalace/redact.py`, `tests/test_redact_credential_id_keys.py`
+
+
 - **adding the same text again in fewer rows no longer leaves the old layout's last rows behind** ([`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b))
   A drawer's id comes from its text, not from how the text was split. The
   same text added again after `chunk_size` grew, or after a new redaction
@@ -133,6 +228,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* test_vault_hashes_retired.py (red first: 5 of 12) and test_vault_hashes_declared_uuid.py (red first: 4 of 22); 15 of 15 mutants red
   *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_retired.py`, `tests/test_vault_hashes_declared_uuid.py`
+
+
+- **The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key** ([`a1e489c`](https://github.com/techempower-org/mempalace/commit/a1e489c))
+  `.claude-plugin/hooks/hooks.json` declared the same `SessionEnd` block three
+  times. JSON keeps only the last duplicate key, so two copies were dead text
+  that an edit could make disagree with the one that loads. A test now parses
+  the file with a duplicate-key check. (The backfill_age DSN half of this PR
+  landed separately in #724.)
+
+  *Tests:* 1 (tests/test_claude_plugin_hook_config.py)
+  *Files:* `.claude-plugin/hooks/hooks.json`, `tests/test_claude_plugin_hook_config.py`
 
 
 - **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
@@ -826,6 +932,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* 8 cases (TestDesign and a whitespace case in test_auto_query_signals.py, TestDesignRouting in test_auto_query_router.py, a design-vs-fast-route case in test_auto_query_quality.py)
   *Files:* `mempalace/auto_query/__init__.py`, `mempalace/auto_query/signals.py`, `mempalace/auto_query/router.py`, `mempalace/auto_query/formatter.py`, `tests/test_auto_query_signals.py`, `tests/test_auto_query_router.py`, `tests/test_auto_query_quality.py`, `mempalace/auto_query/runner.py`
+
+
+### Changed
+
+
+- **CI: the dispatch-only Windows and macOS jobs no longer fail the Tests run** ([`39854ad`](https://github.com/techempower-org/mempalace/commit/39854ad))
+  `test-windows` and `test-macos` run only on a manual dispatch, so the merge
+  gate never reads them, but a dispatch on a PR branch painted the head red
+  for platform failures unrelated to the change: on Windows 13 test
+  failures (POSIX path assumptions, a non-UTF-8 read, a file lock), on macOS
+  psycopg tracebacks because the `[postgres]` extra is not installed there. Both jobs
+  are now `continue-on-error`; their failing steps stay red in the jobs' own
+  logs, and the workflow comment says to drop the flag once a job passes.
+
+  *Tests:* none (workflow change; test_version_consistency.py still reads ci.yml)
+  *Files:* `.github/workflows/ci.yml`
 
 
 ### Fixed
@@ -1567,6 +1689,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waits on the vault. palace-daemon starts it at startup.
   `refresh_vault_needles()` reports each label as ok, kept, expired or
   none; `vault_status()` gives each label's age.
+
+
+## [2026-11-23]
+
+
+### Added
+
+
+- **the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where** ([`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d))
+  The phase file (#548) said `file` for everything between chunking a
+  transcript and finishing it: waiting on the per-file lock, reading what
+  the palace already holds, the metadata refresh, embedding and writing,
+  and the stale-drawer purge. A drain mine is one transcript, so the
+  11 h 26 m wait in #548 would still have read only "phase file".
+
+  Each of those steps now reports its own phase with the file counts
+  (`file`, `files_total`, `chunks`) carried through, plus `written` /
+  `changed` while writing and `orphans` while purging. `lock` is written
+  before the blocking flock, so a wait on another holder reads as `lock`,
+  not as embedding. The palace-daemon heartbeat prints the phase name
+  as-is, so no daemon change is needed.
+
+  *Tests:* 2 new, 1 updated (test_mine_phase: the phase file reads lock with the file counts while the per-file lock is entered; a re-mine of a shrunk file walks lock, reconcile, refresh, purge in order with an orphan count; the walk-order test now expects lock, reconcile and write inside file). Removing the lock, reconcile or purge report each turns one red
+  *Files:* `mempalace/convo_miner.py`, `tests/test_mine_phase.py`
+
+
+### Fixed
+
+
+- **KG setup waits at most 2 s for the Drawer table before building its unique index** ([`aba2b94`](https://github.com/techempower-org/mempalace/commit/aba2b94))
+  When the `drawer_id_unique` index was missing, every KnowledgeGraphAGE
+  init issued `CREATE UNIQUE INDEX IF NOT EXISTS` on the Drawer table.
+  That takes a SHARE lock, so it waited behind any open write-through
+  transaction, and while it waited every later writer queued behind it.
+  On familiar (2026-09-28, #556) the daemon's kg_stats init sat there until
+  statement_timeout cancelled it: "KnowledgeGraphAGE init failed".
+
+  The build now runs under `SET LOCAL lock_timeout = '2s'`. When the
+  lock is not free in time, setup rolls back, logs at info and carries on;
+  the next setup tries again. Any other error still raises.
+
+  Checked against Postgres 16 with AGE, a writer holding Drawer and an 8 s
+  statement limit: setup failed after 8.0 s before, and now returns in 2.1 s.
+  A second writer waited 7.5 s before and 1.5 s now.
+
+  Limits:
+
+  - A setup that gives up on the lock leaves the graph without the unique
+    index. If it and the busy writer then write the same drawer id at the
+    same time, the graph gets a duplicate Drawer.
+  - Once a duplicate exists, the index stays off at every setup until the
+    graph is deduplicated. Duplicates can keep growing meanwhile: any two
+    overlapping writes of one id add one, with no 2 s wait needed. Setup
+    logs a warning each time. No tool deduplicates the graph yet.
+  - While the index is missing, every setup counts all Drawer rows and
+    their distinct ids first, which reads the whole table.
+
+  The rest of #556 had already landed: the write-through commits once per
+  batch (#491) of at most 100 drawers (#644), each drawer's mentions go in
+  one UNWIND (#581), and setup skips the index work entirely once the
+  index exists (#570, #574).
+
+  *Tests:* test_the_index_build_waits_for_the_drawer_table_only_briefly and test_a_busy_drawer_table_skips_the_index_and_rolls_back fail on the previous code; test_other_index_errors_still_raise keeps every other error loud; test_kg_setup_does_not_wait_for_a_writer_to_build_the_drawer_index holds a real lock (needs AGE)
+  *Files:* `mempalace/knowledge_graph_age.py`, `tests/test_knowledge_graph_age_drawer_index.py`, `tests/test_knowledge_graph_age.py`
 
 
 ## [2026-11-21]
