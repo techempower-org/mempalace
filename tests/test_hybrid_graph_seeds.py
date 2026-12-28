@@ -15,6 +15,8 @@ import sys
 import types
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from mempalace import searcher
 from mempalace.searcher import search_memories
 
@@ -185,6 +187,81 @@ def test_entity_expansion_returns_plain_drawer_ids():
         out = searcher._graph_expand_from_entities(["Raven"], "postgresql://unused")
     assert "other-drawer" in out and "seed-drawer" in out
     assert not any(d.startswith("drawer:") for d in out)
+
+
+def test_entity_expansion_skips_a_source_that_names_no_drawer():
+    """A bare ``drawer:`` source strips to nothing: no empty id leaves the entity arm."""
+    mod, _cur = _fake_psycopg(
+        lambda sql: [('"drawer:"',), ('"drawer:other-drawer"',)] if "r.source AS" in sql else []
+    )
+    with patch.dict(sys.modules, {"psycopg": mod}):
+        out = searcher._graph_expand_from_entities(["Raven"], "postgresql://unused")
+    assert out == ["other-drawer"]
+
+
+@pytest.mark.parametrize("arm", ["seeded", "ner"])
+def test_a_source_file_filter_drops_a_graph_row_from_another_file(arm):
+    """Graph rows obey ``source_file`` as the union arm's do: an exact match on the stored path."""
+    rows = [
+        ("same-file", "work", "notes", "same", {"source_file": "/p/a.md", "chunk_index": 0}),
+        ("other-file", "work", "notes", "other", {"source_file": "/p/b.md", "chunk_index": 0}),
+        ("same-name", "work", "notes", "name", {"source_file": "/q/a.md", "chunk_index": 0}),
+        ("no-file", "work", "notes", "none", None),
+    ]
+    ids = [r[0] for r in rows]
+    mod, _cur = _fake_psycopg(lambda sql: rows)
+
+    def merged(source_file):
+        hits = [{"drawer_id": "seed", "_stored_drawer_id": "seed", "distance": 0.1}]
+        with (
+            patch.dict(sys.modules, {"psycopg": mod}),
+            patch("mempalace.searcher._merge_bm25_union_candidates"),
+            patch("mempalace.config.MempalaceConfig", return_value=_postgres_config()),
+            patch(
+                "mempalace.searcher._graph_expand_from_seeds",
+                return_value=ids if arm == "seeded" else [],
+            ),
+            patch("mempalace.searcher._ner_from_query", return_value=["Raven"]),
+            patch(
+                "mempalace.searcher._graph_expand_from_entities",
+                return_value=ids if arm == "ner" else [],
+            ),
+        ):
+            searcher._merge_hybrid_candidates(
+                hits, None, "Raven", None, None, 5, source_file=source_file
+            )
+        return [h["id"] for h in hits[1:]]
+
+    assert merged(None) == ids  # control: without the filter every row enters
+    assert merged("/p/a.md") == ["same-file"]
+
+
+def test_finalized_hits_do_not_carry_the_stored_id():
+    """``_finalize_candidate_hits`` strips the internal id itself, not only its caller."""
+    hit = {
+        "drawer_id": "parent",
+        "_stored_drawer_id": "parent_chunk_000001",
+        "text": "chunk text",
+        "wing": "work",
+        "room": "notes",
+        "source_file": "a.md",
+        "distance": 0.1,
+        "_source_file_full": "/p/a.md",
+        "_chunk_index": 1,
+    }
+    hits, error = searcher._finalize_candidate_hits(
+        candidate_strategy="vector",
+        hits=[hit],
+        drawers_col=_vector_collection(),
+        query="chunk",
+        wing=None,
+        room=None,
+        n_results=5,
+        max_distance=0.0,
+    )
+    assert error is None
+    assert [h["drawer_id"] for h in hits] == ["parent"]
+    assert "_stored_drawer_id" not in hits[0]
 
 
 def _one_drawer_sqlite(tmp_path):
