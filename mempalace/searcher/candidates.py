@@ -216,6 +216,7 @@ def _merge_hybrid_candidates(
             "bm25_score": 0.0,
             "matched_via": via,
             "_source_file_full": full_source,
+            "_source_key": (metadata or {}).get("source_key"),
             "_chunk_index": chunk_index,
         }
         # The date window applies to every candidate source (upstream #463):
@@ -289,9 +290,15 @@ def _enrich_closet_hits(
         if not full_source:
             continue
 
+        # a placeholder path is fetched by its source_key too; one with no key may be any file's (row d2fb68af)
+        source_id = _source_identity(full_source, hit.get("_source_key"))
+        if source_id is None:
+            continue
+        source_key = source_id[1] if source_id[0] == "key" else None
+
         parent_drawer_id = hit.get("_parent_drawer_id") or None
         cache_key = (
-            full_source,
+            source_id,
             parent_drawer_id,
         )
 
@@ -302,6 +309,7 @@ def _enrich_closet_hits(
                         _scoped_source_filter(
                             full_source,
                             parent_drawer_id,
+                            source_key,
                         )
                     ),
                     include=[
@@ -450,7 +458,7 @@ def _dedupe_rendered_hits(
             continue
 
         key = (
-            source,
+            _source_identity(source, hit.get("_source_key")) or ("path", source),
             text,
         )
         previous = first_by_key.get(key)
@@ -657,6 +665,7 @@ def _finalize_candidate_hits(
     for hit in hits:
         hit.pop("_sort_key", None)
         hit.pop("_source_file_full", None)
+        hit.pop("_source_key", None)
         hit.pop("_chunk_index", None)
         hit.pop("_parent_drawer_id", None)
 
