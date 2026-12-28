@@ -880,7 +880,7 @@ TOOLS = {
                 },
                 "idempotency_key": {
                     "type": "string",
-                    "description": "A key the caller names this write with (optional, at most 512 characters). The entry's id is derived from the key: a write whose entry is already filed returns success with that id and writes nothing, so a client can resend a write that timed out.",
+                    "description": "A key the caller names this write with (optional, at most 512 characters). The entry's id is derived from the key: a write whose entry is already filed returns success with that id and writes nothing, so a client can resend a write that timed out. A key names one entry: a different entry under a filed key is refused.",
                 },
             },
             # 'entry' (or its alias 'content') is enforced at dispatch, not via a

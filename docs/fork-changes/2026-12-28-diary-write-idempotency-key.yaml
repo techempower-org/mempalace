@@ -15,7 +15,11 @@ body: |
   and writes nothing. One with a chunk missing files only that chunk. The
   check reads by id, so it needs no metadata index on postgres. Two
   writes racing under one key meet on the id, and postgres keeps the
-  first. Without a key nothing changes.
+  first. A key names one entry: a different entry under a key already
+  filed (another agent's in the same explicit wing, or a short entry and a
+  chunked one) is refused with a named error and files nothing, so the
+  caller keeps it rather than losing it to a `duplicate: true`. The key
+  is stripped and at most 512 characters. Without a key nothing changes.
 tests: tests/mcp/test_diary_idempotency_key.py
 files:
 - mempalace/mcp_server/tools_diary.py

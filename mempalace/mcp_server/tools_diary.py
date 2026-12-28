@@ -94,8 +94,29 @@ def tool_diary_write(
         # filed is a read by id on every backend (never a metadata filter, which no index serves on postgres), and
         # two writes racing under one key meet on the id, where postgres' add() keeps the first row.
         entry_id = f"diary_{wing}_key_{hashlib.sha256(idempotency_key.encode()).hexdigest()[:32]}"
+        entry_sha = hashlib.sha256(entry.encode()).hexdigest()
         planned = _diary_row_ids(entry_id, entry, _config.chunk_size)
-        filed_ids = _diary_rows_filed(col, planned)
+        # One key names ONE entry (nebula r1 on #843). A row under the key that holds another entry (another
+        # agent's, in the same explicit wing), or the other shape of id (one row vs ``_chunk_`` rows), refuses
+        # this write: answered as a duplicate, the second text was dropped without a word.
+        filed = _diary_rows_filed(
+            col, planned + [i for i in (entry_id, f"{entry_id}_chunk_000000") if i not in planned]
+        )
+        if any(sha != entry_sha for sha in filed.values()):
+            logger.warning(
+                "Diary entry refused: idempotency key of %s already names a different entry",
+                entry_id,
+            )
+            return {
+                "success": False,
+                "entry_id": entry_id,
+                "error": (
+                    f"idempotency_key already names a different entry in wing {wing!r} ({entry_id}); "
+                    "nothing written: send this entry under a key of its own"
+                ),
+                "warnings": warnings,
+            }
+        filed_ids = set(filed) & set(planned)
         if len(filed_ids) == len(planned):
             logger.info(
                 "Diary entry: %s already filed under its idempotency key; nothing written", entry_id
@@ -153,6 +174,8 @@ def tool_diary_write(
             base_metadata["session_id"] = session_id
         if idempotency_key:
             base_metadata["idempotency_key"] = idempotency_key  # every chunk carries it
+            # what the key names: a different entry under it is refused, not taken for a duplicate
+            base_metadata["idempotency_entry_sha256"] = entry_sha
         # Verbatim guarantee: preserve the raw AAAK source whenever the
         # embed text was augmented so ``diary_read`` and search hits can
         # surface the original line, not the decoded sidecar.
@@ -284,9 +307,15 @@ def _diary_row_ids(entry_id: str, entry: str, chunk_size: int) -> list:
     return [f"{entry_id}_chunk_{i:06d}" for i in range(len(storage_chunks(entry, chunk_size)))]
 
 
-def _diary_rows_filed(col, row_ids: list) -> set:
-    """The ids of ``row_ids`` already filed, read by id (the primary key on postgres; no metadata index needed)."""
-    return set(_get_result_ids(col.get(ids=list(row_ids), include=["metadatas"])))
+def _diary_rows_filed(col, row_ids: list) -> dict:
+    """The rows of ``row_ids`` already filed, read by id (the primary key on postgres; no metadata index needed):
+    id -> the ``idempotency_entry_sha256`` it holds (None for a row without one, which matches no entry)."""
+    got = col.get(ids=list(row_ids), include=["metadatas"])
+    metas = _get_result_metadatas(got) or []
+    return {
+        rid: (metas[i] or {}).get("idempotency_entry_sha256") if i < len(metas) else None
+        for i, rid in enumerate(_get_result_ids(got))
+    }
 
 
 def _diary_read_response(agent_name: str, entries: list, total: int, wing: str = "") -> dict:
