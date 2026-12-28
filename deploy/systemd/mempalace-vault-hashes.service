@@ -14,6 +14,10 @@ Documentation=https://github.com/techempower-org/mempalace/blob/main/mempalace/v
 # to "build" with a drop-in (Environment=VAULT_HASHES_MODE=build). A build keeps the key and replaces the list
 # atomically; the daemon re-reads it on its next write, with no reload. A failed fetch (vault locked or logged out)
 # exits 4 and keeps the old list: the unit shows failed until a run succeeds.
+# Mode "refresh" syncs, and builds only when a vault item is newer than the list (or the list is over 3 h old), so it
+# can run every 10 min. Its drop-ins, one for this unit and one for the timer:
+#   cp -r deploy/systemd/mempalace-vault-hashes.{service,timer}.d ~/.config/systemd/user/
+# They are named zz- to win over an earlier drop-in that sets the mode.
 # Staleness by age alone, for a check that must not call the vault:
 #   python -m mempalace.vault_hashes status --max-age 12   (exit 1 past 12 h)
 
