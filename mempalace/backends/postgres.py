@@ -422,6 +422,17 @@ def _scrub_unstorable(
             meta.update(scrubbed_meta)
 
 
+# SQLSTATEs of a statement the server stopped on a live connection: query_canceled (a statement_timeout, a cancel)
+# and lock_not_available (a lock_timeout). Their classes subclass OperationalError in psycopg 3 and psycopg2, the
+# class a dead socket raises too, so they are told apart by SQLSTATE before the class test.
+STATEMENT_CANCEL_SQLSTATES = frozenset({"57014", "55P03"})
+
+
+def is_statement_cancel(exc: BaseException) -> bool:
+    """True for a statement the server cancelled (statement or lock timeout): the connection is fine."""
+    return getattr(exc, "sqlstate", None) in STATEMENT_CANCEL_SQLSTATES
+
+
 def _is_connection_error(exc: BaseException) -> bool:
     """True when the socket is gone, false when the statement was merely bad.
 
@@ -438,8 +449,12 @@ def _is_connection_error(exc: BaseException) -> bool:
     ``OperationalError``/``InterfaceError`` class, with a message fallback for
     the wrappers that do not inherit from either. ``AdminShutdown``, which is
     what a ``pg_terminate_backend`` or a smart shutdown actually raises,
-    subclasses ``OperationalError``.
+    subclasses ``OperationalError``. So do ``QueryCanceled`` and ``LockNotAvailable``, which are statement errors:
+    a statement or lock timeout stops the statement and leaves the connection healthy, and re-running a statement
+    that just ran into the timeout on a fresh connection costs a second timeout. They are ruled out first.
     """
+    if is_statement_cancel(exc):
+        return False
     try:
         psycopg2, _sql = _load_psycopg2()
     except Exception:  # pragma: no cover - the driver is a hard dependency here
