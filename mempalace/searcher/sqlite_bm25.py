@@ -859,7 +859,9 @@ def _graph_expand_from_seeds(
                         raw = str(name_agtype)
                         if raw.startswith('"') and raw.endswith('"'):
                             raw = raw[1:-1]
-                        entities_set.add(raw)
+                        # The seed ids' check, for the names of the second query.
+                        if "$" not in raw:
+                            entities_set.add(raw)
                 entities = list(entities_set)[:max_entities]
 
                 # For each entity, find drawers mentioning it (via their
