@@ -181,3 +181,79 @@ def test_a_replay_of_a_partly_filed_entry_files_only_the_missing_rows(
     )
     assert second["entry_id"] == first["entry_id"]
     assert sorted(_rows_with_key(col, "k-part")) == sorted(first["chunk_ids"])
+
+
+def test_a_key_of_exactly_512_characters_is_taken_and_513_refused(
+    monkeypatch, config, palace_path, kg
+):
+    _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    ok = tool_diary_write(agent_name="a", entry="x", wing="w", idempotency_key="k" * 512)
+    assert ok["success"] is True, ok
+    over = tool_diary_write(agent_name="a", entry="x", wing="w", idempotency_key="k" * 513)
+    assert over["success"] is False and "idempotency_key" in over["error"]
+
+
+def test_a_padded_key_is_the_same_key_stripped(monkeypatch, config, palace_path, kg):
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    first = tool_diary_write(agent_name="a", entry="x", wing="w", idempotency_key="k-pad")
+    second = tool_diary_write(agent_name="a", entry="x", wing="w", idempotency_key="  k-pad \n")
+    assert second["success"] is True and second.get("duplicate") is True
+    assert second["entry_id"] == first["entry_id"]
+    assert _rows_with_key(col, "k-pad") == [first["entry_id"]]
+    # 510 characters and padding: the length is the stripped key's
+    long = tool_diary_write(
+        agent_name="a", entry="y", wing="w", idempotency_key="p" * 510 + "     "
+    )
+    assert long["success"] is True, long
+
+
+def test_the_same_key_with_a_different_entry_is_refused_and_files_nothing(
+    monkeypatch, config, palace_path, kg
+):
+    """nebula r1 finding 1 on #843: two agents writing to one explicit wing under one key. The second entry was
+    answered ``duplicate: true`` and dropped without a word. A key names ONE entry: a different entry under it is
+    refused with a named error, so the caller keeps it (palace-daemon's hook spools a failed write) instead of
+    losing it."""
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    a = tool_diary_write(
+        agent_name="a", entry="agent a's entry", wing="w", idempotency_key="k-clash"
+    )
+    b = tool_diary_write(
+        agent_name="b", entry="agent b's entry", wing="w", idempotency_key="k-clash"
+    )
+    assert a["success"] is True
+    assert b["success"] is False, b
+    assert not b.get("duplicate")
+    assert "idempotency_key" in b["error"] and "different entry" in b["error"]
+    assert _rows_with_key(col, "k-clash") == [a["entry_id"]]
+    # the first entry is untouched, and its own resend is still a duplicate
+    again = tool_diary_write(
+        agent_name="a", entry="agent a's entry", wing="w", idempotency_key="k-clash"
+    )
+    assert again["success"] is True and again.get("duplicate") is True
+
+
+def test_the_same_key_short_then_chunked_or_chunked_then_short_is_refused(
+    monkeypatch, config, palace_path, kg
+):
+    """nebula r1 finding 2: a short entry files one row under the key's id, a long one ``_chunk_`` rows: under one
+    key they did not meet, and both were filed. Either order is now refused."""
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    short = tool_diary_write(agent_name="a", entry="short", wing="w", idempotency_key="k-shape-1")
+    long = tool_diary_write(agent_name="a", entry="Q" * 5000, wing="w", idempotency_key="k-shape-1")
+    assert short["success"] is True and long["success"] is False, long
+    assert _rows_with_key(col, "k-shape-1") == [short["entry_id"]]
+
+    big = tool_diary_write(agent_name="a", entry="R" * 5000, wing="w", idempotency_key="k-shape-2")
+    small = tool_diary_write(agent_name="a", entry="small", wing="w", idempotency_key="k-shape-2")
+    assert big["success"] is True and big["chunks"] > 1
+    assert small["success"] is False, small
+    assert sorted(_rows_with_key(col, "k-shape-2")) == sorted(big["chunk_ids"])
