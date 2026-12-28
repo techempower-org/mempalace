@@ -1150,6 +1150,166 @@ def test_619_idempotent_on_new_kinds():
     assert redact(once) == once
 
 
+# #619's own repetitive sample (Flow 5d700cc1), built at run time: a head and a repeated unit, 7 distinct
+# characters. A person types a key like this; it is not a mask.
+REPETITIVE = "Zx9" + "qW3e" * 8
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "why: the key {t} looks live",
+        "bare on a line\n{t}\nnext",
+        'cfg "{t}" end',
+        '{{"type":"text","text":"x\\n{t}"}}',
+    ],
+)
+def test_619_the_issues_repetitive_sample_is_redacted(template):
+    out = redact(template.format(t=REPETITIVE))
+    assert REPETITIVE not in out and "qW3eqW3e" not in out
+    assert "[redacted" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "mask " + "Ab1" * 8 + " here",  # one unit repeated from the start: a mask
+        'cfg "' + "xX1" * 7 + '" end',
+        # one letter is most of it: zero-heavy base64
+        'blob "' + "A" * 12 + "Qb1" + "A" * 6 + "z9" + '" end',
+        "filler " + "x" * 12 + "X1" * 4 + " end",
+        "Ordinary prose with Version2 and HTTPServer3 and a 2026-12-22 date stays as written.",
+    ],
+)
+def test_619_masks_and_prose_with_few_distinct_characters_are_kept(plain):
+    assert redact(plain) == plain
+
+
+# Review round 1 on #784: a WPA/WPA2 raw PSK is any 64 hex characters, and a person may choose one unit repeated.
+# Repetition is not evidence of a mask: a run of 5+ distinct characters is taken whatever its period (a repeat of
+# a unit of 4 or fewer characters has 4 or fewer distinct ones, which the distinct floor keeps, but for 64 hex).
+WPA_REPEAT = ("dead" + "beef") * 8
+
+
+@pytest.mark.parametrize(
+    "value",
+    [WPA_REPEAT, "Ab1Cd" * 5, "xY2zW7" * 4, "sk-" + "Ab1x9" * 6],
+    ids=["wpa-psk-64-hex", "unit-5", "unit-6", "vendor-prefix-8-distinct"],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_repeated_unit_of_five_or_more_distinct_characters_is_redacted(value, template):
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+# Oracle r2 on #784: a 64-hex raw PSK of 4 or fewer distinct characters is still a key a person may choose. At
+# exactly 64 hex characters only a run of 1 or 2 distinct ones is a fill; every other run keeps the floor of 5.
+IN_CONTEXT = pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["beef" * 16, "f00d" * 16, "a1b2" * 16, ("c0ffee" * 11)[:64]],
+    ids=["3-distinct", "f00d", "4-distinct", "c0ffee"],
+)
+@IN_CONTEXT
+def test_784_a_64_hex_key_of_three_or_four_distinct_characters_is_redacted(value, template):
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["f" * 64, "ab" * 32, "a1b2" * 8, "a1b2" * 17, "Aa1b" * 6],
+    ids=["one-character", "two-characters", "32-hex", "68-hex", "not-hex"],
+)
+@IN_CONTEXT
+def test_784_fills_and_other_runs_under_five_distinct_characters_are_kept(value, template):
+    plain = template.format(v=value)
+    assert redact(plain) == plain
+
+
+@IN_CONTEXT
+def test_784_a_64_hex_key_that_is_exactly_half_one_character_is_redacted(template):
+    value = "0" * 32 + ("dead" + "beef") * 4
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+# Review on #784 (CodeRabbit at f3fc2ba1): a run with a short prefix is judged by the body after it alone. A
+# prefix of the body's most common letter must not make the whole run read as filler, and a prefix before a mask
+# keeps the mask. Neither value has 8 distinct characters, so the prefix check decides both (no vendor prefix).
+PREFIX_HIDES_BODY = "a" * 8 + "-" + "a" * 9 + "B1cd" * 3
+PREFIX_BEFORE_MASK = "ab-" + "Ab1" * 7
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_prefixed_run_is_judged_by_its_body_alone(template):
+    out = redact(template.format(v=PREFIX_HIDES_BODY))
+    assert PREFIX_HIDES_BODY not in out and "[redacted" in out
+    assert redact(out) == out
+    kept = template.format(v=PREFIX_BEFORE_MASK)
+    assert redact(kept) == kept
+
+
+# The limits of the few-distinct rule, one case on each side (Oracle r2 on #784). No value is 64 hex characters.
+@pytest.mark.parametrize(
+    "kept, taken",
+    [
+        # one character is exactly half of a run of 5 distinct: kept; one less than half: taken
+        ("A" * 12 + "Qb1z" * 3, "A" * 11 + "Qb1z" * 3),
+        # a prefix has at most 8 letters: with 9 the whole run is judged, and it is no mask
+        ("abcdabcd-" + "Ab1" * 7, "abcdabcda-" + "Ab1" * 7),
+        # a prefix ends in "-" or "_": without one the whole run is judged
+        ("abcdabcd_" + "1bA" * 5, "abcdabcd" + "1bA" * 5),
+        # 7 distinct characters can read as filler (one is half the run); 8 never do
+        ("A" * 14 + "Qb1z9x", "A" * 14 + "Qb1z9xw"),
+    ],
+    ids=["exactly-half", "prefix-length", "prefix-separator", "seven-distinct"],
+)
+def test_784_the_limits_of_the_few_distinct_rule(kept, taken):
+    assert len(set(kept)) < 8
+    plain = f"seen in the old router log: {kept} yesterday"
+    assert redact(plain) == plain
+    out = redact(f"seen in the old router log: {taken} yesterday")
+    assert taken not in out and "[redacted token" in out
+
+
+def test_619_long_low_distinct_runs_are_judged_in_linear_time(scales_linearly):
+    out = redact("a " + "Zx9" + "qW3e" * 5000 + " b")
+    assert "qW3eqW3e" not in out
+    scales_linearly(lambda n: "Zx9" + "qW3e" * n, redact, n=5_000)  # taken: head, then a unit
+    # taken: 8 distinct, the floor decides
+    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)
+    # kept: the prefix check judges the body
+    scales_linearly(lambda n: "ab-" + "Ab1" * n, redact, n=5_000)
+
+
 # The vault needle: config names vault item ids; the values are fetched in process, never on disk.
 VAULT_VALUE = "hunt" + "erpass"  # lower case only: no shape rule can catch it
 
@@ -2955,6 +3115,17 @@ def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
         assert redact(out) == out
 
 
+def test_a_run_whose_inner_equals_tail_has_few_distinct_characters_is_taken_whole():
+    # #784 CodeRabbit: the tail is #619's repetitive sample (7 distinct), which the shape pass now takes;
+    # the inner-equals rule must see it too, or the head stays in clear and a second pass rewrites it.
+    head = _rand_seg(_random.Random(784), 18)
+    run = head + "=" + REPETITIVE
+    out = redact(f"k {run} k")
+    assert head not in out and "qW3eqW3e" not in out
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
 @pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
 @pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
 def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, eq):
@@ -3677,6 +3848,218 @@ def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
     once = redact(build(k))
     assert k not in once
     assert redact(once) == once
+
+
+# Redaction provenance (a vendor match takes its whole run). A vendor pattern anchors at its prefix, so a run
+# glued before the prefix ("<head>ghp_…") was left in clear against the placeholder: the redactor took the tail
+# of a run another reader may have started. It now takes the run from its start (the same left boundary the
+# sk-do-/sk- kinds use: a character outside [A-Za-z0-9_-], a raw JSONL escape, a URL escape), and says so in the
+# kind ("<kind>cut"), so a later sweep can tell such a whole take from an old placeholder that may have a head.
+_WHOLE_RUN_FAKE = ("anthropic", "aws", "bcrypt", "github", "google", "notion", "openai", "slack")
+_GLUED_HEADS = {"alnum6": "q7Zk9w", "alnum12": "q7Zk9wR2mP4x", "dash_us": "q7_Zk-9w"}
+_GLUED_FRAMES = {"prose": "see {h}{v} end", "url": "https://example.test/x?k={h}{v}&y=1"}
+
+
+@pytest.mark.parametrize("frame", sorted(_GLUED_FRAMES))
+@pytest.mark.parametrize("head", sorted(_GLUED_HEADS))
+@pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
+def test_a_vendor_value_with_a_glued_head_is_taken_whole(kind, head, frame):
+    h, v = _GLUED_HEADS[head], FAKE[kind]
+    text = _GLUED_FRAMES[frame].format(h=h, v=v)
+    out = redact(text)
+    assert v not in out
+    assert h not in out
+    assert _placeholder(kind + "cut", h + v) in out, out
+    assert redact(out) == out
+
+
+# The run's other end (xreview r1 on this change): a run glued AFTER the vendor match was left in clear.
+_JWT_FAKE = "eyJ" + "hb4Gc1Oi" * 2 + ".e" + "yJzdWIi" * 3 + "." + "S1gN4tUr" * 3
+_TAIL_FAKE = {**{k: FAKE[k] for k in _WHOLE_RUN_FAKE}, "jwt": _JWT_FAKE}
+_GLUED_TAILS = {"dash_z": "-z", "alnum6": "Q7zK9w", "us_dash": "_x-9"}
+
+
+@pytest.mark.parametrize("frame", sorted(_GLUED_FRAMES))
+@pytest.mark.parametrize("tail", sorted(_GLUED_TAILS))
+@pytest.mark.parametrize("kind", sorted(_TAIL_FAKE))
+def test_a_vendor_value_with_a_glued_tail_is_taken_whole(kind, tail, frame):
+    tl, v = _GLUED_TAILS[tail], _TAIL_FAKE[kind]
+    if kind == "bcrypt" and tl[0].isalnum():
+        # The bcrypt pattern (unchanged here, the same on main) refuses a hash followed by a letter or digit, so
+        # there is no match to extend: a pattern boundary, not the take's end. Tracked apart from this change.
+        pytest.xfail("bcrypt's own pattern refuses an alphanumeric glued tail")
+    text = _GLUED_FRAMES[frame].format(h="", v=v + tl)
+    out = redact(text, skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert v not in out and tl not in out, out
+    # The kinds whose pattern ends in an open run class (anthropic, jwt, ...) already match the tail, so the
+    # take is the match and keeps its kind; the others are widened and say so.
+    assert _placeholder(kind + "cut", v + tl) in out or _placeholder(kind, v + tl) in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("kind", sorted(_TAIL_FAKE))
+def test_a_vendor_value_with_a_glued_head_and_tail_is_one_take(kind):
+    h, v, tl = "q7Zk9w", _TAIL_FAKE[kind], "-z9"  # the head moves the start, so every kind says cut
+    out = redact(f"see {h}{v}{tl} end", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"see {_placeholder(kind + 'cut', h + v + tl)} end", out
+    assert redact(out) == out
+
+
+def test_the_reviewers_case_leaves_no_tail():
+    v = FAKE["aws"]
+    out = redact(f"x {v}-z y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('awscut', v + '-z')} y", out
+    out = redact(f"x q7Zk9w{v}-z y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('awscut', 'q7Zk9w' + v + '-z')} y", out
+
+
+@pytest.mark.parametrize(
+    "stop", ["\\n", "\\u00e9", "%2F", " ", ".", "[redacted token sha256:12345678]"]
+)
+def test_a_glued_tail_stops_at_an_escape_a_separator_or_a_placeholder(stop):
+    v = FAKE["github"]
+    out = redact(f"x {v}-z{stop}q y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('githubcut', v + '-z')}{stop}q y", out
+    assert redact(out) == out
+
+
+def test_a_joined_match_that_runs_past_the_run_is_taken_to_its_own_end():
+    """A JWT has dots, which end a run: glued after an AWS key it starts inside the AWS take and ends past it.
+    The take runs to the JWT's end, so none of the JWT is left in clear."""
+    a = FAKE["aws"]
+    out = redact(f"k {a}-{_JWT_FAKE} y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"k {_placeholder('awscut', a + '-' + _JWT_FAKE)} y", out
+    assert redact(out) == out
+
+
+def test_a_run_holding_two_vendor_values_and_glued_text_is_one_take():
+    a, g = FAKE["aws"], FAKE["github"]
+    text = f"k {a}-mid-{g}-end."
+    out = redact(text, skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"k {_placeholder('awscut', a + '-mid-' + g + '-end')}.", out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("glue", ["", "z"], ids=["back_to_back", "z_between"])
+def test_a_run_of_glued_vendor_values_is_taken_in_linear_time(glue, scales_linearly):
+    """Oracle H1 on #782 (comment 8119052942): every match joined into a take walked to the run's end again, so k
+    glued AWS-shaped values in one run cost about k * n / 2: 8000 of them (160 KB) took 45 s, against 0.11 s before
+    the whole-run take. redact() runs on every document at the write boundary."""
+    unit = FAKE["aws"] + glue
+    scales_linearly(lambda n: "x " + unit * n + " y", redact, n=150)
+
+
+def test_a_vendor_take_never_reaches_back_past_an_earlier_match():
+    """Oracle Info on #782 (mutant M5): the backward walk of a whole-run take stops at the end of the pass's last
+    match. A canvas token is not a whole-run kind, so its take ends inside the run; the AWS value glued after it
+    takes only the "-" between them, never the canvas text again."""
+    can, a = _canvas(), FAKE["aws"]
+    out = redact(f"x {can}-{a} y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('canvas', can)}{_placeholder('awscut', '-' + a)} y", out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
+def test_a_vendor_value_at_a_run_start_keeps_its_kind(kind):
+    v = FAKE[kind]
+    for lead in ("see ", "k=", "/x/", '"', "(", "\t"):
+        text = f"{lead}{v} end"
+        out = redact(text)
+        assert out == f"{lead}{_placeholder(kind, v)} end", (lead, out)
+
+
+@pytest.mark.parametrize("lead", ["\\n", "\\r", "\\t", "%2F", "%3d"])
+def test_a_glued_head_stops_at_a_jsonl_or_url_escape(lead):
+    v = FAKE["github"]
+    out = redact(f"x {lead}q7Zk9w{v} y")
+    assert out == f"x {lead}{_placeholder('githubcut', 'q7Zk9w' + v)} y", out
+    out = redact(f"x {lead}{v} y")
+    assert out == f"x {lead}{_placeholder('github', v)} y", out
+
+
+@pytest.mark.parametrize("lead", ["\\b", "\\f", "\\u00e9", "\\u2028", "\\uABCD"])
+def test_a_glued_head_stops_at_any_json_escape(lead):
+    """Every JSON escape is kept whole: a take that ate its letter (or its hex) left a lone backslash."""
+    v = FAKE["github"]
+    out = redact(f"x {lead}q7Zk9w{v} y")
+    assert out == f"x {lead}{_placeholder('githubcut', 'q7Zk9w' + v)} y", out
+    out = redact(f"x {lead}{v} y")
+    assert out == f"x {lead}{_placeholder('github', v)} y", out
+
+
+@pytest.mark.parametrize("esc", ["\b", "\f", "\n", "\t", "\u00e9", "\u2028"])
+def test_a_json_document_with_an_escape_before_a_vendor_value_still_parses(esc):
+    for head in ("", "q7Zk9w"):
+        doc = json.dumps({"note": esc + head + FAKE["github"]})
+        out = redact(doc)
+        assert FAKE["github"] not in out
+        assert json.loads(out)["note"].startswith(esc), out
+
+
+def test_a_glued_head_never_reaches_into_an_earlier_placeholder():
+    """A take starts no earlier than the end of the match before it, in the same pass or an earlier one."""
+    v, a = FAKE["github"], FAKE["aws"]
+    # two vendor matches glued into one run are one take: the run's first kind, flagged cut
+    once = redact(f"a {a}{v} b")
+    assert once == f"a {_placeholder('awscut', a + v)} b", once
+    assert redact(once) == once
+    assert (
+        redact(f"a [redacted token sha256:12345678]{v} b")
+        == f"a [redacted token sha256:12345678]{_placeholder('github', v)} b"
+    )
+
+
+@pytest.mark.parametrize("kind", ["digitalocean", "litellm"])
+def test_the_kinds_that_already_refuse_a_glued_start_are_unchanged(kind):
+    v = FAKE[kind]
+    out = redact(f"see q7Zk9w{v} end")
+    assert v not in out and "q7Zk9w" not in out
+    assert f"[redacted {kind}cut " not in out
+
+
+# #700's collateral shapes (paths, versions, ids next to a stored placeholder), pinned unchanged: a whole-run take
+# starts only from a vendor match, never from text that is already a placeholder.
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        (
+            "see https://example.org/x9Kq2mZ7[redacted token sha256:12345678] now",
+            "https://example.org/x9Kq2mZ7",
+        ),
+        ("file report.x9Kq2mZ7[redacted token sha256:12345678].txt", "report.x9Kq2mZ7"),
+        ("call foo2Bar[redacted token sha256:12345678]()", "foo2Bar"),
+        ("[Docs](https://ex.org/docs/[redacted token sha256:12345678])", "https://ex.org/docs/"),
+        ("path /srv/app/v2/[redacted hex sha256:0a1b2c3d]/log", "/srv/app/v2/"),
+        ("# Heading[redacted token sha256:12345678]", "# Heading"),
+        ("file src/v2[redacted token sha256:12345678] here", "src/v2"),
+        ("see docs/x9Kq2mZ7[redacted token sha256:12345678] here", "docs/x9Kq2mZ7"),
+        ("cd lib/Ab3dEf/build[redacted hex sha256:0a1b2c3d]", "lib/Ab3dEf/build"),
+        ("file src/C++/v2[redacted token sha256:12345678] here", "src/C++/v2"),
+        ("see a+b/c+d/Item2[redacted token sha256:12345678]", "a+b/c+d/Item2"),
+    ],
+)
+def test_700_collateral_next_to_a_placeholder_stays(text, kept):
+    out = redact(text)
+    assert kept in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "file src/C++/Build2[redacted token sha256:12345678] here",
+        "see a+b/c+d/Item12[redacted token sha256:12345678]",
+        "use C++17[redacted token sha256:12345678] now",
+        "use C++20[redacted token sha256:12345678] now",
+        "ver v1.2.3rc4[redacted token sha256:12345678]",
+        "id AB12CD[redacted token sha256:12345678]",
+        "README2[redacted token sha256:12345678]",
+        "build x86_64-linux-gnu[redacted token sha256:12345678]",
+        "k Q2w+E4r/T6[redacted token sha256:12345678] k",
+    ],
+)
+def test_700_versions_paths_and_ids_next_to_a_placeholder_are_unchanged(text):
+    assert redact(text) == text
 
 
 # 2026-12-24 (row f295c831): a renewal notice read in a session printed a city account number and

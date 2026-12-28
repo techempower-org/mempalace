@@ -1,6 +1,6 @@
 # PG16 → PG17 major upgrade plan + AGE 1.7.0 deferral
 
-**Author:** dream-team / Nebula
+**Author:** maintainers
 **Date:** 2026-05-26
 **Issue:** [#212](https://github.com/techempower-org/mempalace/issues/212)
 **Status:** Plan (planning only — do not execute against the canonical

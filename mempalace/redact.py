@@ -93,6 +93,7 @@ import itertools
 import logging
 import os
 import re
+import string
 import threading
 import time
 import unicodedata
@@ -267,8 +268,8 @@ DEFAULT_PATTERNS: Dict[str, str] = {
 
 # #619 prefix-free shapes. They run as their OWN pass after the assignment rule, so a value beside a
 # secret-ish name keeps "[redacted assignment]" and only a bare one reaches these kinds; and a value
-# with fewer than 8 distinct characters (a mask like "Ab1Ab1Ab1...", a repeated filler) is left,
-# since a random 20+ token or a 32-hex key has far more.
+# with fewer than 8 distinct characters that reads as a mask or filler ("Ab1Ab1Ab1...", a repeated
+# filler; see _shape_kept_for_few_distinct) is left, since a random 20+ token or a 32-hex key has far more.
 SHAPE_PATTERNS: Dict[str, str] = {
     # #619 (2026-11-15: a judge's free-text "why" quoted a bare 32-character key; no vendor prefix).
     # A token of 20+ from [A-Za-z0-9_-] holding upper case AND lower case AND a digit. It must be a
@@ -299,6 +300,45 @@ SHAPE_PATTERNS: Dict[str, str] = {
     r"[A-Za-z0-9+/=_-]{17,}(?=[\"'`])",
 }
 _SHAPE_MIN_DISTINCT = 8
+# Under _SHAPE_MIN_DISTINCT, a shape run is still taken when it holds _SHAPE_LOW_DISTINCT or more distinct
+# characters and no one character makes half of it ("AAAAQAAAB..." base64 of zero bytes). That takes #619's own
+# sample, a key a person typed as a head and a repeated unit (Flow 5d700cc1). A repeated unit alone is not read
+# as a mask: a WPA/WPA2 raw PSK is any 64 hex characters, and one unit repeated ("dead" "beef" x 8) is a key a
+# person may choose (review round 1); a unit of 4 or fewer characters has 4 or fewer distinct ones, which the
+# floor below keeps, except at exactly 64 hex characters (_HEX64, next).
+# Measured 2026-12-23 over five repos' source (2287 distinct token-shape runs, 1728 quoted): 10 have fewer than 8
+# distinct characters; 9 stay kept (base64 font data dominated by one letter, and one run of 3 distinct) and 1, a
+# mask repeated from its start, is now taken: the cost of taking a repeated key.
+_SHAPE_LOW_DISTINCT = 5
+# 64 hex characters are a WPA/WPA2 raw PSK's exact form, so neither the floor nor the half rule keeps one: only a
+# run of 1 or 2 distinct characters is a fill there ("f" x 64, "ab" x 32). Cost: a zero-heavy 64-hex value (a
+# padded address, a hash with a long run of zeros) is redacted (Oracle r2 on #784).
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _reads_as_filler(s: str) -> bool:
+    if _HEX64.fullmatch(s):
+        return len(set(s)) <= 2
+    if len(set(s)) < _SHAPE_LOW_DISTINCT:
+        return True
+    # one character makes half the run: a filler or zero-heavy base64
+    return max(s.count(c) for c in set(s)) * 2 >= len(s)
+
+
+# A short vendor-style prefix ("sk-", "ghp_"): the body after it is judged alone, so "sk-" + a mask stays, and a
+# prefix of the body's commonest letter cannot make a key-shaped body read as filler (review on #784).
+_SHAPE_PREFIXED_BODY = re.compile(r"[A-Za-z]{1,8}[-_]+")
+
+
+def _shape_kept_for_few_distinct(s: str) -> bool:
+    """True when a shape run is left for having too few distinct characters to be a key."""
+    if len(set(s)) >= _SHAPE_MIN_DISTINCT:
+        return False
+    m = _SHAPE_PREFIXED_BODY.match(s)
+    if m is not None and m.end() < len(s):
+        return _reads_as_filler(s[m.end() :])
+    return _reads_as_filler(s)
+
 
 # Kinds whose value may be short or guessable: an unkeyed hash of one would let any reader test
 # guesses, so the placeholder carries none.
@@ -480,7 +520,8 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
     combined, kinds = _shape_pass()
     spans = []
     for m in combined.finditer(s):
-        if m.group("_mprkeep") is not None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        # the same few-distinct rule as the shape pass, so a run that pass takes is seen here too (#784)
+        if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if not (skip_hex and kind == "hex"):
@@ -558,7 +599,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     return _ENCODED.sub(replace, text)
 
 
-# A bare key with no digit and no "+", "/" or "=" (Flow a249396b, follow-up to #690): the token kind
+# A bare key with no digit and no "+", "/" or "=" (follow-up to #690): the token kind
 # needs a digit and the encoded kind a marker, so such a key stayed in clear: (54/64)^n of random
 # base64 keys, 3.4% at 20 characters, 0.4% at 32. This kind takes a whole run of 20+ letters, "_"
 # and "-" (no digit, no marker; ended like the encoded kind's run, and started like it or right
@@ -624,7 +665,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         if m.group("_mprkeep") is not None:
             return m.group(0)
-        if len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        if _shape_kept_for_few_distinct(m.group(0)):
             return m.group(0)
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if skip_hex and kind == "hex":
@@ -684,7 +725,7 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
     )
 
 
-# --- Every vault secret, by keyed hash (Flow 462f3772, 2026-12-10) ---------------------------------------
+# --- Every vault secret, by keyed hash (2026-12-10) ---------------------------------------
 # The shapes miss a short or plain password printed alone, and ``secret_vault_items`` holds at most five values
 # in memory. With ``"secret_vault_hashes": true`` in the config, every write is also checked against a list of
 # every vault secret, held as keyed hashes: HMAC-SHA256(key, value), first 16 bytes. At 1e9 token checks against
@@ -759,7 +800,7 @@ _HASH_MISS_MAX, _HASH_MISS_TOKEN_MAX = 1 << 17, 64
 # already ends a token in every cut.
 _HASH_ESCAPE = re.compile(r"\\+(?:[bfnrt\"/]|u[0-9a-fA-F]{4})?")
 # Each is a maximal run of one character class, matched only when at least _HASH_MIN long: the same tokens a
-# "+" run gives, less the short ones no list entry can be (most words; Flow 49bccf86: the per-token loop, not
+# "+" run gives, less the short ones no list entry can be (most words; the per-token loop, not
 # the HMAC, was most of the full-palace scan's time).
 _HASH_TOKENS = tuple(
     re.compile(cls + "{%d,}" % _HASH_MIN)
@@ -1008,7 +1049,7 @@ class _HashPass:
         self._key, self._hashes, self._contextual = key, hashes, contextual
         self._prefixes = prefixes or {}
         self._prefix_key = _prefix_key(key) if self._prefixes else b""
-        # Tokens already hashed and found in neither list (Flow 49bccf86: two thirds of a palace scan's HMAC calls
+        # Tokens already hashed and found in neither list (two thirds of a palace scan's HMAC calls
         # repeat a token). Only misses are kept, so the set never holds a listed value; one instance serves one key
         # and list (a rebuild of either loads a new instance), so a miss stays a miss. Bounded in count and token
         # length, emptied when full; the pass is shared across threads, so the check, clear and add hold a lock.
@@ -1545,7 +1586,7 @@ def vault_status() -> List[Tuple[str, Optional[float]]]:
         ]
 
 
-# --- The writer hands its needles to the mine children it spawns (Flow 3a002409) ------------------------
+# --- The writer hands its needles to the mine children it spawns ------------------------
 # Each ``mempalace mine`` child used to fetch every item itself, serially, 30 s limit each; under a re-mine
 # burst one fetch took ~8 s and some passed 30 s, so a child with no last good value failed closed. The
 # writer (palace-daemon, whose refresher holds good values) instead creates a pipe, writes its values with
@@ -1751,6 +1792,102 @@ def _placeholder(kind: str, value: str) -> str:
     return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
 
 
+# Redaction provenance: the vendor kinds whose pattern anchors at its prefix with no left boundary. A run glued
+# before the prefix ("<head>ghp_…") is part of the same token as far as the text shows, and leaving it put a piece
+# of a longer secret in clear against the placeholder. Such a match is taken from the start of its run instead,
+# by the left boundary the sk-do-/sk- kinds already use (a character outside [A-Za-z0-9_-], a JSON escape
+# "\b" "\f" "\n" "\r" "\t" "\uXXXX", a URL escape "%XX"), and to the end of its run (a run character glued after
+# the match; an escape on that side starts with "\" or "%", which already end a run). A later match that starts
+# inside the take joins it, so one run is one placeholder. When the take is wider than the match its kind says
+# so: "<kind>cut", a lower-case word the placeholder grammar and its readers already accept. The guarded kinds (digitalocean, canvas, litellm, pat, blob) never
+# start mid-run, and the structured ones (otpauth, pem, ppk) do not end a run at their start.
+_WHOLE_RUN_KINDS = frozenset(
+    ("anthropic", "openai", "github", "slack", "aws", "google", "notion", "jwt", "bcrypt")
+)
+_RUN_CHARS = frozenset(string.ascii_letters + string.digits + "_-")
+_HEX_CHARS = frozenset(string.hexdigits)
+
+
+def _run_start(text: str, pos: int, floor: int) -> int:
+    """Where the run that ``text[pos]`` continues starts: walk left over run characters, never below ``floor``
+    (the end of the last match in this pass) and never into a JSON or URL escape: a take that ate an escape's
+    letter or hex left a lone backslash, and the JSON around it no longer parsed."""
+    p = pos
+    while p > floor and text[p - 1] in _RUN_CHARS:
+        if p - 2 >= floor and text[p - 2] == "\\" and text[p - 1] in "bfnrt":
+            break
+        if (
+            p - 6 >= floor
+            and text[p - 6] == "\\"
+            and text[p - 5] == "u"
+            and all(c in _HEX_CHARS for c in text[p - 4 : p])
+        ):
+            break
+        if (
+            p - 3 >= floor
+            and text[p - 3] == "%"
+            and text[p - 2] in _HEX_CHARS
+            and text[p - 1] in _HEX_CHARS
+        ):
+            break
+        p -= 1
+    return p
+
+
+def _run_end(text: str, pos: int) -> int:
+    """Where the run that ``text[pos - 1]`` belongs to ends: walk right over run characters. A JSON or URL
+    escape starts with "\\" or "%", neither a run character, so the walk never enters one."""
+    p = pos
+    while p < len(text) and text[p] in _RUN_CHARS:
+        p += 1
+    return p
+
+
+def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
+    """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
+    run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
+    quacks ``sub``: it keeps that call, unchanged."""
+    if not isinstance(combined, re.Pattern):
+
+        def replace(m: Any) -> str:
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            return _placeholder(kind, m.group(0))
+
+        return combined.sub(replace, text)
+    out = []
+    last = 0
+    matches = list(combined.finditer(text))
+    i = 0
+    while i < len(matches):
+        m = matches[i]
+        i += 1
+        if m.group("_mprkeep") is not None:
+            # Copied with the text around it. A placeholder starts with "[" and ends with "]", neither a run
+            # character, so no take walks into it from either side.
+            continue
+        kind = next(k for j, k in enumerate(kinds) if m.group(f"_mpr{j}") is not None)
+        start, end = m.start(), m.end()
+        if kind in _WHOLE_RUN_KINDS:
+            start = _run_start(text, start, last)
+            end = _run_end(text, end)
+            # A later match starting inside this take joins it (two vendor values glued into one run are one
+            # take); the take then runs to the end of that match's run too, so no part of it is left out. The walk
+            # runs only for a match that ends past the take (a JSON-dotted JWT can): one that ends inside it is in a
+            # run already walked, and re-walking it for every glued match was quadratic (Oracle H1 on #782).
+            while i < len(matches) and matches[i].start() < end:
+                end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
+                i += 1
+            if (start, end) != (m.start(), m.end()):
+                kind += "cut"
+        out.append(text[last:start])
+        out.append(_placeholder(kind, text[start:end]))
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def redact(
     text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
 ) -> str:
@@ -1765,14 +1902,7 @@ def redact(
         return text
     clean = text
     for combined, kinds in passes:
-
-        def replace(m: re.Match, kinds=kinds) -> str:
-            if m.group("_mprkeep") is not None:
-                return m.group(0)
-            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-            return _placeholder(kind, m.group(0))
-
-        clean = combined.sub(replace, clean)
+        clean = _sub_pass(combined, kinds, clean)
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -1848,7 +1978,7 @@ def _redact_bare_key_values(text: str) -> str:
 # error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
 # hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
 # Two rules (#692, narrowed by the lead after nine review rounds; values nested in lists, objects or escaped JSON are
-# design work on branch feat/redact-webhook-json-scan, Flow d9e1df03):
+# design work on branch feat/redact-webhook-json-scan):
 # (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
 #     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
 #     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
@@ -3211,7 +3341,7 @@ def _value_span(text: str, key: re.Match):
 
 
 # A flat list after a secret-named key and ":" or a spaced "=": ``'aesKey': ['…', '…']``,
-# ``"api_key": ["…"]``, ``aes_key = [a, b]`` (Flow 8a2589a5). Each item is a quoted string (plain or
+# ``"api_key": ["…"]``, ``aes_key = [a, b]``. Each item is a quoted string (plain or
 # JSON-escaped once) or a bare scalar, separated by commas and blanks (line breaks included). Each item's value
 # goes, a quoted one inside its own quotes; a placeholder, a reference or an ellipsis stays. The list is read
 # only when it is flat and well formed: an item that opens a list or an object, a quote that never closes, or
@@ -3585,10 +3715,32 @@ _WHOLE_HEX = re.compile(
 _ID_FIELD = re.compile(
     r"(?i)(?:^|_)(?:hash|sha\d*|digest|ids?|ino|checksum|etag|fingerprint|recipe)\Z"
 )  # \Z, not $: "$" also matches before a final newline ("content_hash\n" is not this key)
+# Not when the key names a credential (Flow 5a8f7157): "webhook_id" ends like an id, but a webhook id is a bearer
+# credential (#692), and an unkeyed hash of a short secret ("password_hash") can be guessed offline. Author, authority,
+# tokenizer, tokenization and secretary only start like one, in any case ("AUTHOr", "TOKENIzer"), unless a capital after
+# a lower-case letter starts a new word there ("secretArn", "tokenIssued", "authOrigin"). Each is told by the letters
+# after it ("ary", "ize", "or" but not "orize" or "origin"), so "SECRETARN" and "TOKENISSUED" are not taken for them.
+# "Or" is one capital in odd casing, not the end of a lower-case "author", so "AUTHOrIZATION" is no author's either.
+# No new word may start anywhere inside such a word: "TOKENIsActive" and "SECRETAriaLabel" are "is active" and "aria
+# label", and "AUTHoR" is no author.
+# palace-daemon's CHECK secret-drawers reads this name: keep it one compiled pattern.
+_S = r"(?-i:(?<![a-z])|(?![A-Z]))"  # the same word goes on: no capital after a lower-case letter
+_ONLY_STARTS_LIKE_ONE = (
+    rf"(?i:{_S.join('author')}(?-i:(?!(?:(?<![a-z]{{2}})|(?![A-Z]))(?i:i[gsz])))"
+    rf"|{_S.join('tokeni')}{_S}[sz]{_S}[aei]"
+    rf"|{_S.join('secretar')}{_S}(?:y|i{_S}e|i{_S}a{_S}[lt]))"
+)
+_CREDENTIAL_KEY = re.compile(
+    r"(?i:webhook|passw|passphrase|credential|bearer|(?:api|private|access)[-_]?key)"
+    rf"|(?!{_ONLY_STARTS_LIKE_ONE})(?i:secret|token|auth)"
+)
+_ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its digests
 
 
-def _redact_value(value, skip_hex: bool = False):
-    """``value`` with its strings redacted, at any depth; the same object when nothing changed."""
+def _redact_value(value, skip_hex: bool = False, credential: bool = False, inside: bool = False):
+    """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``credential``: the key
+    that holds this dict or list names one, so ``{"webhook": {"id": ...}}`` is judged as ``webhook_id`` is. ``inside``:
+    some key above does, so an id is one of its (``{"webhooks": {"door": {"id": ...}}}``); a digest there is not."""
     if isinstance(value, str):
         clean = redact(value, skip_hex=skip_hex)
         return value if clean == value else clean
@@ -3597,15 +3749,20 @@ def _redact_value(value, skip_hex: bool = False):
             k: _redact_value(
                 v,
                 isinstance(k, str)
+                and not credential
                 and bool(_ID_FIELD.search(k))
+                and not _CREDENTIAL_KEY.search(k)
+                and not (inside and _ID_KEY.search(k))
                 and isinstance(v, str)
                 and bool(_WHOLE_HEX.fullmatch(v)),
+                named := isinstance(k, str) and bool(_CREDENTIAL_KEY.search(k)),
+                inside or named,
             )
             for k, v in value.items()
         }
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
-        out = [_redact_value(v) for v in value]
+        out = [_redact_value(v, credential=credential, inside=inside) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
@@ -3626,7 +3783,7 @@ def _redact_value(value, skip_hex: bool = False):
 # (source_file, source_path) with a space in it is still a path: every rule but the byte-array one
 # applies to it. drawer_id and ids are generated without a space, so a spaced one is free text. Free text
 # under an id-named key is redacted in full, and so is any other key (an explicit list, never a
-# suffix rule).
+# suffix rule, so no key that names a credential is on it).
 # CHECK palace-secrets scans every value.
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
