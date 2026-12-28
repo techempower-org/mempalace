@@ -328,7 +328,8 @@ def _percent(value):
         (AT, AT[:6] + " " + AT[6:]),
         (AT, AT[:6] + "\u200b" + AT[6:]),
         (ACCENTED, ACCENTED.replace("\u00e9", "e\u0301")),
-        ("orchardCaf" + "e", "orchardCaf" + "e\u0301"),
+        ("Caf" + "e", "Caf" + "e\u0301"),  # too short for the hash pass
+        (AT, AT[:6] + "&#8203;" + AT[6:]),
         ("nova" + '"' + "Slate" + "66", "\\nova" + '\\"' + "Slate" + "66"),
     ],
     ids=[
@@ -347,6 +348,7 @@ def _percent(value):
         "split-by-zero-width",
         "decomposed",
         "accent-after-the-end",
+        "split-by-encoded-zero-width",
         "escape-that-eats-the-first-letter",
     ],
 )
@@ -362,7 +364,12 @@ def test_a_name_holding_a_secret_spelled_another_way_is_withheld(lab, value, spe
 
 @pytest.mark.parametrize(
     "name",
-    ["100% wool & co", "50%25 off \\o/ caf\u00e9", "C:\\new\\ud800 &amp; more", "ROUTER at Home"],
+    [
+        "100% wool & co",
+        "50%25 off \\o/ caf\u00e9",
+        "C:\\new\\ud800abcdef &amp; more",
+        "ROUTER at Home",
+    ],
 )
 def test_a_name_that_only_looks_encoded_is_printed_as_it_is(lab, name):
     a = item(1, name, PASSWORD)
@@ -418,7 +425,7 @@ def test_a_name_holding_an_escaped_secret_is_withheld(lab, value, spelled, glue)
 @pytest.mark.parametrize("where", ["same item", "another item"])
 def test_a_name_holding_a_secret_too_short_to_list_is_withheld(lab, more, where):
     lab.secret.add(PIN)
-    a = item(1, f"Router PIN {PIN}", **hidden(PASSWORD))
+    a = item(1, f"Router {PIN} desk", **hidden(PASSWORD))  # no word redact() reads as a cue
     items = [a | more] if where == "same item" else [a, item(2, "Door") | more]
     lab.build(*items)
     # Only names are judged by it: a row holding it alone is no match, and it is not missing from the list.
