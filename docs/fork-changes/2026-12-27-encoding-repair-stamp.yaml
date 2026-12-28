@@ -2,7 +2,7 @@ seq: 265
 id: encoding-repair-stamp
 date: '2026-12-27'
 bucket: Fixed
-commit: HEAD
+commit: b166b95
 area: Reliability
 summary: adding a drawer's first text again no longer undoes an encoding repair
 body: |
