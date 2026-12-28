@@ -43,6 +43,7 @@ Environment:
 from __future__ import annotations
 
 import bisect
+import contextlib
 import difflib
 import glob
 import hashlib
@@ -65,6 +66,8 @@ RULE_PATTERN = re.compile(
 
 FILE_PREFIX = "rule-candidates-"
 SEEN_FILE = ".seen"
+# held while a mine reads .seen and appends: two palaces can share the directory (CodeRabbit on #658)
+LOCK_FILE = ".lock"
 _SLUG_TYPE_WORDS = {"feedback", "project", "user", "reference", "memory"}
 _NAME_RE = re.compile(r"^name:\s*(.+?)\s*$", re.MULTILINE)
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -109,6 +112,7 @@ def candidate_lines(content: str) -> list:
 
 
 _OPEN_TAG_RE = re.compile(r"^<([A-Za-z][\w:-]*)[^>]*>")
+_CLOSE_TAG_RE = re.compile(r"</([A-Za-z][\w:-]*)>")
 
 
 def _injected_line_indexes(lines: list) -> set:
@@ -120,13 +124,22 @@ def _injected_line_indexes(lines: list) -> set:
     ``<system-reminder>``). An opener with no closer in the message is not a
     complete block: only its own line is skipped, by :func:`_reads_as_rule`.
     """
+    # Each tag's closer lines, found in one pass: an opener with no closer (a pasted ``<br>``) then costs a lookup,
+    # not a search of the rest of the message (CodeRabbit on #658: 12,000 such lines took 2.7 s).
+    closers: dict = {}
+    for j, line in enumerate(lines):
+        for name in _CLOSE_TAG_RE.findall(line):
+            at = closers.setdefault(name, [])
+            if not at or at[-1] != j:
+                at.append(j)
     skip: set = set()
     i, n = 0, len(lines)
     while i < n:
         m = _OPEN_TAG_RE.match(lines[i].strip())
         if m:
-            closer = f"</{m.group(1)}>"
-            end = next((j for j in range(i, n) if closer in lines[j]), None)
+            at = closers.get(m.group(1), ())
+            k = bisect.bisect_left(at, i)
+            end = at[k] if k < len(at) else None
             if end is not None:
                 skip.update(range(i, end + 1))
                 i = end + 1
@@ -156,6 +169,10 @@ def rule_lines(user_messages: Iterable[str]) -> list:
 _LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 
+# How many leading characters key the index of line starts (_FileChunks._starts_by_prefix); a shorter line is searched.
+_PREFIX = 8
+
+
 class _FileChunks:
     """A file's chunks as one text, to find the drawer that holds a line.
 
@@ -183,6 +200,7 @@ class _FileChunks:
             else:
                 self.runs.append((self.starts[i], self.starts[i + 1]))
         self.found_to = 0  # where the last line found ends
+        self._line_starts: Optional[dict] = None  # built on the first search, see _starts_by_prefix
 
     def _starts_in(self, low: int, high: int) -> bool:
         i = bisect.bisect_left(self.starts, low)
@@ -225,8 +243,50 @@ class _FileChunks:
         last = bisect.bisect_left(self.starts, self.found_to) - 1
         return first, last, at - self.starts[first]
 
+    def _starts_by_prefix(self) -> dict:
+        """Every place a whole line can start, keyed by its first ``_PREFIX`` characters, in order.
+
+        A whole line starts at the first non-blank after a line break or a drawer's edge (``_is_whole_line``), so
+        these are the only places a search need look at. A line no changed drawer holds (a private section's, whose
+        chunks are not given) is then a dictionary miss, not a search of the file (CodeRabbit on #658).
+        """
+        if self._line_starts is None:
+            text, index = self.text, {}
+            edges = set(self.starts[:-1])
+            edges.update(i + 1 for i, c in enumerate(text) if c in _LINE_BREAKS)
+            for edge in sorted(edges):
+                at = edge
+                while at < len(text) and text[at] in " \t":
+                    at += 1
+                if at < len(text):
+                    starts = index.setdefault(str(text[at : at + _PREFIX]), [])
+                    if not starts or starts[-1] != at:
+                        starts.append(at)
+            self._line_starts = index
+        return self._line_starts
+
+    def _in_changed_run(self, start: int, end: int) -> bool:
+        i = bisect.bisect_left(self.runs, (end,)) - 1
+        return i >= 0 and start < self.runs[i][1]
+
     def _find(self, text: str, low: int, high: int) -> Optional[int]:
-        """Where ``text`` stands as a whole line in ``low:high``, overlapping a changed run."""
+        """Where ``text`` stands as a whole line in ``low:high``, overlapping a changed run: the first such place."""
+        if len(text) < _PREFIX:
+            return self._scan(text, low, high)
+        starts = self._starts_by_prefix().get(text[:_PREFIX], ())
+        for at in starts[bisect.bisect_left(starts, low) :]:
+            if at + len(text) > high:
+                break
+            if (
+                self.text.startswith(text, at)
+                and self._in_changed_run(at, at + len(text))
+                and self._is_whole_line(at, at + len(text))
+            ):
+                return at
+        return None
+
+    def _scan(self, text: str, low: int, high: int) -> Optional[int]:
+        """:meth:`_find` by searching each changed run, for a line shorter than the index's key."""
         for run_start, run_end in self.runs:
             end = min(high, run_end + len(text) - 1)
             at = self.text.find(text, max(low, run_start - len(text) + 1), end)
@@ -361,8 +421,9 @@ def flag_chunks(
     Returns the number of entries written. Never raises.
     """
     try:
-        if not enabled() or "/subagents/" in str(source_file).replace("\\", "/"):
-            # A subagent's user turns are its orchestrator's prompt, not the user's.
+        if not enabled() or "/subagents/" in str(source_file).replace("\\", "/").lower():
+            # A subagent's user turns are its orchestrator's prompt, not the user's. The scanner takes the
+            # directory in any case ("Subagents", convo_miner), so this does too (CodeRabbit on #658).
             return 0
         found = []
         cache: dict = {}
@@ -406,6 +467,28 @@ def _write(found, wing, source_file, today) -> int:
     except OSError:
         pass  # another user's directory: the lists themselves are still the owner's only
     source_name = redact(Path(str(source_file)).name)
+    with _list_lock(out_dir):
+        return _write_locked(found, wing, out_dir, source_name, today)
+
+
+@contextlib.contextmanager
+def _list_lock(out_dir: Path):
+    """Hold the list directory's lock: two mines into different palaces can share the directory, and their own locks
+    do not serialize the .seen read, the check and the appends (CodeRabbit on #658)."""
+    from .palace import _lock_mine_lock_file, _open_mine_lock_file, _unlock_mine_lock_file
+
+    lock = _open_mine_lock_file(str(out_dir / LOCK_FILE), create=True)
+    try:
+        _lock_mine_lock_file(lock, blocking=True)
+        try:
+            yield
+        finally:
+            _unlock_mine_lock_file(lock)
+    finally:
+        lock.close()
+
+
+def _write_locked(found, wing, out_dir, source_name, today) -> int:
     seen_path = out_dir / SEEN_FILE
     try:
         seen = set(seen_path.read_text(encoding="utf-8").split())
@@ -454,7 +537,8 @@ def list_files(since: Optional[date] = None) -> list:
 def run_list(since: Optional[str]) -> int:
     """CLI: print every rule-candidate list dated on or after ``since`` (YYYY-MM-DD)."""
     try:
-        since_day = date.fromisoformat(since) if since else None
+        # "" is no date: refused, never read as no --since (CodeRabbit on #658)
+        since_day = date.fromisoformat(since) if since is not None else None
     except ValueError:
         print(f"--since wants YYYY-MM-DD, got {since!r}", file=sys.stderr)
         return 2

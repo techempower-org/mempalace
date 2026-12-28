@@ -20,7 +20,7 @@ def cmd_instructions(args):
 def cmd_rules(args):
     """Output the shared-brain agent rules block for a given agent identity,
     or with ``--since`` the rule candidates flagged at mining time (#584)."""
-    if getattr(args, "since", None):
+    if getattr(args, "since", None) is not None:  # an empty --since is an invalid date, not absent
         from ..rule_candidates import run_list
 
         sys.exit(run_list(args.since))
