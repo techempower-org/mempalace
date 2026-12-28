@@ -1,0 +1,24 @@
+seq: 270
+id: read-relative-to-root-fd
+date: '2026-12-27'
+bucket: Changed
+commit: HEAD
+area: Reliability
+summary: the project miner opens each file relative to a verified root directory fd
+body: |
+  `miner._read_text_no_follow` opens the mine root once as a directory, then
+  each directory below it from its parent's fd with `O_NOFOLLOW |
+  O_DIRECTORY`, then the file from the last one with `O_NOFOLLOW`, as
+  before. Every name on the path must be a plain directory or file under
+  the root when it is opened; otherwise the file is not read, as a file
+  that is itself a link already was not.
+
+  Nothing the scan finds changes: `scan_project` walks without following
+  links and skips a file that is one. A root named through a link still
+  reads its files, and a path given under the root as named or as resolved
+  is found under either. Where `open` takes no `dir_fd` (Windows) the file
+  is opened by its path, as before.
+
+  Tests: `tests/test_read_relative_to_root_fd.py`. Two fakes of `os.open` in
+  `tests/test_non_regular_file_guards.py` now also see the open by name
+  relative to a directory fd, and let the directory opens through.
