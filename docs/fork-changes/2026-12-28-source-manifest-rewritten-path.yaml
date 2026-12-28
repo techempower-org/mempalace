@@ -1,0 +1,27 @@
+seq: 273
+id: source-manifest-rewritten-path
+date: '2026-12-28'
+bucket: Fixed
+commit: HEAD
+area: Privacy
+summary: The postgres source manifest records no row for a path the write boundary rewrites
+body: |
+  The convos miner's source manifest (`<table>_source_manifest`, postgres
+  only) is a side table that takes no write through the redacting boundary,
+  so it stored a session path exactly as given, where the same path in a
+  drawer's metadata is stored in its rewritten form (a vault-listed value or
+  a PIN cue in a directory name). `PostgresCollection.manifest_put` now
+  records no row for a path the boundary rewrites, and clears one an earlier
+  write left. Keying the row by the rewritten form instead would let two paths
+  that rewrite alike share one row, so one could be taken as mined; with no
+  row the next mine checks the file's drawers, as a mine without a manifest
+  does on every backend.
+
+  Tests: `tests/test_mine_redaction_postgres.py` runs `mempalace mine` as the
+  palace daemon's child does (`--mode convos` on one session file and on its
+  directory, `--mode projects`), with a vault hash list holding a value built
+  at run time in the transcript text and on the source path, then reads every
+  row of every table in a database of its own: none holds the value. A
+  control with the value off the list sees it stored. A plain path keeps its
+  manifest row; a second mine of the same session keeps every drawer as it
+  was. The file joins the test-postgres job's list in ci.yml.
