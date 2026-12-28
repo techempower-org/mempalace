@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -206,3 +207,67 @@ def test_the_list_is_what_redacts_here(tmp_path, pg_db):
     """Control: with LISTED off the list, the same convos mine stores it."""
     _mine(tmp_path, pg_db, _transcript(tmp_path), "convos", listed="some" + "other" + "value")
     assert any(LISTED in text for _t, text in _every_row(pg_db))
+
+
+@pytest.fixture
+def manifest(tmp_path, pg_db, monkeypatch):
+    """A postgres collection's source manifest, in-process, with LISTED on this process's list."""
+    from mempalace.backends.postgres import PostgresCollection
+
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(_config(tmp_path, LISTED)))
+    R._cache["key"] = None
+    col = PostgresCollection(pg_db, table_name="mempalace_drawers")
+    yield col
+    R._cache["key"] = None
+
+
+def _manifest_paths(dsn: str):
+    import psycopg
+
+    with psycopg.connect(dsn) as conn:
+        return {
+            r[0] for r in conn.execute("SELECT source_file FROM mempalace_drawers_source_manifest")
+        }
+
+
+def test_a_plain_path_keeps_its_manifest_row(manifest, pg_db):
+    manifest.manifest_put("/notes/plain/session.jsonl", "exchange", 1.0, 3, 1)
+    assert manifest.manifest_get("exchange", ["/notes/plain/session.jsonl"])
+    assert _manifest_paths(pg_db) == {"/notes/plain/session.jsonl"}
+
+
+def test_a_path_the_boundary_rewrites_gets_no_manifest_row(manifest, pg_db):
+    import psycopg
+
+    held = f"/notes/{LISTED}/session.jsonl"
+    manifest.manifest_put("/notes/plain/session.jsonl", "exchange", 1.0, 3, 1)  # creates the table
+    with psycopg.connect(pg_db, autocommit=True) as conn:  # a row an earlier write left
+        conn.execute(
+            "INSERT INTO mempalace_drawers_source_manifest"
+            " (source_file, extract_mode, source_mtime, chunk_total, normalize_version)"
+            " VALUES (%s, 'exchange', 1.0, 3, 1)",
+            (held,),
+        )
+    manifest.manifest_put(held, "exchange", 2.0, 4, 1)
+    assert manifest.manifest_get("exchange", [held]) == {}
+    assert _manifest_paths(pg_db) == {"/notes/plain/session.jsonl"}
+
+
+def test_a_second_mine_of_the_same_session_adds_nothing(tmp_path, pg_db):
+    """With no manifest row the next mine checks the file's drawers: every drawer stays as it was and no
+    content is filed twice. It may add the registry row a no-manifest re-mine of this path adds on every
+    backend (the duplicate check compares stored paths), which holds no listed value either."""
+    import psycopg
+
+    source = _transcript(tmp_path)
+    _mine(tmp_path, pg_db, source, "convos")
+    with psycopg.connect(pg_db) as conn:
+        first = conn.execute("SELECT id, document FROM mempalace_drawers ORDER BY id").fetchall()
+    shutil.rmtree(tmp_path / "config")
+    _mine(tmp_path, pg_db, source, "convos")
+    with psycopg.connect(pg_db) as conn:
+        second = conn.execute("SELECT id, document FROM mempalace_drawers ORDER BY id").fetchall()
+    assert first and set(first) <= set(second)
+    added = [row for row in second if row not in first]
+    assert all(i.startswith("_reg_") for i, _d in added), added
+    assert not any(LISTED in d for _i, d in second)
