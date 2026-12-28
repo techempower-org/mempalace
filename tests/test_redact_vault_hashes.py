@@ -1295,3 +1295,65 @@ def test_a_time_under_a_key_that_only_starts_like_a_credential_is_still_typed(_c
 )
 def test_a_long_run_of_sudo_options_is_read_in_linear_time(option, scales_linearly):
     scales_linearly(lambda n: "' | sudo" + option * n + " true", R._HASH_CRED_AFTER.match, n=250)
+
+
+# ---- CodeRabbit's review body of 41e097aa on #728: a row stored before the value was demoted -----------------------
+class _Rows:
+    def __init__(self, **rows):
+        self.rows = rows
+
+    def get(self, ids, include=None):
+        held = [i for i in ids if i in self.rows]
+        return {"ids": held, "metadatas": [self.rows[i] for i in held]}
+
+
+OLD_PATH = f"/chats/{D6}/notes-{D6}.jsonl"
+
+
+def _stored_before(_config, monkeypatch, keyed):
+    """The row of OLD_PATH as the strong list stored it, with the list then rebuilt context-only."""
+    from mempalace.ids import source_key
+
+    _write(_config, values=(PLAIN, D6))
+    row = R.redact_metadatas({"source_file": OLD_PATH, "chunk_index": 0})
+    assert row["source_file"].count(GONE) == 2 and D6 not in row["source_file"]
+    _free_short_digits(_config, monkeypatch)
+    assert (
+        R.stored_identity("source_file", OLD_PATH) == OLD_PATH
+    )  # the same path is stored whole now
+    return {**row, "source_key": source_key(OLD_PATH)} if keyed else row
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_a_file_stored_before_its_value_was_demoted_is_mined_again(_config, monkeypatch, keyed):
+    from mempalace.collision_scan import assert_no_collisions
+
+    row = _stored_before(_config, monkeypatch, keyed)
+    assert_no_collisions([("d1", {"source_file": OLD_PATH, "chunk_index": 0})], _Rows(d1=row))
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"source_file": f"/chats/{D6}/other-{D6}.jsonl", "chunk_index": 0},
+        {"source_file": f"/chats/{D6}/notes-{D6}.jsonl.bak", "chunk_index": 0},
+        {"source_file": "/chats//notes-.jsonl", "chunk_index": 0},  # nothing where a value stood
+        {"source_file": OLD_PATH, "chunk_index": 1},
+    ],
+    ids=["another name", "another ending", "no value", "another chunk"],
+)
+def test_another_file_or_chunk_is_still_a_collision(_config, monkeypatch, keyed, meta):
+    from mempalace.collision_scan import CollisionError, assert_no_collisions
+
+    row = _stored_before(_config, monkeypatch, keyed)
+    with pytest.raises(CollisionError):
+        assert_no_collisions([("d1", meta)], _Rows(d1=row))
+
+
+def test_a_row_with_another_files_key_is_still_a_collision(_config, monkeypatch):
+    from mempalace.collision_scan import CollisionError, assert_no_collisions
+
+    row = {**_stored_before(_config, monkeypatch, False), "source_key": "0" * 64}
+    with pytest.raises(CollisionError):
+        assert_no_collisions([("d1", {"source_file": OLD_PATH, "chunk_index": 0})], _Rows(d1=row))
