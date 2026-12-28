@@ -48,6 +48,16 @@ def _search_args_forwardable(args) -> bool:
         return False
     if _backend_arg(args) or not 1 <= args.results <= _HUB_SEARCH_MAX_RESULTS:
         return False
+    # The hub hand-off carries none of these three, so a search that uses any
+    # of them stays on the direct path: it renders text only (a JSON caller
+    # would get a non-JSON stdout), it sends no tags (the tag filter would be
+    # dropped), and it sizes the result by --results (a --limit would be lost).
+    if _resolve_search_format(args) == "json":
+        return False
+    if getattr(args, "tags", None):
+        return False
+    if _resolve_search_limit(args) != args.results:
+        return False
     if any(os.environ.get(name, "").strip() for name in _SEARCH_OVERRIDE_ENV_VARS):
         return False
 

@@ -1324,11 +1324,17 @@ class SQLiteExactCollection(BaseCollection):
         )
 
     def delete(self, *, ids=None, where=None):
+        _validate_where(where)
         with self._cursor(write=True) as cur:
             collection_id = self._collection_id(cur)
             if ids is None:
                 rows = self._rows(cur, where=where)
                 ids = [row["id"] for row in rows]
+            elif where:
+                # Both must hold, read under the write lock the delete runs in.
+                spec = _IncludeSpec.resolve(["metadatas"], default_distances=False)
+                by_id = self._rows_by_ids(cur, collection_id, ids, spec)
+                ids = [rid for rid, row in by_id.items() if _matches_where(row["metadata"], where)]
             for doc_id in ids or []:
                 cur.execute(
                     "DELETE FROM documents WHERE collection_id = ? AND id = ?",
