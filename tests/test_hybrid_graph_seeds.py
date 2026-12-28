@@ -206,6 +206,22 @@ def test_no_query_runs_when_every_seed_id_is_skipped():
     assert cur.sql == []
 
 
+def test_entity_names_with_unexpected_characters_are_skipped():
+    """A name read back from the graph gets the seed ids' check before it goes in the second query."""
+
+    def rows(sql):
+        if "e.name AS name" in sql:
+            return [('"Raven"',), ('"odd$name"',)]
+        return _rows(sql)
+
+    mod, cur = _fake_psycopg(rows)
+    with patch.dict(sys.modules, {"psycopg": mod}):
+        out = searcher._graph_expand_from_seeds(["seed-drawer"], "postgresql://unused")
+    assert not any("odd$name" in s for s in cur.sql)
+    assert any("name: 'Raven'" in s for s in cur.sql), "the other name was not looked up"
+    assert "other-drawer" in out
+
+
 def test_entity_expansion_returns_plain_drawer_ids():
     mod, _cur = _fake_psycopg(_rows)
     with patch.dict(sys.modules, {"psycopg": mod}):
