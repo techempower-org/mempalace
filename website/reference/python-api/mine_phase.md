@@ -31,9 +31,11 @@ action ends the mine. It is armed only in a directory that belongs to the
 miner's user and that nobody else can write to, and the stack file is made
 fresh for each mine: whatever had its name is removed, never opened. Give each
 mine a phase file of its own. With a shared one the record and the stack file
-are the last mine's, and an earlier mine's dump can no longer be read. A child the mine forks inherits the handler and the open
-file, so signalling the child writes its stack into the same file: signal the
-``pid`` in the record.
+are the last mine's, and an earlier mine's dump can no longer be read. A child
+the mine forks inherits the handler and the open file, so signalling the child
+writes its stack into the same file: signal the ``pid`` in the record. A record
+outlives its mine and a pid can be used again: signal only while that pid is
+still this mine, a process that started before the record's ``updated``.
 
 Unset, every call is a no-op. Reporting must never break a mine, so every
 failure here is swallowed.

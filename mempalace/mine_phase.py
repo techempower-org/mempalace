@@ -27,9 +27,11 @@ action ends the mine. It is armed only in a directory that belongs to the
 miner's user and that nobody else can write to, and the stack file is made
 fresh for each mine: whatever had its name is removed, never opened. Give each
 mine a phase file of its own. With a shared one the record and the stack file
-are the last mine's, and an earlier mine's dump can no longer be read. A child the mine forks inherits the handler and the open
-file, so signalling the child writes its stack into the same file: signal the
-``pid`` in the record.
+are the last mine's, and an earlier mine's dump can no longer be read. A child
+the mine forks inherits the handler and the open file, so signalling the child
+writes its stack into the same file: signal the ``pid`` in the record. A record
+outlives its mine and a pid can be used again: signal only while that pid is
+still this mine, a process that started before the record's ``updated``.
 
 Unset, every call is a no-op. Reporting must never break a mine, so every
 failure here is swallowed.
@@ -92,11 +94,12 @@ def _arm_stack_dump(path: str, phase: str):
         return None
     if _stack["file"] is not None:
         return _stack["path"]
-    stack_path = f"{path}.stack"
     if not (hasattr(faulthandler, "register") and hasattr(signal, "SIGUSR1")):
         _stack["file"] = False
         return None
     try:
+        # Absolute, so a later record still names this file after a change of directory.
+        stack_path = os.path.join(os.getcwd(), f"{path}.stack")
         f = os.fdopen(_create_stack_file(stack_path), "w", encoding="utf-8")
         try:
             faulthandler.register(signal.SIGUSR1, file=f, all_threads=True, chain=False)
@@ -123,17 +126,18 @@ def report(phase: str, **counts) -> None:
         _state["since"] = now
     elif now - _state["written"] < _MIN_INTERVAL_S:
         return
-    record = {
-        "phase": phase,
-        "since": round(_state["since"], 3),
-        "updated": round(now, 3),
-        "pid": os.getpid(),
-    }
+    # Counts first: none of them replaces a field the spawner acts on.
+    record = {k: v for k, v in counts.items() if k not in ("stack_file", "stack_signal")}
+    record.update(
+        phase=phase,
+        since=round(_state["since"], 3),
+        updated=round(now, 3),
+        pid=os.getpid(),
+    )
     stack_path = _arm_stack_dump(path, phase)
     if stack_path is not None:
         record["stack_file"] = stack_path
         record["stack_signal"] = "SIGUSR1"
-    record.update(counts)
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         # O_EXCL | O_NOFOLLOW: never write through a link planted at the tmp
