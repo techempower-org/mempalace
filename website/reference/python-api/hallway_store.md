@@ -225,7 +225,8 @@ deletes go by ids from that read.
 A caller's ``conn`` must be inside a transaction (autocommit off). In autocommit each
 statement would commit alone, so the lock would end with its own statement and a failure
 part-way would leave the wing half-written; such a connection raises ``ValueError``
-before any statement is sent. The caller's transaction governs: the caller commits, and
+before any statement is sent, even inside an explicit ``conn.transaction()`` block. The
+caller's transaction governs: the caller commits, and
 after an exception the caller rolls back; the lock is held until then. Run it at READ
 COMMITTED (postgres's default): at REPEATABLE READ or SERIALIZABLE, a snapshot the caller
 took before this call can read the wing as it was before another recompute committed.
@@ -241,7 +242,9 @@ difference, never the wing's stored rows. On a caller's connection the read is a
 cursor (the caller's transaction mode may not allow a named one), so the driver may
 buffer the wing's stored rows and ``batch_size`` is not used.
 
-Returns ``&#123;"inserted", "updated", "deleted", "unchanged"}`` counts.
+Returns ``&#123;"inserted", "updated", "deleted", "unchanged"}`` counts: what this call wrote,
+and the pairs it found equal. An unchanged row is not locked, so an ``upsert`` or
+``delete`` that does not take the wing's lock can still change it before the commit.
 
 #### `delete`
 

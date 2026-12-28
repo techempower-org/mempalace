@@ -561,6 +561,8 @@ class PostgresHallwayStore:
                     sort_keys=True,
                     ensure_ascii=False,
                 )
+                # As stored: JSON turns every key into a string, and only then can they be sorted.
+                new = json.loads(json.dumps(new, ensure_ascii=False))
                 new = json.dumps(new, sort_keys=True, ensure_ascii=False)
             if old != new:
                 return False
@@ -595,7 +597,8 @@ class PostgresHallwayStore:
         A caller's ``conn`` must be inside a transaction (autocommit off). In autocommit each
         statement would commit alone, so the lock would end with its own statement and a failure
         part-way would leave the wing half-written; such a connection raises ``ValueError``
-        before any statement is sent. The caller's transaction governs: the caller commits, and
+        before any statement is sent, even inside an explicit ``conn.transaction()`` block. The
+        caller's transaction governs: the caller commits, and
         after an exception the caller rolls back; the lock is held until then. Run it at READ
         COMMITTED (postgres's default): at REPEATABLE READ or SERIALIZABLE, a snapshot the caller
         took before this call can read the wing as it was before another recompute committed.
@@ -611,7 +614,9 @@ class PostgresHallwayStore:
         cursor (the caller's transaction mode may not allow a named one), so the driver may
         buffer the wing's stored rows and ``batch_size`` is not used.
 
-        Returns ``{"inserted", "updated", "deleted", "unchanged"}`` counts.
+        Returns ``{"inserted", "updated", "deleted", "unchanged"}`` counts: what this call wrote,
+        and the pairs it found equal. An unchanged row is not locked, so an ``upsert`` or
+        ``delete`` that does not take the wing's lock can still change it before the commit.
         """
         new_rows: dict = {}
         for record in records:
