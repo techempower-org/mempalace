@@ -3888,7 +3888,8 @@ _PATH_VALUE = re.compile(r"[^\n\r\[{]*[/\\][^\n\r]*")
 # Typed values (row fe1e83a8, 2026-12-17): the vault-hash pass took a 6-digit vault value out of the microseconds of
 # system timestamps (filed_at, last_modified), which then were no timestamps at all. Two shapes are typed, and a
 # top-level metadata value that IS one, whole, never goes through the vault-hash pass (every other pass still runs):
-# - an ISO 8601 date-time under any key, as datetime.isoformat() writes it: YYYY-MM-DD, "T" or a space, HH:MM, then
+# - an ISO 8601 date-time under any key but one that names a credential (_credential_key: what stands there is judged
+#   as a credential first, whatever its shape), as datetime.isoformat() writes it: YYYY-MM-DD, "T" or a space, HH:MM, then
 #   optional :SS, optional .fraction (1-9 digits), optional Z or +HH:MM / -HH:MM, each field in range. Every
 #   character is fixed by the format except digits, so the only vault value it could hold is a digit run, and its
 #   digits are the clock's (filed_at and last_modified are written by the system, never typed by a person);
@@ -3925,7 +3926,7 @@ def _typed_value(key, value) -> bool:
         return False
     if key == "content_hash" and _CONTENT_HASHES.fullmatch(value):
         return True
-    return _is_timestamp(value)
+    return _is_timestamp(value) and not _credential_key(key)
 
 
 def _redact_metadata(meta):

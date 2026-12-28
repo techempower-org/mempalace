@@ -16,8 +16,9 @@ body: |
     fraction, a date, a count) is too likely over a whole palace. Card numbers,
     identity numbers, TOTP seeds and note tokens keep their kind at any length.
   - redact: a top-level metadata value that is wholly an ISO 8601 date-time
-    (any key, every field in range) or a content_hash list of sha256 digests
-    skips only the vault-hash pass; every other pass still runs on it. A value
+    (every field in range, under any key that does not name a credential, since
+    credential keys are judged before the typed-value rule) or a content_hash
+    list of sha256 digests skips only the vault-hash pass; every other pass still runs on it. A value
     with anything more than that shape is redacted in full. The content_hash
     exemption is by key as well as by shape: a listed 64-hex value under
     content_hash is kept (a system-written digest field), under any other key
