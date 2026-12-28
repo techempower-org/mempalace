@@ -34,6 +34,7 @@ from .searcher import (
     build_where_filter,
 )
 from .exhaust import is_exhaust
+from .query_sanitizer import sanitize_query, sanitizer_report
 
 
 def _open_for_read(palace_path: str):
@@ -386,6 +387,18 @@ class Layer2:
 # ---------------------------------------------------------------------------
 
 
+def _sanitized_search_query(query: str) -> tuple[str, str]:
+    """``(the query to search, a notice line or "")``: Layer 3 sanitizes like every other search path."""
+    sanitized = sanitize_query(query)
+    report = sanitizer_report(sanitized)
+    if not report:
+        return sanitized["clean_query"], ""
+    return report["clean_query"], (
+        f"(query sanitized ({report['method']}, {report['original_length']} -> "
+        f"{report['clean_length']} chars); searched for: {report['clean_query']})"
+    )
+
+
 class Layer3:
     """
     Unlimited depth. Semantic search against the full palace.
@@ -398,6 +411,7 @@ class Layer3:
 
     def search(self, query: str, wing: str = None, room: str = None, n_results: int = 5) -> str:
         """Semantic search, returns compact result text."""
+        query, notice = _sanitized_search_query(query)
         try:
             col = _open_for_read(self.palace_path)
         except Exception as exc:
@@ -416,17 +430,19 @@ class Layer3:
         try:
             results = col.query(**kwargs)
         except Exception as e:
-            return f"Search error: {e}"
+            return "\n".join(filter(None, [f"Search error: {e}", notice]))
 
         docs = _first_or_empty(results, "documents")
         metas = _first_or_empty(results, "metadatas")
         dists = _first_or_empty(results, "distances")
 
         if not docs:
-            return "No results found."
+            return "\n".join(filter(None, ["No results found.", notice]))
 
         metric = _metric_for_collection(col)
         lines = [f'## L3 — SEARCH RESULTS for "{query}"']
+        if notice:
+            lines.append(notice)
         for i, (doc, meta, dist) in enumerate(zip(docs, metas, dists), 1):
             meta = meta or {}
             doc = doc or ""
@@ -453,6 +469,10 @@ class Layer3:
         self, query: str, wing: str = None, room: str = None, n_results: int = 5
     ) -> list:
         """Return raw dicts instead of formatted text."""
+        query, notice = _sanitized_search_query(query)
+        if notice:
+            # a list of hits has no place for it, as with the open failure below
+            print(notice, file=sys.stderr)
         try:
             col = _open_for_read(self.palace_path)
         except Exception as exc:
