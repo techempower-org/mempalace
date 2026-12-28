@@ -823,15 +823,17 @@ _HASH_TRAIL = ".!?:"
 # A cue word is a whole segment of a name (segments split by _ . -), so "db_pass=" and "api-token:" cue but
 # "monkey:", "keyboard =" and "compass:" do not.
 _CUE_ASSIGN = (
-    r"pass(?:word|wd|phrase)?|pwd|pw|psk|secret|token|api[_-]?key|apikey|private[_-]?key|key|pin|creds?"
+    r"pass(?:words?|wd|phrase|code)?|pwd|pw|psk|secret|token|api[_-]?key|apikey|private[_-]?key|key|pin|t?otp|creds?"
     r"|credentials?|auth|ssid|wifi|wlan|network"
 )
-_CUE_SPACE = r"pass(?:word|wd|phrase)?|pwd|pw|psk|pin|secret|token|api[_-]?key|apikey|ssid"
+_CUE_SPACE = (
+    r"pass(?:word|wd|phrase|code)?|pwd|pw|psk|pin|t?otp|secret|token|api[_-]?key|apikey|ssid"
+)
 # camelCase names (dbPassword, apiKey, clientSecret, accessTokenValue): case-sensitive, the cue word starts at a
 # capital after a lower-case head, so "monkeyBusiness" and "isPinned" do not cue (commit security review 2026-12-10)
 _CUE_CAMEL = (
-    r"Pass(?:word|wd|phrase)?|Pwd|Pw|Psk|Secret|Token|Api[_-]?Key|ApiKey|PrivateKey|Key|Pin|Creds?|Credentials?"
-    r"|Auth|Ssid|Wifi|Wlan|Network"
+    r"Pass(?:words?|wd|phrase|code)?|Pwd|Pw|Psk|Secret|Token|Api[_-]?Key|ApiKey|PrivateKey|Key|Pin|Totp|Otp|Creds?"
+    r"|Credentials?|Auth|Ssid|Wifi|Wlan|Network"
 )
 _HASH_CRED_CUE = re.compile(
     r"(?i)(?:"
@@ -866,8 +868,17 @@ _HASH_CRED_CUE = re.compile(
 )
 _HASH_CUE_WINDOW = 48
 # A cue that comes AFTER the value: "echo value | sudo -S ..." feeds the value to sudo as its password.
+# The options before -S may take an argument ("sudo -u root -S", "sudo -p 'a prompt' -S"); a word that is neither an
+# option nor an argument is the command, and a -S after it is the command's own. An argument is quoted (in a raw JSONL
+# line the quote is escaped) or a bare word that starts with no quote, so each is read one way only: linear.
+_SUDO_ARG = r"(?:\\?\"[^\"\n]*\"|\\?'[^'\n]*'|[^\s|;&\"'\\-][^\s|;&]*)"
+_SUDO_TAKES_ARG = (
+    r"-(?:[A-Za-z]*[CDghpRrTtUu]|-(?:user|group|prompt|host|chdir|chroot|close-from|role|type|other-user"
+    r"|command-timeout))"
+)
 _HASH_CRED_AFTER = re.compile(
-    r"[\"'`]?\s*\|\s*sudo(?:\s+-[A-Za-z-]+)*?\s+(?:-[A-Za-z]*S[A-Za-z]*|--stdin)\b"
+    r"[\"'`]?\s*\|\s*sudo(?:\s+" + _SUDO_TAKES_ARG + r"\s+" + _SUDO_ARG + r"|\s+-[^\s|;&]+)*?"
+    r"\s+(?:-[A-Za-z]*S[A-Za-z]*|--stdin)\b"
 )
 _PLACEHOLDER_RX = re.compile(_PLACEHOLDER)
 
@@ -3790,8 +3801,8 @@ _ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its 
 # ("the door code is"): over a whole key it was quadratic, and cubic in a key of cue words (CodeRabbit on #728). Every
 # key it named is still named, at any length; a cue word that does not end the key ("key points") now names one too.
 _CRED_KEY_SEGMENT = re.compile(
-    r"(?:my)?(?:pass(?:codes?|words?|wds?|phrases?)?|pwd|pw|psk|pins?|pincodes?|otp|cvv2?|cvc2?|secrets?|tokens?"
-    r"|(?:api|private)?key|creds?|credentials?|auth|ssid|wifi|wlan|network)\Z"
+    r"(?:my)?(?:pass(?:codes?|words?|wds?|phrases?)?|pwd|pw|psk|pins?|pincodes?|t?otp|cvv2?|cvc2?|secrets?|tokens?"
+    r"|(?:api|private)?key|creds?|credentials?|auth|authorization|bearer|ssid|wifi|wlan|network)\Z"
 )
 _CRED_KEY_WORDS = (
     re.compile(r"[A-Za-z0-9]+"),

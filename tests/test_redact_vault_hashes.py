@@ -1282,7 +1282,9 @@ def test_a_credential_name_inside_nested_metadata_cues_its_value(_config, monkey
     for key in ("authorization", "bearer"):
         out = R.redact_metadatas({"headers": [{key: D6}], "n": D6})
         assert GONE in out["headers"][0][key] and out["n"] == D6, out
-    # not credential names: a time under them is still a system timestamp
+
+
+def test_a_time_under_a_key_that_only_starts_like_a_credential_is_still_typed(_config):
     _write(_config, values=(PLAIN, D6))
     for key in ("authorized_at", "authored_at"):
         assert R.redact_metadatas({key: STAMP}) == {key: STAMP}

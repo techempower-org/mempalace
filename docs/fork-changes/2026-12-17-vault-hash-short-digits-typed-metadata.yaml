@@ -4,13 +4,13 @@ date: '2026-12-17'
 bucket: Fixed
 commit: HEAD
 area: Privacy
-summary: a short all-digit vault value is context-only, and timestamps and content hashes in metadata skip the vault-hash pass
+summary: short all-digit vault values are context-only; typed metadata skips the vault-hash pass
 body: |
   A 6-digit vault value equalled the microsecond fraction of drawer timestamps,
   so the vault-hash pass turned filed_at and last_modified values into
   "...T08:15:06.[redacted vault listed]", which is no longer a timestamp.
-  - vault_hashes: a login password or hidden field of fewer than 9 ASCII digits
-    is listed context-only ("c <hex>"), taken in document text only right after
+  - vault_hashes: a login password or hidden field of 6 to 8 ASCII digits (a
+    shorter value is never listed) is listed context-only ("c <hex>"), taken in document text only right after
     a credential cue, and in metadata anywhere under a credential-named key.
     Below 9 digits an exact match with an unrelated digit run (a timestamp's
     fraction, a date, a count) is too likely over a whole palace. Card numbers,
@@ -19,20 +19,28 @@ body: |
     (every field in range, under any key that does not name a credential, since
     credential keys are judged before the typed-value rule) or a content_hash
     list of sha256 digests skips only the vault-hash pass; every other pass still runs on it. A value
-    with anything more than that shape is redacted in full. The content_hash
-    exemption is by key as well as by shape: a listed 64-hex value under
-    content_hash is kept (a system-written digest field), under any other key
-    it is redacted.
+    with anything more than that shape goes through every pass. The
+    content_hash exemption is by key as well as by shape: a listed 64-hex
+    value under content_hash is kept (a system-written digest field). So is
+    one under source_key, which was kept whole before this change. Under any
+    other key it is redacted.
   - A metadata key that names a credential (password, pin, secret, token and
-    also passcode, pinCode, otp, cvv, pins, passwords, mypin) cues its whole
+    also passcode, pinCode, otp, totp, cvv, pins, passwords, mypin,
+    authorization, bearer) cues its whole
     value, at any depth. The key is judged in linear time at any length.
   - A short digit password in document text is taken after the cues main's
     strong hash took it by: "sshpass -p", "curl -u user:", "login user /", "the
     pin was:", "the password for X is", a separator after the cue word ("->",
     "=>", "-", "|", "(") and "unlock/door/access code"; and before one: "echo
-    value | sudo -S". Not taken, named: a value with no cue at all, and a value
+    value | sudo -S", also with options and their arguments before the -S. The
+    labels otp, totp, passcode and passwords cue a value in text too. Not taken, named: a value with no cue at all, and a value
     glued to its flag ("sshpass -pVALUE").
-tests: test_redact_vault_hashes.py
+tests: >-
+  27 new test functions in test_redact_vault_hashes.py, among them
+  test_a_short_digit_password_is_listed_context_only,
+  test_a_value_that_only_looks_typed_still_goes_through_the_pass,
+  test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted and
+  test_a_credential_key_is_judged_before_the_typed_value_rule
 files:
 - mempalace/redact.py
 - mempalace/vault_hashes.py
