@@ -36,7 +36,16 @@ def test_unset_env_writes_nothing(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_report_writes_phase_counts_and_pid(tmp_path, monkeypatch):
+_can_dump = hasattr(signal, "SIGUSR1") and hasattr(faulthandler, "register")
+
+
+@pytest.mark.parametrize(
+    "armed",
+    [pytest.param(True, marks=pytest.mark.skipif(not _can_dump, reason="no SIGUSR1")), False],
+)
+def test_report_writes_phase_counts_and_pid(tmp_path, monkeypatch, armed):
+    if not armed:  # as on Windows: the record is the same, without a stack file
+        monkeypatch.delattr(faulthandler, "register", raising=False)
     target = tmp_path / "phase.json"
     monkeypatch.setenv(mine_phase.ENV_VAR, str(target))
     mine_phase.report("file", file=2, files_total=5, chunks=40)
@@ -45,7 +54,9 @@ def test_report_writes_phase_counts_and_pid(tmp_path, monkeypatch):
     assert rec["pid"] == os.getpid()
     assert (rec["file"], rec["files_total"], rec["chunks"]) == (2, 5, 40)
     assert rec["since"] <= rec["updated"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["phase.json", "phase.json.stack"]
+    assert ("stack_file" in rec, "stack_signal" in rec) == (armed, armed)
+    names = ["phase.json", "phase.json.stack"] if armed else ["phase.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == names
 
 
 def test_same_phase_is_throttled_and_a_new_phase_always_writes(tmp_path, monkeypatch):
@@ -131,14 +142,16 @@ def test_the_dump_holds_a_thread_other_than_the_one_the_signal_lands_on(tmp_path
     mine_phase.report("file", file=1)
     # Armed, or the signal below kills the run.
     assert _read(target)["stack_file"] == f"{target}.stack"
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
     def _parked_worker_waiting_on_a_read():
+        entered.set()
         release.wait(10)
 
     worker = threading.Thread(target=_parked_worker_waiting_on_a_read, daemon=True)
     worker.start()
     try:
+        assert entered.wait(10)  # start() returns before the worker is in its target
         os.kill(os.getpid(), signal.SIGUSR1)
         mine_phase._stack["file"].flush()
         assert "_parked_worker_waiting_on_a_read" in (tmp_path / "phase.json.stack").read_text()
@@ -148,16 +161,19 @@ def test_the_dump_holds_a_thread_other_than_the_one_the_signal_lands_on(tmp_path
 
 
 @_needs_usr1
-@pytest.mark.parametrize("make", ["plain", "second_name", "alias"])
+@pytest.mark.parametrize("make", ["plain", "open_to_all", "second_name", "alias", "pipe"])
 def test_an_existing_entry_at_the_stack_name_gives_way_to_a_fresh_file(tmp_path, monkeypatch, make):
     target = tmp_path / "phase.json"
     stack = tmp_path / "phase.json.stack"
     other = tmp_path / "other.txt"
     other.write_text("keep me")
     held = None
-    if make == "plain":
+    if make in ("plain", "open_to_all"):
         stack.write_text("an earlier dump")
+        stack.chmod(0o666 if make == "open_to_all" else 0o600)
         held = open(stack, encoding="utf-8")
+    elif make == "pipe":
+        os.mkfifo(stack)  # nobody reads it: opening it to write would wait for ever
     elif make == "second_name":
         os.link(other, stack)
     else:
@@ -171,7 +187,7 @@ def test_an_existing_entry_at_the_stack_name_gives_way_to_a_fresh_file(tmp_path,
     if held is not None:
         with held:
             assert held.read() == "an earlier dump"  # the earlier file itself was not rewritten
-    assert not stack.is_symlink()
+    assert stat.S_ISREG(stack.lstat().st_mode)
     assert stack.stat().st_nlink == 1
     assert stat.S_IMODE(stack.stat().st_mode) == 0o600
     assert "test_an_existing_entry_at_the_stack_name" in stack.read_text()
