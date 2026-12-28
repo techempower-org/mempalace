@@ -422,6 +422,16 @@ def test_exit_5_when_names_cannot_be_judged(lab, config):
     lab.build(item(1, "Harbor login", PASSWORD))
     lab.rows(row(PASSWORD))
     (lab.cfg / "config.json").write_text(config)
+    rc, out, err = lab.run()  # an unparsed config is also named by mempalace's own notice
+    assert (rc, out) == (5, "")
+    assert err.splitlines()[-1] == "vault_hashes attribute: failed (SecretPatternsUnavailable)"
+    assert lab.calls() == []
+
+
+def test_exit_5_when_the_terminal_cannot_show_a_name(lab, monkeypatch):
+    lab.build(item(1, "Caf\u00e9", PASSWORD))
+    lab.rows(row(PASSWORD))
+    monkeypatch.setattr(sys, "stdout", open(os.devnull, "w", encoding="ascii"))
     _failed(lab, 5)
 
 

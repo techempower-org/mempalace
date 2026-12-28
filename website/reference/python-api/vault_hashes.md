@@ -8,6 +8,19 @@ Build the vault hash list that ``mempalace.redact`` checks every write against.
     python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
+    python -m mempalace.vault_hashes attribute ROWS.jsonl   # name the vault items whose values occur in the rows
+
+``attribute`` reads a file of drawer rows, one ``&#123;"id", "document", "metadata", ...}`` JSON object per line, and prints
+one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
+``build``, takes the same fields of each item and matches with the redactor's own hash pass under the list's key; it
+writes nothing. No value, hash, field name or row text is printed, and a name that itself holds a secret is printed as
+``&lt;name withheld>``; counts go to stderr. Exit codes, with no item line for any but 0:
+
+    0   done: the matching items, or none
+    2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
+    3   the rows file is unreadable or malformed
+    4   the list or its key is missing or unusable, or the key is not the list's
+    5   anything else (an unusable palace config, an unforeseen error, named by its type)
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
 (report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
@@ -29,7 +42,7 @@ The config dir must be a directory only this user can write. The key, 32 random 
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
 one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
 A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
-refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name (but by ``attribute``) and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
 list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
 or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.&lt;pid>``
 (0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,
@@ -41,6 +54,16 @@ in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere
 ### `class BuildFailed(Exception)`
 
 A build that cannot finish; its message is a fixed line holding no value, name or hash.
+
+### `class AttributeFailed(Exception)`
+
+An ``attribute`` run that cannot finish: an exit code and a fixed line holding no value, name or path.
+
+#### `__init__`
+
+```python
+def __init__(self, code: int, line: str)
+```
 
 ## Functions
 
@@ -80,13 +103,15 @@ Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimm
 ### `secret_fields`
 
 ```python
-def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]
+def secret_fields(items: Iterable[Any], words: Optional[frozenset] = None) -> List[Tuple[str, str]]
 ```
 
 (value, kind) for every secret string. FREE: a login password, current or in its history, a hidden field, a
 text field under a secret label or a note's labelled value (a person chose it, so it can be an ordinary word);
 FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
 field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10).
+``words``: ``dictionary_words()``, for a caller that has read them (the slug rule of token_shaped); by default they
+are read once, at the first note.
 
 ### `dictionary_words`
 
@@ -128,6 +153,16 @@ def refresh() -> int
 Build when the list may lack a vault item: an item revised since the list's fetch began, revisions that cannot
 be read, no list, or a list older than ``_REFRESH_BACKSTOP``. Otherwise only the CLI's ``sync`` runs, and nothing
 is decrypted or written.
+
+### `attribute`
+
+```python
+def attribute(path: str) -> int
+```
+
+Print the vault items whose values occur in the rows of the JSONL file ``path``, one line each: id, TAB, name,
+TAB, number of rows (most first). The exit codes are in the module docstring; nothing is printed on stdout until
+every row has been judged.
 
 ### `diff`
 

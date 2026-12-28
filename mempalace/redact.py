@@ -709,7 +709,8 @@ def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]], Tuple[Any, ...]
     )
 
 
-def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
+def _pattern_passes() -> Tuple[Any, List[Pass]]:
+    """(the config, its built-in and configured pattern passes): everything ``_load`` compiles without the vault."""
     from .config import MempalaceConfig
 
     config = MempalaceConfig()
@@ -718,8 +719,13 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
     raw = config._file_config.get("secret_patterns", [])
     if not isinstance(raw, list) or not all(isinstance(p, str) and p for p in raw):
         raise SecretPatternsUnavailable("secret_patterns must be a list of non-empty strings")
+    return config, _compile(tuple(raw))
+
+
+def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
+    config, passes = _pattern_passes()
     return (
-        _compile(tuple(raw))
+        passes
         + _vault_passes(config._file_config.get("secret_vault_items", []), refetch=refetch)
         + _hash_passes(config._file_config.get("secret_vault_hashes", False))
     )

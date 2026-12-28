@@ -4,6 +4,19 @@
     python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
+    python -m mempalace.vault_hashes attribute ROWS.jsonl   # name the vault items whose values occur in the rows
+
+``attribute`` reads a file of drawer rows, one ``{"id", "document", "metadata", ...}`` JSON object per line, and prints
+one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
+``build``, takes the same fields of each item and matches with the redactor's own hash pass under the list's key; it
+writes nothing. No value, hash, field name or row text is printed, and a name that itself holds a secret is printed as
+``<name withheld>``; counts go to stderr. Exit codes, with no item line for any but 0:
+
+    0   done: the matching items, or none
+    2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
+    3   the rows file is unreadable or malformed
+    4   the list or its key is missing or unusable, or the key is not the list's
+    5   anything else (an unusable palace config, an unforeseen error, named by its type)
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
 (report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
@@ -25,7 +38,7 @@ The config dir must be a directory only this user can write. The key, 32 random 
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
 one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
 A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
-refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name (but by ``attribute``) and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
 list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
 or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.<pid>``
 (0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,
@@ -46,7 +59,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
-from typing import Any, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from .redact import (
     _CIPHERS_KEY,
@@ -58,10 +71,12 @@ from .redact import (
     _HASH_TOKENS,
     _HASH_TRAIL,
     SecretPatternsUnavailable,
+    _HashPass,
     _cli_data_path,
     _hash_files,
     _keep_revision_keys,
     _load_hashes,
+    _pattern_passes,
     _prefix_file,
     _prefix_key,
     _prefix_marks,
@@ -322,15 +337,14 @@ def secret_values(items: Iterable[Any]) -> List[str]:
 FREE, FIXED = "free", "fixed"
 
 
-def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
+def secret_fields(items: Iterable[Any], words: Optional[frozenset] = None) -> List[Tuple[str, str]]:
     """(value, kind) for every secret string. FREE: a login password, current or in its history, a hidden field, a
     text field under a secret label or a note's labelled value (a person chose it, so it can be an ordinary word);
     FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
-    field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10)."""
+    field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10).
+    ``words``: ``dictionary_words()``, for a caller that has read them (the slug rule of token_shaped); by default they
+    are read once, at the first note."""
     out: List[Tuple[str, str]] = []
-    words: Optional[frozenset] = (
-        None  # read once, at the first note (the slug rule of token_shaped)
-    )
 
     def add(v: Any, kind: str = FREE) -> None:
         if isinstance(v, str):
@@ -536,6 +550,16 @@ def _entries(items: List[Any], key: bytes) -> Tuple[List[str], List[str]]:
     return hashes, sorted({vault_hash(key, v) for v in cue} - set(hashes))
 
 
+def _prefix_lengths(values: Iterable[str], key: bytes) -> Dict[str, Set[int]]:
+    """Prefix hash -> the lengths of the strong ``values`` that start that way (``_prefix_text`` says which)."""
+    pk = _prefix_key(key)
+    by_prefix: Dict[str, Set[int]] = {}
+    for v in values:
+        if len(v) >= _PREFIX_LEN and _HASH_TOKENS[0].fullmatch(v):
+            by_prefix.setdefault(prefix_hash(pk, v[:_PREFIX_LEN]), set()).add(len(v))
+    return by_prefix
+
+
 def _prefix_text(items: List[Any], key: bytes) -> Tuple[str, int]:
     """The prefix file for ``items`` (``mempalace.redact``, VAULT_PREFIX_FILE) and the most lengths under one
     prefix (the probe's confirmation work per prefix hit). Values shorter than _PREFIX_LEN, or holding a character
@@ -543,11 +567,7 @@ def _prefix_text(items: List[Any], key: bytes) -> Tuple[str, int]:
     one token."""
     words = dictionary_words()
     always = {v for v, kind in secret_fields(items) if not context_only(v, kind, words)}
-    pk = _prefix_key(key)
-    by_prefix: dict = {}
-    for v in always:
-        if len(v) >= _PREFIX_LEN and _HASH_TOKENS[0].fullmatch(v):
-            by_prefix.setdefault(prefix_hash(pk, v[:_PREFIX_LEN]), set()).add(len(v))
+    by_prefix = _prefix_lengths(always, key)
     body = "".join(
         f"p {h} {','.join(str(n) for n in sorted(ns))}\n" for h, ns in sorted(by_prefix.items())
     )
@@ -687,6 +707,219 @@ def refresh() -> int:
 EXIT_STALE = 1
 
 
+EXIT_VAULT, EXIT_ROWS, EXIT_KEY, EXIT_OTHER = (
+    2,
+    3,
+    4,
+    5,
+)  # attribute(); the module docstring lists them
+_NAME_WITHHELD = "<name withheld>"
+_ITEM_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+class AttributeFailed(Exception):
+    """An ``attribute`` run that cannot finish: an exit code and a fixed line holding no value, name or path."""
+
+    def __init__(self, code: int, line: str):
+        super().__init__(line)
+        self.code = code
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Every string in a JSON value at any depth, dict keys included: each is judged on its own, as a write's are."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _rows(path: str) -> List[List[str]]:
+    """The strings of each row's document and metadata (an object, or its JSON text). Any doubt refuses the whole
+    file: a row left out would read as a row with no match."""
+    rows = []
+    n = 0
+    why = None
+    try:
+        with open(path, encoding="utf-8") as f:
+            for n, text in enumerate(f, 1):
+                if not text.strip():
+                    continue
+                row = json.loads(text)
+                doc, meta = row["document"], row["metadata"]
+                if isinstance(meta, str):
+                    meta = json.loads(meta)
+                if not (
+                    isinstance(row["id"], str)
+                    and isinstance(doc, (str, type(None)))
+                    and isinstance(meta, (dict, type(None)))
+                ):
+                    raise TypeError
+                strings = [s for s in (doc, *_strings(meta)) if s]
+                for s in strings:
+                    s.encode("utf-8")  # a lone surrogate cannot be hashed
+                rows.append(strings)
+    except OSError as exc:
+        why = f"the rows file is unreadable ({type(exc).__name__})"
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        why = f"the rows file is malformed near line {max(n, 1)} ({type(exc).__name__})"
+    if why is None and not rows:
+        why = "the rows file holds no row"
+    if why is not None:  # raised outside the except: no chained exception holding row text
+        raise AttributeFailed(EXIT_ROWS, why)
+    return rows
+
+
+class _RecordingPass(_HashPass):
+    """The redactor's hash pass, noting the hash of each listed value it meets."""
+
+    met: Set[str]
+
+    def _tier(self, value: str) -> Optional[str]:
+        tier = super()._tier(value)
+        if tier is not None:
+            self.met.add(vault_hash(self._key, value))
+        return tier
+
+    def _probe(self, tok: str, windows: Any, confirmed: Any) -> List[Tuple[int, int]]:
+        found = super()._probe(tok, windows, confirmed)
+        self.met.update(vault_hash(self._key, tok[i : i + n]) for i, n in found)
+        return found
+
+
+def _hashes_met(first: _RecordingPass, texts: List[str]) -> Set[str]:
+    """Every listed hash whose value the pass meets in ``texts``. The pass stops at the first listed form of a token
+    ("v." before "v"), so it runs again without what it met until it meets nothing."""
+    met: Set[str] = set()
+    p = first
+    while True:
+        p.met = set()
+        for t in texts:
+            p.spans(t)
+        if not p.met:
+            return met
+        met |= p.met
+        p = _RecordingPass(p._key, p._hashes - met, p._contextual - met, p._prefixes)
+
+
+def _shown_name(name: Any, passes: List[Any], values: Set[str]) -> str:
+    """An item's name on one line; withheld when a strong pass would take any of it, or when it holds a vault value
+    in any form (a value with a space, or an ordinary word, is one no pass takes)."""
+    if not isinstance(name, str) or not name.strip():
+        return "<no name>"
+    shown = " ".join("".join(c if c.isprintable() else " " for c in name).split())
+    for text in (name, shown):
+        if any(v in text for v in values):
+            return _NAME_WITHHELD
+        for combined, _kinds in passes:
+            if combined.sub(lambda _m: "\0", text) != text:
+                return _NAME_WITHHELD
+    return shown
+
+
+def _attribute(path: str) -> Tuple[List[str], str]:
+    """(item lines, summary). The cheap checks come first: no vault call is made for a bad key, file or config."""
+    why = None
+    try:
+        key, strong, cue = _load_hashes()
+    except SecretPatternsUnavailable:
+        why = "the vault hash list or its key is missing or unusable (run build)"
+    if why is not None:
+        raise AttributeFailed(EXIT_KEY, why)
+    listed = strong | cue
+    # A list with a prefix file carries a mark only its own key makes; one without can be checked only by its values.
+    marked = _prefix_marks(key, None)[0] in listed
+    if not marked and os.path.lexists(_prefix_file()):
+        raise AttributeFailed(EXIT_KEY, "the key does not match the vault hash list")
+    rows = _rows(path)
+    _config, passes = _pattern_passes()
+
+    try:
+        items = _vault_items()
+    except BuildFailed as exc:
+        why = str(exc)
+    if why is not None:
+        raise AttributeFailed(EXIT_VAULT, why)
+    words = dictionary_words()
+    owned = []  # (item, the hashes of its values)
+    values: Dict[str, str] = {}
+    always, by_cue = set(), set()
+    for it in items:
+        mine = set()
+        for v, kind in secret_fields([it], words):
+            h = vault_hash(key, v)
+            mine.add(h)
+            values[h] = v
+            (by_cue if context_only(v, kind, words) else always).add(h)
+        if mine:
+            owned.append((it, mine))
+    if not values:
+        raise AttributeFailed(EXIT_VAULT, "the vault answered no secret field")
+    by_cue -= always  # as build() lists them: strong for one item is strong for all
+    missing = len(values.keys() - listed)
+    if not marked and missing == len(values):
+        raise AttributeFailed(EXIT_KEY, "the key does not match the vault hash list")
+
+    lengths = _prefix_lengths((values[h] for h in always), key)
+    prefixes = {p: tuple(sorted(ns)) for p, ns in lengths.items()}
+    whole = _RecordingPass(key, frozenset(always), frozenset(by_cue), prefixes)
+    counts: Dict[int, int] = {}
+    own_pass: Dict[int, _HashPass] = {}
+    matched_rows = 0
+    for texts in rows:
+        met = _hashes_met(whole, texts)
+        before = sum(counts.values())
+        for n, (_it, mine) in enumerate(owned):
+            if met.isdisjoint(mine):
+                continue
+            # Met is not yet a match (an ordinary word needs its cue): the item's own values decide, in the same pass.
+            if n not in own_pass:
+                own_pass[n] = _HashPass(
+                    key, frozenset(mine & always), frozenset(mine & by_cue), prefixes
+                )
+            if any(own_pass[n].spans(t) for t in texts):
+                counts[n] = counts.get(n, 0) + 1
+        matched_rows += sum(counts.values()) > before
+
+    found = []
+    name_passes = [*passes, (whole, [])]
+    whole.met = set()
+    for n, count in counts.items():
+        it = owned[n][0]
+        raw_id = it.get("id")
+        shown_id = raw_id if isinstance(raw_id, str) and _ITEM_ID.fullmatch(raw_id) else "<no id>"
+        found.append(
+            (shown_id, _shown_name(it.get("name"), name_passes, set(values.values())), count)
+        )
+    found.sort(key=lambda f: (-f[2], f[0]))
+    return (
+        [f"{i}\t{name}\t{count}" for i, name, count in found],
+        f"{len(found)} items match, in {matched_rows} of {len(rows)} rows"
+        + (f"; {missing} vault values are not on the list yet (run build)" if missing else ""),
+    )
+
+
+def attribute(path: str) -> int:
+    """Print the vault items whose values occur in the rows of the JSONL file ``path``, one line each: id, TAB, name,
+    TAB, number of rows (most first). The exit codes are in the module docstring; nothing is printed on stdout until
+    every row has been judged."""
+    try:
+        lines, summary = _attribute(path)
+        sys.stdout.write("".join(ln + "\n" for ln in lines))
+        sys.stdout.flush()
+        code = 0
+    except AttributeFailed as exc:
+        summary, code = str(exc), exc.code
+    except Exception as exc:  # noqa: BLE001 -- fail closed; its type only, its text may hold a value
+        summary, code = f"failed ({type(exc).__name__})", EXIT_OTHER
+    print(f"vault_hashes attribute: {summary}", file=sys.stderr)
+    return code
+
+
 def diff() -> int:
     """Report-only: how far the list on disk is from the vault now, as counts. It never writes, replaces or
     creates the list, its key or a temp file of either, and never makes a key (a list with no key, or no list,
@@ -772,7 +1005,10 @@ def _guarded(fn, what: str) -> int:
         return EXIT_FAILED
 
 
-USAGE = "usage: python -m mempalace.vault_hashes build | refresh | diff | status [--max-age HOURS]"
+USAGE = (
+    "usage: python -m mempalace.vault_hashes build | refresh | diff | status [--max-age HOURS] "
+    "| attribute ROWS.jsonl"
+)
 
 
 def main(argv: List[str]) -> int:
@@ -791,6 +1027,8 @@ def main(argv: List[str]) -> int:
             hours = -1.0
         if 0 < hours < float("inf"):  # NaN fails both comparisons
             return status(hours)
+    if len(argv) == 2 and argv[0] == "attribute":
+        return attribute(argv[1])
     print(USAGE, file=sys.stderr)
     return 22
 
