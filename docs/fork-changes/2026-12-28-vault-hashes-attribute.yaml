@@ -1,0 +1,29 @@
+seq: 272
+id: vault-hashes-attribute
+date: '2026-12-28'
+bucket: Added
+commit: b68d27bc
+area: Security
+summary: '`vault_hashes attribute` names the vault items whose values occur in a file of drawer rows'
+body: |
+  `python -m mempalace.vault_hashes attribute ROWS.jsonl` reads drawer rows,
+  one JSON object per line, and prints one line per matching vault item: item
+  id, item name, number of rows. It takes the same fields of each item as
+  `build` and matches with the redactor's own hash pass, under the list's key.
+
+  No value, hash, field name or row text is printed. A name that itself holds
+  a secret is printed as `<name withheld>`. Nothing is written. Each kind of
+  failure has its own exit code (2 the vault, 3 the file, 4 the list or key,
+  5 anything else), and prints no item line.
+
+  Limits:
+
+  - It matches what the hash pass matches. A value with a space, a quote or a
+    comma in it, or one spelled another way (URL-encoded, base64), is not
+    found.
+  - It reads the vault as it is now: a value that was replaced is found only
+    while the item's password history holds it.
+tests: tests/test_vault_hashes_attribute.py
+files:
+- mempalace/vault_hashes.py
+- mempalace/redact.py
