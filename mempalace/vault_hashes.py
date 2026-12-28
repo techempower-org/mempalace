@@ -707,12 +707,8 @@ def refresh() -> int:
 EXIT_STALE = 1
 
 
-EXIT_VAULT, EXIT_ROWS, EXIT_KEY, EXIT_OTHER = (
-    2,
-    3,
-    4,
-    5,
-)  # attribute(); the module docstring lists them
+# attribute()'s exit codes; the module docstring lists them.
+EXIT_VAULT, EXIT_ROWS, EXIT_KEY, EXIT_OTHER = 2, 3, 4, 5
 _NAME_WITHHELD = "<name withheld>"
 _ITEM_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 

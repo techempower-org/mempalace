@@ -25,6 +25,7 @@ PASSWORD = "maple" + "Harbor" + "77"
 HIDDEN = "quartz" + "Lantern" + "91x"
 NOTE = "cobalt" + "Meadow" + "58"
 SHORT = "zq7" + "vk2"
+MARKED = "zq" + "!7vk2"
 OTHER = "violet" + "Anchor" + "36"
 AWS_SHAPED = "AKIA" + "QX7ZB2MN" + "4LKD9TRW"
 FIELD = "rotor api secret"
@@ -65,7 +66,7 @@ class Lab:
         self.capfd, self.vault = capfd, tmp_path / "vault"
         self.cfg = tmp_path / "home" / ".mempalace"
         self.file = tmp_path / "rows.jsonl"
-        self.secret = {PASSWORD, HIDDEN, NOTE, SHORT, OTHER, AWS_SHAPED, FIELD, ROW_TEXT}
+        self.secret = {PASSWORD, HIDDEN, NOTE, SHORT, MARKED, OTHER, AWS_SHAPED, FIELD, ROW_TEXT}
         self.vault.mkdir()
         self.items()
 
@@ -187,9 +188,10 @@ def test_rows_are_counted_not_occurrences_and_shared_values_name_every_item(lab)
 
 def test_a_value_hidden_behind_a_longer_match_is_still_named(lab):
     # The matcher stops at the first of "v." and "v" that is listed, so one pass over the row meets only the first.
-    a, b = item(1, "Dotted", SHORT + "."), item(2, "Plain", SHORT)
+    # The "!" keeps v out of the cut that takes words alone, which would meet it anyway.
+    a, b = item(1, "Dotted", MARKED + "."), item(2, "Plain", MARKED)
     lab.build(a, b)
-    lab.rows(row(f"is {SHORT}."))
+    lab.rows(row(f"is {MARKED}."))
     assert lab.run()[:2] == (0, line(a, 1) + line(b, 1))
 
 
