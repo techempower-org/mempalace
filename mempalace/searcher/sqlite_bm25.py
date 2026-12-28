@@ -746,6 +746,18 @@ def _bm25_only_via_postgres(
     }
 
 
+# kg_triple_worker writes a RELATION's source as "drawer:<stored drawer id>"
+# (issue 768); an explicit kg add may store a plain id or a file path.
+_GRAPH_DRAWER_SOURCE_PREFIX = "drawer:"
+
+
+def _graph_source_drawer_id(source: str) -> str:
+    """The drawer id a RELATION ``r.source`` names: ``drawer:<id>`` -> ``<id>``; any other value unchanged."""
+    if source.startswith(_GRAPH_DRAWER_SOURCE_PREFIX):
+        return source[len(_GRAPH_DRAWER_SOURCE_PREFIX) :]
+    return source
+
+
 def _graph_expand_from_seeds(
     seed_drawer_ids: list[str],
     dsn: str,
@@ -788,10 +800,16 @@ def _graph_expand_from_seeds(
     def _esc(s: str) -> str:
         return s.replace("\\", "\\\\").replace("'", "\\'")
 
-    seeds = [s for s in seed_drawer_ids if isinstance(s, str)][:20]
+    # Check seed ids before building the clause: one with "$" is skipped.
+    seeds = [s for s in seed_drawer_ids if isinstance(s, str) and "$" not in s][:20]
+    skipped = sum(1 for s in seed_drawer_ids if isinstance(s, str) and "$" in s)
+    if skipped:
+        logger.debug("graph expansion: skipped %d seed id(s)", skipped)
     if not seeds:
         return []
-    seeds_clause = "[" + ", ".join(f"'{_esc(s)}'" for s in seeds) + "]"
+    # Match the worker's "drawer:<id>" sources and a plain stored id.
+    seed_sources = [_GRAPH_DRAWER_SOURCE_PREFIX + s for s in seeds] + seeds
+    seeds_clause = "[" + ", ".join(f"'{_esc(s)}'" for s in seed_sources) + "]"
 
     # Issue #291: AGE compiles bidirectional ``-[r:RELATION]-`` to an
     # OR-of-AND join filter that postgres can't hash — falls back to a
@@ -841,7 +859,9 @@ def _graph_expand_from_seeds(
                         raw = str(name_agtype)
                         if raw.startswith('"') and raw.endswith('"'):
                             raw = raw[1:-1]
-                        entities_set.add(raw)
+                        # The seed ids' check, for the names of the second query.
+                        if "$" not in raw:
+                            entities_set.add(raw)
                 entities = list(entities_set)[:max_entities]
 
                 # For each entity, find drawers mentioning it (via their
@@ -864,8 +884,10 @@ def _graph_expand_from_seeds(
                         raw = str(source_agtype)
                         if raw.startswith('"') and raw.endswith('"'):
                             raw = raw[1:-1]
-                        if raw and raw != "null" and raw not in seeds:
-                            expanded_drawers.add(raw)
+                        if raw and raw != "null":
+                            drawer_id = _graph_source_drawer_id(raw)
+                            if drawer_id and drawer_id not in seeds:
+                                expanded_drawers.add(drawer_id)
     except Exception:
         logger.debug("_graph_expand_from_seeds failed", exc_info=True)
         return []
@@ -953,8 +975,8 @@ def _graph_expand_from_entities(
                                 raw = str(source_agtype)
                                 if raw.startswith('"') and raw.endswith('"'):
                                     raw = raw[1:-1]
-                                if raw and raw != "null":
-                                    expanded_drawers.add(raw)
+                                if raw and raw != "null" and _graph_source_drawer_id(raw):
+                                    expanded_drawers.add(_graph_source_drawer_id(raw))
                     except Exception:
                         continue  # bad regex / missing entity / timeout — keep going
     except Exception:
