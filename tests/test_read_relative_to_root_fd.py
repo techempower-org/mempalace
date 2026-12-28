@@ -95,3 +95,48 @@ def test_no_descriptor_is_left_open(tmp_path, monkeypatch):
     miner._read_text_no_follow(root / "sub" / "deeper" / "note.md", root)
     if before is not None:
         assert len(os.listdir("/proc/self/fd")) == before
+
+
+INSIDE = "".join(f"inside line {i} of the project note\n" for i in range(40))
+OUTSIDE = "".join(f"outside line {i} not under the root\n" for i in range(40))
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_mine_opens_each_file_relative_to_the_root_at_any_worker_count(
+    tmp_path, monkeypatch, workers
+):
+    """``mine`` reads through the same root-fd open with one worker and with two: the parallel prepare
+    path relies on it (#839). After the root check answers for the nested note, its directory becomes a
+    link to a directory outside the project; the note is then not read, and nothing outside is stored."""
+    import chromadb
+
+    root = tmp_path / "proj"
+    (root / "sub" / "deeper").mkdir(parents=True)
+    (root / "top.md").write_text(INSIDE.replace("inside", "top"), encoding="utf-8")
+    note = root / "sub" / "deeper" / "note.md"
+    note.write_text(INSIDE, encoding="utf-8")
+    other = tmp_path / "other"
+    (other / "deeper").mkdir(parents=True)
+    (other / "deeper" / "note.md").write_text(OUTSIDE, encoding="utf-8")
+    palace = tmp_path / "palace"
+
+    real = miner._path_within_root
+    replaced = []
+
+    def check(path, at_root):
+        ok = real(path, at_root)
+        if not replaced and Path(path).name == "note.md":
+            replaced.append(True)
+            sub = root / "sub"
+            sub.rename(root / "sub.moved")
+            sub.symlink_to(other, target_is_directory=True)
+        return ok
+
+    monkeypatch.setattr(miner, "_path_within_root", check)
+    miner.mine(str(root), str(palace), workers=workers)
+
+    assert replaced, f"workers={workers}: the read of the note never ran the root check"
+    got = chromadb.PersistentClient(path=str(palace)).get_collection("mempalace_drawers").get()
+    text = "\n".join(got["documents"])
+    assert "top line 0" in text  # the mine ran
+    assert "outside line" not in text
