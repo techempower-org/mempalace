@@ -252,6 +252,16 @@ The value a write stores for metadata ``key`` (row c06dd30a): a path the boundar
 file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
 reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815).
 
+### `fits_stored_form`
+
+```python
+def fits_stored_form(value: str, stored: str) -> bool
+```
+
+True when ``stored`` holds redaction placeholders and is ``value`` with some text in the place of each: what an
+earlier write, under another vault list, may have stored for ``value``. Not proof on its own: two paths can fit
+one stored form.
+
 ### `redact_metadatas`
 
 ```python

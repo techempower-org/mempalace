@@ -1357,3 +1357,22 @@ def test_a_row_with_another_files_key_is_still_a_collision(_config, monkeypatch)
     row = {**_stored_before(_config, monkeypatch, False), "source_key": "0" * 64}
     with pytest.raises(CollisionError):
         assert_no_collisions([("d1", {"source_file": OLD_PATH, "chunk_index": 0})], _Rows(d1=row))
+
+
+@pytest.mark.parametrize(
+    "value, stored, fits",
+    [
+        ("/a/x.md", f"/a/{GONE}.md", True),
+        ("/a/xy", f"/a/{GONE}{GONE}", True),
+        ("/a/x-b-y", f"/a/{GONE}-b-{GONE}", True),
+        ("/a/x", f"/a/{GONE}{GONE}", False),  # one character for two placeholders
+        ("/a/-b-y", f"/a/{GONE}-b-{GONE}", False),
+        ("/a/x-b-", f"/a/{GONE}-b-{GONE}", False),
+        ("/a/x-c-y", f"/a/{GONE}-b-{GONE}", False),
+        ("/z/x.md", f"/a/{GONE}.md", False),
+        ("/a/x.txt", f"/a/{GONE}.md", False),
+        ("/a/x.md", "/a/x.md", False),  # no placeholder: the plain comparison's case
+    ],
+)
+def test_a_value_fits_a_stored_form_around_its_placeholders(value, stored, fits):
+    assert R.fits_stored_form(value, stored) is fits

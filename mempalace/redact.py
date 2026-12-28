@@ -3976,6 +3976,23 @@ def stored_identity(key: str, value: str) -> str:
     return _redact_metadata({key: value})[key]
 
 
+def fits_stored_form(value: str, stored: str) -> bool:
+    """True when ``stored`` holds redaction placeholders and is ``value`` with some text in the place of each: what an
+    earlier write, under another vault list, may have stored for ``value``. Not proof on its own: two paths can fit
+    one stored form."""
+    segments = _PLACEHOLDER_RX.split(stored)
+    first, last = segments[0], segments[-1]
+    if len(segments) < 2 or not value.startswith(first):
+        return False
+    at = len(first)
+    for segment in segments[1:-1]:
+        at = value.find(segment, at + 1)  # a placeholder stands for one character or more
+        if at < 0:
+            return False
+        at += len(segment)
+    return value.endswith(last) and at < len(value) - len(last)
+
+
 def redact_metadatas(metadatas):
     """Metadata as a write passes it (a list of dicts, one dict, or None), its string values
     redacted. The caller's dicts are never changed in place."""

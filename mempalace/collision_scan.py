@@ -25,6 +25,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from .ids import source_key
+
 
 class CollisionError(Exception):
     """Raised by :func:`assert_no_collisions` when the pre-mining scan
@@ -59,6 +61,24 @@ def _metadata_key(meta: dict) -> tuple:
     return (source_file, chunk_index)
 
 
+def _same_chunk(new: dict, row: dict) -> bool:
+    """Whether ``row``, stored under the id ``new`` has, is the same chunk of the same file although the two stored
+    forms differ: the vault list changed since the row was written, so its path was redacted then and is not now.
+
+    The row's ``source_key`` decides. A row written before that key existed is the same file when the path fits its
+    stored form around the placeholders; its id, a hash of the real path, already matched."""
+    path, stored = new.get("source_file"), row.get("source_file")
+    if not (isinstance(path, str) and isinstance(stored, str)):
+        return False
+    if new.get("chunk_index") != row.get("chunk_index"):
+        return False
+    if row.get("source_key"):
+        return row["source_key"] == source_key(path)
+    from .redact import fits_stored_form
+
+    return fits_stored_form(path, stored)
+
+
 def assert_no_collisions(
     proposed: list[tuple[str, dict]],
     collection,
@@ -86,8 +106,10 @@ def assert_no_collisions(
     # Using a set collapses duplicate-metadata cases (same chunk twice
     # in the batch) without flagging them as collisions.
     incoming: dict[str, set[tuple]] = defaultdict(set)
+    metas: dict[str, dict] = {}
     for drawer_id, meta in proposed:
         incoming[drawer_id].add(_metadata_key(meta))
+        metas[drawer_id] = meta
 
     # Query existing rows for any incoming id. ChromaDB's get(ids=...)
     # returns only the rows whose ids are present; missing ids are
@@ -101,7 +123,8 @@ def assert_no_collisions(
     # a drawer_id whose incoming + existing metadata key tuples are not
     # all the same.
     for drawer_id, meta in zip(existing_ids, existing_metas):
-        incoming[drawer_id].add(_metadata_key(meta or {}))
+        if not _same_chunk(metas[drawer_id], meta or {}):
+            incoming[drawer_id].add(_metadata_key(meta or {}))
 
     collisions = {did: keys for did, keys in incoming.items() if len(keys) > 1}
     if collisions:
