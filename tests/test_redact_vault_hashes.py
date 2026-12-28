@@ -1180,7 +1180,7 @@ FAR = (
     ]
     + [w + FAR for w in ("wifi", "wiFi", "WLAN", "network", "db.password", "my_token")]
     + [w + "For" + "x" * 60 for w in ("dbApiKey", "myURLToken", "homeWifi", "userAuth", "dbCreds")]
-    + ["the door code is", "home wifi", "ssid is"],
+    + ["the door code is", "home wifi", "ssid is", "userPASSCODE" + FAR],
 )
 def test_a_cue_anywhere_in_a_long_metadata_key_still_cues_its_value(_config, monkeypatch, key):
     _free_short_digits(_config, monkeypatch)

@@ -3783,20 +3783,34 @@ _ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its 
 # no window and no prefix; without it, such a value was kept under "password", because a value is redacted without
 # its key. Over-redaction there is the safe direction. Document text keeps the cue rule (only right after a cue).
 # Names a key may carry beyond the document cue set (Oracle round 1 on #728): passcode, pinCode, otp, cvv, pins, passwords,
-# mypin. The key is split into segments at separators and at camelCase humps, so "pinCode" is "pin" + "Code" and "userPasscode"
-# is "user" + "Passcode"; a segment is a credential name only whole ("code", "login", "pinned", "compass" are not).
+# mypin. A word of the key is a credential name only whole ("code", "login", "pinned", "compass" are not). The words are
+# read in three ways, each one pass over the key: a whole run of letters and digits ("wiFi", "PASSWORD"), the run split
+# where a capital follows a lower-case letter or a digit ("userPASSCODE"), and every camelCase hump ("myURLToken").
+# The cue pattern itself looks only at the key's last _HASH_CUE_WINDOW characters, for a phrase no single word says
+# ("the door code is"): over a whole key it was quadratic, and cubic in a key of cue words (CodeRabbit on #728). Every
+# key it named is still named, at any length; a cue word that does not end the key ("key points") now names one too.
 _CRED_KEY_SEGMENT = re.compile(
-    r"(?:my)?(?:pass(?:codes?|words?|wds?|phrases?)?|pwd|pw|psk|pins?|pincodes?|otp|cvv2?|cvc2?|secrets?|tokens?)\Z"
+    r"(?:my)?(?:pass(?:codes?|words?|wds?|phrases?)?|pwd|pw|psk|pins?|pincodes?|otp|cvv2?|cvc2?|secrets?|tokens?"
+    r"|(?:api|private)?key|creds?|credentials?|auth|ssid|wifi|wlan|network)\Z"
 )
-_CRED_KEY_SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+_CRED_KEY_WORDS = (
+    re.compile(r"[A-Za-z0-9]+"),
+    re.compile(r"(?:[A-Z]+[a-z0-9]*|[a-z0-9]+)"),
+    re.compile(r"[A-Z]?[a-z0-9]+"),
+)
 
 
 def _credential_key(key) -> bool:
     if not isinstance(key, str):
         return False
-    if _HASH_CRED_CUE.search(key + ": ") is not None:
+    text = key + ": "
+    if _HASH_CRED_CUE.search(text, max(0, len(text) - _HASH_CUE_WINDOW)) is not None:
         return True
-    return any(_CRED_KEY_SEGMENT.match(seg.lower()) for seg in _CRED_KEY_SPLIT.split(key) if seg)
+    return any(
+        _CRED_KEY_SEGMENT.match(word.group(0).lower())
+        for words in _CRED_KEY_WORDS
+        for word in words.finditer(key)
+    )
 
 
 def _redact_value(
@@ -3909,8 +3923,8 @@ def _typed_value(key, value) -> bool:
     """A top-level metadata value of a typed shape (see above): kept out of the vault-hash pass only."""
     if not isinstance(key, str) or not isinstance(value, str):
         return False
-    if key == "content_hash":
-        return bool(_CONTENT_HASHES.fullmatch(value))
+    if key == "content_hash" and _CONTENT_HASHES.fullmatch(value):
+        return True
     return _is_timestamp(value)
 
 
