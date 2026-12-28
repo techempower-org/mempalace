@@ -1,15 +1,15 @@
-"""Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
+"""Build the vault hash list that ``mempalace.redact`` checks every write against.
 
     python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
-(report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
+(report-only) or ``build`` every 3 h. The daemon needs no reload: ``redact.patterns()`` re-reads the
 list whenever its inode, mtime, ctime or size changes.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
-seed, every hidden custom field (less one the item declares "palace-public") and every text field under a secret label, a card's number and code, an identity's
+seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
@@ -69,7 +69,7 @@ from .redact import (
 _SECRET_FIELD_TYPES = {1}  # Bitwarden custom field type 1 = hidden
 _TEXT_FIELD_TYPE = 0  # a plain text custom field: listed only under a secret label (secret_label)
 
-# Labels a vault gives a code shown once, beyond the redactor's key names (Flow 868b38ff: realmwatch's confirmed
+# Labels a vault gives a code shown once, beyond the redactor's key names (realmwatch's confirmed
 # leaks held values under text fields named "api_key" and "security_code" that the list did not cover). A label can
 # PROMOTE a text field; it never demotes a value (secret_fields' docstring). The code word must END the label, as the
 # redactor's own key-name rule requires: "Recovery codes" names the secret, "Recovery codes help URL" only mentions
@@ -116,10 +116,15 @@ _SLUG_WORD_MIN = 4
 #   accepted limit, since such a string is published by design;
 # - or when the item's owner declares it public: a plain text custom field named "palace-public" listing values
 #   (whitespace or comma separated) leaves exactly those out of that item's note tokens and its hidden custom fields
-#   (one whose value, trimmed, equals a declared value: an SSID kept next to its PSK, 2026-12-18), and nothing else
-#   (a login password, its history, a TOTP seed, a card, an identity number or a secret-labelled text field equal to
-#   one is still listed). For port names, fingerprints, network names and any public value with no checkable
-#   encoding.
+#   (one whose value, trimmed, equals a declared value: an SSID kept next to its PSK, 2026-12-18), a login item's
+#   (type 1) password that, trimmed, is a whole 8-4-4-4-12 hex UUID equal to a declared value (an id stored as a
+#   password, Sen 2026-12-26, Flow e22be5bf), and nothing else (any other login password, a password's history, a
+#   TOTP seed, a card, an identity number or a secret-labelled text field equal to one is still listed; a
+#   declaration in a hidden field declares nothing). For port names, fingerprints, network names and any public
+#   value with no checkable encoding.
+# A whole item is left out when its name starts with "RETIRED-" or "REVOKED-" (case-insensitive, after leading
+# whitespace; Sen 2026-12-26 17:3x): its values are dead, not leaks, and listing them only redacts history that
+# mentions them. The prefix must start the name: "Retiredness notes" or "api RETIRED-x" lists as usual.
 _NKEY = re.compile(r"[NCOAUX][A-Z2-7]{55}")
 _NKEY_PUBLIC_PREFIX = {13 << 3, 2 << 3, 14 << 3, 0, 20 << 3, 23 << 3}  # N C O A U X
 _AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
@@ -184,6 +189,27 @@ def _age_recipient(s: str) -> bool:
 def _public_value(s: str) -> bool:
     """Whether a note token is a public key encoding that checks (see the block above)."""
     return _nkey_public(s) or _age_recipient(s)
+
+
+_DEAD_PREFIXES = ("retired-", "revoked-")
+
+
+def _dead_item(name: Any) -> bool:
+    """An item whose name starts with RETIRED- or REVOKED- (see the block above): it contributes no values."""
+    return isinstance(name, str) and name.lstrip().lower().startswith(_DEAD_PREFIXES)
+
+
+_LOGIN_ITEM_TYPE = 1  # Bitwarden item type 1 = login
+
+
+def _declared_uuid_password(item: dict, password: Any, declared: frozenset) -> bool:
+    """A login item's password that is, trimmed, a whole UUID listed in the item's palace-public field."""
+    if type(item.get("type")) is not int or item["type"] != _LOGIN_ITEM_TYPE:
+        return False
+    if not isinstance(password, str):
+        return False
+    p = password.strip()
+    return bool(_UUID.fullmatch(p)) and p in declared
 
 
 def _declared_public(fields: Any) -> frozenset:
@@ -307,19 +333,23 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
                     out.append((s, kind))
 
     for it in items:
-        if not isinstance(it, dict):
+        if not isinstance(it, dict) or _dead_item(it.get("name")):
             continue
+        fields = it.get("fields")
+        declared = _declared_public(fields)
         login = it.get("login") or {}
         if isinstance(login, dict):
-            add(login.get("password"))
+            password = login.get("password")
+            # A login item's UUID password the owner declares public is left out (block above); its history and
+            # TOTP are not.
+            if not _declared_uuid_password(it, password, declared):
+                add(password)
             add(login.get("totp"), FIXED)
         # A rotated password is still a secret: it sits in old transcripts and mail, and may be reused elsewhere.
         history = it.get("passwordHistory")
         for h in history if isinstance(history, list) else []:
             if isinstance(h, dict):
                 add(h.get("password"))
-        fields = it.get("fields")
-        declared = _declared_public(fields)
         for f in fields if isinstance(fields, list) else []:
             if not isinstance(f, dict) or type(f.get("type")) is not int:
                 continue
@@ -468,7 +498,7 @@ def _cli(args: List[str], what: str) -> bytes:
 
 def _vault_items() -> List[Any]:
     # The CLI lists its LOCAL copy, which changes only on an unlock or a sync: without this sync, an item added
-    # in the vault after that copy was taken is never hashed, however often the list is rebuilt (Flow 4186c47c).
+    # in the vault after that copy was taken is never hashed, however often the list is rebuilt.
     _cli(["sync"], "sync ")
     out = _cli(["list", "items"], "")
     try:
