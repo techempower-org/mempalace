@@ -144,3 +144,21 @@ def test_a_short_fast_list_still_falls_back_as_before():
     out, _ = _auto(post, fast=_fast(1), args=_args(budget_ms=9000))
     assert post.bodies[0]["limit"] < 30 and post.bodies[0]["budget_ms"] == 9000
     assert out["source"] == "hybrid (auto-fallback from bm25-fast)"
+
+
+def test_hybrids_warnings_reach_the_fast_list_that_is_kept():
+    """CodeRabbit on #763 (5063740251): with nothing curated on hybrid the fast list was returned without them."""
+    fast = _fast()
+    fast["warnings"] = ["fast said this"]
+
+    def post(path, body):
+        return {"results": _hits(30), "warnings": ["graph arm skipped: over budget"]}
+
+    out, _ = _auto(post, fast=fast)
+    assert out is fast and out["source"] == "bm25-fast" and len(out["results"]) == 3
+    assert out["warnings"] == ["fast said this", "graph arm skipped: over budget"]
+
+
+def test_no_warnings_field_is_added_when_hybrid_had_none():
+    out, _ = _auto(_Recorder(_hits(30)))
+    assert "warnings" not in out
