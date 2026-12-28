@@ -3,7 +3,31 @@ if __name__ != "mempalace.cli":
     raise ImportError(f"{__name__} is an implementation fragment; import mempalace.cli")
 
 
+def _name_the_query_the_daemon_searched(data, sent: str) -> None:
+    """The daemon's tool sanitizes the CLI's cleaned query again, and a second pass can change it.
+    Then the CLI's own notice names a query that was not searched: say which one was, on stderr."""
+    report = data.get("sanitizer") if isinstance(data, dict) else None
+    searched = report.get("clean_query") if isinstance(report, dict) else None
+    if isinstance(searched, str) and searched != sent:
+        print(f"The daemon sanitized the query again; it searched for: {searched}", file=sys.stderr)
+
+
 def cmd_search(args):
+    from ..query_sanitizer import sanitize_query, sanitizer_report
+
+    # Every search path sanitizes the same way the MCP tool does: the daemon
+    # route and the local route below both search the cleaned query.
+    # The cleaned query is searched whether or not the sanitizer has anything to report (a query
+    # that differs only in edge whitespace has no report, and is still searched trimmed).
+    sanitized = sanitize_query(args.query)
+    args.query = sanitized["clean_query"]
+    report = sanitizer_report(sanitized)
+    if report:
+        print(
+            f"Query sanitized ({report['method']}): {report['original_length']} -> "
+            f"{report['clean_length']} chars; searching for: {args.query}",
+            file=sys.stderr,
+        )
     fmt = _resolve_search_format(args)
     want_json = fmt == "json"
     n_results = _resolve_search_limit(args)
@@ -60,6 +84,7 @@ def cmd_search(args):
             # `error`+`source` with no `code` — the one search-shaped site #536
             # did not reach.
             _fail_daemon(e, want_json, route=f"search/{search_mode}", query=args.query)
+        _name_the_query_the_daemon_searched(data, args.query)
         _drop_search_exhaust(drop_exhaust, data, n_results, quiet=quiet)
         if want_json:
             data.setdefault("query", args.query)

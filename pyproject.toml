@@ -76,6 +76,7 @@ Repository = "https://github.com/MemPalace/mempalace"
 mempalace = "mempalace.cli:main"
 mempalace-mcp = "mempalace.mcp_proxy:main"
 mempalace-kg-extract = "mempalace.kg_triple_worker:cli_main"
+mempalace-kg-gateway = "mempalace.kg_gateway_runner:cli_main"
 mempalace-light-mcp = "mempalace.mcp_light_server:main"
 
 [project.entry-points."mempalace.backends"]

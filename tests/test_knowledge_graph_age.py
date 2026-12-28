@@ -958,6 +958,49 @@ def test_delete_drawers_gives_up_after_its_lock_timeout_and_deletes_nothing(monk
 
 
 @pgmark
+def test_kg_setup_does_not_wait_for_a_writer_to_build_the_drawer_index():
+    """#556 with real locks. The index is missing on every new graph until the first KG setup after the first
+    drawer. A writer that held Drawer past the statement limit made that setup fail."""
+    import time
+
+    import psycopg
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE, dsn_with_statement_timeout
+
+    def index(conn):
+        sql = "SELECT count(*) FROM pg_indexes WHERE schemaname = %s AND indexname = 'drawer_id_unique'"
+        return conn.execute(sql, (KnowledgeGraphAGE.GRAPH_NAME,)).fetchone()[0]
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    writer = watch = late = None
+    try:
+        _one_drawer_with_an_edge(kg)
+        watch = psycopg.connect(POSTGRES_DSN, autocommit=True)
+        watch.execute('DROP INDEX IF EXISTS mempalace_kg."drawer_id_unique"')
+        writer = psycopg.connect(POSTGRES_DSN)
+        writer.execute(
+            'LOCK TABLE mempalace_kg."Drawer" IN ROW EXCLUSIVE MODE'
+        )  # any open Drawer write holds it
+
+        start = time.monotonic()
+        late = KnowledgeGraphAGE(dsn=dsn_with_statement_timeout(POSTGRES_DSN, 6000))
+        assert time.monotonic() - start < 5
+        assert index(watch) == 0  # skipped, not built
+        assert (
+            _cypher_count(late, "MATCH (d:Drawer {id: 'd1'})") == 1
+        )  # and its connection is usable
+        late._conn.rollback()
+
+        writer.rollback()
+        KnowledgeGraphAGE(dsn=POSTGRES_DSN).close()
+        assert index(watch) == 1  # the next setup builds it
+    finally:
+        for conn in (writer, watch, late, kg):
+            if conn is not None:
+                conn.close()
+
+
+@pgmark
 def test_delete_drawers_without_commit_is_undone_by_a_rollback():
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
 

@@ -1172,25 +1172,19 @@ class PostgresCollection(BaseCollection):
         if not clauses:
             return
         cur = self._cursor()
-        # Resolve the doomed ids BEFORE the DELETE so the delete-through
-        # hook can propagate them to AGE. For id-only deletes this is just
-        # ``ids``; for where-based deletes we have to query first because
-        # the predicate refers to rows that won't exist post-DELETE.
-        deleted_ids = list(ids) if ids else None
-        if deleted_ids is None:
-            cur.execute(
-                self._sql.SQL("SELECT id FROM {} WHERE {}").format(
-                    self._table_id, self._sql.SQL(" AND ").join(clauses)
-                ),
-                params,
-            )
-            deleted_ids = [row[0] for row in cur.fetchall()]
+        # The delete-through hook gets the ids that went. An id-only delete passes
+        # its ids as given: a row already gone can still have a graph node. With a
+        # condition the DELETE itself says which rows it took, so a row the
+        # condition spared keeps its node.
         cur.execute(
-            self._sql.SQL("DELETE FROM {} WHERE {}").format(
-                self._table_id, self._sql.SQL(" AND ").join(clauses)
+            self._sql.SQL("DELETE FROM {} WHERE {}{}").format(
+                self._table_id,
+                self._sql.SQL(" AND ").join(clauses),
+                self._sql.SQL(" RETURNING id" if where else ""),
             ),
             params,
         )
+        deleted_ids = [row[0] for row in cur.fetchall()] if where else list(ids)
 
         # ── KG delete-through (AGE-integration drift prevention) ──
         # Symmetric to the write-through path: if a delete hook is

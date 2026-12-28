@@ -1,0 +1,17 @@
+seq: 252
+id: plugin-hooks-sessionend-once
+date: '2026-12-26'
+bucket: Fixed
+commit: HEAD
+area: Hooks
+summary: The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key
+body: |
+  `.claude-plugin/hooks/hooks.json` declared the same `SessionEnd` block three
+  times. JSON keeps only the last duplicate key, so two copies were dead text
+  that an edit could make disagree with the one that loads. A test now parses
+  the file with a duplicate-key check. (The backfill_age DSN half of this PR
+  landed separately in #724.)
+tests: '1 (tests/test_claude_plugin_hook_config.py)'
+files:
+- .claude-plugin/hooks/hooks.json
+- tests/test_claude_plugin_hook_config.py
