@@ -2,7 +2,7 @@ seq: 270
 id: vault-hashes-refresh-on-revision
 date: '2026-12-27'
 bucket: Fixed
-commit: HEAD
+commit: 1487fca
 area: Security
 summary: the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run
 body: |

@@ -2,9 +2,9 @@ seq: 267
 id: parallel-mine-read-mtime
 date: '2026-12-27'
 bucket: Fixed
-commit: HEAD
+commit: 183a250
 area: Reliability
-summary: "`mine --workers N` no longer loses text appended to a file while it is being mined"
+summary: '`mine --workers N` no longer loses text appended to a file while it is being mined'
 body: |
   Flow 500f0d7a. The parallel mine read a file and took its mtime only after
   chunking it. Text appended in between was stored under the newer mtime
