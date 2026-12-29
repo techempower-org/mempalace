@@ -522,6 +522,32 @@ class TestTheDaemonRouteNeverSaysCurrent:
         code, rows = self._run(payload, [a, b], capsys)
         assert (code, rows) == (2, {"a": "unverified", "b": "never"})
 
+    def test_a_listed_path_of_many_placeholders_is_compared_in_one_pass(self, tmp_path, capsys):
+        """A pattern with a wildcard per placeholder tries every split of the path before it says no."""
+        a = _session(tmp_path / ("a" * 200) / "a.jsonl", "A")
+        stored = str(tmp_path.resolve() / ("[redacted pin]a" * 12) / "other.jsonl")
+        payload = {"sources_by_wing": {"w": {"sources": [{"source_file": stored}]}}}
+        assert self._run(payload, [a], capsys) == (1, {"a": "never"})
+
+    @pytest.mark.parametrize(
+        "stored, path, may",
+        [
+            ("/p/[redacted pin]/a", "/p/1234/a", True),
+            ("/p/[redacted pin]/a", "/p//a", True),  # a placeholder may stand for nothing
+            ("/p/[REDACTED PIN]/a", "/p/1234/a", True),
+            ("/p/[redacted pi", "/p/1234", True),  # cut inside the placeholder
+            ("[redacted x]b[redacted y]", "abc", True),
+            ("/p/[redacted pin]/a", "/q/1234/a", False),
+            ("/p/[redacted pin]/a", "/p/1234/b", False),
+            ("/p/x[redacted pin]x", "/p/x", False),  # the start and the end are not the same letter
+            ("a[redacted x]b[redacted y]c[redacted z]d", "a-c-b-d", False),  # out of order
+            ("a[redacted x]bc[redacted y]cd", "abcd", False),  # the middle and the end overlap
+        ],
+    )
+    def test_the_paths_a_listed_path_may_stand_for(self, stored, path, may):
+        (form,) = cli._mined_status_stored_forms([stored, "/p/plain"])
+        assert cli._mined_status_may_be(form, path) is may
+
     def test_a_daemon_refusal_is_unverified(self, tmp_path, capsys):
         a = _session(tmp_path / "a.jsonl", "A")
         refused = cli.DaemonRequestError("refused credential", status=403)
@@ -600,6 +626,24 @@ def test_a_named_directory_that_cannot_be_read_is_reported(mined, capsys, close_
     assert "cannot be read" in rows["closed"]["reason"]
     code, rows, _ = _run(palace, [sessions], capsys)  # and below a directory that can be
     assert (code, rows["closed"]["state"], rows[done.stem]["state"]) == (2, "unverified", "current")
+
+
+def test_an_error_that_names_no_path_is_reported_under_the_walked_directory(
+    mined, capsys, monkeypatch
+):
+    sessions, palace, done = mined
+    walk = os.walk
+
+    def failing(top, onerror=None, **kwargs):
+        onerror(OSError(5, "Input/output error"))
+        yield from walk(top, onerror=onerror, **kwargs)
+
+    monkeypatch.setattr(os, "walk", failing)
+    code, rows, out = _run(palace, [sessions], capsys)
+    unread = [row for row in out["files"] if row["state"] == "unverified"]
+    assert code == 2 and rows[done.stem]["state"] == "current"
+    assert [row["share_path"] for row in unread] == [str(sessions.resolve())]
+    assert "Input/output error" in unread[0]["reason"]
 
 
 def test_a_zst_beside_a_dangling_link_of_its_name_is_listed(share, capsys):

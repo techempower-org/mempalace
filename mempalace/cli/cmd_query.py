@@ -3469,22 +3469,24 @@ def _mined_status_walk(paths, share_mode: bool) -> tuple:
 
     ``unread`` lists ``(path, error)`` for each directory that could not be
     listed and each session name that could not be looked at: with any, the
-    files are not all there are.
+    files are not all there are. An error that names no path is listed under
+    the directory being walked.
     """
     import stat
+    from functools import partial
 
     found: dict = {}  # one file's identity -> the path to show
     unread: list = []
     identity = os.path.abspath if share_mode else _mined_status_identity
 
-    def _failed(exc):
-        unread.append((str(exc.filename), exc.strerror or str(exc)))
+    def _failed(exc, path):
+        unread.append((str(exc.filename or path), exc.strerror or str(exc)))
 
     def _regular(full):
         try:
             return stat.S_ISREG(os.lstat(full).st_mode)
         except OSError as exc:
-            _failed(exc)
+            _failed(exc, full)
             return False
 
     suffixes = (_MINED_STATUS_SUFFIX, _MINED_STATUS_ZST) if share_mode else (_MINED_STATUS_SUFFIX,)
@@ -3492,7 +3494,7 @@ def _mined_status_walk(paths, share_mode: bool) -> tuple:
         path = Path(raw).expanduser()
         if os.path.isdir(path) and not os.path.islink(path):
             top = os.path.abspath(path) if share_mode else path.resolve()
-            for root, dirs, names in os.walk(top, onerror=_failed):
+            for root, dirs, names in os.walk(top, onerror=partial(_failed, path=top)):
                 dirs.sort()
                 sessions = [name for name in sorted(names) if name.endswith(suffixes)]
                 regular = {name for name in sessions if _regular(os.path.join(root, name))}
@@ -3731,16 +3733,31 @@ def _mined_status_daemon_sources(data):
 
 
 def _mined_status_stored_forms(sources) -> list:
-    """A pattern for each listed path that holds a redaction placeholder: the paths it may stand for."""
+    """For each listed path that holds a redaction placeholder, the pieces of it around the placeholders."""
     import re
 
     from ..redact import holds_redaction
 
-    return [
-        re.compile(".*".join(map(re.escape, re.split(r"(?i)\[redacted[^\]/]*\]?", src))), re.DOTALL)
-        for src in sources
-        if holds_redaction(src)
-    ]
+    return [re.split(r"(?i)\[redacted[^\]/]*\]?", src) for src in sources if holds_redaction(src)]
+
+
+def _mined_status_may_be(pieces, path: str) -> bool:
+    """Whether ``path`` is ``pieces`` in order, with any text, or none, between each two of them.
+
+    The first and last piece are its two ends; each one between is taken at
+    its first place after the one before. One pass, where a pattern with a
+    wildcard per placeholder tries every split of the path.
+    """
+    first, *middle, last = pieces
+    if not (path.startswith(first) and path.endswith(last)):
+        return False
+    at, end = len(first), len(path) - len(last)
+    for piece in middle:
+        at = path.find(piece, at, end)
+        if at < 0:
+            return False
+        at += len(piece)
+    return at <= end
 
 
 def _mined_status_daemon(palace_paths) -> dict:
@@ -3780,7 +3797,7 @@ def _mined_status_daemon(palace_paths) -> dict:
             reason = "the daemon cut its source list; pass --palace for the full verdict"
             verdicts[src] = ("unverified", reason, recorded.get(src), file_mtime)
             continue
-        if any(form.fullmatch(src) for form in stored_forms):
+        if any(_mined_status_may_be(form, src) for form in stored_forms):
             reason = "the daemon lists a redacted path that may be this file; pass --palace for the full verdict"
             verdicts[src] = ("unverified", reason, None, file_mtime)
             continue

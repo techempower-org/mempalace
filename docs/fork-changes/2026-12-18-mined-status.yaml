@@ -33,11 +33,9 @@ body: |
   for this, all off for the miner: seen, strict and by_key. Exit 0
   when every file is current, 1 when any is stale or never, 2 when any is
   unverified, the palace cannot be opened, or on a usage error.
-tests: 49 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
+tests: 52 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
 fork_pr: 732
 files:
 - mempalace/palace/mined.py
 - mempalace/cli/cmd_query.py
 - mempalace/cli/parser.py
-- mempalace/compressed_source.py
-- pyproject.toml
