@@ -15,6 +15,7 @@ import mempalace.convo_miner as convo_miner
 from mempalace.sensitive import (
     SensitiveMarkersUnavailable,
     configured_markers,
+    displaced_private_flags,
     sensitive_chunk_flags,
 )
 
@@ -240,6 +241,97 @@ def test_a_hand_moved_chunk_stays_private_on_every_remine(tmp_path, monkeypatch)
         assert not any("Thursday" in d for d in _docs(palace, "mempalace_drawers"))
         assert any("Thursday" in d for d in _docs(palace, "mempalace_private_drawers"))
     assert any("Soup" in d for d in _docs(palace, "mempalace_drawers"))
+
+
+def _move_by_hand(palace, index, text):
+    """File ``text`` privately under the id of drawer ``index``, as a move by hand made before a
+    re-chunk left it, and take every drawer up to the end of that text out of shared."""
+    from mempalace.palace import PRIVATE_COLLECTION_NAME, get_collection
+
+    shared = get_collection(palace)
+    got = shared.get(include=["documents", "metadatas"])
+    rows = {m["chunk_index"]: (i, m) for i, m in zip(got["ids"], got["metadatas"])}
+    drawer_id, meta = rows[index]
+    get_collection(palace, collection_name=PRIVATE_COLLECTION_NAME).upsert(
+        ids=[drawer_id], documents=[text], metadatas=[meta]
+    )
+    squeezed = "".join(text.split())
+    shared.delete(
+        ids=[i for i, d in zip(got["ids"], got["documents"]) if "".join(d.split()) in squeezed]
+    )
+
+
+def _mine_text(tmp_path, monkeypatch, text):
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path / "config"))
+    convos = tmp_path / "convos"
+    convos.mkdir(exist_ok=True)
+    path = convos / "relay.txt"
+    grown = path.exists()
+    path.write_text(text)
+    if grown:
+        os.utime(path, (os.path.getmtime(path) + 5,) * 2)
+    palace = str(tmp_path / "palace")
+    convo_miner.mine_convos(str(convos), palace, wing="w")
+    return palace
+
+
+def test_private_text_stays_private_when_its_chunk_boundary_moves(tmp_path, monkeypatch):
+    # Filed when a short paragraph was joined with one blank line: 786 + 2 + 12 = 800 fits one
+    # drawer. Joined as written (three line breaks) it is 801, so the note is a drawer of its own.
+    text = "a" * 786 + "\n\n\nprivate_note"
+    palace = _mine_text(tmp_path, monkeypatch, text)
+    _move_by_hand(palace, 0, "a" * 786 + "\n\nprivate_note")
+
+    later = "A later paragraph that is long enough to be a drawer of its own."
+    for extra in ("\n\n" + later, "\n\n" + later + "\n\nAnd " + later):
+        _mine_text(tmp_path, monkeypatch, text + extra)
+        shared = _docs(palace, "mempalace_drawers")
+        assert not any("private_note" in d or "aaaa" in d for d in shared)
+        private = _docs(palace, "mempalace_private_drawers")
+        assert any("private_note" in d for d in private)
+        assert any("aaaa" in d for d in private)
+        assert any(later in d for d in shared)
+
+
+def test_private_text_filed_redacted_is_followed_too(tmp_path, monkeypatch):
+    # The stored copy holds the placeholder, the transcript the value.
+    from mempalace.redact import redact
+
+    token = "ghp_" + "A1b2C3d4E5" * 3 + "F6g7H8"
+    first = "The relay said " + token + " " + "b" * 700
+    old = first + "\n\n" + "short note"
+    assert redact(old) != old
+    text = first + "\n\n\n" + " " * 60 + "short note"
+    palace = _mine_text(tmp_path, monkeypatch, text)
+    _move_by_hand(palace, 0, redact(old))
+
+    _mine_text(tmp_path, monkeypatch, text + "\n\n" + "A later paragraph, long enough for a drawer.")
+    shared = _docs(palace, "mempalace_drawers")
+    assert not any("short note" in d or "relay said" in d for d in shared)
+    assert any("later paragraph" in d for d in shared)
+
+
+def test_displaced_text_marks_each_chunk_that_holds_part_of_it():
+    chunks = ["one two", "three  four", "five six", "seven"]
+    assert displaced_private_flags({"0": "two\n\nthree"}, ["0", "1", "2", "3"], chunks) == [
+        True,
+        True,
+        False,
+        False,
+    ]
+
+
+def test_private_text_still_in_its_own_chunk_marks_no_other():
+    # The same words in another chunk were filed shared on purpose: only a move follows the text.
+    chunks = ["the same words", "the same words", "other"]
+    assert displaced_private_flags({"0": "the same words"}, ["0", "1", "2"], chunks) == [False] * 3
+
+
+def test_private_text_edited_since_is_followed_by_its_long_lines():
+    line = "the appointment moved to Thursday at noon"
+    chunks = ["an unrelated opening", f"edited\n{line}", "ok"]
+    private = {"0": f"original\n{line}\nok"}
+    assert displaced_private_flags(private, ["0", "1", "2"], chunks) == [False, True, False]
 
 
 def test_a_palace_without_a_private_collection_mines_normally(session):

@@ -32,7 +32,7 @@ from __future__ import annotations
 import logging
 import re
 from functools import lru_cache
-from typing import Iterable, List, Sequence, Tuple
+from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -131,3 +131,9 @@ def sensitive_chunk_flags(contents: Iterable[str], extra: Sequence[str] = ()) ->
                 carrying = False
         previous = text
     return flags
+
+
+def displaced_private_flags(
+    private: Mapping[str, Optional[str]], ids: Sequence[str], contents: Sequence[str]
+) -> List[bool]:
+    return [False] * len(contents)
