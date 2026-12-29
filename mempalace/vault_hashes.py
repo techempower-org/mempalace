@@ -1,10 +1,16 @@
 """Build the vault hash list that ``mempalace.redact`` checks every write against.
 
-    python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts, then names
     python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
     python -m mempalace.vault_hashes attribute ROWS.jsonl   # name the vault items whose values occur in the rows
+
+``build`` prints its counts on one line, and on the next the names of the items behind the list's context-only entries
+(below): a JSON array, sorted, each name once. They are the items to give a new password. One that has it already is
+named as long as its password history holds the old one. A name that may hold a secret is counted, not shown, by the
+rule ``attribute`` has for names (next). Of an item nothing but its name is printed: no value, hash, username, URI or
+field name.
 
 ``attribute`` reads a file of drawer rows, one ``{"id", "document", "metadata", ...}`` JSON object per line, and prints
 one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
@@ -14,8 +20,9 @@ writes nothing. No value, hash, field name or row text is printed; counts go to 
 percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
 characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\\uXXXX``, ``\\u{X}``,
 ``\\UXXXXXXXX``, ``\\xXX``, octal, or a backslash before a character. A listed value the vault no longer has
-(replaced, deleted, retired since the build) is known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
-all those ways but other letter case. Not recognised in a name: base64,
+(replaced, deleted, retired since the build) is known by its hash alone: where the hash pass finds it (6+ characters; no space, quote,
+backtick, comma, semicolon, backslash, ``|``, parenthesis, bracket, brace, ``<`` or ``>`` in it), it withholds a name in all those ways but
+other letter case. Not recognised in a name: base64,
 and what ``build`` leaves out (a declared-public value, a RETIRED- or REVOKED- item, an SSH key item's key, a note's
 unlabelled value that is not token-shaped), unless the list still has it. Every row is judged before the first item
 line is printed, so a failure prints none, unless it is the writing of the output that fails (exit 5): part of it may
@@ -50,7 +57,7 @@ The config dir must be a directory only this user can write. The key, 32 random 
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
 one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
 A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
-refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name (but by ``attribute``) and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name (but as said above for ``build`` and ``attribute``) and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
 list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
 or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.<pid>``
 (0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,
@@ -682,7 +689,32 @@ def build() -> int:
         f"{len(cue_hashes)} context-only (ordinary words or short digit runs: rotate those passwords); prefix file: "
         f"{'none' if not marks else f'{prefix_text.count(chr(10)) - 1} prefixes, at most {most} lengths under one'}"
     )
+    # The list is written: names that cannot be made are no failed build.
+    try:
+        names = _context_names(items)
+    except Exception as exc:  # noqa: BLE001 -- its type only, its text may hold a value
+        names = f"unavailable ({type(exc).__name__})"
+    print(f"vault_hashes: names of the context-only items: {names}")
     return 0
+
+
+def _context_names(items: List[Any]) -> str:
+    """The names of the ``items`` behind the context-only entries of the list on disk, as a JSON array in ASCII (no
+    name can end the line or the array, or fail to print), and how many more were withheld (``_shown_name``)."""
+    key, strong, cue = _load_hashes()
+    listed = _HashPass(key, strong, cue, _load_prefixes(key, strong))
+    _config, passes = _pattern_passes()
+    words = dictionary_words()
+    secret, folded = _all_spellings(items, words)
+    names = [
+        _shown_name(it.get("name"), passes, listed, secret, folded)
+        for it in items
+        if any(vault_hash(key, v) in cue for v, _kind in secret_fields([it], words))
+    ]
+    withheld = names.count(_NAME_WITHHELD)
+    return json.dumps(sorted(set(names) - {_NAME_WITHHELD})) + (
+        f"; {withheld} more withheld (the name may hold a secret)" if withheld else ""
+    )
 
 
 # refresh() also rebuilds a list this old with no newer item: an item can appear with an old revision (shared into
@@ -948,6 +980,12 @@ def _name_forms(steps: Iterable[Callable[[str], str]], *texts: str) -> Optional[
     return forms
 
 
+def _all_spellings(items: List[Any], words: frozenset) -> Tuple[Set[str], Set[str]]:
+    """``_shown_name``'s ``secret`` and ``folded`` for the whole vault."""
+    secret = {s for v, _kind in secret_fields(items, words, any_length=True) for s in _spellings(v)}
+    return secret, {f for f in map(_folded, secret) if f}
+
+
 def _shown_name(
     name: Any, passes: List[Any], listed: _HashPass, secret: Set[str], folded: Set[str]
 ) -> str:
@@ -1046,8 +1084,7 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     found = []
     name_passes = [*passes, (whole, [HASH_KIND])]
     whole.met = set()
-    secret = {s for v, _kind in secret_fields(items, words, any_length=True) for s in _spellings(v)}
-    folded = {f for f in map(_folded, secret) if f}
+    secret, folded = _all_spellings(items, words)
     for n, count in counts.items():
         it = owned[n][0]
         raw_id = it.get("id")

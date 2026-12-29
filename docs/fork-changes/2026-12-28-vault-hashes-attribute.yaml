@@ -17,7 +17,9 @@ body: |
   in other letter case, in compatibility characters, or split by spaces,
   accents or characters that do not show, in any mix of these. A value that is
   still on the list but no longer in the vault (replaced, deleted, retired) is
-  known by its hash alone, so it is not recognised in other letter case.
+  known by its hash alone, so it is not recognised in other letter case, nor
+  when it holds a space, a quote, a backtick, a comma, a semicolon, a
+  backslash, `|`, a parenthesis, a bracket, a brace, `<` or `>`.
   Percent-encoding is read as UTF-8, with no "+" for a space, and backslash
   escapes as `\uXXXX`, `\u{X}`, `\UXXXXXXXX`, `\xXX`, octal, or a backslash
   before a character. Base64 and

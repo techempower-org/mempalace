@@ -1,0 +1,23 @@
+seq: 276
+id: vault-build-names-context-only-items
+date: '2026-12-29'
+bucket: Added
+commit: HEAD
+area: Security
+summary: '`vault_hashes build` names the items behind its context-only entries'
+body: |
+  `build` counted the listed passwords that are an ordinary word or a short
+  digit run and said to rotate them, but not where they are. It now prints a
+  second line with the names of those items: a JSON array, sorted, each name
+  once. No value, hash, username, URI or field name is printed.
+
+  A name that may hold a secret is counted and not shown, by the rule
+  `attribute` has for names. Names that cannot be made never fail the build:
+  the list is written first, and the line then says `unavailable` and the
+  error's type.
+
+  An item that already has a new password is named as long as its password
+  history holds the old one, since the old one is still listed.
+tests: tests/test_vault_hashes_context_names.py
+files:
+- mempalace/vault_hashes.py
