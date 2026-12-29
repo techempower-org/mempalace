@@ -459,10 +459,9 @@ class TestTheDaemonRouteNeverSaysCurrent:
         )
         row = {"source_file": str(old.resolve()), "max_source_mtime": os.path.getmtime(old) - 60}
         whole = {"sources": [row], "total_sources": 1, "truncated": False}
-        code, rows = self._run(
-            {"sources_by_wing": {"whole": whole, "cut": cut}}, [absent, old], capsys
-        )
-        assert rows == {"absent": "unverified", "old": "unverified"} and code == 2
+        for wings in ({"whole": whole, "cut": cut}, {"cut": cut, "whole": whole}):
+            code, rows = self._run({"sources_by_wing": wings}, [absent, old], capsys)
+            assert rows == {"absent": "unverified", "old": "unverified"} and code == 2
         code, rows = self._run({"sources_by_wing": {"whole": whole}}, [absent, old], capsys)
         assert rows == {"absent": "never", "old": "stale"} and code == 1
 
