@@ -585,6 +585,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
+- **a phase-reporting mine dumps every thread's stack to `<phase file>.stack` on SIGUSR1** ([`fbc8d22`](https://github.com/techempower-org/mempalace/commit/fbc8d22))
+  The 11 h 26 m wait in #548 left no stack: `strace` lost the race and
+  `py-spy` was not in the daemon venv. The phase file (#564) says which
+  phase a mine is in, not what it is blocked on.
+
+  With `MEMPALACE_MINE_PHASE_FILE` set, the first phase report now arms
+  `faulthandler` on SIGUSR1, writing all thread stacks to
+  `<phase file>.stack`, and the phase record names it (`stack_file`,
+  `stack_signal`). `kill -USR1 <pid>` then dumps the stack; the handler runs
+  from C, so it works while the main thread is blocked in a socket read and
+  needs no ptrace permission. The stack file is created fresh for each mine,
+  and only in a directory that belongs to the miner's user and that nobody
+  else can write to. Where it cannot be armed (no SIGUSR1, another kind of
+  directory, open failed) the phase report still lands without the two
+  fields, and SIGUSR1 keeps its default action, which ends the mine: signal
+  only a mine whose record names `stack_file`. A forked child shares the
+  stack file, so signal the `pid` in the record, and only while that pid is
+  still this mine. `stack_file` is an absolute path, and a count passed to
+  `report` never replaces a field of the record. Unset, nothing changes.
+  The daemon side that sends the signal is palace-daemon's.
+
+  *Tests:* 15 new cases in test_mine_phase (the record is complete with and without a stack file; SIGUSR1 writes a stack naming the running test into the named file, and later reports neither truncate it nor stop naming it by path; the dump holds every thread; an existing entry at the stack name, a pipe too, gives way to a fresh private file; a directory that is not the miner's own is not armed; a bare file name works)
+  *Files:* `mempalace/mine_phase.py`, `tests/test_mine_phase.py`
+
+
 - **Verbatim always gets a mechanism, a property test that every mined drawer is a span of its source** ([`e0a49a7`](https://github.com/techempower-org/mempalace/commit/e0a49a7))
   CLAUDE.md's first design principle, Verbatim always, said "Mechanism: none
   yet". tests/test_verbatim_always.py now checks it for the project miner and
@@ -1487,6 +1512,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* 48 cases in 19 functions (test_backfill_age_dsn.py; 5 run a child interpreter end to end, 2 run the real driver against a closed loopback port)
   *Files:* `mempalace/backfill_age.py`, `tests/test_backfill_age_dsn.py`
+
+
+### Performance
+
+
+- **the hallway recompute writes only changed pairs; an unchanged wing writes 0 rows** ([`623f8dc`](https://github.com/techempower-org/mempalace/commit/623f8dc))
+  compute_hallways_for_wing runs after every mine that files a drawer, and
+  PostgresHallwayStore.replace_wing deleted the wing and re-inserted every
+  pair. The largest wing measured holds about 342K pairs, so a mine that
+  changed nothing rewrote 342K rows and their index entries. replace_wing
+  now reads the wing's stored rows, compares each with the new record
+  column by column, and writes only the
+  difference in the same single transaction: new pairs are inserted,
+  changed pairs are updated and keep their stored created_at, vanished
+  pairs are deleted by id, identical pairs are not written. A
+  transaction-scoped advisory lock on the wing serializes two recomputes of
+  one wing. An empty record list still clears the wing. When the store
+  opens the connection, the stored rows stream through a server-side
+  cursor, so the client holds the new records plus the difference, never
+  the stored rows; a caller's connection uses a plain cursor, and its rows
+  may be tuples or dicts (dict_row). Other wings are not written, and
+  that is checked: a record of another wing, or a caller's connection in
+  autocommit (where the lock would not hold and a failure would leave the
+  wing half-written), raises ValueError before any statement; an id
+  already stored in another wing raises instead of moving that row, and
+  the store's transaction rolls back. Two intended differences from a
+  delete and re-insert: a stored pair keeps its created_at, and a stored
+  NULL in rooms, dynamics or extra stays NULL where the new value is
+  empty. replace_wing
+  returns inserted/updated/deleted/unchanged counts. A stopgap: the
+  recompute itself still reads every drawer of the wing; an incremental
+  update is a separate design.
+
+  *Tests:* 31 (test_hallway_replace_wing_diff.py 31, one for each compared column, four for JSON keys that are not strings, 3 of them live postgres, one checked by xmin, one on a dict_row connection and one for the autocommit refusal and a cross-wing id); test_hallway_store.py 6 updated to the new statement shape and to records of the replaced wing
+  *Files:* `mempalace/hallway_store.py`, `tests/test_hallway_replace_wing_diff.py`, `tests/test_hallway_store.py`, `.github/workflows/ci.yml`
 
 
 ## [2026-12-13]
