@@ -120,7 +120,27 @@ def _sync(palace, **kw):
     return cmd_sync, args
 
 
-COMMANDS = [("purge", _purge), ("prune", _prune), ("mined", _mined), ("sync", _sync)]
+def _mined_status(palace, **kw):
+    from mempalace.cli import cmd_mined_status
+
+    args = argparse.Namespace(
+        palace=str(palace),
+        paths=[str(palace) + ".jsonl"],
+        extract_mode="exchange",
+        json=False,
+        quiet=False,
+        **kw,
+    )
+    return cmd_mined_status, args
+
+
+COMMANDS = [
+    ("purge", _purge),
+    ("prune", _prune),
+    ("mined", _mined),
+    ("mined-status", _mined_status),
+    ("sync", _sync),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -251,8 +271,9 @@ class TestEachCommandIsStillWiredUp:
         # probe would have passed a command wired to the wrong handler —
         # which is worse than a missing entry, because the CLI still works
         # and does the wrong thing (review catch on #485).
-        assert f'"{name}": cmd_{name},' in source, (
-            f"{name} has no dispatch entry bound to cmd_{name} in main()"
+        handler = "cmd_" + name.replace("-", "_")
+        assert f'"{name}": {handler},' in source, (
+            f"{name} has no dispatch entry bound to {handler} in main()"
         )
 
 
