@@ -823,15 +823,17 @@ _HASH_TRAIL = ".!?:"
 # A cue word is a whole segment of a name (segments split by _ . -), so "db_pass=" and "api-token:" cue but
 # "monkey:", "keyboard =" and "compass:" do not.
 _CUE_ASSIGN = (
-    r"pass(?:word|wd|phrase)?|pwd|pw|psk|secret|token|api[_-]?key|apikey|private[_-]?key|key|pin|creds?"
+    r"pass(?:words?|wd|phrase|code)?|pwd|pw|psk|secret|token|api[_-]?key|apikey|private[_-]?key|key|pin|t?otp|creds?"
     r"|credentials?|auth|ssid|wifi|wlan|network"
 )
-_CUE_SPACE = r"pass(?:word|wd|phrase)?|pwd|pw|psk|pin|secret|token|api[_-]?key|apikey|ssid"
+_CUE_SPACE = (
+    r"pass(?:word|wd|phrase|code)?|pwd|pw|psk|pin|t?otp|secret|token|api[_-]?key|apikey|ssid"
+)
 # camelCase names (dbPassword, apiKey, clientSecret, accessTokenValue): case-sensitive, the cue word starts at a
 # capital after a lower-case head, so "monkeyBusiness" and "isPinned" do not cue (commit security review 2026-12-10)
 _CUE_CAMEL = (
-    r"Pass(?:word|wd|phrase)?|Pwd|Pw|Psk|Secret|Token|Api[_-]?Key|ApiKey|PrivateKey|Key|Pin|Creds?|Credentials?"
-    r"|Auth|Ssid|Wifi|Wlan|Network"
+    r"Pass(?:words?|wd|phrase|code)?|Pwd|Pw|Psk|Secret|Token|Api[_-]?Key|ApiKey|PrivateKey|Key|Pin|Totp|Otp|Creds?"
+    r"|Credentials?|Auth|Ssid|Wifi|Wlan|Network"
 )
 _HASH_CRED_CUE = re.compile(
     r"(?i)(?:"
@@ -845,12 +847,39 @@ _HASH_CRED_CUE = re.compile(
     # password value / the password is value / --token value / --api-key value
     r"|(?:^|[^A-Za-z0-9-])-{0,2}(?:"
     + _CUE_SPACE
-    + r")(?:[_.-][A-Za-z0-9]+)*\s+(?:(?:is|was)\s+)?[\"'`]?"
+    + r")(?:[_.-][A-Za-z0-9]+)*\s+(?:(?:is|was)\s*:?\s+)?[\"'`]?"
+    # "the password for the router is value" / "the pin for my home wifi was value": up to six words between
+    r"|(?:^|[^A-Za-z0-9-])(?:"
+    + _CUE_SPACE
+    + r")\s+for\s+(?:[A-Za-z0-9'._-]+\s+){1,6}?(?:is|was)\s*:?\s+[\"'`]?"
+    # a separator after the cue word: "password -> value", "password - value", "| password | value |", "password(value)"
+    r"|(?:^|[^A-Za-z0-9-])(?:"
+    + _CUE_SPACE
+    + r")(?:[_.-][A-Za-z0-9]+)*(?:\s*(?:->|=>|[-\u2013\u2014|])\s*|\()[\"'`]?"
+    # command forms: sshpass -p value / curl -u user:value / curl --user user:value / login user / value
+    r"|(?:^|[^A-Za-z0-9])sshpass\s+-p\s*[\"'`]?"
+    r"|(?:^|[^A-Za-z0-9])-(?:u|-user)[\s=]+[^\s:\"'`]+:[\"'`]?"
+    r"|(?:^|[^A-Za-z0-9])login\s+[^\s/]+\s*/\s*[\"'`]?"
+    # a spoken code: "unlock code value", "the door code is value"
+    r"|(?:^|[^A-Za-z0-9])(?:unlock|door|gate|entry|access|security|verification)\s+code\s+(?:(?:is|was)\s*:?\s+)?[\"'`]?"
     # URL userinfo: scheme://user:value@
     r"|://[^/\s@:]+:"
     r")$"
 )
 _HASH_CUE_WINDOW = 48
+# A cue that comes AFTER the value: "echo value | sudo -S ..." feeds the value to sudo as its password.
+# The options before -S may take an argument ("sudo -u root -S", "sudo -p 'a prompt' -S"); a word that is neither an
+# option nor an argument is the command, and a -S after it is the command's own. An argument is quoted (in a raw JSONL
+# line the quote is escaped) or a bare word that starts with no quote, so each is read one way only: linear.
+_SUDO_ARG = r"(?:\\?\"[^\"\n]*\"|\\?'[^'\n]*'|[^\s|;&\"'\\-][^\s|;&]*)"
+_SUDO_TAKES_ARG = (
+    r"-(?:[A-Za-z]*[CDghpRrTtUu]|-(?:user|group|prompt|host|chdir|chroot|close-from|role|type|other-user"
+    r"|command-timeout))"
+)
+_HASH_CRED_AFTER = re.compile(
+    r"[\"'`]?\s*\|\s*sudo(?:\s+" + _SUDO_TAKES_ARG + r"\s+" + _SUDO_ARG + r"|\s+-[^\s|;&]+)*?"
+    r"\s+(?:-[A-Za-z]*S[A-Za-z]*|--stdin)\b"
+)
 _PLACEHOLDER_RX = re.compile(_PLACEHOLDER)
 
 
@@ -1103,7 +1132,9 @@ class _HashPass:
             )
         return cache[start]
 
-    def spans(self, text: str) -> List[Tuple[int, int]]:
+    def spans(self, text: str, all_cued: bool = False) -> List[Tuple[int, int]]:
+        # all_cued: the whole text is credential context (a value under a credential-named metadata key), so a
+        # context-only value is taken anywhere in it, with no cue to look back for.
         # Two views of the text, each the same length as it, so every span maps straight back; existing
         # placeholders are blanked in both and never looked into. The first also blanks JSON escapes, so a
         # "\n" never glues an "n" onto the next token. The second keeps them (a backslash is a delimiter of
@@ -1141,7 +1172,14 @@ class _HashPass:
                     if cand not in seen:
                         seen[cand] = self._tier(cand)
                     tier = seen[cand]
-                    hit = tier == "always" or (tier == "cue" and self._cued(raw, m.start(), cued))
+                    hit = tier == "always" or (
+                        tier == "cue"
+                        and (
+                            all_cued
+                            or self._cued(raw, m.start(), cued)
+                            or _HASH_CRED_AFTER.match(raw, end) is not None
+                        )
+                    )
                     if hit:
                         hits.append((m.start(), end - k))
                         break
@@ -1153,8 +1191,8 @@ class _HashPass:
                 merged.append((s, e))
         return merged
 
-    def sub(self, repl: Any, text: str) -> str:
-        spans = self.spans(text)
+    def sub(self, repl: Any, text: str, all_cued: bool = False) -> str:
+        spans = self.spans(text, all_cued)
         if not spans:
             return text
         out, pos = [], 0
@@ -1843,10 +1881,10 @@ def _run_end(text: str, pos: int) -> int:
     return p
 
 
-def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
+def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) -> str:
     """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
     run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
-    quacks ``sub``: it keeps that call, unchanged."""
+    quacks ``sub``: it keeps that call, unchanged. ``cued`` (see ``redact``) reaches the vault-hash pass only."""
     if not isinstance(combined, re.Pattern):
 
         def replace(m: Any) -> str:
@@ -1855,6 +1893,8 @@ def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
             kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
             return _placeholder(kind, m.group(0))
 
+        if cued and isinstance(combined, _HashPass):
+            return combined.sub(replace, text, all_cued=True)
         return combined.sub(replace, text)
     out = []
     last = 0
@@ -1889,20 +1929,31 @@ def _sub_pass(combined: Any, kinds: List[str], text: str) -> str:
 
 
 def redact(
-    text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
+    text: str,
+    skip_hex: bool = False,
+    skip_shapes: bool = False,
+    skip_bytes: bool = False,
+    skip_vault_hash: bool = False,
+    cued: bool = False,
 ) -> str:
     """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
     only the #619 ``hex`` shape, and is used only for a whole-hex value under a metadata key that
     names a digest or an id (a content hash for dedup); every other rule still applies.
     ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else, and
     ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
-    one identifier in an identity metadata field (``_redact_metadata``)."""
+    one identifier in an identity metadata field (``_redact_metadata``).
+    ``skip_vault_hash=True`` skips only the vault-hash pass; it is used only for a typed metadata
+    value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the whole text credential context for
+    the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
+    credential-named metadata key (``_credential_key``)."""
     passes = patterns()
     if not text:
         return text
     clean = text
     for combined, kinds in passes:
-        clean = _sub_pass(combined, kinds, clean)
+        if skip_vault_hash and isinstance(combined, _HashPass):
+            continue
+        clean = _sub_pass(combined, kinds, clean, cued)
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -3737,12 +3788,55 @@ _CREDENTIAL_KEY = re.compile(
 _ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its digests
 
 
-def _redact_value(value, skip_hex: bool = False, credential: bool = False, inside: bool = False):
+# A metadata key that names a credential (password, pin, secret, token, dbPassword, ...: the cue set of _HASH_CRED_CUE)
+# makes its whole value credential context, at any depth: every string under it, through dicts, lists and tuples. A
+# context-only vault value (a short all-digit password, a dictionary word) is then taken anywhere in that value, with
+# no window and no prefix; without it, such a value was kept under "password", because a value is redacted without
+# its key. Over-redaction there is the safe direction. Document text keeps the cue rule (only right after a cue).
+# Names a key may carry beyond the document cue set (Oracle round 1 on #728): passcode, pinCode, otp, cvv, pins, passwords,
+# mypin. A word of the key is a credential name only whole ("code", "login", "pinned", "compass" are not). The words are
+# read in three ways, each one pass over the key: a whole run of letters and digits ("wiFi", "PASSWORD"), the run split
+# where a capital follows a lower-case letter or a digit ("userPASSCODE"), and every camelCase hump ("myURLToken").
+# The cue pattern itself looks only at the key's last _HASH_CUE_WINDOW characters, for a phrase no single word says
+# ("the door code is"): over a whole key it was quadratic, and cubic in a key of cue words (CodeRabbit on #728). Every
+# key it named is still named, at any length; a cue word that does not end the key ("key points") now names one too.
+_CRED_KEY_SEGMENT = re.compile(
+    r"(?:my)?(?:pass(?:codes?|words?|wds?|phrases?)?|pwd|pw|psk|pins?|pincodes?|t?otp|cvv2?|cvc2?|secrets?|tokens?"
+    r"|(?:api|private)?key|creds?|credentials?|auth|authorization|bearer|ssid|wifi|wlan|network)\Z"
+)
+_CRED_KEY_WORDS = (
+    re.compile(r"[A-Za-z0-9]+"),
+    re.compile(r"(?:[A-Z]+[a-z0-9]*|[a-z0-9]+)"),
+    re.compile(r"[A-Z]?[a-z0-9]+"),
+)
+
+
+def _credential_key(key) -> bool:
+    if not isinstance(key, str):
+        return False
+    text = key + ": "
+    if _HASH_CRED_CUE.search(text, max(0, len(text) - _HASH_CUE_WINDOW)) is not None:
+        return True
+    return any(
+        _CRED_KEY_SEGMENT.match(word.group(0).lower())
+        for words in _CRED_KEY_WORDS
+        for word in words.finditer(key)
+    )
+
+
+def _redact_value(
+    value,
+    skip_hex: bool = False,
+    credential: bool = False,
+    inside: bool = False,
+    cued: bool = False,
+):
     """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``credential``: the key
     that holds this dict or list names one, so ``{"webhook": {"id": ...}}`` is judged as ``webhook_id`` is. ``inside``:
-    some key above does, so an id is one of its (``{"webhooks": {"door": {"id": ...}}}``); a digest there is not."""
+    some key above does, so an id is one of its (``{"webhooks": {"door": {"id": ...}}}``); a digest there is not.
+    ``cued``: a key above it cues its whole value for the vault-hash pass (see ``_credential_key``)."""
     if isinstance(value, str):
-        clean = redact(value, skip_hex=skip_hex)
+        clean = redact(value, skip_hex=skip_hex, cued=cued)
         return value if clean == value else clean
     if isinstance(value, dict):
         out = {
@@ -3757,12 +3851,13 @@ def _redact_value(value, skip_hex: bool = False, credential: bool = False, insid
                 and bool(_WHOLE_HEX.fullmatch(v)),
                 named := isinstance(k, str) and bool(_CREDENTIAL_KEY.search(k)),
                 inside or named,
+                cued or _credential_key(k),
             )
             for k, v in value.items()
         }
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
-        out = [_redact_value(v, credential=credential, inside=inside) for v in value]
+        out = [_redact_value(v, credential=credential, inside=inside, cued=cued) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
@@ -3801,6 +3896,50 @@ _SOURCE_KEY_VALUE = re.compile(r"[0-9a-f]{64}")
 _PATH_VALUE = re.compile(r"[^\n\r\[{]*[/\\][^\n\r]*")
 
 
+# Typed values (row fe1e83a8, 2026-12-17): the vault-hash pass took a 6-digit vault value out of the microseconds of
+# system timestamps (filed_at, last_modified), which then were no timestamps at all. Two shapes are typed, and a
+# top-level metadata value that IS one, whole, never goes through the vault-hash pass (every other pass still runs):
+# - an ISO 8601 date-time under any key but one that names a credential (_credential_key: what stands there is judged
+#   as a credential first, whatever its shape), as datetime.isoformat() writes it: YYYY-MM-DD, "T" or a space, HH:MM, then
+#   optional :SS, optional .fraction (1-9 digits), optional Z or +HH:MM / -HH:MM, each field in range. Every
+#   character is fixed by the format except digits, so the only vault value it could hold is a digit run, and its
+#   digits are the clock's (filed_at and last_modified are written by the system, never typed by a person);
+# - content_hash holding sha256 digests: 64 lower-case hex each, joined by "," or ";" (convo_miner's bundles). A
+#   digest is computed from the drawer's content; it is not a value anyone chose, and the content itself is redacted.
+# A value with anything more (a word, a space, a second field) is not typed and is redacted in full, so a key cannot
+# carry a secret past the pass by its name: the shape decides, and only these two shapes.
+# re.ASCII: without it \d takes any Unicode digit (fullwidth, Arabic-Indic, ...), and int() reads those too, so a
+# value someone wrote in another digit set would pass as a system timestamp and skip the vault-hash pass.
+_TIMESTAMP = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))?",
+    re.ASCII,
+)
+_CONTENT_HASHES = re.compile(r"[0-9a-f]{64}(?:[,;][0-9a-f]{64})*")
+
+
+def _is_timestamp(value: str) -> bool:
+    m = _TIMESTAMP.fullmatch(value)
+    if not m:
+        return False
+    y, mo, d, hh, mm, ss, oh, om = m.groups()
+    import datetime as _dt
+
+    try:
+        _dt.datetime(int(y), int(mo), int(d), int(hh), int(mm), int(ss or 0))
+    except ValueError:
+        return False
+    return oh is None or (int(oh) <= 23 and int(om) <= 59)
+
+
+def _typed_value(key, value) -> bool:
+    """A top-level metadata value of a typed shape (see above): kept out of the vault-hash pass only."""
+    if not isinstance(key, str) or not isinstance(value, str):
+        return False
+    if key == "content_hash" and _CONTENT_HASHES.fullmatch(value):
+        return True
+    return _is_timestamp(value) and not _credential_key(key)
+
+
 def _redact_metadata(meta):
     if not isinstance(meta, dict):
         return meta
@@ -3810,6 +3949,10 @@ def _redact_metadata(meta):
             out[k] = (
                 v  # a sha256 of the path, set by the write boundary: no secret, and selects need it as is
             )
+        # The typed check comes next: a timestamp under an identity key ("id") is typed like under any other key.
+        elif _typed_value(k, v):
+            clean = redact(v, skip_hex=k == "content_hash", skip_vault_hash=True)
+            out[k] = v if clean == v else clean
         elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
@@ -3831,6 +3974,23 @@ def stored_identity(key: str, value: str) -> str:
     reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815)."""
     patterns()
     return _redact_metadata({key: value})[key]
+
+
+def fits_stored_form(value: str, stored: str) -> bool:
+    """True when ``stored`` holds redaction placeholders and is ``value`` with some text in the place of each: what an
+    earlier write, under another vault list, may have stored for ``value``. Not proof on its own: two paths can fit
+    one stored form."""
+    segments = _PLACEHOLDER_RX.split(stored)
+    first, last = segments[0], segments[-1]
+    if len(segments) < 2 or not value.startswith(first):
+        return False
+    at = len(first)
+    for segment in segments[1:-1]:
+        at = value.find(segment, at + 1)  # a placeholder stands for one character or more
+        if at < 0:
+            return False
+        at += len(segment)
+    return value.endswith(last) and at < len(value) - len(last)
 
 
 def redact_metadatas(metadatas):
