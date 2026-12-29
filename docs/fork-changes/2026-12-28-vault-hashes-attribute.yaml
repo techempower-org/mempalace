@@ -15,7 +15,11 @@ body: |
   `<name withheld>` when `redact()` would change it, or when it holds any
   vault secret of any length: as it is, percent-, HTML- or backslash-encoded,
   in other letter case, in compatibility characters, or split by spaces,
-  accents or characters that do not show, in any mix of these. Base64 and
+  accents or characters that do not show, in any mix of these. A value that is
+  still on the list but no longer in the vault (replaced, deleted, retired) is
+  known by its hash alone, so it is not recognised in other letter case.
+  Percent-encoding is read as UTF-8, with no "+" for a space, and backslash
+  escapes as `\uXXXX`, `\xXX` or a backslash before a character. Base64 and
   look-alike letters of another script are not recognised. Nothing is written. Each kind of failure has its own exit
   code (2 the vault, 3 the file, 4 the list, key or prefix file, 5 anything
   else), and prints no item line, except that output failing part way (a

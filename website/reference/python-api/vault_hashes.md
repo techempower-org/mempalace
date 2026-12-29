@@ -16,9 +16,14 @@ one line per vault item with a value in them: item id, TAB, item name, TAB, numb
 writes nothing. No value, hash, field name or row text is printed; counts go to stderr. A name is printed as
 ``&lt;name withheld>`` when ``redact()`` would change it, or when it holds any vault secret of any length: as it is,
 percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
-characters. Not recognised in a name: base64, and what ``build`` leaves out (a declared-public value, a RETIRED- or
-REVOKED- item, an SSH key item's key, a note's unlabelled value that is not token-shaped). Every row is judged before the first item line is printed, so a failure
-prints none, unless it is the writing of the output that fails (exit 5): part of it may be out by then. Exit codes:
+characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\uXXXX``, ``\xXX`` or a
+backslash before a character. A listed value the vault no longer has (replaced, deleted, retired since the build) is
+known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
+all those ways but other letter case. Not recognised in a name: base64,
+and what ``build`` leaves out (a declared-public value, a RETIRED- or REVOKED- item, an SSH key item's key, a note's
+unlabelled value that is not token-shaped), unless the list still has it. Every row is judged before the first item
+line is printed, so a failure prints none, unless it is the writing of the output that fails (exit 5): part of it may
+be out by then. Exit codes:
 
     0   done: the matching items, or none
     2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field

@@ -12,9 +12,14 @@ one line per vault item with a value in them: item id, TAB, item name, TAB, numb
 writes nothing. No value, hash, field name or row text is printed; counts go to stderr. A name is printed as
 ``<name withheld>`` when ``redact()`` would change it, or when it holds any vault secret of any length: as it is,
 percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
-characters. Not recognised in a name: base64, and what ``build`` leaves out (a declared-public value, a RETIRED- or
-REVOKED- item, an SSH key item's key, a note's unlabelled value that is not token-shaped). Every row is judged before the first item line is printed, so a failure
-prints none, unless it is the writing of the output that fails (exit 5): part of it may be out by then. Exit codes:
+characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\\uXXXX``, ``\\xXX`` or a
+backslash before a character. A listed value the vault no longer has (replaced, deleted, retired since the build) is
+known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
+all those ways but other letter case. Not recognised in a name: base64,
+and what ``build`` leaves out (a declared-public value, a RETIRED- or REVOKED- item, an SSH key item's key, a note's
+unlabelled value that is not token-shaped), unless the list still has it. Every row is judged before the first item
+line is printed, so a failure prints none, unless it is the writing of the output that fails (exit 5): part of it may
+be out by then. Exit codes:
 
     0   done: the matching items, or none
     2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
@@ -916,12 +921,15 @@ def _name_forms(steps: Iterable[Callable[[str], str]], *texts: str) -> Optional[
     return forms
 
 
-def _shown_name(name: Any, passes: List[Any], secret: Set[str], folded: Set[str]) -> str:
+def _shown_name(
+    name: Any, passes: List[Any], listed: _HashPass, secret: Set[str], folded: Set[str]
+) -> str:
     """An item's name on one line, or withheld. ``secret`` is the spellings of every vault value of any length, and
     ``folded`` the same folded (a value with a space or a quote, a short one, or an ordinary word, is one no pass
-    takes). A name is withheld when any form of it holds one of them, or is one the redactor, with ``passes``, would
-    change. Its forms come of decoding and making plain, each fed to the other. The redactor gets those with their
-    spaces kept: it reads words run together as a token."""
+    takes). ``listed`` is the pass over the whole list as loaded, which also has values the vault has since lost. A
+    name is withheld when any form of it holds one of them, or is one the redactor, with ``passes``, would change. Its
+    forms come of decoding and making plain, each fed to the other. The redactor gets those with their spaces kept: it
+    reads words run together as a token."""
     if not isinstance(name, str) or not name.strip():
         return "<no name>"
     shown = " ".join("".join(c if c.isprintable() else " " for c in name).split())
@@ -934,6 +942,9 @@ def _shown_name(name: Any, passes: List[Any], secret: Set[str], folded: Set[str]
         plain = _folded(text)
         if any(v in text for v in secret) or any(v in plain for v in folded):
             return _NAME_WITHHELD
+    # A value the vault lost has no spelling to compare: its hash is looked for in every form, with a cue or without.
+    if any(listed.spans(text, all_cued=True) for text in spaced | forms):
+        return _NAME_WITHHELD
     if any(_redact_with(passes, text) != text for text in spaced):
         return _NAME_WITHHELD
     return shown
@@ -944,8 +955,8 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     why = None
     try:
         key, strong, cue = _load_hashes()
-        # Checked as redaction checks it, not used: the vault's own values make the prefixes below.
-        _load_prefixes(key, strong)
+        # Rows are matched with the vault's own values (below); the list as loaded judges names.
+        name_list = _HashPass(key, strong, cue, _load_prefixes(key, strong))
     except SecretPatternsUnavailable:
         why = "the vault hash list, its key or its prefix file is missing, unusable or not of one build (run build)"
     if why is not None:
@@ -1014,7 +1025,9 @@ def _attribute(path: str) -> Tuple[List[str], str]:
         it = owned[n][0]
         raw_id = it.get("id")
         shown_id = raw_id if isinstance(raw_id, str) and _ITEM_ID.fullmatch(raw_id) else "<no id>"
-        found.append((shown_id, _shown_name(it.get("name"), name_passes, secret, folded), count))
+        found.append(
+            (shown_id, _shown_name(it.get("name"), name_passes, name_list, secret, folded), count)
+        )
     found.sort(key=lambda f: (-f[2], f[0]))
     return (
         [f"{i}\t{name}\t{count}" for i, name, count in found],
