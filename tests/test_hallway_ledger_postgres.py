@@ -264,6 +264,22 @@ def test_a_delete_and_a_changed_drawer_subtract_their_pairs(palace):
     assert palace.stored("w") == palace.expected("w")
 
 
+def test_a_room_every_drawer_of_a_pair_leaves_drops_out_of_its_rooms(palace):
+    palace.put("d1", "w", "design", ["Aya", "Kiyo"])
+    palace.put("d2", "w", "design", ["Aya", "Kiyo"])
+    palace.put("d3", "w", "general", ["Aya", "Kiyo"])
+    palace.refresh("w")
+    assert palace.stored("w") == {("Aya", "Kiyo"): (3, ["design", "general"])}
+
+    palace.put("d1", "w", "general", ["Aya", "Kiyo"])  # the pair stays, design empties
+    palace.delete("d2")
+    result = palace.refresh("w")
+
+    assert result["mode"] == "incremental"
+    assert palace.stored("w") == {("Aya", "Kiyo"): (2, ["general"])}
+    assert palace.stored("w") == palace.expected("w")
+
+
 def test_a_drawer_moved_to_another_wing_leaves_one_and_joins_the_other(palace):
     for i in range(2):
         palace.put(f"d{i}", "w", "general", ["Aya", "Lumi"])
