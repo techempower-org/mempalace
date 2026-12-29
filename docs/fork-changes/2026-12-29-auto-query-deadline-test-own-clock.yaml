@@ -4,7 +4,7 @@ date: '2026-12-29'
 bucket: Fixed
 commit: HEAD
 area: Auto-query
-summary: the auto-query deadline test times the classifier by the child's own clock, so a loaded host's slow interpreter start no longer fails it
+summary: the auto-query deadline test no longer counts a slow interpreter start as classifier time
 body: |
   The end-to-end deadline test bounded the classifier at 3.0 s (a 2.0 s
   deadline plus 1.0 s slack) by the parent's clock. That clock also counts
