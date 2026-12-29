@@ -14,7 +14,9 @@ body: |
   No value, hash, field name or row text is printed. A name is printed as
   `<name withheld>` when `redact()` would change it, or when it holds any
   vault secret of any length: as it is, percent-, HTML- or backslash-encoded,
-  in other letter case, or split by spaces. Base64 is not recognised. Nothing is written. Each kind of failure has its own exit
+  in other letter case, in compatibility characters, or split by spaces,
+  accents or characters that do not show, in any mix of these. Base64 and
+  look-alike letters of another script are not recognised. Nothing is written. Each kind of failure has its own exit
   code (2 the vault, 3 the file, 4 the list, key or prefix file, 5 anything
   else), and prints no item line, except that output failing part way (a
   closed pipe, exit 5) may be partly out. A rows file with a JSON key given

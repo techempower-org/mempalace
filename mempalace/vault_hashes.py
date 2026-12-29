@@ -69,7 +69,7 @@ import time
 import unicodedata
 import urllib.parse
 from datetime import datetime
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from .redact import (
     HASH_KIND,
@@ -84,6 +84,7 @@ from .redact import (
     SecretPatternsUnavailable,
     _HashPass,
     _cli_data_path,
+    _credential_key,
     _hash_files,
     _keep_revision_keys,
     _load_hashes,
@@ -95,6 +96,7 @@ from .redact import (
     _redact_with,
     _secret_field,
     _spellings,
+    _typed_value,
     private_dir_problem,
     prefix_hash,
     read_private,
@@ -758,17 +760,18 @@ class AttributeFailed(Exception):
         self.code = code
 
 
-def _strings(value: Any) -> Iterator[str]:
-    """Every string in a JSON value at any depth, dict keys included: each is judged on its own, as a write's are."""
+def _strings(value: Any, cued: bool = False) -> Iterator[Tuple[str, bool]]:
+    """(string, whether a key above it names a credential) for every string in a JSON value at any depth, dict keys
+    included: each is judged on its own, as a write's are."""
     if isinstance(value, str):
-        yield value
+        yield value, cued
     elif isinstance(value, dict):
         for k, v in value.items():
-            yield k
-            yield from _strings(v)
+            yield k, cued
+            yield from _strings(v, cued or _credential_key(k))
     elif isinstance(value, list):
         for v in value:
-            yield from _strings(v)
+            yield from _strings(v, cued)
 
 
 def _unique_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -779,9 +782,10 @@ def _unique_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return out
 
 
-def _rows(path: str) -> Tuple[List[List[str]], bool]:
-    """(the strings of each row's document and metadata (an object, or its JSON text), whether other users can open
-    the file). Any doubt refuses the whole file: a row or a value left out would read as no match."""
+def _rows(path: str) -> Tuple[List[List[Tuple[str, bool]]], bool]:
+    """(the ``_strings`` of each row's document and metadata (an object, or its JSON text), whether other users can
+    open the file). A top-level metadata value the redactor keeps from its hash pass (a timestamp, a content hash) is
+    left out; any doubt refuses the whole file, since a row or a value left out would read as no match."""
     rows = []
     is_open = False
     n = 0
@@ -802,8 +806,9 @@ def _rows(path: str) -> Tuple[List[List[str]], bool]:
                     and isinstance(meta, (dict, type(None)))
                 ):
                     raise TypeError
-                strings = [s for s in (doc, *_strings(meta)) if s]
-                for s in strings:
+                judged = {k: None if _typed_value(k, v) else v for k, v in (meta or {}).items()}
+                strings = [(s, cued) for s, cued in (*_strings(doc), *_strings(judged)) if s]
+                for s, _cued in strings:
                     s.encode("utf-8")  # a lone surrogate cannot be hashed
                 rows.append(strings)
     except OSError as exc:
@@ -834,15 +839,15 @@ class _RecordingPass(_HashPass):
         return found
 
 
-def _hashes_met(first: _RecordingPass, texts: List[str]) -> Set[str]:
+def _hashes_met(first: _RecordingPass, texts: List[Tuple[str, bool]]) -> Set[str]:
     """Every listed hash whose value the pass meets in ``texts``. The pass stops at the first listed form of a token
     ("v." before "v"), so it runs again without what it met until it meets nothing."""
     met: Set[str] = set()
     p = first
     while True:
         p.met = set()
-        for t in texts:
-            p.spans(t)
+        for t, cued in texts:
+            p.spans(t, cued)
         if not p.met:
             return met
         met |= p.met
@@ -866,15 +871,43 @@ def _unescaped(text: str) -> str:
     return plain.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
-def _name_forms(*texts: str) -> Optional[Set[str]]:
-    """``texts`` and all that percent-, HTML- and backslash-decoding make of them, in any order and number. Each
-    decoding that changes a text shortens it, so this ends; None past ``_NAME_FORMS_MAX`` forms."""
+# Letters and a symbol that show as nothing: the Hangul fillers (as NFKD leaves them) and the blank Braille cell.
+_BLANK = "\u115f\u1160\u2800"
+
+
+def _plain(text: str) -> str:
+    """``text`` in compatibility form, its spaces kept, less every character that is not seen on its own: controls,
+    format characters, blanks, and all combining marks. An accent goes too: a secret is made plain the same way, so
+    this can only withhold more, and no mark drawn over a letter hides one."""
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFKD", text)
+        if c.isspace()
+        or (c.isprintable() and c not in _BLANK and not unicodedata.category(c).startswith("M"))
+    )
+
+
+def _joined(text: str) -> str:
+    """``_plain`` without spaces."""
+    return "".join(_plain(text).split())
+
+
+def _folded(text: str) -> str:
+    """``_joined`` without letter case."""
+    return _joined(_joined(text).casefold())
+
+
+_DECODINGS = (urllib.parse.unquote, html.unescape, _unescaped)
+
+
+def _name_forms(steps: Iterable[Callable[[str], str]], *texts: str) -> Optional[Set[str]]:
+    """``texts`` and all that ``steps`` make of them, in any order and number; None past ``_NAME_FORMS_MAX`` forms."""
     forms = set(texts)
     todo = list(forms)
     while todo:
         text = todo.pop()
-        for decode in (urllib.parse.unquote, html.unescape, _unescaped):
-            form = decode(text)
+        for step in steps:
+            form = step(text)
             if form not in forms:
                 forms.add(form)
                 todo.append(form)
@@ -883,30 +916,26 @@ def _name_forms(*texts: str) -> Optional[Set[str]]:
     return forms
 
 
-def _folded(text: str) -> str:
-    """``text`` without letter case, compatibility forms, spaces and invisible format characters."""
-    plain = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
-    return "".join(c for c in plain if not c.isspace() and unicodedata.category(c) != "Cf")
-
-
 def _shown_name(name: Any, passes: List[Any], secret: Set[str], folded: Set[str]) -> str:
-    """An item's name on one line; withheld when the redactor, with ``passes``, would change any form of it, or when
-    a form holds any of ``secret``, the spellings of every vault value of any length, or folded any of ``folded``,
-    the same folded (a value with a space or a quote, a short one, or an ordinary word, is one no pass takes)."""
+    """An item's name on one line, or withheld. ``secret`` is the spellings of every vault value of any length, and
+    ``folded`` the same folded (a value with a space or a quote, a short one, or an ordinary word, is one no pass
+    takes). A name is withheld when any form of it holds one of them, or is one the redactor, with ``passes``, would
+    change. Its forms come of decoding and making plain, each fed to the other. The redactor gets those with their
+    spaces kept: it reads words run together as a token."""
     if not isinstance(name, str) or not name.strip():
         return "<no name>"
     shown = " ".join("".join(c if c.isprintable() else " " for c in name).split())
-    forms = _name_forms(name, shown)
-    if forms is None:
+    spaced = _name_forms((*_DECODINGS, _plain), name, shown)
+    # _joined keeps the letter case an escape needs ("\N" is N, "\n" a new line).
+    forms = _name_forms((*_DECODINGS, _joined, _folded), name, shown)
+    if spaced is None or forms is None:
         return _NAME_WITHHELD
     for text in forms:
         plain = _folded(text)
-        if (
-            any(v in text for v in secret)
-            or any(v in plain for v in folded)
-            or _redact_with(passes, text) != text
-        ):
+        if any(v in text for v in secret) or any(v in plain for v in folded):
             return _NAME_WITHHELD
+    if any(_redact_with(passes, text) != text for text in spaced):
+        return _NAME_WITHHELD
     return shown
 
 
@@ -972,7 +1001,7 @@ def _attribute(path: str) -> Tuple[List[str], str]:
                 own_pass[n] = _HashPass(
                     key, frozenset(mine & always), frozenset(mine & by_cue), prefixes
                 )
-            if any(own_pass[n].spans(t) for t in texts):
+            if any(own_pass[n].spans(t, cued) for t, cued in texts):
                 counts[n] = counts.get(n, 0) + 1
         matched_rows += sum(counts.values()) > before
 
@@ -1001,7 +1030,13 @@ def _print_lines(lines: List[str]) -> None:
         sys.stdout.flush()
     except OSError:
         # What is still buffered would fail again at exit, and Python would exit 120: let it go nowhere.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        out = sys.stdout.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+        if null != out:  # they are one when stdout was closed
+            try:
+                os.dup2(null, out)
+            finally:
+                os.close(null)
         raise
 
 
