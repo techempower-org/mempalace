@@ -1950,9 +1950,14 @@ def redact(
     if not text:
         return text
     clean = text
+    hash_passes, hashed = [], None  # hashed: the text the hash pass last read
     for combined, kinds in passes:
-        if skip_vault_hash and isinstance(combined, _HashPass):
-            continue
+        if isinstance(combined, _HashPass):
+            if skip_vault_hash:
+                continue
+            hash_passes.append((combined, kinds))
+            if hashed is None:
+                hashed = clean
         clean = _sub_pass(combined, kinds, clean, cued)
     clean = _redact_codes(clean)
     if not skip_bytes:
@@ -1975,6 +1980,11 @@ def redact(
     # The fixed point is for the built-in rules. A configured pattern is matched first, once, and one written to
     # match a placeholder (``password=\[redacted assignment\]``) takes it on a second call; that holds on the scalar
     # rule as much as on lists (xreview r9 of #717), and is why configured patterns are kept to a credential's shape.
+    # The vault-hash pass is in every round too (Flow 673a7bda, CHECK palace-secret-drawers 2026-12-29): a later pass
+    # that shortens a long value to a placeholder brings a credential cue within reach of a context-only word after
+    # it, which the first hash pass could not see. Run once, it left that word for a second redact() to take. In a
+    # round it runs again whenever the text has changed since it last read it (its own placeholders included: they
+    # shorten the text too), and what it takes starts another round, so the first call reaches the fixed point.
     for _ in range(_LATE_ROUNDS):
         for _ in range(_ASSIGNMENT_PASSES):
             again = _redact_assignments(clean)
@@ -1991,7 +2001,11 @@ def redact(
             clean = _redact_shapes(clean, skip_hex)
         if not skip_bytes:
             clean = _redact_byte_arrays(clean)
-        if clean == settled:
+        if hash_passes and clean != hashed:
+            hashed = clean
+            for combined, kinds in hash_passes:
+                clean = _sub_pass(combined, kinds, clean, cued)
+        if clean == settled:  # a hash-pass change came after `settled` was taken: it is not settled either
             break
     return text if clean == text else clean
 
