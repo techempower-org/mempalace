@@ -855,6 +855,16 @@ async def _execute_with_retry(
     )
 
 
+def _is_transient(e: Exception) -> bool:
+    """Whether ``e`` is one of the two driver errors a retry can fix. Without the driver (a pool of the caller's
+    own, as in the tests) no such error exists, so its absence never hides ``e``."""
+    try:
+        psycopg = _load_psycopg2()
+    except RuntimeError:
+        return False
+    return isinstance(e, (psycopg.OperationalError, psycopg.InterfaceError))
+
+
 async def _in_transaction(
     pool: Any,
     work: Callable[[Any], Awaitable[Any]],
@@ -891,14 +901,14 @@ async def _in_transaction(
         drawer_log = "fp:" + hashlib.sha256(hint.encode()).hexdigest()[:12]
     else:
         drawer_log = drawer_hint
-    psycopg = _load_psycopg2()
-    transient_errors = (psycopg.OperationalError, psycopg.InterfaceError)
     last_exc: Optional[BaseException] = None
     for attempt in range(max_attempts):
         try:
             async with pool.conn() as conn:
                 return await work(conn)
-        except transient_errors as e:
+        except Exception as e:
+            if not _is_transient(e):
+                raise
             last_exc = e
             if attempt == max_attempts - 1:
                 logger.warning(
