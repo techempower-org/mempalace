@@ -29,6 +29,32 @@ def tool_diary_write(
     that diary reads are case-insensitive (see #1243). "Claude",
     "claude", and "CLAUDE" all resolve to the same agent.
     """
+    key = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
+    if not key:
+        return _diary_write(agent_name, entry, topic, wing, session_id, idempotency_key)
+    # One key names one entry, and a short entry and a chunked one under it use different ids, so the backend's
+    # per-row uniqueness cannot keep the second out (CodeRabbit 5086662374 on #843). Keyed writes are serialized
+    # from the check of what is filed to the read-back of what was written: across this process's threads by a lock
+    # striped on the key (the palace lock passes a thread of a process that holds it straight through), across
+    # processes by the palace lock, which a write takes anyway (col.add) and which refuses the same way.
+    from ..daemon import LOCK_REFUSAL_ERROR_CLASS
+    from ..palace import MineAlreadyRunning, mine_palace_lock
+
+    stripe = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % len(_DIARY_KEY_LOCKS)
+    with _DIARY_KEY_LOCKS[stripe]:
+        try:
+            with mine_palace_lock(_config.palace_path):
+                return _diary_write(agent_name, entry, topic, wing, session_id, idempotency_key)
+        except MineAlreadyRunning as e:  # the same refusal as col.add's own (see _diary_write)
+            return {
+                "success": False,
+                "error": f"another mine is in progress: {e}",
+                "error_class": LOCK_REFUSAL_ERROR_CLASS,
+            }
+
+
+def _diary_write(agent_name, entry, topic, wing, session_id, idempotency_key):
+    """tool_diary_write's body: with a key, called under that key's locks."""
     from ..daemon import LOCK_REFUSAL_ERROR_CLASS
     from ..palace import MineAlreadyRunning
 
@@ -114,6 +140,14 @@ def tool_diary_write(
         ):
             return _diary_key_refusal(entry_id, wing, warnings, layout=True)
         filed_ids = set(filed) & set(planned)
+        # Equal split_totals are not equal layouts: chunk_size 1000 and 900 can both split an entry in three, on
+        # other boundaries (CodeRabbit 5086662366 on #843). A filed row must hold this write's own chunk, as the
+        # read-back after the write checks, before a gap is filled or the write is answered as a duplicate.
+        if len(planned) > 1 and filed_ids:
+            from ..chunk_split import storage_chunks
+
+            if filed_ids & set(_unlanded_rows(col, planned, storage_chunks(entry, _config.chunk_size))):
+                return _diary_key_refusal(entry_id, wing, warnings, layout=True)
         if len(filed_ids) == len(planned):
             logger.info(
                 "Diary entry: %s already filed under its idempotency key; nothing written", entry_id
@@ -305,6 +339,7 @@ def tool_diary_write(
 
 
 _DIARY_IDEMPOTENCY_KEY_MAX = 512
+_DIARY_KEY_LOCKS = tuple(threading.Lock() for _ in range(64))  # keyed writes, striped on the key
 
 
 def _diary_row_ids(entry_id: str, entry: str, chunk_size: int) -> list:
