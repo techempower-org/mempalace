@@ -4,11 +4,17 @@ Source: [`mempalace/vault_hashes.py`](https://github.com/techempower-org/mempala
 
 Build the vault hash list that ``mempalace.redact`` checks every write against.
 
-    python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts, then names
     python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
     python -m mempalace.vault_hashes attribute ROWS.jsonl   # name the vault items whose values occur in the rows
+
+``build`` prints its counts on one line, and on the next the names of the items behind the list's context-only entries
+(below): a JSON array, sorted, each name once. They are the items to give a new password. One that has it already is
+named as long as its password history holds the old one. A name that may hold a secret is counted, not shown, by the
+rule ``attribute`` has for names (next). Of an item nothing but its name is printed: no value, hash, username, URI or
+field name.
 
 ``attribute`` reads a file of drawer rows, one ``&#123;"id", "document", "metadata", ...}`` JSON object per line, and prints
 one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
@@ -54,7 +60,7 @@ The config dir must be a directory only this user can write. The key, 32 random 
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
 one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
 A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
-refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name (but by ``attribute``) and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name (but as said above for ``build`` and ``attribute``) and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
 list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
 or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.&lt;pid>``
 (0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,

@@ -129,6 +129,18 @@ def test_a_name_that_holds_a_secret_is_counted_and_not_shown(build, name):
     assert build.names(*items) == '["Gate"]; 1 more withheld (the name may hold a secret)'
 
 
+@pytest.mark.parametrize(
+    "value, name",
+    [("Zq" + "7K", "Pump zq7k"), ("\u2800" * 3, "Pump " + "\u2800" * 3)],
+    ids=["short-in-other-case", "not-seen"],
+)
+def test_a_secret_too_odd_for_the_list_is_withheld_too(build, value, name):
+    said = build.names(
+        item(name, WORD), item("Gate", PIN), item("Boat shed", None, **hidden(value))
+    )
+    assert said == '["Gate"]; 1 more withheld (the name may hold a secret)'
+
+
 def test_a_name_the_redactor_would_change_is_withheld(build):
     shaped = "AKIA" + "QX7ZB2MN" + "4LKD9TRW"
     said = build.names(item(f"Pump {shaped}", WORD), item(f"Gate {shaped}", PIN))
