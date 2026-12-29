@@ -50,7 +50,7 @@ from .palace import (
 # lives at the end of _mine_impl, alongside the existing
 # ``_compute_topic_tunnels_for_wing`` post-mine block.
 from .collision_scan import assert_no_collisions
-from .hallways import compute_hallways_for_wing
+from .hallways import compute_hallways_for_wing, refresh_hallways_for_wing
 from .backends.judged import (
     JUDGED_KEYS,
     carry_from_snapshot,
@@ -3839,7 +3839,11 @@ def recompute_derived_graph(wing: str, *, collection=None, config=None) -> dict:
         out["errors"]["topic_tunnels"] = e
 
     try:
-        out["hallways"] = len(compute_hallways_for_wing(wing, col=collection, config=config))
+        # The full recompute is passed by name so a test patching
+        # ``mempalace.miner.compute_hallways_for_wing`` still intercepts it.
+        out["hallways"] = refresh_hallways_for_wing(
+            wing, col=collection, config=config, full=compute_hallways_for_wing
+        )["hallways"]
     except Exception as e:
         out["errors"]["hallways"] = e
 

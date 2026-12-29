@@ -295,6 +295,21 @@ chroma/sqlite install never needs postgres for hallways at all.
 
 Lowercased before returning; falls back to ``"json"`` on empty.
 
+#### `hallway_incremental`
+
+```python
+def hallway_incremental(self) -> bool
+```
+
+Apply recorded drawer changes to a pair ledger instead of recomputing a wing.
+
+Opt-in: ``MEMPALACE_HALLWAY_INCREMENTAL=1`` or ``config.json
+&#123;"hallway_incremental": true}``. It takes effect only with
+``hallway_backend=postgres``, drawers in the same postgres database, and
+the ledger installed (``python -m mempalace.hallway_ledger install``);
+otherwise the full recompute runs as before. Design:
+``docs/designs/incremental-hallways.md``.
+
 #### `auto_query_enabled`
 
 ```python

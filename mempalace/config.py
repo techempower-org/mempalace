@@ -1321,6 +1321,25 @@ class MempalaceConfig:
         return str(raw).strip().lower() or "json"
 
     @property
+    def hallway_incremental(self) -> bool:
+        """Apply recorded drawer changes to a pair ledger instead of recomputing a wing.
+
+        Opt-in: ``MEMPALACE_HALLWAY_INCREMENTAL=1`` or ``config.json
+        {"hallway_incremental": true}``. It takes effect only with
+        ``hallway_backend=postgres``, drawers in the same postgres database, and
+        the ledger installed (``python -m mempalace.hallway_ledger install``);
+        otherwise the full recompute runs as before. Design:
+        ``docs/designs/incremental-hallways.md``.
+        """
+        env = os.environ.get("MEMPALACE_HALLWAY_INCREMENTAL", "").strip().lower()
+        if env:
+            return env in ("1", "true", "yes", "on")
+        raw = self._file_config.get("hallway_incremental", False)
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("1", "true", "yes", "on")
+        return bool(raw)
+
+    @property
     def auto_query_enabled(self) -> bool:
         """Whether the auto-query classifier is active.
 
