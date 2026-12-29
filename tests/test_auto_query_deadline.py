@@ -149,13 +149,24 @@ def hanging_daemon():
 _PROMPT = "remind me what the drain mine heartbeat was for in palace-daemon?"
 
 
-def _classify(daemon_url, deadline_s, tmp_path):
+def _slow_start(tmp_path, seconds):
+    """A directory for PYTHONPATH that makes every interpreter start late."""
+    late = tmp_path / "late-start"
+    late.mkdir()
+    (late / "sitecustomize.py").write_text(f"import time\ntime.sleep({seconds})\n")
+    return str(late)
+
+
+def _classify(daemon_url, deadline_s, tmp_path, slow_start_s=0):
+    pythonpath = [str(REPO)]
+    if slow_start_s:
+        pythonpath.insert(0, _slow_start(tmp_path, slow_start_s))
     env = dict(
         os.environ,
         PALACE_DAEMON_URL=daemon_url,
         PALACE_API_KEY="x",
         HOME=str(tmp_path),
-        PYTHONPATH=str(REPO),
+        PYTHONPATH=os.pathsep.join(pythonpath),
         # HOME is empty, so there is no config: enable it as the live config does.
         AUTO_QUERY_ENABLED="1",
         AUTO_QUERY_MODE="balanced",
@@ -187,8 +198,12 @@ def _classify(daemon_url, deadline_s, tmp_path):
     return time.monotonic() - t0, proc
 
 
-def test_the_classifier_finishes_by_the_deadline_with_a_receipt(hanging_daemon, tmp_path):
-    elapsed, proc = _classify(hanging_daemon, 2.0, tmp_path)
+@pytest.mark.parametrize("slow_start_s", [0, 3.0], ids=["prompt-start", "slow-start"])
+def test_the_classifier_finishes_by_the_deadline_with_a_receipt(
+    hanging_daemon, tmp_path, slow_start_s
+):
+    """The bound is on the classifier, so a loaded host's slow start is not in it."""
+    elapsed, proc = _classify(hanging_daemon, 2.0, tmp_path, slow_start_s)
     assert proc.returncode == 0, proc.stderr[-400:]
     assert elapsed < 3.0, f"took {elapsed:.1f}s against a 2.0s deadline"
     receipt = [ln for ln in proc.stderr.splitlines() if ln.startswith("RECEIPT: ")]
