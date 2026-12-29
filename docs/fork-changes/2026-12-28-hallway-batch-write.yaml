@@ -5,7 +5,7 @@ bucket: Performance
 commit: HEAD
 fork_pr: 848
 area: Performance
-summary: replace_wing sends the pairs that changed a batch at a time, new pairs with no primary-key lookup each
+summary: replace_wing writes the changed pairs a batch at a time, new pairs with no primary-key lookup
 body: |
   A mine's hallway recompute ends in `PostgresHallwayStore.replace_wing`,
   which reads the wing's stored rows and writes only the pairs that changed

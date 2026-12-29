@@ -544,9 +544,9 @@ def test_a_failing_insert_leaves_the_wings_previous_rows_intact(monkeypatch):
     observed either entirely before or entirely after — never mid-swap.
     """
     initial = [("old_a", "kiyo"), ("old_b", "kiyo"), ("keep", "other")]
-    # statements: advisory lock, read, DELETE old_a+old_b, INSERT new_1, INSERT new_2 -> die on the second insert
-    # (batch_size=1: one row per statement, so new_1 is pending when it dies)
-    conn = _RowStoreConn(initial, fail_on=5)
+    # statements (batch_size=1, one row each): advisory lock, read, DELETE old_a, DELETE old_b, INSERT new_1,
+    # INSERT new_2 -> die on the 6th, the second insert, so new_1 is pending when it dies (CodeRabbit 5089584863)
+    conn = _RowStoreConn(initial, fail_on=6)
     store = hs.PostgresHallwayStore(dsn="postgresql://fake/db")
     monkeypatch.setattr(store, "_connect", lambda: conn)
 

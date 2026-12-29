@@ -303,7 +303,9 @@ def test_a_statement_failing_in_a_later_batch_leaves_the_wing_as_it_was(counted)
     store.replace_wing("w", [_record("w", i) for i in range(N)], batch_size=BATCH)
     before = _rows(store, "w")
     records = [_record("w", i, co_occurrence_count=50) for i in range(N + 100)]
-    records[-1]["co_occurrence_count"] = 2**40  # past postgres integer: refused, last batch
+    # past postgres integer: refused in the last upsert batch, after the new pairs' INSERT and two upsert
+    # batches have run in the same transaction, so the rollback has written rows to undo (CodeRabbit 5089584850)
+    records[N - 1]["co_occurrence_count"] = 2**40
 
     with pytest.raises(Exception):  # noqa: B017 - the driver's own error, whatever its class
         store.replace_wing("w", records, batch_size=BATCH)
