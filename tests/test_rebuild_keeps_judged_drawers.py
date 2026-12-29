@@ -1,0 +1,151 @@
+"""A failed rebuild on a backend without in-place carry keeps the judged drawer, not only its snapshot (Flow 57ff65be).
+
+On chroma (no ``_upsert_carries_judged``) ``_purge_for_rebuild`` read the source's judged rows into memory and
+then deleted every drawer of the source; the verdict came back only when the upsert rewrote that drawer's id.
+A write that raised before that batch lost the verdict for good: the failed-write cleanup spares judged rows,
+but there was none left to spare, and the retry's snapshot found nothing to carry. CodeRabbit 6512372623 on
+#822 (architecture, major) named the retry chain: a first failure whose early batch restored the verdict, then
+a retry that fails before it. Pre-existing on main; red first.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from mempalace import miner
+from mempalace.palace import get_collection
+
+JUDGED = {"judged_class": "chatter", "judged_at": "2026-11-16T03:32:00Z", "judges": "test"}
+ROOMS = [{"name": "general", "description": "General"}]
+
+
+class FailUpsert:
+    """The real collection, with upsert number ``n`` (1-based) raising."""
+
+    def __init__(self, col, n):
+        self._col = col
+        self._n = n
+        self.calls = 0
+
+    def upsert(self, **kw):
+        self.calls += 1
+        if self.calls == self._n:
+            raise RuntimeError(f"simulated failure of upsert {self._n}")
+        return self._col.upsert(**kw)
+
+    def __getattr__(self, name):
+        return getattr(self._col, name)
+
+
+@pytest.fixture
+def two_per_batch(monkeypatch):
+    monkeypatch.setattr(miner, "DRAWER_UPSERT_BATCH_SIZE", 2)
+    monkeypatch.setattr(miner, "_extract_entities_for_metadata", lambda content: "")
+
+
+def _source(tmp_path):
+    src = tmp_path / "notes.md"
+    src.write_text("Notes on the garden.\n" * 40, encoding="utf-8")
+    return src
+
+
+def _bump(src):
+    st = os.stat(src)
+    os.utime(src, (st.st_atime, st.st_mtime + 10))
+
+
+def _writer(path, src, tmp_path, monkeypatch):
+    def write(c, tag, n=3):
+        _bump(src)
+        chunks = [{"content": f"{tag} chunk {i} " * 30, "chunk_index": i} for i in range(n)]
+        if path == "prepared":
+            prepared = miner._PreparedFile(
+                src, src.read_text(encoding="utf-8"), "general", chunks, os.path.getmtime(src), None
+            )
+            return miner._write_prepared(prepared, c, "wing", "agent")
+        monkeypatch.setattr(miner, "chunk_text", lambda content, source_file, **kw: chunks)
+        return miner.process_file(src, tmp_path, c, "wing", ROOMS, "agent", False)
+
+    return write
+
+
+def _judge_chunk(col, src, index):
+    """Judge the drawer of chunk ``index``, found by its own ``chunk_index`` (ids are hashes)."""
+    from mempalace.ids import source_key
+
+    got = col.get(where={"source_key": source_key(str(src))}, include=["metadatas"])
+    at = [i for i, m in enumerate(got["metadatas"]) if m["chunk_index"] == index]
+    assert len(at) == 1, f"precondition: one drawer for chunk {index}"
+    rid = got["ids"][at[0]]
+    col.update(ids=[rid], metadatas=[{**got["metadatas"][at[0]], **JUDGED}])
+    return rid
+
+
+def _verdict(col, rid):
+    got = col.get(ids=[rid], include=["metadatas"])
+    if got["ids"] != [rid]:
+        return None
+    return {k: got["metadatas"][0].get(k) for k in JUDGED}
+
+
+def _palace(tmp_path):
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    assert not getattr(col, "_upsert_carries_judged", False), (
+        "precondition: a backend without in-place carry (the purge deletes before the insert)"
+    )
+    return col
+
+
+@pytest.mark.parametrize("fail_at", [1, 2], ids=["first-batch", "second-batch"])
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_rebuild_that_fails_before_the_judged_batch_keeps_its_verdict(
+    tmp_path, two_per_batch, monkeypatch, path, fail_at
+):
+    """Chunk 2 is judged; with two per batch it is in the second batch, so either failure comes first."""
+    col = _palace(tmp_path)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, "old")
+    rid = _judge_chunk(col, src, 2)
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        write(FailUpsert(col, fail_at), "new")
+    assert _verdict(col, rid) == JUDGED, "the failed rebuild lost the judged drawer's verdict"
+    # and the retry that succeeds carries it onto the fresh chunk
+    write(col, "new")
+    assert _verdict(col, rid) == JUDGED, "the retry did not carry the verdict"
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_retry_that_fails_before_the_restoring_batch_keeps_the_verdict(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    """CodeRabbit 6512372623's chain: chunk 0 is judged; the first rebuild's first batch restores its verdict and
+    the second batch fails, so the cleanup keeps it; the retry then fails on its first batch."""
+    col = _palace(tmp_path)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, "old")
+    rid = _judge_chunk(col, src, 0)
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        write(FailUpsert(col, 2), "new")
+    assert _verdict(col, rid) == JUDGED, "precondition: the first failure kept the restored verdict"
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        write(FailUpsert(col, 1), "new")
+    assert _verdict(col, rid) == JUDGED, "the failed retry lost the judged drawer's verdict"
+    write(col, "new")
+    assert _verdict(col, rid) == JUDGED, "the successful mine did not carry the verdict"
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_judged_drawer_whose_chunk_is_gone_still_goes(tmp_path, two_per_batch, monkeypatch, path):
+    """Only a judged drawer the fresh chunks reuse is kept: a chunk that is gone keeps nothing (#639), and a
+    shorter revision leaves no stale judged row behind."""
+    col = _palace(tmp_path)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, "old", 3)
+    rid = _judge_chunk(col, src, 2)
+    write(col, "shorter", 2)
+    assert col.get(ids=[rid], include=[])["ids"] == [], "a judged drawer of a chunk that is gone stayed"
