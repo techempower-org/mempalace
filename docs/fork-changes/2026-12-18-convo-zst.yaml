@@ -2,9 +2,9 @@ seq: 269
 id: convo-zst
 date: '2026-12-18'
 bucket: Added
-commit: HEAD
+commit: e2f4c84
 area: Mining
-summary: 'The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity'
+summary: The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity
 body: |
   A transcript retention job may compress a fully mined session file and
   delete the original. The convo miner and mine_sessions now read
