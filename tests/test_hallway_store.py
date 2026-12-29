@@ -88,6 +88,8 @@ FULL_RECORD = {
     "last_activated": "2026-09-10T01:00:00+00:00",
     "access_count": 12,
 }
+# replace_wing("kiyo", ...) takes only records of wing "kiyo".
+KIYO_RECORD = dict(FULL_RECORD, wing="kiyo")
 
 
 def test_record_row_round_trip_is_lossless():
@@ -148,6 +150,7 @@ def test_unstorable_bytes_in_entity_names_are_scrubbed():
 class _FakeCursor:
     def __init__(self, conn):
         self.conn = conn
+        self.rowcount = 1  # replace_wing reads it after each upsert: one row written
 
     def execute(self, sql, params=None):
         self.conn.executed.append((" ".join(str(sql).split()), params))
@@ -157,6 +160,9 @@ class _FakeCursor:
 
     def fetchone(self):
         return self.conn.rows[0] if self.conn.rows else None
+
+    def __iter__(self):
+        return iter(self.conn.rows)
 
     def __enter__(self):
         return self
@@ -173,7 +179,7 @@ class _FakeConn:
         self.closed = 0
         self.commits = 0
 
-    def cursor(self):
+    def cursor(self, name=None):
         return _FakeCursor(self)
 
     def commit(self):
@@ -254,27 +260,32 @@ def test_dynamics_lookup_key_is_the_sorted_entity_pair(pg_store):
 
 
 def test_replace_wing_touches_only_that_wing(pg_store):
-    """Other wings' records must survive, as the JSON path preserved them."""
+    """Other wings' records must survive, as the JSON path preserved them.
+
+    The wing's rows are read with a wing filter, and anything removed is removed by id from that
+    read, so no statement can reach another wing's rows.
+    """
     store, conn = pg_store()
 
-    store.replace_wing("kiyo", [FULL_RECORD])
+    store.replace_wing("kiyo", [KIYO_RECORD])
 
-    statements = [s for s, _ in conn.executed]
-    deletes = [s for s in statements if s.startswith("DELETE")]
-    assert len(deletes) == 1
-    assert "WHERE wing = %s" in deletes[0]
-    assert any("INSERT INTO" in s for s in statements)
+    reads = [(s, p) for s, p in conn.executed if s.startswith("SELECT id,")]
+    assert len(reads) == 1
+    assert "WHERE wing = %s" in reads[0][0] and reads[0][1] == ["kiyo"]
+    assert not any(s.startswith("DELETE") and "id = ANY" not in s for s, _ in conn.executed)
+    assert any("INSERT INTO" in s for s, _ in conn.executed)
 
 
-def test_replace_wing_with_no_records_still_clears_the_wing(pg_store):
+def test_replace_wing_with_no_records_still_clears_the_wing(monkeypatch):
     """A wing whose hallways all fell below min_count must end up empty."""
-    store, conn = pg_store()
+    conn = _RowStoreConn([("old_a", "kiyo"), ("old_b", "kiyo"), ("keep", "other")])
+    store = hs.PostgresHallwayStore(dsn="postgresql://fake/db")
+    monkeypatch.setattr(store, "_connect", lambda: conn)
 
     store.replace_wing("kiyo", [])
 
-    statements = [s for s, _ in conn.executed]
-    assert any(s.startswith("DELETE") for s in statements)
-    assert not any("INSERT INTO" in s for s in statements)
+    assert conn.committed == [("keep", "other")]
+    assert not any("INSERT INTO" in s for s, _ in conn.executed)
 
 
 def test_delete_reports_whether_a_row_went(pg_store):
@@ -316,9 +327,9 @@ def test_the_store_does_not_normalize_wing_names(pg_store):
     assert params[0] == "Kiyo-XHCI-Fix", "wing must reach SQL exactly as given"
 
     store.replace_wing("Kiyo-XHCI-Fix", [])
-    delete_sql, delete_params = conn.executed[-1]
-    assert delete_sql.startswith("DELETE")
-    assert delete_params[0] == "Kiyo-XHCI-Fix"
+    read_sql, read_params = next((s, p) for s, p in conn.executed if s.startswith("SELECT id,"))
+    assert "WHERE wing = %s" in read_sql
+    assert read_params[0] == "Kiyo-XHCI-Fix"
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +355,7 @@ class _TxConn(_FakeConn):
         # start in the same state or "reads stay on autocommit" is vacuous.
         self.autocommit = True
 
-    def cursor(self):
+    def cursor(self, name=None):
         return _FailingCursor(self)
 
     def rollback(self):
@@ -353,8 +364,8 @@ class _TxConn(_FakeConn):
 
 @pytest.fixture()
 def tx_store(monkeypatch):
-    def _make(fail_on=None):
-        conn = _TxConn(fail_on=fail_on)
+    def _make(fail_on=None, rows=None):
+        conn = _TxConn(rows=rows, fail_on=fail_on)
         store = hs.PostgresHallwayStore(dsn="postgresql://fake/db")
         monkeypatch.setattr(store, "_connect", lambda: conn)
         return store, conn
@@ -374,7 +385,7 @@ def test_replace_wing_is_one_transaction(tx_store):
     """
     store, conn = tx_store()
 
-    store.replace_wing("kiyo", [FULL_RECORD, dict(FULL_RECORD, id="second")])
+    store.replace_wing("kiyo", [KIYO_RECORD, dict(KIYO_RECORD, id="second")])
 
     assert conn.autocommit is False, "the batch must not run in autocommit"
     assert conn.commits == 1, "exactly one commit for the whole swap"
@@ -383,21 +394,23 @@ def test_replace_wing_is_one_transaction(tx_store):
 
 def test_replace_wing_rolls_back_when_an_insert_fails(tx_store):
     """A failing insert must leave the wing as it was, not emptied."""
-    # statements: DELETE, INSERT, INSERT -> fail on the second INSERT
-    store, conn = tx_store(fail_on=3)
+    # statements: advisory lock, read, INSERT, INSERT -> fail on the second INSERT
+    store, conn = tx_store(fail_on=4)
 
     with pytest.raises(RuntimeError):
-        store.replace_wing("kiyo", [FULL_RECORD, dict(FULL_RECORD, id="second")])
+        store.replace_wing("kiyo", [KIYO_RECORD, dict(KIYO_RECORD, id="second")])
 
     assert conn.rollbacks == 1, "the DELETE must be rolled back with the inserts"
     assert conn.commits == 0
 
 
 def test_replace_wing_rolls_back_when_the_delete_fails(tx_store):
-    store, conn = tx_store(fail_on=1)
+    # one stored row the new records drop: advisory lock, read, DELETE -> fail on the DELETE
+    stored = ("gone", "kiyo", "Aya", "Lumi", 2, [], "l", "t0", "auto", {}, {})
+    store, conn = tx_store(fail_on=3, rows=[stored])
 
     with pytest.raises(RuntimeError):
-        store.replace_wing("kiyo", [FULL_RECORD])
+        store.replace_wing("kiyo", [KIYO_RECORD])
 
     assert conn.rollbacks == 1
     assert conn.commits == 0
@@ -468,7 +481,7 @@ class _RowStoreConn(_FakeConn):
         self.rollbacks = 0
         self.autocommit = True
 
-    def cursor(self):
+    def cursor(self, name=None):
         return _RowStoreCursor(self)
 
     def commit(self):
@@ -483,24 +496,41 @@ class _RowStoreConn(_FakeConn):
 class _RowStoreCursor:
     def __init__(self, conn):
         self.conn = conn
+        self.rowcount = 1  # replace_wing reads it after each upsert: one row written
 
     def execute(self, sql, params=None):
         self.conn.executed.append((" ".join(str(sql).split()), params))
         if self.conn.fail_on is not None and len(self.conn.executed) >= self.conn.fail_on:
             raise RuntimeError("connection died mid-batch")
         text = " ".join(str(sql).split())
-        if text.startswith("DELETE"):
-            self.conn.pending = [r for r in self.conn.pending if r[1] != params[0]]
+        self.result = []
+        if text.startswith("SELECT id,") and "WHERE wing = %s" in text:
+            # Only (id, wing) is modelled; the rest reads back as NULL, so every kept pair differs.
+            self.result = [
+                (r[0], r[1], *([None] * 9)) for r in self.conn.pending if r[1] == params[0]
+            ]
+        elif text.startswith("DELETE") and "ANY(" in text:
+            self.conn.pending = [r for r in self.conn.pending if r[0] not in params[0]]
         elif text.startswith("INSERT"):
+            self.conn.pending = [r for r in self.conn.pending if r[0] != params[0]]
             self.conn.pending.append((params[0], params[1]))
         if self.conn.autocommit:
             self.conn.committed = list(self.conn.pending)
 
     def fetchall(self):
-        return []
+        return list(self.result)
 
     def fetchone(self):
         return None
+
+    def __iter__(self):
+        return iter(list(self.result))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
 
 
 def test_a_failing_insert_leaves_the_wings_previous_rows_intact(monkeypatch):
@@ -511,8 +541,8 @@ def test_a_failing_insert_leaves_the_wings_previous_rows_intact(monkeypatch):
     observed either entirely before or entirely after — never mid-swap.
     """
     initial = [("old_a", "kiyo"), ("old_b", "kiyo"), ("keep", "other")]
-    # statements: DELETE, INSERT new_1, INSERT new_2 -> die on the second insert
-    conn = _RowStoreConn(initial, fail_on=3)
+    # statements: advisory lock, read, DELETE old_a+old_b, INSERT new_1, INSERT new_2 -> die on the second insert
+    conn = _RowStoreConn(initial, fail_on=5)
     store = hs.PostgresHallwayStore(dsn="postgresql://fake/db")
     monkeypatch.setattr(store, "_connect", lambda: conn)
 
