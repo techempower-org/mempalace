@@ -3634,7 +3634,10 @@ def _mined_status_daemon(palace_paths) -> dict:
     of its drawers, whatever their extract mode, version or completeness. So
     it can prove ``never`` (no drawer names the file) and ``stale`` (the file
     changed after every recorded mine), but never ``current``: everything else
-    is ``unverified`` and needs ``--palace`` for the full verdict.
+    is ``unverified`` and needs ``--palace`` for the full verdict. When a wing
+    lists fewer sources than it holds, or the answer has no source list, the
+    missing part could name any file or a newer mine of it: every file is
+    ``unverified`` then.
     """
     try:
         data = _call_daemon_tool("mempalace_mined", {})
@@ -3642,9 +3645,17 @@ def _mined_status_daemon(palace_paths) -> dict:
         return {
             src: ("unverified", f"daemon unreachable ({exc})", None, None) for src in palace_paths
         }
+    wings = data.get("sources_by_wing")
+    if not isinstance(wings, dict):
+        reason = "the daemon's answer has no source list"
+        return {src: ("unverified", reason, None, None) for src in palace_paths}
     recorded: dict = {}
-    for slot in (data.get("sources_by_wing") or {}).values():
-        for source in (slot or {}).get("sources") or []:
+    cut = False
+    for slot in wings.values():
+        slot = slot or {}
+        sources = slot.get("sources") or []
+        cut = cut or bool(slot.get("truncated")) or (slot.get("total_sources") or 0) > len(sources)
+        for source in sources:
             src = source.get("source_file")
             if not src:
                 continue
@@ -3661,6 +3672,10 @@ def _mined_status_daemon(palace_paths) -> dict:
         except OSError as exc:
             reason = f"cannot stat the palace copy ({exc.strerror or exc})"
             verdicts[src] = ("unverified", reason, None, None)
+            continue
+        if cut:
+            reason = "the daemon cut its source list; pass --palace for the full verdict"
+            verdicts[src] = ("unverified", reason, recorded.get(src), file_mtime)
             continue
         if src not in recorded:
             verdicts[src] = ("never", "no drawers, no ledger row", None, file_mtime)
