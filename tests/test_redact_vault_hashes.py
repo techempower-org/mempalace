@@ -800,6 +800,46 @@ def test_control_the_word_alone_after_a_short_value_is_already_taken(_config, mo
     assert WORDY not in once and R.redact(once) == once
 
 
+_CHAIN = ("sunshine", "butterfly", "elephant", "rainbow", "mountain")
+
+
+def _build_words(_config, monkeypatch, words):
+    _build_with(
+        _config,
+        monkeypatch,
+        _items() + [{"name": f"w{i}", "login": {"password": w}} for i, w in enumerate(words)],
+        words=frozenset(words),
+    )
+
+
+def test_a_chain_of_context_only_words_past_the_round_cap_goes_on_the_first_call(_config, monkeypatch):
+    """money r1 on #854: each hash pass exposes only the next word of a chain, and the passes are capped
+    (1 + _LATE_ROUNDS). Five words outlasted the cap and the last stayed in clear for a second call to take. At the
+    cap the hash pass fails closed, as the assignments' wide pass does."""
+    _build_words(_config, monkeypatch, _CHAIN)
+    t = "password: " + _LONG_VALUES[0] + " " + " ".join(w + "-password" for w in _CHAIN[:4]) + " " + _CHAIN[4]
+    once = R.redact(t)
+    for w in _CHAIN:
+        assert w not in once, (w, once)
+    assert R.redact(once) == once
+
+
+def test_a_chain_that_settles_in_the_rounds_leaves_an_uncued_word(_config, monkeypatch):
+    """The rounds themselves take a short chain: a listed word with no cue before it stays. With one late round
+    the chain outlasts the passes, and a cap pass that takes every listed word takes that one too."""
+    _build_words(_config, monkeypatch, _CHAIN)
+    t = (
+        "mountain was the codename. password: "
+        + _LONG_VALUES[0]
+        + " sunshine-password butterfly-password rainbow"
+    )
+    once = R.redact(t)
+    for w in ("sunshine", "butterfly", "rainbow"):
+        assert w not in once, (w, once)
+    assert once.startswith("mountain was the codename."), once
+    assert R.redact(once) == once
+
+
 def test_text_with_nothing_for_a_later_pass_takes_one_hash_pass(_config, monkeypatch):
     """The rerun in the late rounds (Flow 673a7bda) is only for a text that changed since the hash pass read it: an
     ordinary text costs one hash pass, as before, and skip_vault_hash none."""
