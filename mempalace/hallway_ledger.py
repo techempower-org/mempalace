@@ -31,6 +31,7 @@ both hold a session advisory lock on the wing.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import sys
@@ -232,7 +233,28 @@ def is_installed(conn, drawer_table: str) -> bool:
 
 
 def _lock_key(wing: str) -> str:
-    return f"mempalace_hallways:{wing}"
+    # The key PostgresHallwayStore.replace_wing locks per transaction: held here as a session lock
+    # before any snapshot is taken, so a full recompute of the wing and the ledger never overlap.
+    return f"{HALLWAY_TABLE}:{wing}"
+
+
+@contextlib.contextmanager
+def _transaction(conn):
+    """One transaction with autocommit off for its length; committed, or rolled back on any error.
+
+    ``replace_wing`` on a caller's connection refuses one in autocommit, even inside psycopg's
+    ``conn.transaction()`` block, so the rebuild runs with autocommit off and restores it after.
+    """
+    was = conn.autocommit
+    conn.autocommit = False
+    try:
+        yield
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.autocommit = was
 
 
 class _WingLock:
@@ -453,7 +475,7 @@ def rebuild_wing(conn, drawer_table, wing, min_count, *, reason="rebuild", verif
     delta = sql.Identifier(_names(drawer_table)["delta"])
     store = PostgresHallwayStore(dsn="")
     with _WingLock(conn, wing):
-        with conn.transaction():
+        with _transaction(conn):
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             counts, rooms, spellings, file_keys = _full_ledger(conn, drawer_table, wing)
             drift = _drift(conn, wing, counts, rooms, spellings, min_count) if verify else None
