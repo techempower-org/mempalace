@@ -1,0 +1,371 @@
+"""A re-mine with changed text replaces the RELATION edges its drawer had, in both write paths (Flow 1b5c1cec,
+open question 4 of docs/specs/kg-triple-extraction.md).
+
+The live part runs on Postgres with AGE: ``TEST_POSTGRES_DSN`` names a server where this file may create a
+database. Every test gets its own and drops it; the database the DSN names is only connected to. The model is a
+stub: no network calls are made.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from mempalace import kg_triple_worker as kw
+
+SERVER = os.environ.get("TEST_POSTGRES_DSN")
+live = pytest.mark.skipif(
+    SERVER is None, reason="set TEST_POSTGRES_DSN (a server with the age extension) to run"
+)
+GRAPH = kw.AGE_GRAPH_NAME
+
+
+class Palace:
+    """One scratch database: drawers, the extraction queue, the graph."""
+
+    def __init__(self, dsn: str, conn):
+        from mempalace.kg_writethrough import make_extraction_enqueue_writethrough
+
+        self.dsn, self.conn = dsn, conn
+        self.enqueue = make_extraction_enqueue_writethrough(dsn)
+
+    def sql(self, sql, params=None):
+        with self.conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.fetchall() if cur.description else None
+
+    def file(self, drawer_id: str, text: str) -> None:
+        """What a mine does: upsert the drawer under its id, then the write-through queues it."""
+        self.sql(
+            "INSERT INTO public.mempalace_drawers (id, document, metadata, wing) VALUES (%s, %s, '{}', 'work') "
+            "ON CONFLICT (id) DO UPDATE SET document = EXCLUDED.document",
+            (drawer_id, text),
+        )
+        self.enqueue(drawer_id=drawer_id, document=text, metadata={"wing": "work"})
+
+    def edges(self, **where) -> list:
+        """(subject, object) of every RELATION edge whose properties include ``where``."""
+        rows = self.sql(
+            f"SELECT s, o, p FROM cypher('{GRAPH}', $$ MATCH (s)-[r:RELATION]->(o) "
+            "RETURN s.name, o.name, properties(r) $$) AS (s agtype, o agtype, p agtype)"
+        )
+        return sorted(
+            (json.loads(s), json.loads(o))
+            for s, o, p in rows
+            if all(json.loads(p).get(k) == v for k, v in where.items())
+        )
+
+    def of(self, drawer_id: str) -> list:
+        return self.edges(context=f"drawer:{drawer_id}")
+
+    def queue(self, drawer_id: str):
+        return self.sql(
+            "SELECT completed_at IS NOT NULL, triples_extracted, error "
+            "FROM public.mempalace_kg_extraction_queue WHERE drawer_id = %s",
+            (drawer_id,),
+        )[0]
+
+
+@pytest.fixture()
+def palace(request):
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    name = f"kg_remine_{uuid.uuid4().hex[:12]}"
+    admin = psycopg.connect(SERVER, autocommit=True)
+    request.addfinalizer(admin.close)
+    admin.execute(f"CREATE DATABASE {name}")
+    request.addfinalizer(lambda: admin.execute(f"DROP DATABASE {name} WITH (FORCE)"))
+    dsn = make_conninfo(SERVER, dbname=name)
+    conn = psycopg.connect(dsn, autocommit=True)
+    request.addfinalizer(conn.close)
+    conn.execute("CREATE EXTENSION age")
+    conn.execute("LOAD 'age'")
+    conn.execute('SET search_path = ag_catalog, "$user", public')
+    conn.execute(f"SELECT create_graph('{GRAPH}')")
+    conn.execute(
+        "CREATE TABLE public.mempalace_drawers (id TEXT PRIMARY KEY, document TEXT, metadata JSONB, "
+        "wing TEXT, room TEXT)"
+    )
+    return Palace(dsn, conn)
+
+
+class Model:
+    """The local model's HTTP side. A text of ``facts: A>B, C>D`` answers those triples; ``replies`` maps a
+    text to a reply of its own (an exception is raised); ``during`` runs while the call is out."""
+
+    def __init__(self, replies=None, during=None):
+        self.replies, self.during = replies or {}, during
+
+    async def post(self, url, *, json: dict, timeout: float = 60.0):
+        text = drawer_text(json)
+        if self.during:
+            during, self.during = self.during, None
+            await asyncio.to_thread(during)
+        reply = self.replies.get(text)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if reply is not None else Reply(facts(text))
+
+    async def aclose(self):
+        pass
+
+
+class Reply:
+    def __init__(self, content, status_code: int = 200):
+        self.content, self.status_code, self.text = content, status_code, ""
+
+    def json(self):
+        return {"choices": [{"message": {"content": self.content}}]}
+
+
+def drawer_text(body: dict) -> str:
+    return body["messages"][0]["content"].split("Text:\n", 1)[1].split("\n\nTriples", 1)[0].strip()
+
+
+def facts(text: str) -> str:
+    pairs = [p.strip().split(">") for p in text.split("facts:", 1)[1].split(",") if ">" in p]
+    return json.dumps([{"subject": s, "predicate": "works_on", "object": o} for s, o in pairs])
+
+
+def work(palace: Palace, model: Model = None) -> "kw.WorkerStats":
+    async def client():
+        return model or Model()
+
+    return asyncio.run(
+        kw.run_worker(
+            palace.dsn, "http://stub", max_concurrency=1, once=True, http_client_factory=client
+        )
+    )
+
+
+# --- the local worker
+
+
+@live
+def test_a_changed_drawer_ends_with_the_edges_of_its_new_text_only(palace):
+    palace.file("d1", "facts: Alice>Palace, Bob>Gateway")
+    work(palace)
+    assert palace.of("d1") == [("Alice", "Palace"), ("Bob", "Gateway")], "the control"
+    for text in ("facts: Alice>Palace, Carol>Runner", "facts: Alice>Palace, Dave>Ledger"):
+        palace.file("d1", text)
+        work(palace)
+    assert palace.of("d1") == [("Alice", "Palace"), ("Dave", "Ledger")]
+    assert palace.queue("d1") == (True, 2, None)
+
+
+@live
+def test_a_text_with_no_facts_left_clears_the_old_edges(palace):
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", "facts: none")
+    work(palace)
+    assert palace.of("d1") == [] and palace.queue("d1") == (True, 0, None)
+
+
+@live
+@pytest.mark.parametrize(
+    "reply",
+    [
+        RuntimeError("connection refused"),
+        Reply("", 503),
+        Reply("I cannot help with that."),
+        Reply('{"error": "busy"}'),
+        Reply(None),
+    ],
+    ids=["no-connection", "http-503", "prose", "no-array", "no-content"],
+)
+def test_a_failed_model_call_keeps_the_edges_it_had(palace, reply):
+    """The worker completes such a row with 0 triples, as before; that is no news about the drawer's facts."""
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", "facts: Bob>Gateway")
+    work(palace, Model({"facts: Bob>Gateway": reply}))
+    assert palace.of("d1") == [("Alice", "Palace")]
+    assert palace.queue("d1") == (True, 0, None)
+
+
+@live
+def test_a_re_mine_during_the_call_is_extracted_from_its_new_text(palace):
+    """The call's result belongs to the old text: nothing of it is written, and the re-queued row stays open."""
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", "facts: Bob>Gateway")
+    work(palace, Model(during=lambda: palace.file("d1", "facts: Carol>Runner")))
+    assert palace.of("d1") == [("Alice", "Palace")]
+    assert palace.queue("d1")[0] is False
+    work(palace)
+    assert palace.of("d1") == [("Carol", "Runner")]
+
+
+@live
+def test_only_the_edges_extracted_from_that_drawer_go(palace):
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    odd = 'd"1\\é $x$'
+    for drawer_id in ("d1", "d10", odd):
+        palace.file(drawer_id, "facts: Alice>Palace")
+    work(palace)
+    with KnowledgeGraphAGE(
+        palace.dsn
+    ) as kg:  # as kg_add writes them: one of the two marks, or neither
+        kg.add_triple("Erin", "uses", "Tool", source="d1")
+        kg.add_triple("Erin", "uses", "Source", source="drawer:d1")
+        kg.add_triple("Erin", "uses", "Context", context="drawer:d1", source="d1")
+        kg.add_triple("Erin", "uses", "Nothing")
+    by_hand = [("Erin", o) for o in ("Context", "Nothing", "Source", "Tool")]
+    for drawer_id in ("d1", odd):
+        palace.file(drawer_id, "facts: Bob>Gateway")
+    work(palace)
+    assert palace.edges() == sorted(
+        [("Alice", "Palace"), ("Bob", "Gateway"), ("Bob", "Gateway"), *by_hand]
+    )
+    assert palace.of("d10") == [("Alice", "Palace")] and palace.of(odd) == [("Bob", "Gateway")]
+
+
+# --- the gateway runner
+
+
+def run_gateway(palace, tmp_path, monkeypatch, replies=None, before_commit=None) -> dict:
+    """One run of the runner over what is queued; returns its outcome counts. The ledger outlives the run."""
+    from mempalace import kg_canonical_writepass as W
+    from mempalace import kg_gateway_runner as G
+    from mempalace.kg_canonical_vocab import CanonicalMapper
+
+    from test_kg_gateway_runner import FakeClock, FakeHTTP, make_cfg, ok
+
+    (tmp_path / "home").mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # built-in secret patterns only
+    monkeypatch.setenv("PALACE_KG_CANONICAL_MAPPING", "1")
+    monkeypatch.setattr(W, "_mapper", CanonicalMapper(use_embeddings=False))
+    monkeypatch.setattr(kw, "_ADD_TRIPLE_RETRY_BACKOFFS_S", (0.0,))
+    cfg = make_cfg(
+        tmp_path, queued_since=datetime.now(timezone.utc) - timedelta(days=1), concurrency=1
+    )
+    cfg.stop_file.unlink(missing_ok=True)
+
+    class Gateway(FakeHTTP):
+        async def post(self, url, json=None, headers=None, timeout=None):
+            text = drawer_text(json)
+            return ok((replies or {}).get(text) or facts(text))
+
+    ledger = G.Ledger(cfg.state_dir / "ledger.sqlite3", cfg.day_tz)
+
+    async def go():
+        store = G.PgStore(palace.dsn, cfg, "gw:test:1")
+        await store.open()
+        claim, attempt = store.claim, store.commit_attempt
+
+        async def claim_then_stop(limit):
+            rows = await claim(limit)
+            if not rows:
+                cfg.stop_file.parent.mkdir(parents=True, exist_ok=True)
+                cfg.stop_file.touch()
+            return rows
+
+        async def commit_attempt(*args):
+            nonlocal before_commit
+            if before_commit:
+                run, before_commit = before_commit, None
+                await asyncio.to_thread(run)
+            return await attempt(*args)
+
+        store.claim, store.commit_attempt = claim_then_stop, commit_attempt
+        runner = G.Runner(
+            cfg, store, G.GatewayClient(cfg, "sk-stub", http=Gateway()), ledger, FakeClock()
+        )
+        try:
+            assert await runner.run() == 0
+        finally:
+            await store.close()
+        return runner.stats.drawers
+
+    try:
+        return asyncio.run(go())
+    finally:
+        ledger.db.close()
+
+
+@live
+def test_the_runner_replaces_a_changed_drawers_edges(palace, tmp_path, monkeypatch):
+    palace.file("d2", "facts: Alice>Palace")
+    palace.file("d1", "facts: Alice>Palace, Bob>Gateway")
+    work(palace)  # the local worker's edges are replaced too: they came from the old text
+    for text in ("facts: Alice>Palace, Carol>Runner", "facts: Dave>Ledger"):
+        palace.file("d1", text)
+        assert run_gateway(palace, tmp_path, monkeypatch) == {"ok": 1}
+    assert palace.of("d1") == [("Dave", "Ledger")] and palace.of("d2") == [("Alice", "Palace")]
+    palace.file("d1", "facts: Dave>Ledger")
+    assert run_gateway(palace, tmp_path, monkeypatch) == {"skipped_unchanged": 1}
+    assert palace.of("d1") == [("Dave", "Ledger")]
+    palace.file("d1", "facts: none")
+    assert run_gateway(palace, tmp_path, monkeypatch) == {"ok": 1}
+    assert palace.of("d1") == []
+
+
+@live
+def test_the_runner_keeps_the_edges_when_it_extracts_nothing_it_can_read(
+    palace, tmp_path, monkeypatch
+):
+    palace.file("d1", "facts: Alice>Palace")
+    run_gateway(palace, tmp_path, monkeypatch)
+    palace.file("d1", "facts: Bob>Gateway")
+    replies = {"facts: Bob>Gateway": "not json"}
+    assert run_gateway(palace, tmp_path, monkeypatch, replies) == {"parse_failed": 1}
+    assert palace.of("d1") == [("Alice", "Palace")]
+
+
+@live
+def test_the_runners_delete_is_undone_with_a_lost_claim(palace, tmp_path, monkeypatch):
+    """Re-queued between the last check and the transaction: the delete rolls back with the writes."""
+    palace.file("d1", "facts: Alice>Palace")
+    run_gateway(palace, tmp_path, monkeypatch)
+    palace.file("d1", "facts: Bob>Gateway")
+    seen = []
+
+    def re_mine():
+        palace.file("d1", "facts: Carol>Runner")
+
+    attempt = {"claim_lost": 1, "ok": 1}
+    from mempalace import kg_gateway_runner as G
+
+    settle = G.Runner._settle
+
+    async def watch(self, u, state, read_back=False):
+        seen.append((state, palace.of("d1")))
+        return await settle(self, u, state, read_back)
+
+    monkeypatch.setattr(G.Runner, "_settle", watch)
+    assert run_gateway(palace, tmp_path, monkeypatch, before_commit=re_mine) == attempt
+    assert seen == [("lost", [("Alice", "Palace")]), ("done", [("Carol", "Runner")])]
+
+
+# --- the delete goes through an index
+
+
+@live
+def test_the_worker_installs_the_index_and_the_delete_uses_it(palace):
+    """Without it each drawer would scan every RELATION edge in the graph."""
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    # 20,000 edges of other drawers, copied from the one there is (ids from the label's own sequence)
+    palace.sql(
+        f'INSERT INTO "{GRAPH}"."RELATION" (start_id, end_id, properties) '
+        f"SELECT start_id, end_id, agtype_build_map('context', 'drawer:x' || n, 'source', 'drawer:x' || n) "
+        f'FROM "{GRAPH}"."RELATION", generate_series(1, 20000) n'
+    )
+    palace.sql(f'ANALYZE "{GRAPH}"."RELATION"')
+    plan = "\n".join(
+        r[0]
+        for r in palace.sql("EXPLAIN " + kw.DELETE_DRAWER_EDGES_SQL, kw.drawer_edge_params("d1"))
+    )
+    assert kw.CONTEXT_INDEX in plan and "Seq Scan" not in plan, plan
+    palace.file("d1", "facts: Bob>Gateway")
+    work(palace)
+    assert palace.of("d1") == [("Bob", "Gateway")]
+    assert palace.sql(f'SELECT count(*) FROM "{GRAPH}"."RELATION"') == [(20001,)]
