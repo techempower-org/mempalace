@@ -257,3 +257,92 @@ def test_the_same_key_short_then_chunked_or_chunked_then_short_is_refused(
     assert big["success"] is True and big["chunks"] > 1
     assert small["success"] is False, small
     assert sorted(_rows_with_key(col, "k-shape-2")) == sorted(big["chunk_ids"])
+
+
+def _racing_collection(monkeypatch):
+    """Another process files a different entry under the same key between this write's check and its add, and the
+    backend keeps the first row (postgres: ``ON CONFLICT (id) DO NOTHING``): this add files nothing, silently."""
+    from mempalace import mcp_server
+
+    real = mcp_server._get_collection
+
+    class _Racer:
+        def __init__(self, col):
+            self._col = col
+
+        def __getattr__(self, name):
+            return getattr(self._col, name)
+
+        def add(self, *a, **kw):
+            ids = list(kw.get("ids") or [])
+            metas = [dict(m, idempotency_entry_sha256="0" * 64) for m in kw.get("metadatas") or []]
+            self._col.add(ids=ids, documents=["the other writer's entry"] * len(ids), metadatas=metas)
+            # ours meets the other's row on the id and is skipped, as postgres' add() does
+
+    def _raced(*a, **kw):
+        col = real(*a, **kw)
+        return _Racer(col) if col else col
+
+    monkeypatch.setattr(mcp_server, "_get_collection", _raced)
+
+
+def test_a_different_entry_filed_between_the_check_and_the_add_is_refused(monkeypatch, config, palace_path, kg):
+    """CodeRabbit 5081337376 on #843: two writers with different entries under one key both pass the check; the
+    backend keeps the first row and skips the second, which was answered success. The stored row is read back."""
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    _racing_collection(monkeypatch)
+    r = tool_diary_write(agent_name="a", entry="my own entry", wing="w", idempotency_key="k-race")
+    assert r["success"] is False, r
+    assert "idempotency_key" in r["error"] and "different entry" in r["error"], r
+    got = col.get(where={"idempotency_key": "k-race"}, include=["documents"])
+    docs = got["documents"] if isinstance(got, dict) else got.documents
+    assert docs == ["the other writer's entry"]
+
+
+def _chunk_size(monkeypatch, config, n):
+    monkeypatch.setattr(type(config), "chunk_size", property(lambda _s: n))
+
+
+def test_a_replay_under_another_chunk_layout_is_refused(monkeypatch, config, palace_path, kg):
+    """CodeRabbit 5081337382 on #843: a same-key row with the same entry was taken at an id outside the planned
+    layout (one row, then chunks after chunk_size 1000 -> 800), so the entry was filed again beside it; a grown
+    chunk count added one chunk with another split_total and then answered duplicate. Both refuse, naming the
+    layout, and file nothing."""
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.chunk_split import storage_chunks
+    from mempalace.mcp_server import tool_diary_write
+
+    entry = "word " * 180  # 900 characters: one row at 1000, chunks at 800
+    _chunk_size(monkeypatch, config, 1000)
+    first = tool_diary_write(agent_name="a", entry=entry, wing="w", idempotency_key="k-lay-1")
+    assert first["success"] is True and first["chunks"] == 1
+    _chunk_size(monkeypatch, config, 800)
+    again = tool_diary_write(agent_name="a", entry=entry, wing="w", idempotency_key="k-lay-1")
+    assert again["success"] is False and not again.get("duplicate"), again
+    assert "layout" in again["error"], again
+    assert _rows_with_key(col, "k-lay-1") == [first["entry_id"]]
+
+    big = "word " * 520  # 2600 characters
+    assert len(storage_chunks(big, 1000)) != len(storage_chunks(big, 800))  # the shape this case needs
+    for before, after, key in ((1000, 800, "k-lay-2"), (800, 1000, "k-lay-3")):
+        _chunk_size(monkeypatch, config, before)
+        one = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key=key)
+        assert one["success"] is True and one["chunks"] > 1
+        _chunk_size(monkeypatch, config, after)
+        two = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key=key)
+        assert two["success"] is False and not two.get("duplicate"), (before, after, two)
+        assert "layout" in two["error"], two
+        assert sorted(_rows_with_key(col, key)) == sorted(one["chunk_ids"]), (before, after)
+
+
+def test_control_a_replay_in_the_same_layout_is_still_a_duplicate(monkeypatch, config, palace_path, kg):
+    _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    _chunk_size(monkeypatch, config, 800)
+    big = "word " * 520
+    one = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-same")
+    two = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-same")
+    assert one["success"] is True and two["success"] is True and two.get("duplicate") is True
