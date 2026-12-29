@@ -76,12 +76,56 @@ def _path_within_root(path: Path, root: Path) -> bool:
         return False
 
 
+_ROOT_FD_OPEN = os.open in getattr(os, "supports_dir_fd", set())
+_DIR_NO_FOLLOW = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _parts_under_root(filepath: Path, root: Path) -> Optional[tuple[str, ...]]:
+    """The names from ``root`` down to ``filepath``, or None when ``filepath`` is not below ``root``.
+
+    Tried against the root as named and as resolved, so a file named through either form is found; no
+    name may be empty, ``.`` or ``..``."""
+    path = Path(os.path.abspath(filepath.expanduser()))
+    for base in (Path(os.path.abspath(root.expanduser())), root.expanduser().resolve()):
+        try:
+            parts = path.relative_to(base).parts
+        except ValueError:
+            continue
+        return parts if parts and all(p not in ("", ".", "..") for p in parts) else None
+    return None
+
+
+def _open_under_root(filepath: Path, root: Path, flags: int) -> int:
+    """Open ``filepath`` relative to a verified root directory fd, with ``flags``.
+
+    The root is opened once as a directory. Each directory below it is opened from its parent's fd with
+    ``O_NOFOLLOW | O_DIRECTORY``, and the file from the last one with ``flags`` (which carry
+    ``O_NOFOLLOW``). So every name on the path is a plain directory or file under the root when it is
+    opened. Raises ``OSError`` when it is not, or when ``filepath`` is not below ``root``. Where ``open``
+    takes no ``dir_fd`` (Windows) the file is opened by its path, as before."""
+    if not _ROOT_FD_OPEN:
+        return os.open(filepath, flags)
+    parts = _parts_under_root(filepath, root)
+    if parts is None:
+        raise OSError(errno.ENOENT, "not below the mine root", str(filepath))
+    dfd = os.open(root.expanduser().resolve(), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for name in parts[:-1]:
+            parent, dfd = dfd, os.open(name, _DIR_NO_FOLLOW, dir_fd=dfd)
+            os.close(parent)
+        return os.open(parts[-1], flags, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
 def _read_text_no_follow(filepath: Path, root: Path) -> Optional[tuple[str, float]]:
     """Read ``filepath`` and return ``(content, mtime)`` from the SAME
     ``fstat()`` call that validated the file, so callers never need a
     separate, later ``os.path.getmtime()`` that could observe a file
     modified in between (see #22: a stale re-stat lets appended content
-    be silently and permanently skipped)."""
+    be silently and permanently skipped).
+
+    The file is opened relative to a verified root directory fd (:func:`_open_under_root`)."""
     if not _path_within_root(filepath, root):
         return None
     # O_NONBLOCK is what makes the S_ISREG check below reachable. Opening a
@@ -97,7 +141,7 @@ def _read_text_no_follow(filepath: Path, root: Path) -> Optional[tuple[str, floa
     fd = -1
     try:
         try:
-            fd = os.open(filepath, flags)
+            fd = _open_under_root(filepath, root, flags)
         except OSError as exc:
             # A reader that breaks a write lease gets EAGAIN when it passes
             # O_NONBLOCK, where a blocking open waits out lease-break-time
@@ -107,7 +151,7 @@ def _read_text_no_follow(filepath: Path, root: Path) -> Optional[tuple[str, floa
             # dropping it would silently lose a file that used to be mined.
             if exc.errno != errno.EAGAIN or not stat.S_ISREG(os.lstat(filepath).st_mode):
                 raise
-            fd = os.open(filepath, flags & ~getattr(os, "O_NONBLOCK", 0))
+            fd = _open_under_root(filepath, root, flags & ~getattr(os, "O_NONBLOCK", 0))
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_SIZE:
             return None

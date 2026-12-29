@@ -307,6 +307,12 @@ class KnowledgeGraphAGE:
 
     @staticmethod
     def _is_connection_error(exc: BaseException) -> bool:
+        # A statement or lock timeout (QueryCanceled, LockNotAvailable) subclasses OperationalError but is the
+        # statement's failure, not the socket's: rolled back and raised, never re-run on a fresh connection.
+        from .backends.postgres import is_statement_cancel
+
+        if is_statement_cancel(exc):
+            return False
         psycopg2 = _load_psycopg2()
         conn_errors = tuple(
             getattr(psycopg2, name)
