@@ -1,0 +1,20 @@
+seq: 275
+id: rebuild-keeps-judged-drawers
+date: '2026-12-29'
+bucket: Fixed
+commit: HEAD
+area: Mining
+summary: a failed re-mine on chroma no longer loses a drawer's triage verdict
+body: |
+  On a backend that does not carry verdicts in place (chroma), the project
+  miner re-filed a changed source by deleting all its drawers and holding
+  their verdicts only in memory until the write put them back. A write
+  that failed before the judged drawer's batch lost the verdict for good,
+  and so did a retry after an earlier failure had restored it. The purge
+  now keeps a judged drawer whose chunk comes back; it is deleted just
+  before the batch that replaces it (so no key of the old row survives
+  chroma's merging upsert) and put back from the snapshot if that batch
+  fails. A judged drawer whose chunk is gone is deleted, as before.
+tests: tests/test_rebuild_keeps_judged_drawers.py
+files:
+- mempalace/miner.py
