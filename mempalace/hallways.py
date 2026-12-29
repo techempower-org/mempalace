@@ -63,6 +63,7 @@ _SCHEMA_VERSION = 1
 
 __all__ = [
     "compute_hallways_for_wing",
+    "refresh_hallways_for_wing",
     "list_hallways",
     "iter_hallways",
     "delete_hallway",
@@ -595,19 +596,88 @@ def _wing_file_keys(metadatas) -> dict[str, str]:
     ``src/models/user.py`` and ``tests/models/user.py`` stay two files even
     though they share a basename (:func:`_spelling_clusters`).
     """
+    return _spelling_map(spelling for meta in metadatas for spelling in _drawer_spellings(meta))
+
+
+def _drawer_spellings(meta) -> list[str]:
+    """The entity spellings one drawer contributes: none for a sentinel."""
+    if not isinstance(meta, dict) or meta.get("is_sentinel"):
+        return []
+    return _parse_entities(meta.get("entities"))
+
+
+def _spelling_map(spellings: Iterable[str]) -> dict[str, str]:
+    """Map each spelling to its file's canonical spelling, clustering per basename key.
+
+    The map for one basename key depends only on that key's spellings, so the
+    incremental ledger can recompute it for the keys a change touches.
+    """
     by_base: dict[str, set[str]] = defaultdict(set)
-    for meta in metadatas:
-        if not isinstance(meta, dict) or meta.get("is_sentinel"):
-            continue
-        for spelling in _parse_entities(meta.get("entities")):
-            by_base[entity_spelling_key(spelling)].add(spelling)
+    for spelling in spellings:
+        by_base[entity_spelling_key(spelling)].add(spelling)
     mapping: dict[str, str] = {}
-    for spellings in by_base.values():
-        for cluster in _spelling_clusters(sorted(spellings)):
+    for key_spellings in by_base.values():
+        for cluster in _spelling_clusters(sorted(key_spellings)):
             canonical = canonical_spelling(cluster)
             for spelling in cluster:
                 mapping[spelling] = canonical
     return mapping
+
+
+def _drawer_pairs(spellings: Iterable[str], file_keys: dict[str, str]) -> list[tuple[str, str]]:
+    """The sorted entity pairs one drawer adds, one per unordered pair of distinct files."""
+    entities: list[str] = []
+    for spelling in spellings:
+        # The file this spelling names, not its basename: two files
+        # sharing a name must not merge into one entity here either,
+        # or one drawer naming both counts the same pair twice. Resolve
+        # the raw names against the whole wing first: a drawer-local
+        # canonical name such as Parser could hide its explicit Parser.c
+        # when Parser is ambiguous with Parser.h elsewhere in the wing.
+        canonical = file_keys.get(spelling)
+        if canonical is None:
+            continue  # an ambiguous name: it identifies no single file
+        if canonical not in entities:
+            entities.append(canonical)
+    pairs: list[tuple[str, str]] = []
+    # Each unordered pair of distinct entities in this drawer is one
+    # co-occurrence. itertools.combinations already gives unordered
+    # pairs without repetition.
+    for a, b in combinations(entities, 2):
+        # Canonicalize order so (Aya, Lumi) and (Lumi, Aya) are the
+        # same key. Skip self-pairs, including the same entity under two
+        # spellings (``main.zig`` / ``src/main.zig``): the structural
+        # extractor records both the path and the basename, and a
+        # hallway between them is an entity paired with itself.
+        if a == b:
+            continue
+        pairs.append(tuple(sorted([a, b])))
+    return pairs
+
+
+def _drawer_room(meta) -> Optional[str]:
+    room = meta.get("room") if isinstance(meta, dict) else None
+    return room if isinstance(room, str) and room.strip() else None
+
+
+def _hallway_record(
+    wing: str, entity_a: str, entity_b: str, count: int, rooms: list[str], created_at: str
+) -> dict:
+    """One hallway record, before dynamics."""
+    room_summary = ", ".join(rooms[:3]) if rooms else "(no room tags)"
+    if len(rooms) > 3:
+        room_summary += f", +{len(rooms) - 3} more"
+    return {
+        "id": _hallway_id(wing, entity_a, entity_b),
+        "wing": wing,
+        "entity_a": entity_a,
+        "entity_b": entity_b,
+        "co_occurrence_count": count,
+        "rooms": rooms,
+        "label": f"{entity_a} ↔ {entity_b} (co-occur in {count} drawers across {len(rooms) or 'no'} room{'s' if len(rooms) != 1 else ''}: {room_summary})",
+        "created_at": created_at,
+        "created_by": "auto",
+    }
 
 
 # Every drawer metadata key compute_hallways_for_wing reads.
@@ -798,42 +868,9 @@ def compute_hallways_for_wing(
     file_keys = _wing_file_keys(metadatas)
 
     for meta in metadatas:
-        if not isinstance(meta, dict):
-            continue
-        # Sentinel drawers carry no real content — skip them.
-        if meta.get("is_sentinel"):
-            continue
-        entities = []
-        for spelling in _parse_entities(meta.get("entities")):
-            # The file this spelling names, not its basename: two files
-            # sharing a name must not merge into one entity here either,
-            # or one drawer naming both counts the same pair twice. Resolve
-            # the raw names against the whole wing first: a drawer-local
-            # canonical name such as Parser could hide its explicit Parser.c
-            # when Parser is ambiguous with Parser.h elsewhere in the wing.
-            canonical = file_keys.get(spelling)
-            if canonical is None:
-                continue  # an ambiguous name: it identifies no single file
-            if canonical not in entities:
-                entities.append(canonical)
-        if len(entities) < 2:
-            # Need at least 2 entities for a pair to exist.
-            continue
-        room = meta.get("room")
-        room_str = room if isinstance(room, str) and room.strip() else None
-
-        # Each unordered pair of distinct entities in this drawer is one
-        # co-occurrence. itertools.combinations already gives unordered
-        # pairs without repetition.
-        for a, b in combinations(entities, 2):
-            # Canonicalize order so (Aya, Lumi) and (Lumi, Aya) are the
-            # same key. Skip self-pairs, including the same entity under two
-            # spellings (``main.zig`` / ``src/main.zig``): the structural
-            # extractor records both the path and the basename, and a
-            # hallway between them is an entity paired with itself.
-            if a == b:
-                continue
-            key = tuple(sorted([a, b]))
+        # Sentinel drawers carry no real content: _drawer_spellings skips them.
+        room_str = _drawer_room(meta)
+        for key in _drawer_pairs(_drawer_spellings(meta), file_keys):
             pair_counts[key] += 1
             if room_str:
                 pair_rooms[key].add(room_str)
@@ -882,20 +919,7 @@ def compute_hallways_for_wing(
                 continue
             entity_a, entity_b = key
             rooms = sorted(pair_rooms.get(key, set()))
-            room_summary = ", ".join(rooms[:3]) if rooms else "(no room tags)"
-            if len(rooms) > 3:
-                room_summary += f", +{len(rooms) - 3} more"
-            record = {
-                "id": _hallway_id(wing, entity_a, entity_b),
-                "wing": wing,
-                "entity_a": entity_a,
-                "entity_b": entity_b,
-                "co_occurrence_count": count,
-                "rooms": rooms,
-                "label": f"{entity_a} ↔ {entity_b} (co-occur in {count} drawers across {len(rooms) or 'no'} room{'s' if len(rooms) != 1 else ''}: {room_summary})",
-                "created_at": created_at,
-                "created_by": "auto",
-            }
+            record = _hallway_record(wing, entity_a, entity_b, count, rooms, created_at)
             # Apply preserved dynamics if this entity pair existed in the
             # prior wing snapshot. Then initialize any still-missing fields
             # (the new-pair case + the legacy-record case both land cleanly).
@@ -910,6 +934,80 @@ def compute_hallways_for_wing(
         store.replace_wing(wing, created)
 
     return created
+
+
+_ledger_warned: set = set()
+
+
+def _postgres_collection(col):
+    """The PostgresCollection under any wrappers (``_inner``), or None."""
+    from .backends.postgres import PostgresCollection
+
+    seen = 0
+    while col is not None and seen < 8:
+        if isinstance(col, PostgresCollection):
+            return col
+        col = getattr(col, "__dict__", {}).get("_inner")
+        seen += 1
+    return None
+
+
+def _ledger_route(col, config):
+    """``(dsn, drawer_table, None)`` when the incremental ledger applies, else ``(None, None, why)``."""
+    if not getattr(config, "hallway_incremental", False):
+        return None, None, "incremental off"
+    if (getattr(config, "hallway_backend", None) or "").strip().lower() != "postgres":
+        return None, None, "hallway_backend is not postgres"
+    dsn = getattr(config, "postgres_dsn", None)
+    pg = _postgres_collection(col)
+    if not dsn or pg is None:
+        return None, None, "drawers are not in postgres"
+    from psycopg.conninfo import conninfo_to_dict
+
+    if conninfo_to_dict(pg.dsn) != conninfo_to_dict(dsn):
+        return None, None, "drawers and hallways are in different databases"
+    return dsn, pg.table_name, None
+
+
+def refresh_hallways_for_wing(wing: str, col=None, config=None, full=None) -> dict:
+    """Bring one wing's hallways up to date after a mine.
+
+    With ``hallway_incremental`` on, hallways and drawers both in postgres,
+    and the ledger installed (``python -m mempalace.hallway_ledger install``),
+    the wing's recorded drawer changes are applied to the pair ledger: work
+    proportional to the changed drawers, not the wing. Otherwise, the full
+    recompute runs (``full``, default :func:`compute_hallways_for_wing`).
+
+    Returns ``{"mode": "full"|"incremental"|"rebuild", "reason": str,
+    "hallways": int}``. In full mode ``hallways`` is the wing's hallway
+    count, as before; otherwise it is the rows written or removed.
+    """
+    from .config import MempalaceConfig
+
+    resolved = config or MempalaceConfig()
+    dsn, table, why = _ledger_route(col, resolved)
+    if dsn is not None:
+        from . import hallway_ledger
+
+        conn = hallway_ledger.connect(dsn)
+        try:
+            if hallway_ledger.is_installed(conn, table):
+                with _hallway_file_lock(config):
+                    return hallway_ledger.refresh_wing(
+                        conn, table, wing, max(1, int(resolved.hallway_min_count))
+                    )
+            why = "ledger not installed"
+            if table not in _ledger_warned:
+                _ledger_warned.add(table)
+                logger.warning(
+                    "hallway_incremental is on but the ledger is not installed on %s; "
+                    "recomputing in full. Run `python -m mempalace.hallway_ledger install`.",
+                    table,
+                )
+        finally:
+            conn.close()
+    created = (full or compute_hallways_for_wing)(wing, col=col, config=config)
+    return {"mode": "full", "reason": why, "hallways": len(created or [])}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
