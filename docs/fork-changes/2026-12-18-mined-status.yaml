@@ -2,7 +2,7 @@ seq: 268
 id: mined-status
 date: '2026-12-18'
 bucket: Added
-commit: HEAD
+commit: 854e64f
 area: CLI
 summary: '`mempalace mined-status`: does the palace hold a complete, current mine of each transcript'
 body: |

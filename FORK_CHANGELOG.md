@@ -1132,6 +1132,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/compressed_source.py`, `mempalace/convo_miner.py`, `mempalace/normalize.py`, `mempalace/palace/mined.py`, `mempalace/sync.py`, `pyproject.toml`
 
 
+- **`mempalace mined-status`: does the palace hold a complete, current mine of each transcript** ([`854e64f`](https://github.com/techempower-org/mempalace/commit/854e64f))
+  A read-only verb for a transcript retention job, which may compress or
+  delete a share copy of a session only once the palace has fully mined it.
+  For each session file named (or found under a named directory) it reports
+  the session id, the share path, the palace's copy and one of current,
+  stale, never or unverified. current is the convo miner's own skip test on
+  the palace's copy: a complete pass at the current normalize and chunker
+  versions whose recorded mtime matches the copy's within 1 ms. With
+  --share-root, each path is a copy on a share laid out
+  HOST/PROJECT/SESSION.jsonl (or .jsonl.zst, compared decompressed); it maps
+  to PROJECTS_ROOT/PROJECT/SESSION.jsonl (default ~/.claude/projects), else
+  to a SESSION.jsonl found exactly once under it, and reads current only
+  when the palace's copy is current and the share copy's bytes are a prefix
+  of it, so a line appended on the share after the mine reads stale. stale
+  means the miner would mine the copy again or the share copy differs.
+  never means no ledger row (the reason says when other drawers name the
+  file) or no palace copy. unverified means the answer could not be proven:
+  the ledger or its source manifest could not be read, a file or directory
+  cannot be read, two palace copies share the name, the palace's copy
+  changed during the check, or the daemon route, whose mempalace_mined
+  reports only the newest mtime per source and so can prove never and stale
+  but not current; a malformed answer, or one that lists fewer sources than
+  a wing holds, proves neither, so every file reads unverified then. A file
+  whose path the write boundary stores rewritten is found by its source_key,
+  as the miner finds it. prefetch_mined_set gains three optional arguments
+  for this, all off for the miner: seen, strict and by_key. Exit 0
+  when every file is current, 1 when any is stale or never, 2 when any is
+  unverified, the palace cannot be opened, or on a usage error.
+
+  *Tests:* 52 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
+  *Files:* `mempalace/palace/mined.py`, `mempalace/cli/cmd_query.py`, `mempalace/cli/parser.py`
+
+
 - **A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)** ([`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330))
   The confidence-calibration plumbing (#167) had no way to produce a
   calibrator. `scripts/fit_calibrator.py` runs a probe set against a
