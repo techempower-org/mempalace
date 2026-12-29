@@ -1984,7 +1984,11 @@ def redact(
     # that shortens a long value to a placeholder brings a credential cue within reach of a context-only word after
     # it, which the first hash pass could not see. Run once, it left that word for a second redact() to take. In a
     # round it runs again whenever the text has changed since it last read it (its own placeholders included: they
-    # shorten the text too), and what it takes starts another round, so the first call reaches the fixed point.
+    # shorten the text too), and what it takes starts another round. Each pass can bring only the next word of a chain
+    # within reach, so a long chain can outlast the rounds (money r1 on #854: five words). When the last round's hash
+    # pass still took something, the text is not settled for it: one more hash pass reads the whole text as
+    # credential context (``cued``) and takes every context-only listed value in it, as the assignments' wide pass
+    # does. That fails closed, a superset, and a second redact() finds nothing more for the hash pass.
     for _ in range(_LATE_ROUNDS):
         for _ in range(_ASSIGNMENT_PASSES):
             again = _redact_assignments(clean)
@@ -2007,6 +2011,10 @@ def redact(
                 clean = _sub_pass(combined, kinds, clean, cued)
         if clean == settled:  # a hash-pass change came after `settled` was taken: it is not settled either
             break
+    else:
+        if hash_passes and clean != hashed:  # the cap, with the last hash pass still taking: fail closed
+            for combined, kinds in hash_passes:
+                clean = _sub_pass(combined, kinds, clean, True)
     return text if clean == text else clean
 
 
