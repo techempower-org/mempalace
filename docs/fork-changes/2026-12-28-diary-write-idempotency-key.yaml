@@ -23,8 +23,13 @@ body: |
   is refused with a named error and files nothing, so the caller keeps it
   rather than losing it to a `duplicate: true`. So is this entry filed
   in another chunk layout (chunk_size changed between a write and its
-  replay): filing the rest would put a second copy beside it or mix two
-  splits. The key
+  replay, even with the same number of chunks on other boundaries: each
+  filed chunk must hold this write's own): filing the rest would put a
+  second copy beside it or mix two splits. Keyed writes under one key are
+  serialized from that check to the read-back (a lock striped on the key
+  for threads, the palace lock across processes), so a short write and a
+  chunked one under one key, which use different ids, cannot both be
+  filed. The key
   is stripped and at most 512 characters. Without a key nothing changes.
 tests: tests/mcp/test_diary_idempotency_key.py
 files:
