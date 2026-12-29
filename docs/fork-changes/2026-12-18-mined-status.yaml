@@ -4,7 +4,7 @@ date: '2026-12-18'
 bucket: Added
 commit: HEAD
 area: CLI
-summary: '`mempalace mined-status`: per session transcript, whether the palace holds a complete current mine of it'
+summary: '`mempalace mined-status`: does the palace hold a complete, current mine of each transcript'
 body: |
   A read-only verb for a transcript retention job, which may compress or
   delete a share copy of a session only once the palace has fully mined it.
@@ -22,15 +22,18 @@ body: |
   means the miner would mine the copy again or the share copy differs.
   never means no ledger row (the reason says when other drawers name the
   file) or no palace copy. unverified means the answer could not be proven:
-  the ledger could not be read, a file cannot be read, two palace copies
-  share the name, or the daemon route, whose mempalace_mined reports only
-  the newest mtime per source and so can prove never and stale but not
-  current; an answer that lists fewer sources than a wing holds proves
-  neither, so every file reads unverified then. One prefetch_mined_set
-  read covers every file; it gains an optional seen set so never and stale come from that same read. Exit 0
+  the ledger or its source manifest could not be read, a file or directory
+  cannot be read, two palace copies share the name, the palace's copy
+  changed during the check, or the daemon route, whose mempalace_mined
+  reports only the newest mtime per source and so can prove never and stale
+  but not current; a malformed answer, or one that lists fewer sources than
+  a wing holds, proves neither, so every file reads unverified then. A file
+  whose path the write boundary stores rewritten is found by its source_key,
+  as the miner finds it. prefetch_mined_set gains three optional arguments
+  for this, all off for the miner: seen, strict and by_key. Exit 0
   when every file is current, 1 when any is stale or never, 2 when any is
   unverified, the palace cannot be opened, or on a usage error.
-tests: 34 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
+tests: 49 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
 fork_pr: 732
 files:
 - mempalace/palace/mined.py

@@ -474,6 +474,54 @@ class TestTheDaemonRouteNeverSaysCurrent:
             {"a": "never"},
         )  # an empty palace
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            [],
+            "text",
+            {"error": "busy", "sources_by_wing": {}},
+            {"sources_by_wing": {"w": None}},
+            {"sources_by_wing": {"w": []}},
+            {"sources_by_wing": {"w": {}}},
+            {"sources_by_wing": {"w": {"sources": None}}},
+            {"sources_by_wing": {"w": {"sources": {}}}},
+            {"sources_by_wing": {"w": {"sources": ["a.jsonl"]}}},
+            {"sources_by_wing": {"w": {"sources": [{"max_source_mtime": 1.0}]}}},
+            {"sources_by_wing": {"w": {"sources": [{"source_file": 7}]}}},
+            {
+                "sources_by_wing": {
+                    "w": {"sources": [{"source_file": "/x", "max_source_mtime": "1"}]}
+                }
+            },
+            {
+                "sources_by_wing": {
+                    "w": {"sources": [{"source_file": "/x", "max_source_mtime": float("nan")}]}
+                }
+            },
+            {"sources_by_wing": {"w": {"sources": [{"source_file": "/x"}], "total_sources": 0}}},
+            {"sources_by_wing": {"w": {"sources": [], "total_sources": "3"}}},
+        ],
+        ids=repr,
+    )
+    def test_a_malformed_answer_is_unverified(self, tmp_path, capsys, payload):
+        a = _session(tmp_path / "a.jsonl", "A")
+        assert self._run(payload, [a], capsys) == (2, {"a": "unverified"})
+
+    def test_an_empty_wing_is_a_valid_answer(self, tmp_path, capsys):
+        a = _session(tmp_path / "a.jsonl", "A")
+        payload = {"sources_by_wing": {"w": {"sources": []}}}
+        assert self._run(payload, [a], capsys) == (1, {"a": "never"})
+
+    def test_a_rewritten_path_that_may_be_the_files_is_unverified(self, tmp_path, capsys):
+        """The daemon lists stored paths; one holding a placeholder may stand for this file."""
+        a = _session(tmp_path / "PIN 1234 notes" / "a.jsonl", "A")
+        b = _session(tmp_path / "plain" / "b.jsonl", "B")
+        stored = str(tmp_path.resolve() / "PIN [redacted pin] notes" / "a.jsonl")
+        payload = {"sources_by_wing": {"w": {"sources": [{"source_file": stored}]}}}
+        code, rows = self._run(payload, [a, b], capsys)
+        assert (code, rows) == (2, {"a": "unverified", "b": "never"})
+
     def test_a_daemon_refusal_is_unverified(self, tmp_path, capsys):
         a = _session(tmp_path / "a.jsonl", "A")
         refused = cli.DaemonRequestError("refused credential", status=403)
@@ -496,6 +544,206 @@ class TestTheDaemonRouteNeverSaysCurrent:
             cli.cmd_mined_status(self._args([a]))
         assert exc.value.code == 2
         assert json.loads(capsys.readouterr().out)["files"][0]["state"] == "unverified"
+
+
+# --- an incomplete look proves nothing (CodeRabbit on #732) ---
+
+_AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+_needs_modes = pytest.mark.skipif(
+    _AS_ROOT or os.name == "nt", reason="directory modes do not bind this user"
+)
+
+
+@pytest.fixture
+def close_dir():
+    """``close_dir(path, mode)`` sets a directory's mode for the test and gives it back afterwards."""
+    closed = []
+
+    def close(path, mode):
+        closed.append(path)
+        path.chmod(mode)
+
+    yield close
+    for path in closed:
+        path.chmod(0o755)
+
+
+@_needs_modes
+@pytest.mark.parametrize("mode", [0o000, 0o400], ids=["not-listed", "listed-not-readable"])
+def test_a_name_is_not_unique_while_a_project_cannot_be_read(share, capsys, close_dir, mode):
+    _, projects, root, copy, on_share = share
+    hidden = projects / "-proj-hidden"
+    hidden.mkdir()
+    shutil.copy2(copy, hidden / copy.name)
+    moved = root / "host1" / "-renamed" / on_share.name
+    moved.parent.mkdir()
+    on_share.rename(moved)
+    orphan = _session(root / "host1" / "-renamed" / f"{uuid.uuid4()}.jsonl", "ORPHAN")
+    if mode == 0o400:  # the names are listed, and one of them could be the orphan's
+        shutil.copy2(orphan, hidden / orphan.name)
+    close_dir(hidden, mode)
+    code, rows, _ = _run_share(share, [moved, orphan], capsys)
+    assert code == 2
+    for stem in (copy.stem, orphan.stem):  # neither "the only copy" nor "no copy" is proven
+        assert rows[stem]["state"] == "unverified"
+        assert "projects root could not be read in full" in rows[stem]["reason"]
+
+
+@_needs_modes
+def test_a_named_directory_that_cannot_be_read_is_reported(mined, capsys, close_dir):
+    sessions, palace, done = mined
+    closed = sessions / "closed"
+    _session(closed / f"{uuid.uuid4()}.jsonl", "CLOSED")
+    close_dir(closed, 0o000)
+    code, rows, _ = _run(palace, [closed], capsys)
+    assert (code, rows["closed"]["state"]) == (2, "unverified")
+    assert "cannot be read" in rows["closed"]["reason"]
+    code, rows, _ = _run(palace, [sessions], capsys)  # and below a directory that can be
+    assert (code, rows["closed"]["state"], rows[done.stem]["state"]) == (2, "unverified", "current")
+
+
+def test_a_zst_beside_a_dangling_link_of_its_name_is_listed(share, capsys):
+    _, _, root, copy, on_share = share
+    z = _compress(on_share)
+    on_share.symlink_to(root / "gone.jsonl")
+    code, rows, out = _run_share(share, [root], capsys)
+    assert [row["share_path"] for row in out["files"]] == [str(z)]
+    assert (code, rows[copy.stem]["state"]) == (0, "current")
+
+
+def test_a_file_named_twice_is_counted_once(mined, share, tmp_path, capsys, monkeypatch):
+    sessions, palace, done = mined
+    link = tmp_path / "link"
+    link.symlink_to(sessions, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    relative = os.path.relpath(done, tmp_path)
+    _, _, out = _run(palace, [relative, sessions, link / done.name], capsys)
+    assert [row["share_path"] for row in out["files"]] == [relative]  # shown as first named
+    _, _, root, _, on_share = share
+    _, _, out = _run_share(share, [os.path.relpath(on_share, tmp_path), root], capsys)
+    assert len(out["files"]) == 1
+
+
+def test_a_manifest_that_cannot_be_read_is_unverified(tmp_path):
+    """On postgres completeness is in the manifest: without it, neither ``never`` nor ``stale`` is proven."""
+    from mempalace.palace import NORMALIZE_VERSION, prefetch_mined_set
+
+    src = str(_session(tmp_path / "a.jsonl", "A").resolve())
+
+    class Manifested:
+        supports_source_manifest = True
+        fails = False
+
+        def get(self, **kwargs):
+            return {"ids": [], "metadatas": []}
+
+        def manifest_get(self, extract_mode, files=None):
+            if self.fails:
+                raise RuntimeError("connection lost")
+            return {
+                src: {
+                    "source_mtime": os.path.getmtime(src),
+                    "normalize_version": NORMALIZE_VERSION,
+                    "convo_chunker_version": 10**6,
+                }
+            }
+
+    col = Manifested()
+    assert cli._mined_status_local([src], col, "exchange")[src][0] == "current"
+    col.fails = True
+    state, reason, _, _ = cli._mined_status_local([src], col, "exchange")[src]
+    assert state == "unverified" and "ledger could not be read" in reason
+    # the miner's own read keeps falling back to the drawers
+    assert prefetch_mined_set(col, extract_mode="exchange", source_files=[src]) == {}
+
+
+class TestAPathTheWriteBoundaryRewrites:
+    """The stored ``source_file`` is not the path then; the row's ``source_key`` still is that path's."""
+
+    @pytest.fixture
+    def rewritten(self, tmp_path):
+        sessions = tmp_path / "sessions"
+        done = _session(sessions / "PIN 1234 notes" / "talk.jsonl", "EPSILON")
+        palace = tmp_path / "palace"
+        mine_convos(str(sessions), str(palace), wing="w")
+        import chromadb
+
+        col = chromadb.PersistentClient(path=str(palace)).get_collection("mempalace_drawers")
+        metas = col.get(include=["metadatas"])["metadatas"]
+        assert metas and all("1234" not in m["source_file"] for m in metas)  # it was rewritten
+        return sessions, palace, done, col
+
+    def test_its_complete_mine_is_current(self, rewritten, capsys):
+        _, palace, done, _ = rewritten
+        code, rows, _ = _run(palace, [done], capsys)
+        assert (code, rows["talk"]["state"]) == (0, "current")
+
+    def test_it_is_found_by_the_full_scan_too(self, rewritten, capsys, monkeypatch):
+        _, palace, done, _ = rewritten
+        monkeypatch.setattr("mempalace.palace._PREFETCH_SCOPE_THRESHOLD", 0)
+        code, rows, _ = _run(palace, [done], capsys)
+        assert (code, rows["talk"]["state"]) == (0, "current")
+
+    def test_its_partial_pass_is_stale(self, rewritten, capsys):
+        _, palace, done, col = rewritten
+        got = col.get(include=["metadatas"])
+        metas = [dict(m, chunk_total=len(got["ids"]) + 1) for m in got["metadatas"]]
+        col.update(ids=got["ids"], metadatas=metas)
+        code, rows, _ = _run(palace, [done], capsys)
+        assert (code, rows["talk"]["state"]) == (1, "stale")
+
+    def test_another_path_with_the_same_stored_form_is_never(self, rewritten, capsys):
+        sessions, palace, done, _ = rewritten
+        other = _session(sessions / "PIN 5678 notes" / "talk.jsonl", "ZETA")
+        shutil.copystat(done, other)
+        code, rows, _ = _run(palace, [other], capsys)
+        assert (code, rows["talk"]["state"]) == (1, "never")
+
+    def test_a_path_that_is_anothers_stored_form_is_never(self, rewritten, capsys):
+        _, palace, done, col = rewritten
+        stored = col.get(limit=1, include=["metadatas"])["metadatas"][0]["source_file"]
+        from pathlib import Path
+
+        lookalike = _session(Path(stored), "ETA")
+        shutil.copystat(done, lookalike)
+        code, rows, _ = _run(palace, [lookalike], capsys)
+        assert (code, rows["talk"]["state"]) == (1, "never")
+
+
+def test_a_corrupt_tail_after_a_mismatch_is_unverified(share, capsys):
+    """A stream is judged whole: a difference early on does not hide that the rest cannot be read."""
+    _, _, _, copy, on_share = share
+    noise = "".join(uuid.uuid4().hex for _ in range(100_000))  # 3 MB: several compare steps
+    on_share.write_text(noise, encoding="utf-8")
+    whole = _compress(on_share)
+    code, rows, _ = _run_share(share, [whole], capsys)
+    assert (code, rows[copy.stem]["state"]) == (1, "stale")
+    whole.write_bytes(whole.read_bytes()[:-10])
+    code, rows, _ = _run_share(share, [whole], capsys)
+    assert (code, rows[copy.stem]["state"]) == (2, "unverified")
+    assert "read in full" in rows[copy.stem]["reason"]
+
+
+@pytest.mark.parametrize("change", ["rewritten", "removed"])
+def test_a_palace_copy_that_changes_during_the_check_is_unverified(share, capsys, change):
+    """The ledger answered for one version and the bytes were compared with another: neither is proven mined."""
+    _, _, _, copy, on_share = share
+    real = cli._mined_status_prefix
+
+    def prefix(share_path, palace_path):
+        if change == "rewritten":
+            with copy.open("a", encoding="utf-8") as fh:
+                fh.write("{}\n")
+            shutil.copyfile(copy, on_share)
+            return real(share_path, palace_path)
+        answer = real(share_path, palace_path)
+        copy.unlink()
+        return answer
+
+    with patch.object(sys.modules[real.__module__], "_mined_status_prefix", prefix):
+        code, rows, _ = _run_share(share, [on_share], capsys)
+    assert (code, rows[copy.stem]["state"]) == (2, "unverified")
+    assert "changed during the check" in rows[copy.stem]["reason"]
 
 
 def test_the_subcommand_is_wired(capsys):

@@ -3455,36 +3455,65 @@ def _mined_status_target(share_path, palace_path=None, state=None, reason="") ->
     }
 
 
-def _mined_status_walk(paths, share_mode: bool) -> list:
-    """The session files ``paths`` name, in order, each once.
+def _mined_status_walk(paths, share_mode: bool) -> tuple:
+    """``(files, unread)``: the session files ``paths`` name, in order, each once, and what could not be read.
 
     A file is taken as given (a missing one is kept, so that it is reported);
     a directory is walked for regular, non-symlink ``*.jsonl`` files, sorted,
     and in share mode for ``*.jsonl.zst`` too, where a ``.zst`` whose
-    ``.jsonl`` is still beside it is the same transcript and is left out. The
-    palace's side is walked resolved, as the convo miner walks it; a share is
-    walked as named, since only its layout below the root matters.
+    ``.jsonl`` is still beside it (a regular file, not a link) is the same
+    transcript and is left out. The palace's side is walked resolved, as the
+    convo miner walks it; a share is walked as named, since only its layout
+    below the root matters. A file named twice keeps the spelling it was
+    first named by.
+
+    ``unread`` lists ``(path, error)`` for each directory that could not be
+    listed and each session name that could not be looked at: with any, the
+    files are not all there are.
     """
-    found: dict = {}
+    import stat
+
+    found: dict = {}  # one file's identity -> the path to show
+    unread: list = []
+    identity = os.path.abspath if share_mode else _mined_status_identity
+
+    def _failed(exc):
+        unread.append((str(exc.filename), exc.strerror or str(exc)))
+
+    def _regular(full):
+        try:
+            return stat.S_ISREG(os.lstat(full).st_mode)
+        except OSError as exc:
+            _failed(exc)
+            return False
+
     suffixes = (_MINED_STATUS_SUFFIX, _MINED_STATUS_ZST) if share_mode else (_MINED_STATUS_SUFFIX,)
     for raw in paths:
         path = Path(raw).expanduser()
-        if path.is_dir() and not path.is_symlink():
+        if os.path.isdir(path) and not os.path.islink(path):
             top = os.path.abspath(path) if share_mode else path.resolve()
-            for root, dirs, names in os.walk(top):
+            for root, dirs, names in os.walk(top, onerror=_failed):
                 dirs.sort()
-                present = set(names)
-                for name in sorted(names):
+                sessions = [name for name in sorted(names) if name.endswith(suffixes)]
+                regular = {name for name in sessions if _regular(os.path.join(root, name))}
+                for name in sessions:
+                    if name not in regular:
+                        continue
+                    if name.endswith(_MINED_STATUS_ZST) and name[:-4] in regular:
+                        continue
                     full = os.path.join(root, name)
-                    if not name.endswith(suffixes) or os.path.islink(full):
-                        continue
-                    if name.endswith(_MINED_STATUS_ZST) and name[:-4] in present:
-                        continue
-                    if os.path.isfile(full):
-                        found.setdefault(full, None)
+                    found.setdefault(identity(full), full)
         else:
-            found.setdefault(str(path), None)
-    return list(found)
+            found.setdefault(identity(path), str(path))
+    return list(found.values()), unread
+
+
+def _mined_status_unread(unread) -> list:
+    """One ``unverified`` row for each path the walk could not read: its sessions, if any, were not checked."""
+    return [
+        _mined_status_target(path, None, "unverified", f"cannot be read ({error})")
+        for path, error in unread
+    ]
 
 
 def _mined_status_identity(path) -> str:
@@ -3495,7 +3524,8 @@ def _mined_status_identity(path) -> str:
 
 def _mined_status_local_targets(paths) -> list:
     targets = []
-    for path in _mined_status_walk(paths, share_mode=False):
+    files, unread = _mined_status_walk(paths, share_mode=False)
+    for path in files:
         if path.endswith(_MINED_STATUS_ZST):
             targets.append(
                 _mined_status_target(
@@ -3504,7 +3534,7 @@ def _mined_status_local_targets(paths) -> list:
             )
         else:
             targets.append(_mined_status_target(path, _mined_status_identity(path)))
-    return targets
+    return targets + _mined_status_unread(unread)
 
 
 def _mined_status_share_targets(paths, share_root: str, projects_root: str) -> list:
@@ -3514,13 +3544,16 @@ def _mined_status_share_targets(paths, share_root: str, projects_root: str) -> l
     ``PROJECTS_ROOT/PROJECT/.../SESSION.jsonl``. When that file is not there,
     a ``SESSION.jsonl`` found exactly once under the projects root is the
     copy; found more than once it is ambiguous (unverified), found nowhere
-    the palace has no copy (never).
+    the palace has no copy (never). When a part of the projects root cannot
+    be read, one copy or none is not proven either (unverified).
     """
     share_root = os.path.abspath(os.path.expanduser(share_root))
     projects = Path(os.path.expanduser(projects_root))
     by_name = None  # basename -> palace copies, built on first need
+    hidden: list = []  # what that scan could not read
     targets = []
-    for path in _mined_status_walk(paths, share_mode=True):
+    files, unread = _mined_status_walk(paths, share_mode=True)
+    for path in files:
         target = _mined_status_target(path)
         targets.append(target)
         if not projects.is_dir():
@@ -3541,31 +3574,48 @@ def _mined_status_share_targets(paths, share_root: str, projects_root: str) -> l
             continue
         name = parts[-1][:-4] if parts[-1].endswith(_MINED_STATUS_ZST) else parts[-1]
         copy = projects.joinpath(*parts[1:-1], name)
-        if copy.is_file():
+        if os.path.isfile(copy):
             target["palace_path"] = _mined_status_identity(copy)
             continue
         if by_name is None:
             by_name = {}
-            for full in _mined_status_walk([str(projects)], share_mode=False):
+            copies, hidden = _mined_status_walk([str(projects)], share_mode=False)
+            for full in copies:
                 by_name.setdefault(os.path.basename(full), []).append(full)
         matches = by_name.get(name, [])
-        if len(matches) == 1:
-            target["palace_path"] = matches[0]
-        elif matches:
+        if len(matches) > 1:
             target.update(
                 state="unverified", reason=f"{len(matches)} palace copies named {name}: ambiguous"
             )
+        elif hidden:
+            target.update(
+                state="unverified",
+                reason="no copy at the mapped path, and the projects root could not be read in full",
+            )
+        elif matches:
+            target["palace_path"] = matches[0]
         else:
             target.update(state="never", reason="no palace copy under the projects root")
-    return targets
+    return targets + _mined_status_unread(unread)
 
 
 def _mined_status_has_drawers(collection, source_file: str):
-    """Whether any drawer at all names ``source_file`` (one indexed lookup); None when it could not be asked."""
+    """Whether any drawer at all is ``source_file``'s (one lookup by its key, else one by its path); None when it
+    could not be asked. A stored path holding a placeholder may be another file's, so it is not asked by path."""
+    from ..ids import source_key
+    from ..redact import holds_redaction
+
+    wheres = [{"source_key": source_key(source_file)}]
+    if not holds_redaction(source_file):
+        wheres.append({"source_file": source_file})
     try:
-        result = collection.get(where={"source_file": source_file}, limit=1, include=[])
+        return any(_mined_status_any_row(collection, where) for where in wheres)
     except Exception:  # noqa: BLE001 — only refines a reason; the verdict stands either way
         return None
+
+
+def _mined_status_any_row(collection, where: dict) -> bool:
+    result = collection.get(where=where, limit=1, include=[])
     ids = getattr(result, "ids", None)
     if ids is None and isinstance(result, dict):
         ids = result.get("ids")
@@ -3575,7 +3625,10 @@ def _mined_status_has_drawers(collection, source_file: str):
 def _mined_status_local(palace_paths, collection, extract_mode: str) -> dict:
     """``palace_path -> (state, reason, recorded mtime, file mtime)``, the convo miner's own decision.
 
-    One ``prefetch_mined_set`` read covers every file. ``current`` is exactly
+    One ``prefetch_mined_set`` read by path covers every file, and a second,
+    by ``source_key``, those it did not find: the write boundary stores some
+    paths rewritten. A path that itself holds a placeholder is read by key
+    only, since rows under it may be another file's. ``current`` is exactly
     the miner's skip test (``_is_unchanged_since_last_mine``): a complete pass
     at the current normalize and chunker versions whose recorded mtime matches
     the file's within 1 ms. A read that fails makes every file ``unverified``.
@@ -3584,12 +3637,29 @@ def _mined_status_local(palace_paths, collection, extract_mode: str) -> dict:
     """
     from ..convo_miner import _is_unchanged_since_last_mine
     from ..palace import prefetch_mined_set
+    from ..redact import holds_redaction
 
+    mined: dict = {}
     seen: set = set()
+
+    def _read(files, by_key):
+        found: set = set()
+        if files:
+            mined.update(
+                prefetch_mined_set(
+                    collection,
+                    extract_mode=extract_mode,
+                    source_files=files,
+                    seen=found,
+                    strict=True,
+                    by_key=by_key,
+                )
+            )
+        seen.update(found)
+
     try:
-        mined = prefetch_mined_set(
-            collection, extract_mode=extract_mode, source_files=palace_paths, seen=seen
-        )
+        _read([src for src in palace_paths if not holds_redaction(src)], by_key=False)
+        _read([src for src in palace_paths if src not in seen], by_key=True)
     except Exception as exc:  # noqa: BLE001 — any failure means the ledger was not read
         reason = f"the mined ledger could not be read ({type(exc).__name__})"
         return {src: ("unverified", reason, None, None) for src in palace_paths}
@@ -3627,6 +3697,52 @@ def _mined_status_local(palace_paths, collection, extract_mode: str) -> dict:
     return verdicts
 
 
+def _mined_status_daemon_sources(data):
+    """``(recorded, cut)`` from a ``mempalace_mined`` answer: each source's newest mtime, and whether a wing lists
+    fewer sources than it holds. None when any part of the answer is not the shape that tool sends."""
+    import math
+
+    if not isinstance(data, dict) or data.get("error"):
+        return None
+    wings = data.get("sources_by_wing")
+    if not isinstance(wings, dict):
+        return None
+    recorded: dict = {}
+    cut = False
+    for slot in wings.values():
+        sources = slot.get("sources") if isinstance(slot, dict) else None
+        if not isinstance(sources, list):
+            return None
+        total = slot.get("total_sources", len(sources))
+        if type(total) is not int or total < len(sources):
+            return None
+        cut = cut or bool(slot.get("truncated")) or total > len(sources)
+        for source in sources:
+            src = source.get("source_file") if isinstance(source, dict) else None
+            if not isinstance(src, str) or not src:
+                return None
+            mtime = source.get("max_source_mtime")
+            if mtime is not None and (type(mtime) not in (int, float) or not math.isfinite(mtime)):
+                return None
+            previous = recorded.get(src)
+            if previous is None or (mtime is not None and mtime > previous):
+                recorded[src] = mtime
+    return recorded, cut
+
+
+def _mined_status_stored_forms(sources) -> list:
+    """A pattern for each listed path that holds a redaction placeholder: the paths it may stand for."""
+    import re
+
+    from ..redact import holds_redaction
+
+    return [
+        re.compile(".*".join(map(re.escape, re.split(r"(?i)\[redacted[^\]/]*\]?", src))), re.DOTALL)
+        for src in sources
+        if holds_redaction(src)
+    ]
+
+
 def _mined_status_daemon(palace_paths) -> dict:
     """``palace_path -> (state, reason, recorded mtime, file mtime)`` from the daemon's ``mempalace_mined``.
 
@@ -3635,9 +3751,10 @@ def _mined_status_daemon(palace_paths) -> dict:
     it can prove ``never`` (no drawer names the file) and ``stale`` (the file
     changed after every recorded mine), but never ``current``: everything else
     is ``unverified`` and needs ``--palace`` for the full verdict. When a wing
-    lists fewer sources than it holds, or the answer has no source list, the
+    lists fewer sources than it holds, or the answer is malformed, the
     missing part could name any file or a newer mine of it: every file is
-    ``unverified`` then.
+    ``unverified`` then. So is a file that a listed path with a redaction
+    placeholder may stand for: the daemon reports paths as stored.
     """
     try:
         data = _call_daemon_tool("mempalace_mined", {})
@@ -3645,26 +3762,12 @@ def _mined_status_daemon(palace_paths) -> dict:
         return {
             src: ("unverified", f"daemon unreachable ({exc})", None, None) for src in palace_paths
         }
-    wings = data.get("sources_by_wing")
-    if not isinstance(wings, dict):
-        reason = "the daemon's answer has no source list"
+    listed = _mined_status_daemon_sources(data)
+    if listed is None:
+        reason = "the daemon's answer has no complete source list"
         return {src: ("unverified", reason, None, None) for src in palace_paths}
-    recorded: dict = {}
-    cut = False
-    for slot in wings.values():
-        slot = slot or {}
-        sources = slot.get("sources") or []
-        cut = cut or bool(slot.get("truncated")) or (slot.get("total_sources") or 0) > len(sources)
-        for source in sources:
-            src = source.get("source_file")
-            if not src:
-                continue
-            mtime = source.get("max_source_mtime")
-            previous = recorded.get(src)
-            if src not in recorded or (
-                mtime is not None and (previous is None or mtime > previous)
-            ):
-                recorded[src] = mtime
+    recorded, cut = listed
+    stored_forms = _mined_status_stored_forms(recorded)
     verdicts = {}
     for src in palace_paths:
         try:
@@ -3676,6 +3779,10 @@ def _mined_status_daemon(palace_paths) -> dict:
         if cut:
             reason = "the daemon cut its source list; pass --palace for the full verdict"
             verdicts[src] = ("unverified", reason, recorded.get(src), file_mtime)
+            continue
+        if any(form.fullmatch(src) for form in stored_forms):
+            reason = "the daemon lists a redacted path that may be this file; pass --palace for the full verdict"
+            verdicts[src] = ("unverified", reason, None, file_mtime)
             continue
         if src not in recorded:
             verdicts[src] = ("never", "no drawers, no ledger row", None, file_mtime)
@@ -3699,7 +3806,8 @@ def _mined_status_prefix(share_path: str, palace_path: str):
 
     Streamed, a ``.jsonl.zst`` share copy decompressed (checked to its last
     frame). A share copy with bytes the palace copy lacks, or different ones,
-    was written after the mine: stale. A copy that cannot be read: unverified.
+    was written after the mine: stale. A copy that cannot be read: unverified,
+    also when the unreadable part comes after the first difference.
     """
     from ..compressed_source import CompressedSourceError, open_decompressed
     from ..normalize import JSONL_STREAM_MAX_BYTES
@@ -3718,6 +3826,9 @@ def _mined_status_prefix(share_path: str, palace_path: str):
                     return None
                 theirs = palace.read(len(chunk))
                 if chunk != theirs:
+                    if share_path.endswith(_MINED_STATUS_ZST):
+                        while share.read(_MINED_STATUS_STEP):  # raises if the rest cannot be read
+                            pass
                     if len(theirs) < len(chunk) and chunk.startswith(theirs):
                         return "stale", "the share copy has bytes the palace copy lacks"
                     return "stale", "the share copy's bytes differ from the palace copy's"
@@ -3725,6 +3836,15 @@ def _mined_status_prefix(share_path: str, palace_path: str):
         return "unverified", f"the share copy could not be read in full ({exc})"
     except OSError as exc:
         return "unverified", f"the share copy could not be compared ({exc.strerror or exc})"
+
+
+def _mined_status_version(path):
+    """What a rewrite of ``path`` changes, or None when it cannot be looked at."""
+    try:
+        now = os.stat(path)
+    except OSError:
+        return None
+    return now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns
 
 
 def cmd_mined_status(args):
@@ -3735,7 +3855,8 @@ def cmd_mined_status(args):
     miner would mine the copy again, or the share copy has bytes the mine did
     not see. ``never``: no ledger row. ``unverified``: the answer could not be
     proven (the ledger could not be read, a file cannot be read, an ambiguous
-    copy, or the daemon route, which cannot see completeness). Exit 0 when
+    copy, a palace copy that changed during the check, or the daemon route,
+    which cannot see completeness). Exit 0 when
     every file is current, 1 when any is never or stale, 2 when any is
     unverified or the palace cannot be opened; usage errors exit 2 too.
     """
@@ -3747,6 +3868,8 @@ def cmd_mined_status(args):
     else:
         targets = _mined_status_local_targets(args.paths)
     pending = list(dict.fromkeys(t["palace_path"] for t in targets if t["state"] is None))
+    # taken before the ledger is asked: the bytes compared below must be the ones it answered for
+    versions = {src: _mined_status_version(src) for src in pending} if share_root else {}
     if _daemon_strict() and not args.palace:
         verdicts = _mined_status_daemon(pending)
         source = "daemon"
@@ -3765,7 +3888,10 @@ def cmd_mined_status(args):
         state, reason, recorded, palace_mtime = verdicts[target["palace_path"]]
         if share_root and state == "current":
             mismatch = _mined_status_prefix(target["share_path"], target["palace_path"])
-            if mismatch is not None:
+            before = versions[target["palace_path"]]
+            if before is None or before != _mined_status_version(target["palace_path"]):
+                state, reason = "unverified", "the palace copy changed during the check"
+            elif mismatch is not None:
                 state, reason = mismatch
         target.update(
             state=state, reason=reason, recorded_mtime=recorded, palace_mtime=palace_mtime

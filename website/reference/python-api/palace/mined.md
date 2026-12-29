@@ -59,7 +59,7 @@ exactly as before.
 ### `prefetch_mined_set`
 
 ```python
-def prefetch_mined_set(collection, extract_mode: Optional[str] = None, source_files: Optional[Iterable[str]] = None, seen: Optional[set] = None) -> dict[str, Optional[float]]
+def prefetch_mined_set(collection, extract_mode: Optional[str] = None, source_files: Optional[Iterable[str]] = None, seen: Optional[set] = None, strict: bool = False, by_key: bool = False) -> dict[str, Optional[float]]
 ```
 
 Pre-fetch source_file -> stored source_mtime for files already mined
@@ -115,6 +115,14 @@ extract-mode scope, current or not: an older normalize or chunker
 version, a partial pass short of ``chunk_total``, or a manifest row. It
 lets a reader tell "never mined" from "mined, but not by a complete
 current pass" from the same single read, without a second query.
+
+``strict`` raises :class:`MinedSetUnavailable` when the source manifest
+cannot be read, instead of answering from the drawers alone.
+
+``by_key`` (needs ``source_files``) finds each file's drawers by their
+``source_key`` instead of their stored path, which the write boundary may
+have rewritten: :func:`file_already_mined`'s keyed read, in bulk. Rows
+with no key are not counted.
 
 ### `prefetch_complete_mtimes`
 

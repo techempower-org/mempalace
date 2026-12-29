@@ -348,7 +348,8 @@ Say, per session transcript, whether the palace holds a complete current mine of
 miner would mine the copy again, or the share copy has bytes the mine did
 not see. ``never``: no ledger row. ``unverified``: the answer could not be
 proven (the ledger could not be read, a file cannot be read, an ambiguous
-copy, or the daemon route, which cannot see completeness). Exit 0 when
+copy, a palace copy that changed during the check, or the daemon route,
+which cannot see completeness). Exit 0 when
 every file is current, 1 when any is never or stale, 2 when any is
 unverified or the palace cannot be opened; usage errors exit 2 too.
 
