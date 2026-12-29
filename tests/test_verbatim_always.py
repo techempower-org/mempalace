@@ -33,7 +33,7 @@ from pathlib import Path
 import chromadb
 import pytest
 import yaml
-from hypothesis import HealthCheck, given, seed, settings
+from hypothesis import HealthCheck, example, given, seed, settings
 from hypothesis import strategies as st
 
 from mempalace.convo_miner import mine_convos
@@ -163,6 +163,16 @@ def test_the_instrument_sees_a_change():
     )
     assert _stands_for(_KEY, placeholder)
     assert not _stands_for(_KEY, "[redacted code]"), "another kind alone is no match"
+    # Flow f610e579: a value the redactor replaces only in context (digits beside a PIN word, #809), and one
+    # whose placeholder stands for digit groups with a space between them; the drawer is what the write
+    # boundary makes of that span, so it is verbatim
+    for span in ("ab 57 (PIN cd", "ab 12 34 (PIN cd", "Pin 9 x", "PIN\n\n42 x"):
+        assert redact(span) != span, f"precondition: {span!r} is redacted"
+        assert _verbatim(redact(span), f"zz {span} zz"), f"in context: {span!r}"
+    assert not _verbatim(redact("ab 57 (PIN"), "ab 57 x (PIN"), "a word dropped beside it is caught"
+    assert not _verbatim("ab [redacted code] cd", "ab 57 cd"), (
+        "a placeholder where the redactor replaces nothing is caught"
+    )
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -192,6 +202,11 @@ def _project(root: Path, files: dict) -> None:
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
 @given(st.lists(_doc, min_size=1, max_size=3))
+# Flow f610e579: a draw put digits before a "PIN" word, which #809 redacts only in context, and the matcher read
+# the placeholder alone ("[redacted code] (PIN" not in the source); the draw itself was in one run's example
+# database, so these are its shape: one run of digits, and two groups the redactor takes as one value
+@example(["the quick brown fox jumps over the lazy dog, again and again 57 (PIN here"])
+@example(["the quick brown fox jumps over the lazy dog, again and again 12 34 (PIN cd"])
 def test_project_mine_files_the_source_words(tmp_path_factory, docs):
     tmp = tmp_path_factory.mktemp("proj")
     files = {f"src/f{i}.md": d for i, d in enumerate(docs)}
