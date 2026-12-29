@@ -1920,9 +1920,9 @@ def _compute_hallways_for_wing_safe(wing, collection, drawers_filed, config=None
     if drawers_filed <= 0:
         return
     try:
-        from .hallways import compute_hallways_for_wing
+        from .hallways import refresh_hallways_for_wing
 
-        compute_hallways_for_wing(wing, col=collection, config=config)
+        refresh_hallways_for_wing(wing, col=collection, config=config)
     except Exception as exc:
         print(f"  (hallways skipped: {exc})")
 
