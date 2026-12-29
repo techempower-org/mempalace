@@ -23,6 +23,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.closet_llm`](./closet_llm) — closet_llm.py — Generate closets via a user-configured LLM for richer indexing.
 - [`mempalace.collision_scan`](./collision_scan) — Pre-mining defense against drawer_id collisions.
 - [`mempalace.compact_recovery`](./compact_recovery) — Re-inject what a compaction took away (techempower-org/mempalace#449).
+- [`mempalace.compressed_source`](./compressed_source) — Session transcripts compressed with zstd: ``&lt;session>.jsonl.zst``.
 - [`mempalace.config`](./config) — MemPalace configuration system.
 - [`mempalace.convo_miner`](./convo_miner) — convo_miner.py — Mine conversations into the palace.
 - [`mempalace.convo_scanner`](./convo_scanner) — convo_scanner.py — Parse Claude Code conversation directories into ProjectInfo.
@@ -107,6 +108,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.room_taxonomy`](./room_taxonomy) — Canonical room taxonomy — soft-warn validation.
 - [`mempalace.rooms`](./rooms) — Closed room sets for a wing: propose with an LLM, assign with a fast decider.
 - [`mempalace.rrf`](./rrf) — Reciprocal Rank Fusion — combine ranked lists from N retrievers.
+- [`mempalace.rule_candidates`](./rule_candidates) — Rule candidates: user lines that read as standing rules, listed for review (#584).
 - [`mempalace.searcher`](./searcher) — searcher.py — Find anything. Exact words.
 - [`mempalace.sensitive`](./sensitive) — Which conversation chunks are sensitive, and so go to the private collection.
 - [`mempalace.server_registry`](./server_registry) — Per-palace discovery registry for the MemPalace HTTP MCP hub.
