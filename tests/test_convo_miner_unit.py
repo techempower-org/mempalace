@@ -230,11 +230,11 @@ class TestChunkExchanges:
         """A short paragraph joins the drawer before it with the text that stood between them, and a drawer that
         starts at a paragraph keeps that line's indentation."""
         long = "a paragraph long enough to be a drawer of its own"
-        content = f"{long}  \n\n\n\n    - one\n \t\n\n- two\n\n        code({long})\n\n\n"
+        content = f"{long}  \n\n\n\n    - one\n \t\n\n- two\n\n        code({long})  \n\n\n"
         chunks = [c["content"] for c in chunk_exchanges(content)]
         assert chunks == [
             f"{long}  \n\n\n\n    - one\n \t\n\n- two",
-            f"        code({long})",
+            f"        code({long})  ",
         ]
 
     def test_line_groups_keep_the_lines_between_them(self):
