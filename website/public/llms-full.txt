@@ -316,13 +316,20 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| The postgres source manifest records no row for a path the write boundary rewrites | — | [`734771d`](https://github.com/techempower-org/mempalace/commit/734771d) |
+| A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend | — | [`8cba5c5`](https://github.com/techempower-org/mempalace/commit/8cba5c5) |
+| a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement | — | [`52697e4`](https://github.com/techempower-org/mempalace/commit/52697e4) |
+| the project miner opens each file relative to a verified root directory fd | — | [`9d8b3c2`](https://github.com/techempower-org/mempalace/commit/9d8b3c2) |
 | the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run | — | [`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca) |
+| The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity | — | [`e2f4c84`](https://github.com/techempower-org/mempalace/commit/e2f4c84) |
 | `mine --workers N` no longer loses text appended to a file while it is being mined | — | [`183a250`](https://github.com/techempower-org/mempalace/commit/183a250) |
+| The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them | — | [`b0f902e`](https://github.com/techempower-org/mempalace/commit/b0f902e) |
 | adding a drawer's first text again no longer undoes an encoding repair | — | [`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95) |
 | KG setup waits at most 2 s for the Drawer table before building its unique index | — | [`aba2b94`](https://github.com/techempower-org/mempalace/commit/aba2b94) |
 | a metadata key that names a credential is told in any casing | — | [`975c413`](https://github.com/techempower-org/mempalace/commit/975c413) |
 | adding the same text again in fewer rows no longer leaves the old layout's last rows behind | — | [`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b) |
 | a hex credential under a metadata key like webhook_id or api_key_id is redacted | — | [`fd2875f`](https://github.com/techempower-org/mempalace/commit/fd2875f) |
+| webhook ids inside JSON are redacted at any depth up to the caps; the text beside them is kept | — | [`70e4c5f`](https://github.com/techempower-org/mempalace/commit/70e4c5f) |
 | a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3 | — | [`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1) |
 | The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources) | — | [`61bfdec`](https://github.com/techempower-org/mempalace/commit/61bfdec) |
 | Every search path sanitizes the query and says what it changed | — | [`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb) |
@@ -331,6 +338,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | The batched KG write-through commits once its open transaction is 5 s old | — | [`5c8a325`](https://github.com/techempower-org/mempalace/commit/5c8a325) |
 | a phase-reporting mine dumps every thread's stack to `<phase file>.stack` on SIGUSR1 | — | [`fbc8d22`](https://github.com/techempower-org/mempalace/commit/fbc8d22) |
 | CI: the dispatch-only Windows and macOS jobs no longer fail the Tests run | — | [`39854ad`](https://github.com/techempower-org/mempalace/commit/39854ad) |
+| short all-digit vault values are context-only; typed metadata skips the vault-hash pass | — | [`41e097a`](https://github.com/techempower-org/mempalace/commit/41e097a) |
 | The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key | — | [`a1e489c`](https://github.com/techempower-org/mempalace/commit/a1e489c) |
 | the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where | — | [`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d) |
 | a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |

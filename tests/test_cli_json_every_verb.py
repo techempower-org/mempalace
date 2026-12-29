@@ -26,7 +26,7 @@ ENVELOPE = {
 }  # fmt: skip
 NATIVE = {
     "search", "list", "move", "bulk-move", "graph", "cypher", "prune", "rename-wing", "window", "source",
-    "hallways", "audit", "status", "doctor", "stats", "tags", "overlap", "why", "mined", "reconcile-docs",
+    "hallways", "audit", "status", "doctor", "stats", "tags", "overlap", "why", "mined", "mined-status", "reconcile-docs",
     "checkpoint", "taxonomy", "walk", "rate", "tunnels", "wings",
     "logstream append", "logstream list", "logstream wait", "logstream watch", "logstream ack", "logstream sync",
     "task create", "task launch", "artifact put", "artifact get",

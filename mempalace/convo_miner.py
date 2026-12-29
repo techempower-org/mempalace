@@ -30,7 +30,15 @@ from .ids import (
     make_exchange_drawer_id,
 )
 from .jsonl_checkpoint import _TimestampFold, prune_checkpoints, read_bounded
+from .compressed_source import (
+    CompressedSourceError,
+    is_compressed,
+    logical_source,
+    open_transcript_text,
+)
+from .compressed_source import source_mtime as _source_mtime
 from .normalize import (
+    JSONL_STREAM_MAX_BYTES,
     UnparsedCodexTranscriptError,
     collect_user_messages,
     normalize_conversations,
@@ -221,7 +229,7 @@ def size_cap_for(path) -> int:
     """
     from .normalize import JSONL_STREAM_MAX_BYTES
 
-    if str(path).lower().endswith(".jsonl"):
+    if str(path).lower().endswith(".jsonl") or is_compressed(path):
         return JSONL_STREAM_MAX_BYTES
     return MAX_FILE_SIZE
 
@@ -296,7 +304,7 @@ def _source_mtime_now(source_file: str) -> Optional[float]:
     same with its read's own fstat (#22).
     """
     try:
-        return os.path.getmtime(source_file)
+        return _source_mtime(source_file)
     except OSError:
         return None
 
@@ -817,7 +825,9 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
             ):
                 continue
             filepath = Path(root) / filename
-            if filepath.suffix.lower() in CONVO_EXTENSIONS:
+            if is_compressed(filepath) and os.path.lexists(logical_source(filepath)):
+                continue  # the .jsonl beside it is the live file; this is its copy
+            if filepath.suffix.lower() in CONVO_EXTENSIONS or is_compressed(filepath):
                 # Skip symlinks and oversized files
                 if filepath.is_symlink():
                     rel = filepath.relative_to(convo_path).as_posix()
@@ -882,14 +892,14 @@ def _extract_authored_at(filepath):
     for formats without per-line timestamps (e.g. plain ``.md``).
     """
     path = Path(filepath)
-    if path.suffix != ".jsonl":
+    if Path(logical_source(path)).suffix != ".jsonl":
         return None
     fold = _TimestampFold()
     try:
-        with path.open(encoding="utf-8", errors="ignore") as fh:
+        with open_transcript_text(path, JSONL_STREAM_MAX_BYTES, "ignore") as fh:
             for line in fh:
                 fold.feed(line)
-    except OSError:
+    except (OSError, CompressedSourceError):
         return None
     return fold.latest
 
@@ -1689,9 +1699,13 @@ def mine_sessions(
     skipped = 0
     for filepath in files:
         try:
-            with filepath.open("r", encoding="utf-8", errors="replace") as f:
-                # Parse JSONL transcript (Claude Code shape), streamed.
+            # Parse JSONL transcript (Claude Code shape), streamed; a .jsonl.zst decompressed.
+            with open_transcript_text(filepath, JSONL_STREAM_MAX_BYTES, "replace") as f:
                 fields = _session_manifest_fields(f)
+        except CompressedSourceError as exc:
+            print(f"  ! {filepath.name[:50]:50} not read: {exc}", file=sys.stderr)
+            skipped += 1
+            continue
         except OSError:
             skipped += 1
             continue
@@ -1706,7 +1720,9 @@ def mine_sessions(
             skipped += 1
             continue
 
-        session_id = filepath.stem  # UUID from filename
+        # UUID from filename; a <session>.jsonl.zst is its <session>.jsonl (see compressed_source).
+        logical = Path(logical_source(filepath))
+        session_id = logical.stem
         manifest_text = (
             f"Session manifest\n"
             f"─────────────────\n"
@@ -1728,7 +1744,7 @@ def mine_sessions(
             "ended_at": last_ts,
             "exchanges": user_count,
             "cwd": cwd,
-            "source_file": str(filepath),
+            "source_file": str(logical),
             "ingest_mode": "session",
             "agent": agent,
             "wing": wing,
@@ -1826,7 +1842,7 @@ def _is_unchanged_since_last_mine(source_file: str, mined_mtimes: dict) -> bool:
     if stored_mtime is None:
         return False
     try:
-        current_mtime = os.path.getmtime(source_file)
+        current_mtime = _source_mtime(source_file)
     except OSError:
         return False
     return abs(stored_mtime - current_mtime) < 0.001
@@ -1956,6 +1972,7 @@ def _normalize_convo_conversations(
     incremental: Optional[str] = None,
     read_mtime: Optional[float] = None,
     partial: bool = False,
+    failed: Optional[list] = None,
 ) -> Optional[list]:
     """Normalize a transcript file into its individual conversations,
     registering it as filed when there's nothing worth mining. Returns None
@@ -1979,6 +1996,11 @@ def _normalize_convo_conversations(
     written, as for the zero-chunk and duplicate paths of the mine loop: one
     stamped with the file's mtime would make every later mine skip the
     file, and the text past the cut would never be mined.
+
+    A compressed transcript that cannot be read in full
+    (:class:`~mempalace.compressed_source.CompressedSourceError`) is neither
+    filed nor registered: it is reported, added to ``failed``, and left for a
+    later run.
     """
     try:
         if incremental is not None:
@@ -1989,6 +2011,11 @@ def _normalize_convo_conversations(
             ]
     except UnparsedCodexTranscriptError as exc:
         logger.warning("Skipping %s: %s; source remains eligible for retry", filepath, exc)
+        return None
+    except CompressedSourceError as exc:
+        print(f"  ! {filepath.name[:50]:50} not read: {exc}", file=sys.stderr)
+        if failed is not None:
+            failed.append(source_file)
         return None
     except (OSError, ValueError):
         if not dry_run and not partial:
@@ -2123,7 +2150,7 @@ def _mine_convos_impl(
         prefetch_mined_set(
             collection,
             extract_mode=extract_mode,
-            source_files=[str(f) for f in files] if scoped else None,
+            source_files=[logical_source(f) for f in files] if scoped else None,
         )
         if collection is not None
         else {}
@@ -2154,7 +2181,10 @@ def _mine_convos_impl(
     for i, filepath in enumerate(files, 1):
         collection = _yield_and_reopen(palace_path, collection, dry_run)
         files_processed = i
-        source_file = str(filepath)
+        # A <session>.jsonl.zst is recorded as its <session>.jsonl, with the mtime of the file read (the zstd tool
+        # keeps the original's), so moving a mined transcript to .zst is not a re-mine; a writer that does not keep
+        # the mtime costs one pass, and the positional drawer ids keep it from duplicating anything.
+        source_file = logical_source(filepath)
 
         # Skip only if already filed at the current NORMALIZE_VERSION AND
         # unchanged on disk since. Transcripts are NOT assumed immutable:
@@ -2191,7 +2221,7 @@ def _mine_convos_impl(
             # transcript and authored_at in one pass (row a6cabee8). None: any
             # other file, read in full as before.
             incremental, partial, read_mtime = _read_transcript_bounded(
-                source_file, max_new_bytes, cfg_verbatim, not dry_run, read_mtime
+                str(filepath), max_new_bytes, cfg_verbatim, not dry_run, read_mtime
             )
             partial_files += partial
             conversations = _normalize_convo_conversations(
@@ -2206,6 +2236,7 @@ def _mine_convos_impl(
                 incremental=incremental[0] if incremental is not None else None,
                 read_mtime=read_mtime,
                 partial=partial,
+                failed=files_failed,
             )
         if conversations is None:
             continue
