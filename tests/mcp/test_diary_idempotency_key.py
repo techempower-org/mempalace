@@ -363,3 +363,93 @@ def test_control_a_replay_in_the_same_layout_is_still_a_duplicate(monkeypatch, c
     one = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-same")
     two = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-same")
     assert one["success"] is True and two["success"] is True and two.get("duplicate") is True
+
+
+def test_a_partial_replay_with_the_same_chunk_count_but_other_boundaries_is_refused(
+    monkeypatch, config, palace_path, kg
+):
+    """CodeRabbit 5086662366 on #843: equal split_totals do not make equal layouts. 2600 characters split in three at
+    chunk_size 1000 and at 900, on other boundaries. With the last chunk gone, the replay at 900 filled it from its
+    own boundaries beside the 1000-split rows (the read-back then raised, but the row stayed, and the next retry
+    answered duplicate). The filed rows are compared with this write's chunks before a gap is filled."""
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.chunk_split import storage_chunks
+    from mempalace.mcp_server import tool_diary_write
+
+    big = "word " * 520
+    assert len(storage_chunks(big, 1000)) == len(storage_chunks(big, 900))  # the shape this case needs
+    assert storage_chunks(big, 1000) != storage_chunks(big, 900)
+    _chunk_size(monkeypatch, config, 1000)
+    first = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-bound")
+    assert first["success"] is True and first["chunks"] > 1
+    col.delete(ids=[first["chunk_ids"][-1]])
+    kept = sorted(first["chunk_ids"][:-1])
+    _chunk_size(monkeypatch, config, 900)
+    again = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-bound")
+    assert again["success"] is False and not again.get("duplicate"), again
+    assert "layout" in again["error"], again
+    assert sorted(_rows_with_key(col, "k-bound")) == kept, "a row was filed from other boundaries"
+    # the same layout still fills its own gap
+    _chunk_size(monkeypatch, config, 1000)
+    third = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-bound")
+    assert third["success"] is True and not third.get("duplicate"), third
+    assert sorted(_rows_with_key(col, "k-bound")) == sorted(first["chunk_ids"])
+
+
+def test_a_short_and_a_chunked_write_racing_under_one_key_file_one_entry(monkeypatch, config, palace_path, kg):
+    """CodeRabbit 5086662374 on #843: a short write and a chunked one under one key use different ids, so both
+    passed the check and both were filed. Keyed writes under one key are serialized from the check to the read-back:
+    the second waits, then finds the first and is refused."""
+    import threading
+
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace import mcp_server
+    from mempalace.mcp_server import tool_diary_write
+
+    real = mcp_server._get_collection
+    in_add, release = threading.Event(), threading.Event()
+
+    class _Held:
+        def __init__(self, c):
+            self._c = c
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+        def add(self, *a, **kw):
+            if threading.current_thread().name == "short-writer":
+                in_add.set()
+                release.wait(10)
+            return self._c.add(*a, **kw)
+
+    def _held(*a, **kw):
+        c = real(*a, **kw)
+        return _Held(c) if c else c
+
+    monkeypatch.setattr(mcp_server, "_get_collection", _held)
+    _chunk_size(monkeypatch, config, 1000)
+    out = {}
+    long_done = threading.Event()
+
+    def short():
+        out["short"] = tool_diary_write(agent_name="a", entry="a short entry", wing="w", idempotency_key="k-race2")
+
+    def chunked():
+        out["long"] = tool_diary_write(agent_name="b", entry="word " * 520, wing="w", idempotency_key="k-race2")
+        long_done.set()
+
+    t1 = threading.Thread(target=short, name="short-writer")
+    t1.start()
+    try:
+        assert in_add.wait(10), "the short write never reached its add"
+        t2 = threading.Thread(target=chunked, name="chunked-writer")
+        t2.start()
+        waited = not long_done.wait(1.0)
+    finally:
+        release.set()
+    t1.join(20)
+    t2.join(20)
+    assert waited, "the chunked write filed while the short one was between its check and its add"
+    assert out["short"]["success"] is True, out
+    assert out["long"]["success"] is False and "different entry" in out["long"]["error"], out
+    assert _rows_with_key(col, "k-race2") == [out["short"]["entry_id"]]
