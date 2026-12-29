@@ -289,9 +289,11 @@ def test_on_a_callers_connection_a_refusal_leaves_its_transaction_usable(counted
     store.replace_wing("other", [_record("other", 0, id=shared)])
 
     with psycopg.connect(pg_db) as caller:
+        caller.execute("CREATE TEMP TABLE callers_own (x int)")  # the caller's earlier work
+        caller.execute("INSERT INTO callers_own VALUES (1)")
         with pytest.raises(ValueError, match="another wing"):
             store.replace_wing("w", [_record("w", i) for i in range(N)], conn=caller)
-        assert caller.execute("SELECT 1").fetchone() == (1,)
+        assert caller.execute("SELECT x FROM callers_own").fetchone() == (1,), "never rolled back"
         caller.rollback()
     assert _rows(store, "w") == {}
 

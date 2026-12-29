@@ -36,12 +36,19 @@ class _Table:
         self.statements = 0  # every statement sent, on any connection
 
 
+class _UniqueViolation(Exception):
+    """What the driver raises when a plain INSERT meets a key already stored."""
+
+    sqlstate = "23505"
+
+
 class _Cursor:
     def __init__(self, conn):
         self.conn = conn
         self.result = []
         self.itersize = None
         self.rowcount = -1
+        self.returning = False
 
     def execute(self, sql, params=None):
         text = " ".join(str(sql).split())
@@ -70,26 +77,33 @@ class _Cursor:
                 if rows.pop(hallway_id, None) is not None:
                     self.conn.table.writes.append(("delete", hallway_id))
         elif text.startswith(f"INSERT INTO {TABLE}"):
-            row = dict(zip(COLUMNS, params))
-            for column in ("rooms", "dynamics", "extra"):
-                row[column] = json.loads(row[column])
-            held = rows.get(row["id"])
-            if (
-                held is not None
-                and held["wing"] != row["wing"]
-                and text.endswith(f"WHERE {TABLE}.wing = EXCLUDED.wing")
-            ):
-                self.rowcount = 0  # ON CONFLICT ... DO UPDATE ... WHERE false: nothing written
-            else:
+            # One or more VALUES rows; a plain INSERT, or an upsert that may RETURN the ids.
+            upsert = " ON CONFLICT (id) DO UPDATE " in text
+            same_wing = f"WHERE {TABLE}.wing = EXCLUDED.wing" in text
+            self.returning = text.endswith("RETURNING id")
+            self.result, self.rowcount = [], 0
+            for at in range(0, len(params), len(COLUMNS)):
+                row = dict(zip(COLUMNS, params[at : at + len(COLUMNS)]))
+                for column in ("rooms", "dynamics", "extra"):
+                    row[column] = json.loads(row[column])
+                held = rows.get(row["id"])
+                if held is not None and not upsert:
+                    raise _UniqueViolation(row["id"])
+                if held is not None and same_wing and held["wing"] != row["wing"]:
+                    continue  # ON CONFLICT ... DO UPDATE ... WHERE false: nothing written
                 rows[row["id"]] = row
                 self.conn.table.writes.append(("insert", row["id"]))
-                self.rowcount = 1
+                self.rowcount += 1
+                if self.returning:
+                    self.result.append((row["id"],))
         else:
             raise AssertionError(f"the fake table does not model: {text[:80]}")
         if self.conn.autocommit:
             self.conn.table.rows = rows
 
     def fetchall(self):
+        if self.returning and self.conn.dict_rows:
+            return [{"id": r[0]} for r in self.result]
         return list(self.result)
 
     def fetchone(self):
