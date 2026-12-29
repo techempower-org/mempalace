@@ -443,6 +443,38 @@ class TestTheDaemonRouteNeverSaysCurrent:
         assert rows == {"a": "unverified", "b": "stale", "c": "never"}
         assert code == 2
 
+    @pytest.mark.parametrize(
+        "cut",
+        [
+            {"sources": [], "total_sources": 3, "truncated": True},
+            {"sources": [], "truncated": True},  # the flag alone
+            {"sources": [], "total_sources": 3},  # the count alone
+        ],
+    )
+    def test_a_wing_over_the_daemons_cap_proves_nothing_absent(self, tmp_path, capsys, cut):
+        """A cut wing may hold the file, or a newer mine of it: neither ``never`` nor ``stale`` is proven."""
+        absent, old = (
+            _session(tmp_path / "absent.jsonl", "A"),
+            _session(tmp_path / "old.jsonl", "B"),
+        )
+        row = {"source_file": str(old.resolve()), "max_source_mtime": os.path.getmtime(old) - 60}
+        whole = {"sources": [row], "total_sources": 1, "truncated": False}
+        code, rows = self._run(
+            {"sources_by_wing": {"whole": whole, "cut": cut}}, [absent, old], capsys
+        )
+        assert rows == {"absent": "unverified", "old": "unverified"} and code == 2
+        code, rows = self._run({"sources_by_wing": {"whole": whole}}, [absent, old], capsys)
+        assert rows == {"absent": "never", "old": "stale"} and code == 1
+
+    def test_an_answer_without_its_sources_is_unverified(self, tmp_path, capsys):
+        a = _session(tmp_path / "a.jsonl", "A")
+        for payload in ({}, {"sources_by_wing": None}):
+            assert self._run(payload, [a], capsys) == (2, {"a": "unverified"})
+        assert self._run({"sources_by_wing": {}}, [a], capsys) == (
+            1,
+            {"a": "never"},
+        )  # an empty palace
+
     def test_a_daemon_refusal_is_unverified(self, tmp_path, capsys):
         a = _session(tmp_path / "a.jsonl", "A")
         refused = cli.DaemonRequestError("refused credential", status=403)
