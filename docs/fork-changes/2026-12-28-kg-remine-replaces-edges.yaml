@@ -27,7 +27,7 @@ body: |
   - Edges appended before this change stay until their drawer is next re-mined
     with changed text.
 tests: >-
-  16 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
+  18 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
   database of its own; run by CI's test-postgres job
 files:
 - .github/workflows/ci.yml

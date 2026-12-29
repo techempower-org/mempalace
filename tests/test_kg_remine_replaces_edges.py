@@ -204,6 +204,25 @@ def test_a_re_mine_during_the_call_is_extracted_from_its_new_text(palace):
 
 
 @live
+def test_a_re_mine_during_the_writes_leaves_the_row_open(palace, monkeypatch):
+    """Queued again after the check: the old text's edges land, but the row is not completed over the new text,
+    whose own extraction then replaces them."""
+    add, re_mine = kw._KGHandle.add_triple, [lambda: palace.file("d1", "facts: Carol>Runner")]
+
+    async def add_triple(self, *args, **kwargs):
+        await add(self, *args, **kwargs)
+        if re_mine:
+            await asyncio.to_thread(re_mine.pop())
+
+    monkeypatch.setattr(kw._KGHandle, "add_triple", add_triple)
+    palace.file("d1", "facts: Bob>Gateway")
+    work(palace)
+    assert palace.queue("d1")[0] is False
+    work(palace)
+    assert palace.of("d1") == [("Carol", "Runner")] and palace.queue("d1") == (True, 1, None)
+
+
+@live
 def test_only_the_edges_extracted_from_that_drawer_go(palace):
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
 
@@ -426,3 +445,16 @@ def test_the_runner_installs_the_index_too(palace, tmp_path, monkeypatch):
     palace.file("d1", "facts: Alice>Palace")
     run_gateway(palace, tmp_path, monkeypatch)
     assert has_index(palace)
+
+
+@live
+def test_a_graph_with_no_edge_table_yet_has_nothing_to_delete(palace, monkeypatch):
+    """The start could not make the table (no rights, or busy): the first drawer's write makes it."""
+
+    async def not_installed(pool):
+        return False
+
+    monkeypatch.setattr(kw, "ensure_context_index", not_installed)
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    assert palace.of("d1") == [("Alice", "Palace")] and palace.queue("d1") == (True, 1, None)
