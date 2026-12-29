@@ -26,6 +26,7 @@ from mempalace.kg_llm_extractor import (
     _truncate,
     _validate,
     extract_triples,
+    extract_triples_or_none,
 )
 
 
@@ -483,3 +484,48 @@ def test_extract_triples_endpoint_normalization():
 def test_parse_json_blob_shapes(raw, expected_subjects):
     items = _parse_json_blob(raw)
     assert [item["subject"] for item in items] == expected_subjects
+
+
+_ONE = '{"subject": "Alice", "predicate": "works_on", "object": "Palace"}'
+
+
+@pytest.mark.parametrize(
+    "raw, objects",
+    [
+        # cut off, or not an answer: nothing to go by
+        ('{"analysis": [], "triples": [{"subject": "Alice",', None),
+        ('{"analysis": [], "triples": [' + _ONE + "]", None),
+        ('Sure:\n```json\n{"analysis": [], "triples": [{"subject": "Al', None),
+        ('{"triples": [' + _ONE + ', {"subject": "Bob", "tags": []', None),
+        ('[{"subject": "Alice", "tags": []}, {"subject": "Bob"', None),
+        ('{"error": "busy", "details": []}', None),
+        ('Sorry: {"error": "busy", "details": []}', None),
+        ("[" * 100_000, None),
+        # an answer, whole
+        ('{"analysis": [], "triples": [' + _ONE + "]}", ["Palace"]),
+        ('Sure: {"analysis": [], "triples": [' + _ONE + "]} Done.", ["Palace"]),
+        ("```json\n[" + _ONE + "]\n```", ["Palace"]),
+        ("As {asked}, the facts: [" + _ONE + "]. Bye", ["Palace"]),
+        ("Here: " + _ONE, ["Palace"]),
+        ("None found: []", []),
+        # only what follows the list is missing or wrong
+        ('{"triples": [' + _ONE + "]", ["Palace"]),
+        ('{"triples": [' + _ONE + "],}", ["Palace"]),
+        ('{"triples": []', []),
+    ],
+)
+def test_only_a_whole_list_of_triples_is_an_answer(raw, objects):
+    """Without an answer (None) a drawer keeps its edges; an empty one clears them."""
+    client = _FakeClient([_llm_response(raw)])
+    got = _run(extract_triples_or_none(client, "http://stub", "m", "some text"))
+    assert (got if got is None else [t.object for t in got]) == objects
+
+
+@pytest.mark.parametrize("bad", ["Pal\x00ace", "Pal\ud800ace"], ids=["nul", "surrogate"])
+@pytest.mark.parametrize("key", ["subject", "predicate", "object"])
+def test_a_value_postgres_cannot_store_drops_its_triple(key, bad):
+    """Its write would fail every time, and a failed write keeps the drawer's row open."""
+    item = {"subject": "Alice", "predicate": "uses", "object": "Palace", "valid_from": "2026-01-01"}
+    assert _validate(item).valid_from == "2026-01-01"
+    assert _validate({**item, key: bad}) is None
+    assert _validate({**item, "valid_from": bad}).valid_from is None

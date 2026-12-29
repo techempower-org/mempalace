@@ -231,19 +231,19 @@ def test_a_re_mine_during_the_call_is_extracted_from_its_new_text(palace):
 
 @live
 def test_a_re_mine_during_the_writes_leaves_the_row_open(palace, monkeypatch):
-    """Queued again after the check: the old text's edges land, but the row is not completed over the new text,
-    whose own extraction then replaces them."""
-    add, re_mine = kw._KGHandle.add_triple, [lambda: palace.file("d1", "facts: Carol>Runner")]
+    """Queued again between the writes and the completion: none of the old text's edges land, and the row stays
+    open for the new text."""
+    mark, re_mine = kw._mark_completed_async, [lambda: palace.file("d1", "facts: Carol>Runner")]
 
-    async def add_triple(self, *args, **kwargs):
-        await add(self, *args, **kwargs)
+    async def mark_completed(*args, **kwargs):
         if re_mine:
             await asyncio.to_thread(re_mine.pop())
+        return await mark(*args, **kwargs)
 
-    monkeypatch.setattr(kw._KGHandle, "add_triple", add_triple)
+    monkeypatch.setattr(kw, "_mark_completed_async", mark_completed)
     palace.file("d1", "facts: Bob>Gateway")
     work(palace)
-    assert palace.queue("d1")[0] is False
+    assert palace.queue("d1")[0] is False and palace.of("d1") == []
     work(palace)
     assert palace.of("d1") == [("Carol", "Runner")] and palace.queue("d1") == (True, 1, None)
 
@@ -271,6 +271,98 @@ def test_only_the_edges_extracted_from_that_drawer_go(palace):
         [("Alice", "Palace"), ("Bob", "Gateway"), ("Bob", "Gateway"), *by_hand]
     )
     assert palace.of("d10") == [("Alice", "Palace")] and palace.of(odd) == [("Bob", "Gateway")]
+
+
+def refuse(monkeypatch, name: str, statement: str, times: int = 99):
+    """The database gets ``statement`` in place of the write of any triple whose object is ``name``."""
+    render, left = kw._KGHandle.add_triple_sql, [times]
+
+    def add_triple_sql(self, subject, predicate, object_, **kwargs):
+        if object_ == name and left[0]:
+            left[0] -= 1
+            return statement
+        return render(self, subject, predicate, object_, **kwargs)
+
+    monkeypatch.setattr(kw._KGHandle, "add_triple_sql", add_triple_sql)
+
+
+@live
+def test_a_failed_write_keeps_the_old_edges_and_the_row_open(palace, monkeypatch):
+    """One write of two is refused: neither the delete nor the other write stands, and the row is tried again."""
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", "facts: Carol>Runner, Bob>Gateway")
+    with monkeypatch.context() as m:
+        refuse(m, "Gateway", "SELECT 1/0")
+        stats = work(palace)
+    assert palace.of("d1") == [("Alice", "Palace")]
+    done, _count, error = palace.queue("d1")
+    assert done is False and "division by zero" in error and stats.errors == 1
+    work(palace)
+    assert palace.of("d1") == [("Bob", "Gateway"), ("Carol", "Runner")]
+    assert palace.queue("d1") == (True, 2, None)
+
+
+@live
+def test_a_dropped_connection_writes_the_drawer_once(palace, monkeypatch):
+    """The whole replacement is retried, so what the lost connection had written is not there twice."""
+    import psycopg
+
+    monkeypatch.setattr(kw, "_ADD_TRIPLE_RETRY_BACKOFFS_S", (0.0,))
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", "facts: Carol>Runner, Bob>Gateway")
+    sent, execute = [], psycopg.AsyncCursor.execute
+
+    async def drop_once(self, query, params=None, **kwargs):
+        if "Gateway" in str(query) and not sent:
+            sent.append(1)
+            await execute(self, "SELECT pg_terminate_backend(pg_backend_pid())")
+        return await execute(self, query, params, **kwargs)
+
+    monkeypatch.setattr(psycopg.AsyncCursor, "execute", drop_once)
+    work(palace)
+    assert sent and palace.of("d1") == [("Bob", "Gateway"), ("Carol", "Runner")]
+    assert palace.queue("d1") == (True, 2, None)
+
+
+@live
+@pytest.mark.parametrize("text", ["facts: Bob>Gateway", " "], ids=["facts", "blank"])
+def test_a_late_worker_leaves_the_newer_edges_alone(palace, monkeypatch, text):
+    """The drawer is queued again and extracted by another worker right before the first one's delete."""
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    delete, newer = kw.delete_drawer_edges, []
+
+    def overtake():
+        palace.file("d1", "facts: Carol>Runner")
+        work(palace)
+        newer.append(palace.of("d1"))
+
+    async def delete_drawer_edges(cur, drawer_id):
+        if not newer:
+            newer.append("under way")
+            await asyncio.to_thread(overtake)
+        await delete(cur, drawer_id)
+
+    monkeypatch.setattr(kw, "delete_drawer_edges", delete_drawer_edges)
+    palace.file("d1", text)
+    work(palace)
+    assert newer[1] == [("Carol", "Runner")], "the control"
+    assert palace.of("d1") == [("Carol", "Runner")] and palace.queue("d1") == (True, 1, None)
+
+
+@live
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_write_limit_below_one_stops_the_worker_before_it_claims(palace, monkeypatch, limit):
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", "facts: Bob>Gateway")
+    monkeypatch.setattr(kw, "_ADD_TRIPLE_MAX_ATTEMPTS", limit)
+    with pytest.raises(ValueError, match="PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS"):
+        work(palace)
+    assert palace.of("d1") == [("Alice", "Palace")] and palace.queue("d1")[0] is False
+    assert palace.sql("SELECT started_at FROM public.mempalace_kg_extraction_queue") == [(None,)]
 
 
 # --- the gateway runner
@@ -424,6 +516,46 @@ def test_the_runners_delete_is_undone_with_a_lost_claim(palace, tmp_path, monkey
     monkeypatch.setattr(G.Runner, "_settle", watch)
     assert run_gateway(palace, tmp_path, monkeypatch, before_commit=re_mine) == attempt
     assert seen == [("lost", [("Alice", "Palace")]), ("done", [("Carol", "Runner")])]
+
+
+@live
+def test_the_runner_extracts_again_when_another_replaced_the_edges(palace, tmp_path, monkeypatch):
+    """Each ledger knows only its own extractions: a text it remembers is skipped only while the edges it wrote
+    for it are the drawer's edges."""
+    one, two = tmp_path / "one", tmp_path / "two"
+    for d in (one, two):
+        d.mkdir()
+    palace.file("d1", "facts: Alice>Palace")
+    assert run_gateway(palace, one, monkeypatch) == {"ok": 1}
+    palace.file("d1", "facts: Bob>Gateway")
+    assert run_gateway(palace, two, monkeypatch) == {"ok": 1}
+    palace.file("d1", "facts: Alice>Palace")
+    assert run_gateway(palace, one, monkeypatch) == {"ok": 1}
+    assert palace.of("d1") == [("Alice", "Palace")]
+    palace.file("d1", "facts: Alice>Palace")
+    assert run_gateway(palace, one, monkeypatch) == {"skipped_unchanged": 1}, "the control"
+
+
+@live
+def test_the_runner_extracts_again_after_the_text_was_gone(palace, tmp_path, monkeypatch):
+    for text, outcome in (("facts: Alice>Palace", "ok"), (" ", "empty")) * 2:
+        palace.file("d1", text)
+        assert run_gateway(palace, tmp_path, monkeypatch) == {outcome: 1}
+        assert palace.of("d1") == ([("Alice", "Palace")] if outcome == "ok" else [])
+
+
+@live
+def test_a_text_with_no_facts_is_skipped_while_the_drawer_has_no_edges(
+    palace, tmp_path, monkeypatch
+):
+    for outcome in ("ok", "skipped_unchanged"):
+        palace.file("d1", "facts: none")
+        assert run_gateway(palace, tmp_path, monkeypatch) == {outcome: 1}
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)  # the local worker
+    palace.file("d1", "facts: none")
+    assert run_gateway(palace, tmp_path, monkeypatch) == {"ok": 1}
+    assert palace.of("d1") == []
 
 
 # --- the delete goes through an index

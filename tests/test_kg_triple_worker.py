@@ -221,11 +221,11 @@ class _FakeCursor:
             d = db.drawers.get(drawer_id)
             self._results = [(d.document,)] if d else []
             return
-        # Still queued as claimed?
-        if s.startswith("SELECT 1 FROM mempalace_kg_extraction_queue"):
-            drawer_id, queued_at = params
-            row = db.queue.get(drawer_id)
-            self._results = [(1,)] if row and queued_at in (None, row.queued_at) else []
+        # A drawer's edges: no edge table, and _FakeKG's writes
+        if "to_regclass" in s and "pg_index" not in s:
+            self._results = [(False,)]
+            return
+        if s == _FakeKG.WRITE:
             return
         # The edge index (ensure_context_index): already there
         if "FROM pg_index" in s:
@@ -236,7 +236,9 @@ class _FakeCursor:
             triples_count, error, drawer_id, queued_at = params
             with db.lock:
                 row = db.queue.get(drawer_id)
-                if row and queued_at in (None, row.queued_at):
+                open_ = row and row.completed_at is None and queued_at in (None, row.queued_at)
+                self.rowcount = int(bool(open_))
+                if open_:
                     row.completed_at = db.now()
                     row.triples_extracted = triples_count
                     row.error = error
@@ -244,10 +246,14 @@ class _FakeCursor:
             return
         # Mark error
         if "SET error = %s, started_at = NULL" in s:
-            error_msg, drawer_id = params
+            error_msg, drawer_id, *queued_at = params
             with db.lock:
                 row = db.queue.get(drawer_id)
-                if row and (row.triples_extracted or 0) == 0:
+                if (
+                    row
+                    and row.completed_at is None
+                    and (queued_at or [None])[0] in (None, row.queued_at)
+                ):
                     row.error = error_msg
                     row.started_at = None
             self._results = []
@@ -355,11 +361,15 @@ class _FakePool:
 
 
 class _FakeKG:
+    """Records each write the worker renders; what it hands back is the statement _FakeCursor ignores."""
+
+    WRITE = "SELECT 'edge'"
+
     def __init__(self):
         self.triples: list[dict] = []
         self.closed = False
 
-    async def add_triple(
+    def add_triple_sql(
         self,
         subject,
         predicate,
@@ -391,9 +401,7 @@ class _FakeKG:
                 "context": context,
             }
         )
-
-    async def delete_drawer_edges(self, drawer_id):
-        self.triples = [t for t in self.triples if t["context"] != f"drawer:{drawer_id}"]
+        return self.WRITE
 
     def close(self):
         self.closed = True
@@ -1377,7 +1385,7 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
     Probes the sem context boundary directly by counting active sem
     holders at each phase of ``_process_one``. With sem narrowing,
     the sem is released BEFORE the KG write starts — so when we
-    instrument ``add_triple`` and ``_mark_completed_async``, both
+    instrument ``add_triple_sql`` and ``_mark_completed_async``, both
     must observe zero held slots.
 
     Under the old code (sem wrapped the entire body), the KG write
@@ -1397,17 +1405,14 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
     class _ObservingKG:
         triples: list[dict] = []
 
-        async def add_triple(self, subject, predicate, object_, **kwargs):
+        def add_triple_sql(self, subject, predicate, object_, **kwargs):
             sem = sem_box.get("sem")
             # Semaphore exposes _value (free count). Sem capacity is 1
             # in this test, so held = capacity - free.
             held = 1 - sem._value if sem else -1
             observed_held.append(("kg_write", held))
             self.triples.append({"subject": subject})
-
-        async def delete_drawer_edges(self, drawer_id):
-            sem = sem_box.get("sem")
-            observed_held.append(("kg_write", 1 - sem._value if sem else -1))
+            return _FakeKG.WRITE
 
         def close(self):
             pass
@@ -1418,7 +1423,7 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
         sem = sem_box.get("sem")
         held = 1 - sem._value if sem else -1
         observed_held.append(("mark_completed", held))
-        await orig_mark(conn, drawer_id, triple_count, queued_at, error)
+        return await orig_mark(conn, drawer_id, triple_count, queued_at, error)
 
     orig_extract = kw._extract_under_sem
 
@@ -1453,7 +1458,7 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
     # During the LLM call, one slot is held.
     kg_writes = [h for tag, h in observed_held if tag == "kg_write"]
     mark_writes = [h for tag, h in observed_held if tag == "mark_completed"]
-    assert kg_writes == [0, 0], (observed_held,)  # sem released by KG-write phase
+    assert kg_writes == [0], (observed_held,)  # sem released by KG-write phase
     assert mark_writes == [0], (observed_held,)  # and by mark-completed phase
 
 

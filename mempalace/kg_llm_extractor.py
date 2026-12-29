@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -104,109 +105,73 @@ def _truncate(text: str, limit: int = TEXT_TAIL_LIMIT) -> str:
     return text[-limit:]
 
 
-def _scan_balanced_array(s: str) -> Optional[str]:
-    """Return the first balanced ``[...]`` substring, respecting JSON strings.
-
-    Linear scan, no regex backtracking. Used when the model leaks prose
-    around its JSON output and a strict ``json.loads`` fails. The previous
-    regex (``\\[\\s*\\{.*?\\}...\\]`` with re.DOTALL) had catastrophic
-    backtracking on long, malformed inputs and could freeze the async
-    event loop for seconds at a time.
-    """
-    start = s.find("[")
-    if start < 0:
-        return None
-    depth = 0
-    in_string = False
-    escape = False
-    for i in range(start, len(s)):
-        c = s[i]
-        if in_string:
-            if escape:
-                escape = False
-            elif c == "\\":
-                escape = True
-            elif c == '"':
-                in_string = False
-            continue
-        if c == '"':
-            in_string = True
-        elif c == "[":
-            depth += 1
-        elif c == "]":
-            depth -= 1
-            if depth == 0:
-                return s[start : i + 1]
-    return None
-
-
 _ARRAY_KEYS = ("triples", "facts", "result", "results", "data")
+_DECODER = json.JSONDecoder()
+_BRACKET_RE = re.compile(r"[\[{]")
+_OBJECT_START_RE = re.compile(r'\{\s*["}]')
+_LIST_FIRST_RE = re.compile(r'\{\s*"(?:' + "|".join(_ARRAY_KEYS) + r')"\s*:\s*(?=\[)')
+
+
+def _json_at(s: str, i: int) -> tuple[Any, int]:
+    """The JSON value that starts at ``i`` and where it ends; ``(None, -1)`` when none does."""
+    try:
+        return _DECODER.raw_decode(s, i)
+    except (ValueError, RecursionError):
+        return None, -1
+
+
+def _answer_in(value: Any) -> Optional[list]:
+    """The list of triples ``value`` is: an array, an object with one under a usual key, or a lone triple."""
+    if isinstance(value, dict):
+        for key in _ARRAY_KEYS:
+            if isinstance(value.get(key), list):
+                return value[key]
+        single = {k: value.get(k) for k in ("subject", "predicate", "object")}
+        return [single] if all(isinstance(v, str) for v in single.values()) else None
+    return value if isinstance(value, list) else None
+
+
+def _reply_items(raw: Optional[str]) -> Optional[list]:
+    """The items of the answer a reply holds, prose or a code fence around it or not; None: it holds none.
+
+    An answer is a whole JSON value. In a value that is cut off, a list further in says nothing about the triples
+    (``{"analysis": [], "triples": [{"subj``), so the search ends there. One case is kept: an object that begins
+    with the list of triples, that list whole, whatever is wrong behind it.
+    """
+    raw = (raw or "").strip()
+    i = 0
+    while True:
+        bracket = _BRACKET_RE.search(raw, i)
+        if bracket is None:
+            return None
+        i = bracket.start()
+        value, end = _json_at(raw, i)
+        if end < 0:
+            if raw[i] == "{" and not _OBJECT_START_RE.match(raw, i):
+                i += 1  # a brace in prose
+                continue
+            lead = _LIST_FIRST_RE.match(raw, i)
+            value, end = _json_at(raw, lead.end()) if lead else (None, -1)
+            return value if end >= 0 else None
+        items = _answer_in(value)
+        if items is not None:
+            return items
+        i = end
 
 
 def is_triple_reply(raw: Optional[str]) -> bool:
     """Whether the reply holds an answer: a JSON array, an object with one under a usual key, or a lone triple.
     An empty array is an answer (no facts); prose, an error object or a cut-off reply is not."""
-    raw = (raw or "").strip()
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        candidate = _scan_balanced_array(raw)
-        if candidate is None:
-            return False
-        try:
-            return isinstance(json.loads(candidate), list)
-        except ValueError:
-            return False
-    if isinstance(parsed, dict):
-        return any(isinstance(parsed.get(k), list) for k in _ARRAY_KEYS) or all(
-            isinstance(parsed.get(k), str) for k in ("subject", "predicate", "object")
-        )
-    return isinstance(parsed, list)
+    return _reply_items(raw) is not None
 
 
 def _parse_json_blob(raw: str) -> list[dict]:
-    """Best-effort parse of the LLM's response into a list of dicts.
-
-    Strategy:
-    1. Strict ``json.loads`` — works when ``response_format=json_object``
-       returns a clean ``{"triples": [...]}`` or bare JSON array.
-    2. Linear bracket-counting scan for the outer ``[...]`` — handles
-       cases where the model leaks prose before/after the JSON.
-
-    Returns ``[]`` rather than raising so the worker can record a
-    completion (with zero triples) instead of re-queueing forever.
-    """
-    if not raw:
+    """The dicts of the answer the LLM's response holds (:func:`_reply_items`); ``[]`` when it holds none."""
+    items = _reply_items(raw)
+    if items is None:
+        logger.debug("no answer found in LLM response: %r", (raw or "")[:200])
         return []
-    raw_stripped = raw.strip()
-    try:
-        parsed = json.loads(raw_stripped)
-    except (json.JSONDecodeError, ValueError):
-        candidate = _scan_balanced_array(raw_stripped)
-        if candidate is None:
-            logger.debug("no JSON array found in LLM response: %r", raw_stripped[:200])
-            return []
-        try:
-            parsed = json.loads(candidate)
-        except (json.JSONDecodeError, ValueError) as e:
-            logger.debug("scanned JSON failed to parse: %s", e)
-            return []
-
-    if isinstance(parsed, dict):
-        for key in _ARRAY_KEYS:
-            value = parsed.get(key)
-            if isinstance(value, list):
-                parsed = value
-                break
-        else:
-            single = {k: parsed.get(k) for k in ("subject", "predicate", "object")}
-            if all(isinstance(v, str) for v in single.values()):
-                return [single]
-            return []
-
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, dict)]
+    return [item for item in items if isinstance(item, dict)]
 
 
 # The AGE dollar-quote tag the cypher wrapper uses to delimit the outer
@@ -229,6 +194,11 @@ def _strip_age_dq_tag(value: str) -> str:
     return value
 
 
+# What Postgres refuses in any text: NUL, and a surrogate, which has no UTF-8 form. A write that carries one fails
+# every time.
+_UNSTORABLE_RE = re.compile("[\x00\ud800-\udfff]")
+
+
 def _validate(item: dict) -> Optional[Triple]:
     """Coerce a raw dict to a Triple, or return ``None`` if invalid."""
     subject = item.get("subject")
@@ -242,6 +212,8 @@ def _validate(item: dict) -> Optional[Triple]:
     predicate = _normalize_predicate(predicate)
 
     if not subject or not object_ or not predicate:
+        return None
+    if any(_UNSTORABLE_RE.search(v) for v in (subject, predicate, object_)):
         return None
     if subject.lower() == object_.lower():
         return None
@@ -257,7 +229,7 @@ def _validate(item: dict) -> Optional[Triple]:
     object_ = _strip_age_dq_tag(object_)
 
     valid_from = item.get("valid_from")
-    if valid_from is not None and not isinstance(valid_from, str):
+    if not isinstance(valid_from, str) or _UNSTORABLE_RE.search(valid_from):
         valid_from = None
 
     return Triple(
