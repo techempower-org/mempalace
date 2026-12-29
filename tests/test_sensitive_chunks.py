@@ -293,6 +293,32 @@ def test_private_text_stays_private_when_its_chunk_boundary_moves(tmp_path, monk
         assert any(later in d for d in shared)
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_re_mine_into_fewer_chunks_leaves_no_higher_drawer(tmp_path, monkeypatch, by_hand):
+    # Filed one drawer per paragraph; the chunker now joins the short ones to the long one.
+    text = "a" * 100 + "".join(f"\n\nshort note {n}" for n in range(5))
+    with monkeypatch.context() as m:
+        m.setattr(
+            convo_miner,
+            "chunk_exchanges",
+            lambda content, **_kw: [
+                {"content": part, "chunk_index": n} for n, part in enumerate(content.split("\n\n"))
+            ],
+        )
+        palace = _mine_text(tmp_path, monkeypatch, text)
+    assert len(_docs(palace, "mempalace_drawers")) == 6
+    if by_hand:
+        _move_by_hand(palace, 5, "short note 4")
+
+    later = "A later paragraph that is long enough to be a drawer of its own."
+    _mine_text(tmp_path, monkeypatch, text + "\n\n" + later)
+    shared, private = _docs(palace, "mempalace_drawers"), []
+    if by_hand:
+        private = _docs(palace, "mempalace_private_drawers")
+    assert sorted(shared + private) == sorted([text, later])
+    assert private == ([text] if by_hand else [])
+
+
 def test_private_text_filed_redacted_is_followed_too(tmp_path, monkeypatch):
     # The stored copy holds the placeholder, the transcript the value.
     from mempalace.redact import redact
