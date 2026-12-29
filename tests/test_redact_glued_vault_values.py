@@ -488,13 +488,16 @@ def test_a_token_over_the_cache_limit_is_probed_at_every_occurrence(probes):
     v = _fake(12)
     _write([v])
     tok = "Q" * 30 + v + "Q" * 30
+    assert len(tok) > R._PROBE_CACHE_TOKEN_MAX
     R.redact(tok)
-    once = len(probes)
+    once, first = len(probes), probes.count(tok)
+    assert first >= 1  # the token itself is probed (twice per occurrence on gpu0 at this head; the ratio is the point)
     del probes[:]
     assert R.redact(" ".join([tok] * 50)).count(GONE) == 50
-    assert (
-        len(probes) == 50 * once
-    )  # bounded memoization: no once-only promise past the token limit
+    assert probes.count(tok) == 50 * first  # bounded memoization: no once-only promise past the token limit
+    # The hash pass runs again over its own placeholders (Flow 673a7bda): the pieces around them are within the
+    # token cache, so they are probed once per call, not once per occurrence; nothing else is probed.
+    assert len(probes) == 50 * first + (once - first)
 
 
 def test_full_caches_are_emptied_stay_bounded_and_the_answer_does_not_change(monkeypatch):
