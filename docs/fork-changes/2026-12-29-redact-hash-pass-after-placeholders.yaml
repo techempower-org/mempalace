@@ -16,8 +16,12 @@ body: |
   idempotent (CHECK palace-secret-drawers, 2026-12-29). The hash pass now
   runs again in each late round whenever the text has changed since it
   last read it. That includes its own placeholders, which shorten the
-  text too. What it takes there starts another round, so the first call
-  reaches the fixed point. Text with nothing for a later pass is read by
+  text too. What it takes there starts another round. A long chain of
+  listed words can outlast the rounds, since each pass brings only the
+  next word within reach. So when the last round's hash pass still took
+  something, one more pass reads the whole text as credential context and
+  takes every context-only listed value in it: a superset that fails
+  closed, as the assignments' wide pass does. Text with nothing for a later pass is read by
   the hash pass once, as before. skip_vault_hash skips every run.
 tests: tests/test_redact_vault_hashes.py, tests/test_redact_glued_vault_values.py
 files:
