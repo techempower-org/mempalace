@@ -337,6 +337,23 @@ def test_a_replay_under_another_chunk_layout_is_refused(monkeypatch, config, pal
         assert sorted(_rows_with_key(col, key)) == sorted(one["chunk_ids"]), (before, after)
 
 
+def test_a_replay_as_one_row_of_an_entry_filed_as_chunks_is_refused(monkeypatch, config, palace_path, kg):
+    """The other direction of CodeRabbit 5081337382: chunks at chunk_size 800, the replay at 1000 plans one row.
+    Its plan has no split to compare, so the chunk row outside it is what refuses; the row was filed beside them."""
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    entry = "word " * 180  # 900 characters: chunks at 800, one row at 1000
+    _chunk_size(monkeypatch, config, 800)
+    first = tool_diary_write(agent_name="a", entry=entry, wing="w", idempotency_key="k-lay-4")
+    assert first["success"] is True and first["chunks"] > 1
+    _chunk_size(monkeypatch, config, 1000)
+    again = tool_diary_write(agent_name="a", entry=entry, wing="w", idempotency_key="k-lay-4")
+    assert again["success"] is False and not again.get("duplicate"), again
+    assert "layout" in again["error"], again
+    assert sorted(_rows_with_key(col, "k-lay-4")) == sorted(first["chunk_ids"])
+
+
 def test_control_a_replay_in_the_same_layout_is_still_a_duplicate(monkeypatch, config, palace_path, kg):
     _setup(monkeypatch, config, palace_path, kg)
     from mempalace.mcp_server import tool_diary_write
