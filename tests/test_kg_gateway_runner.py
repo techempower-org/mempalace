@@ -556,6 +556,9 @@ def test_parse_reply_shapes():
     [
         ("plain text about Alice", {}, "vault_wing", "skip_wing"),
         ("plain text about Alice", {"judged_class": "secret"}, "work", "judged_secret"),
+        # with no text left as well: an excluded drawer keeps its edges, so it is not taken for an emptied one
+        (" ", {"judged_class": "secret"}, "work", "judged_secret"),
+        ("", {}, "vault_wing", "skip_wing"),
         ("plain text about Alice", {"source_file": "~/private/notes.md"}, "work", "private_path"),
         ("token ghp_" + "a1B2" * 9 + " in a note", {}, "work", "secrets_strong_pass"),
     ],

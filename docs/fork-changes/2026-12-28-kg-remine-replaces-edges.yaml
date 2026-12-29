@@ -29,7 +29,11 @@ body: |
     is cut off, say), keeps the old edges. The local worker could not tell that from "no facts" before; it
     now completes such a row with an error text that says so, so the drawers
     left with their old text's edges can be listed.
-  - A drawer re-mined to a blank text loses its extracted edges.
+  - An empty list counts as "no facts" only when it is the whole reply, all a
+    code fence holds, or under "triples" or "facts" with no error beside it.
+    One inside prose ("Temporarily unavailable []") keeps the old edges.
+  - A drawer re-mined to a blank text loses its extracted edges, unless the
+    gateway runner excludes the drawer: then it keeps them.
   - A drawer re-mined while the local worker's call was out is no longer
     completed with the old text's triples: nothing is written, and its queue
     row stays open for the new text.
@@ -41,7 +45,7 @@ body: |
   - Edges appended before this change stay until their drawer is next re-mined
     with changed text. An edge with no context at all is never matched and stays.
 tests: >-
-  38 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
+  44 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
   database of its own; run by CI's test-postgres job. The reply shapes are in
   test_kg_extractor.py
 files:

@@ -638,7 +638,7 @@ def parse_reply(content: str) -> Tuple[bool, List[Triple]]
 ```
 
 (parsed, triples). Parsed means a JSON array (or a ``&#123;"triples": [...]}`` style object) was
-found; a parsed ``[]`` is a success with no triples.
+found (``is_triple_reply``); a ``[]`` given as the answer is a success with no triples.
 
 ### `state_paths`
 

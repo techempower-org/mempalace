@@ -137,7 +137,7 @@ def fingerprint(drawer_id: str) -> str:
 
 def parse_reply(content: str) -> Tuple[bool, List[Triple]]:
     """(parsed, triples). Parsed means a JSON array (or a ``{"triples": [...]}`` style object) was
-    found; a parsed ``[]`` is a success with no triples."""
+    found (``is_triple_reply``); a ``[]`` given as the answer is a success with no triples."""
     raw = (content or "").strip()
     if not is_triple_reply(raw):
         return False, []
@@ -1526,15 +1526,16 @@ class Runner:
             await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "empty_or_missing")
             self._done(fp, "empty")
             return
-        if not doc.strip():
-            done = await self.store.mark_empty(row.drawer_id, ERROR_PREFIX + "empty_or_missing")
-            self._done(fp, "empty" if done else "claim_lost")
-            return
         why = exclusion(doc, meta, wing or row.wing, self.cfg)
         if why:
             await self.store.mark_done(row.drawer_id, 0, f"{ERROR_PREFIX}excluded:{why}")
             self._done(fp, f"excluded:{why}")
             logger.info("drawer %s excluded (%s)", fp, why)
+            return
+        # after the exclusion: an excluded drawer keeps its edges, whatever its text
+        if not doc.strip():
+            done = await self.store.mark_empty(row.drawer_id, ERROR_PREFIX + "empty_or_missing")
+            self._done(fp, "empty" if done else "claim_lost")
             return
         id_sha = hashlib.sha256(row.drawer_id.encode()).hexdigest()
         text_sha = hashlib.sha256(doc.encode("utf-8", "surrogatepass")).hexdigest()

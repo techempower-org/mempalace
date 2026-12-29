@@ -40,7 +40,8 @@ changes that path.
   trusted, so its text is sent once more when it is next re-queued. Changed text is extracted again,
   and its edges **replace** the ones extracted from the earlier text, whichever worker wrote those: the
   delete, the new edges and the completion are one transaction. A reply that cannot be read
-  (`gw:parse_failed`), an excluded drawer and a failed write keep the earlier edges. If a re-mine re-queues a row
+  (`gw:parse_failed`; an empty list inside prose is one: `Temporarily unavailable []`), an excluded drawer,
+  one with a blank text included, and a failed write keep the earlier edges. If a re-mine re-queues a row
   while its call is out, the stale result is not written (`claim_lost`) and the new row is
   extracted on its own claim. The skip is scoped to the extractor tag, so a new model or prompt
   extracts again. The ledger's records belong to one database: point a runner at another database

@@ -28,8 +28,9 @@ predicate is empty, or either endpoint is a meta-stopword.
 def is_triple_reply(raw: Optional[str]) -> bool
 ```
 
-Whether the reply holds an answer: a JSON array, an object with one under a usual key, or a lone triple.
-An empty array is an answer (no facts); prose, an error object or a cut-off reply is not.
+Whether the reply holds an answer: a JSON array of objects, an object with one under a usual key, or a lone
+triple. An empty array is an answer (no facts) when it is the whole reply, all a code fence holds, or under
+``triples`` or ``facts``. Prose, with an empty array in it or not, an error object or a cut-off reply is not.
 
 ### `extract_triples_or_none`
 

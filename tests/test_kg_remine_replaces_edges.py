@@ -179,8 +179,18 @@ def test_a_text_with_no_facts_left_clears_the_old_edges(palace):
         Reply("I cannot help with that."),
         Reply('{"error": "busy"}'),
         Reply(None),
+        Reply("Temporarily unavailable []"),
+        Reply("Service unavailable [503]"),
     ],
-    ids=["no-connection", "http-503", "prose", "no-array", "no-content"],
+    ids=[
+        "no-connection",
+        "http-503",
+        "prose",
+        "no-array",
+        "no-content",
+        "prose-and-an-empty-list",
+        "prose-and-a-number",
+    ],
 )
 def test_a_failed_model_call_keeps_the_edges_it_had(palace, reply):
     """The worker completes such a row with 0 triples, as before, but says why: its edges are of the old text."""
@@ -487,13 +497,16 @@ def test_the_runner_replaces_a_changed_drawers_edges(palace, tmp_path, monkeypat
 
 
 @live
+@pytest.mark.parametrize(
+    "reply", ["not json", "Temporarily unavailable []", "Service unavailable [503]"]
+)
 def test_the_runner_keeps_the_edges_when_it_extracts_nothing_it_can_read(
-    palace, tmp_path, monkeypatch
+    palace, tmp_path, monkeypatch, reply
 ):
     palace.file("d1", "facts: Alice>Palace")
     run_gateway(palace, tmp_path, monkeypatch)
     palace.file("d1", "facts: Bob>Gateway")
-    replies = {"facts: Bob>Gateway": "not json"}
+    replies = {"facts: Bob>Gateway": reply}
     assert run_gateway(palace, tmp_path, monkeypatch, replies) == {"parse_failed": 1}
     assert palace.of("d1") == [("Alice", "Palace")]
 
@@ -510,6 +523,26 @@ def test_the_runner_clears_the_edges_of_a_text_that_is_gone(palace, tmp_path, mo
     assert run_gateway(palace, tmp_path, monkeypatch) == {"empty": 1}
     assert palace.of("d1") == []
     assert palace.queue("d1") == (True, 0, "gw:empty_or_missing")
+
+
+@live
+@pytest.mark.parametrize(
+    "column, value, why",
+    [
+        ("wing", "vault_wing", "skip_wing"),
+        ("metadata", '{"judged_class": "secret"}', "judged_secret"),
+    ],
+)
+def test_the_runner_keeps_an_excluded_drawers_edges_when_its_text_is_gone(
+    palace, tmp_path, monkeypatch, column, value, why
+):
+    palace.file("d1", "facts: Alice>Palace")
+    run_gateway(palace, tmp_path, monkeypatch)
+    palace.file("d1", " ")
+    palace.sql(f"UPDATE public.mempalace_drawers SET {column} = %s", (value,))
+    assert run_gateway(palace, tmp_path, monkeypatch) == {f"excluded:{why}": 1}
+    assert palace.of("d1") == [("Alice", "Palace")]
+    assert palace.queue("d1") == (True, 0, f"gw:excluded:{why}")
 
 
 @live
