@@ -824,6 +824,17 @@ def test_a_chain_of_context_only_words_past_the_round_cap_goes_on_the_first_call
     assert R.redact(once) == once
 
 
+def test_a_chain_longer_than_one_more_pass_goes_too(_config, monkeypatch):
+    """Nine words: one more uncued hash pass at the cap takes one more word, not the rest. The cap pass is cued."""
+    words = _CHAIN + ("harbor", "lantern", "meadow", "pebble")
+    _build_words(_config, monkeypatch, words)
+    t = "password: " + _LONG_VALUES[0] + " " + " ".join(w + "-password" for w in words[:-1]) + " " + words[-1]
+    once = R.redact(t)
+    for w in words:
+        assert w not in once, (w, once)
+    assert R.redact(once) == once
+
+
 def test_a_chain_that_settles_in_the_rounds_leaves_an_uncued_word(_config, monkeypatch):
     """The rounds themselves take a short chain: a listed word with no cue before it stays. With one late round
     the chain outlasts the passes, and a cap pass that takes every listed word takes that one too."""
