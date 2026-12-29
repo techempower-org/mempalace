@@ -800,6 +800,19 @@ def test_control_the_word_alone_after_a_short_value_is_already_taken(_config, mo
     assert WORDY not in once and R.redact(once) == once
 
 
+def test_text_with_nothing_for_a_later_pass_takes_one_hash_pass(_config, monkeypatch):
+    """The rerun in the late rounds (Flow 673a7bda) is only for a text that changed since the hash pass read it: an
+    ordinary text costs one hash pass, as before, and skip_vault_hash none."""
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    calls = []
+    real = R._HashPass.spans
+    monkeypatch.setattr(R._HashPass, "spans", lambda self, *a, **k: (calls.append(1), real(self, *a, **k))[1])
+    t = f"the {WORDY} were calm and nothing here is a secret"
+    assert R.redact(t) == t and len(calls) == 1
+    calls.clear()
+    assert R.redact(f"password: {_LONG_VALUES[0]} {WORDY}", skip_vault_hash=True) and calls == []
+
+
 def test_a_new_key_loads_a_pass_with_no_cached_misses(_config):
     _write(_config, values=(SHORT,))
     assert PLAIN in R.redact(f"the password is {PLAIN}")
