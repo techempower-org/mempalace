@@ -2319,11 +2319,7 @@ def process_file(
                 present = _present_ids(collection, batch_ids, source_file)
                 written_ids.extend(i for i in batch_ids if i not in present)
                 upserts_tried += 1
-                collection.upsert(
-                    documents=batch_docs,
-                    ids=batch_ids,
-                    metadatas=batch_metas,
-                )
+                _upsert_over_kept(collection, judged, batch_ids, batch_docs, batch_metas, source_file)
                 drawers_added += len(batch_docs)
                 all_metas.extend(batch_metas)
         except Exception:
@@ -2411,16 +2407,51 @@ def _report_legacy(n: int, source_file: str) -> int:
     return n
 
 
-def _purge_source(collection, source_file: str) -> None:
+def _purge_source(collection, source_file: str, spare=()) -> None:
     """Delete the source's rows by literal reads only: one delete where ``source_key`` is its key (always issued, so
     a backend whose delete fails fails the purge, as main's literal delete did), then the rows under its literal
-    path with no key, by id, as main deletes them (Sen 02:41). A row of another file has another key and stays."""
+    path with no key, by id, as main deletes them (Sen 02:41). A row of another file has another key and stays.
+
+    With ``spare`` (ids), the rows read are deleted by id, less those: the rebuild's judged drawers that the fresh
+    chunks reuse stay until their own batch replaces them (:func:`_upsert_over_kept`, Flow 57ff65be)."""
     # every read first: a failed read raises before anything is deleted (xreview r3 on #815)
     ids = source_row_ids(collection, source_file)
     legacy = legacy_stored_form_count(collection, source_file)
-    collection.delete(where={"source_key": source_key(source_file)})
-    _delete_ids(collection, ids)
+    if spare:
+        _delete_ids(collection, [i for i in ids if i not in spare])
+    else:
+        collection.delete(where={"source_key": source_key(source_file)})
+        _delete_ids(collection, ids)
     _report_legacy(legacy, source_file)
+
+
+def _upsert_over_kept(collection, judged: dict, ids: list, documents: list, metadatas: list, source_file) -> None:
+    """One write batch. A judged drawer the rebuild kept (``judged`` holds it and this batch reuses its id) is
+    deleted just before the upsert that replaces it, so the fresh row holds no key of the old one (an upsert merges
+    metadata on chroma), and is put back from the snapshot when that upsert raises: the verdict is never only in
+    memory across a failed write (Flow 57ff65be; CodeRabbit 6512372623 on #822). On a backend that carries in place
+    ``judged`` is empty and this is the plain upsert."""
+    kept = [i for i in ids if i in judged]
+    _delete_ids(collection, kept)
+    try:
+        collection.upsert(documents=documents, ids=ids, metadatas=metadatas)
+    except Exception:
+        if kept:
+            try:
+                _delete_ids(collection, kept)  # a part the failed call wrote
+                collection.upsert(
+                    documents=[judged[i][0] for i in kept],
+                    ids=kept,
+                    metadatas=[judged[i][1] for i in kept],
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to put back %d judged drawer(s) of %s after upsert error; their verdicts are lost",
+                    len(kept),
+                    source_file,
+                    exc_info=True,
+                )
+        raise
 
 
 def _delete_ids(collection, ids: list) -> None:
@@ -2555,9 +2586,11 @@ def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunk
     rest are rewritten in place by the upsert, which carries their verdicts atomically: a triage write
     made while the mine runs is neither undone nor lost (xreview r1 of #752). Elsewhere every drawer of
     the source is deleted, as before, after its judged rows are read (:func:`snapshot_judged`) to be
-    carried onto the fresh chunks; a verdict written between that read and the insert is the stated
-    bound of those backends' non-atomic carry. Any failed or incomplete read raises before anything is
-    deleted.
+    carried onto the fresh chunks, except a judged drawer whose id the fresh chunks reuse: it stays
+    until its own batch replaces it, and is put back if that batch fails (:func:`_upsert_over_kept`,
+    Flow 57ff65be), so a failed write never leaves its verdict only in memory. A verdict written
+    between that read and the insert is the stated bound of those backends' non-atomic carry. Any
+    failed or incomplete read raises before anything is deleted.
 
     The source's drawers are found by literal reads only (:func:`mempalace.backends.judged.source_row_ids`):
     those with its ``source_key``, and those under its literal path with no key, as main. A file whose path the
@@ -2577,7 +2610,10 @@ def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunk
     judged = snapshot_judged(collection, {"source_key": source_key(source_file)})
     for rid, row in snapshot_judged(collection, {"source_file": source_file}).items():
         judged.setdefault(rid, row)
-    _purge_source(collection, source_file)
+    # a judged drawer the fresh chunks reuse stays until its batch replaces it (Flow 57ff65be): the snapshot alone
+    # lived only in memory, so a write that failed first lost the verdict; one whose chunk is gone goes, as before
+    reused = {make_drawer_id_from_chunk(wing, room, source_file, c["chunk_index"]) for c in chunks}
+    _purge_source(collection, source_file, spare={i for i in judged if i in reused})
     return judged
 
 
@@ -2784,11 +2820,7 @@ def _write_prepared(
                 present = _present_ids(collection, batch_ids, source_file)
                 written_ids.extend(i for i in batch_ids if i not in present)
                 upserts_tried += 1
-                collection.upsert(
-                    documents=batch_docs,
-                    ids=batch_ids,
-                    metadatas=batch_metas,
-                )
+                _upsert_over_kept(collection, judged, batch_ids, batch_docs, batch_metas, source_file)
                 drawers_added += len(batch_docs)
                 all_metas.extend(batch_metas)
         except Exception:

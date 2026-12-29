@@ -149,3 +149,21 @@ def test_a_judged_drawer_whose_chunk_is_gone_still_goes(tmp_path, two_per_batch,
     rid = _judge_chunk(col, src, 2)
     write(col, "shorter", 2)
     assert col.get(ids=[rid], include=[])["ids"] == [], "a judged drawer of a chunk that is gone stayed"
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_the_rebuilt_judged_drawer_holds_no_key_of_the_old_row(tmp_path, two_per_batch, monkeypatch, path):
+    """The kept drawer is replaced, not merged into (an upsert merges metadata on chroma): a key only the old
+    revision had (here line_start) is gone, and the fresh text is stored, verdict carried."""
+    col = _palace(tmp_path)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, "old")
+    rid = _judge_chunk(col, src, 2)
+    meta = col.get(ids=[rid], include=["metadatas"])["metadatas"][0]
+    col.update(ids=[rid], metadatas=[{**meta, "line_start": 7}])
+    write(col, "new")
+    got = col.get(ids=[rid], include=["metadatas", "documents"])
+    assert got["documents"][0].startswith("new chunk 2"), "the fresh text was not stored"
+    assert {k: got["metadatas"][0].get(k) for k in JUDGED} == JUDGED
+    assert "line_start" not in got["metadatas"][0], "a key of the old row survived the rebuild"
