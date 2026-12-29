@@ -28,7 +28,7 @@ body: |
   generated conversation property now compares paragraph breaks exactly.
   Not changed: the exchange chunker trims the spaces at both ends of a `>`
   line, and `normalize()` shortens four or more line breaks to three.
-tests: 3 new cases in test_convo_miner_unit.py, 6 in test_sensitive_chunks.py; the xfail in test_verbatim_always.py is now a plain test
+tests: 3 new cases in test_convo_miner_unit.py, 7 in test_sensitive_chunks.py; the xfail in test_verbatim_always.py is now a plain test
 files:
 - mempalace/convo_miner.py
 - mempalace/sensitive.py

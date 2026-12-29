@@ -344,6 +344,22 @@ def test_private_text_filed_redacted_and_not_moved_marks_no_other(monkeypatch):
     assert seen == [chunk]
 
 
+def test_private_text_filed_unredacted_is_followed_when_all_its_lines_are_short(monkeypatch):
+    # A copy from before its value had a rule: the chunks as a write would redact them no longer hold it, and
+    # no line of it is long enough to be followed alone.
+    import mempalace.redact as redact_module
+
+    monkeypatch.setattr(redact_module, "redact", lambda text: text.replace("4711", "[redacted]"))
+    chunks = ["an unrelated opening", "call at noon", "the code is 4711", "other"]
+    private = {"0": "call at noon\n\nthe code is 4711"}
+    assert displaced_private_flags(private, ["0", "1", "2", "3"], chunks) == [
+        False,
+        True,
+        True,
+        False,
+    ]
+
+
 def test_private_text_edited_since_is_followed_by_its_long_lines():
     line = "the appointment moved to Thursday at noon"
     chunks = ["an unrelated opening", f"edited\n{line}", "ok"]
