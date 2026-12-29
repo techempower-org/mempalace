@@ -1,0 +1,40 @@
+seq: 275
+id: incremental-hallways
+date: '2026-12-29'
+bucket: Added
+commit: HEAD
+fork_pr: 849
+area: Performance
+summary: Opt-in incremental hallways on postgres, O(changed drawers) per mine, with the full recompute as the check
+body: |
+  Every mine ended in `compute_hallways_for_wing`, which reads every drawer
+  of the wing, counts every entity pair and rewrites the wing's hallways:
+  O(wing) for a mine that files one drawer. With `hallway_incremental` on
+  (`MEMPALACE_HALLWAY_INCREMENTAL=1` or `config.json`), `hallway_backend=postgres`,
+  drawers in the same database and the ledger installed
+  (`python -m mempalace.hallway_ledger install`), a mine applies only what
+  changed.
+
+  One statement trigger per event on the drawer table records each change of
+  a drawer that holds `entities` (insert, delete, and an update of a field
+  the hallways read as a delete plus an insert) into `<drawer table>_hallway_delta`, in the writer's own
+  transaction, so every delete path is seen, present and future. A drain
+  applies one wing's deltas to a ledger of every pair's count, count 1
+  included, and of the wing's spellings, then writes only the hallway rows
+  whose pairs changed; it reads no drawer row. When a change alters how a
+  spelling already in the wing maps to its file, the drain rebuilds the wing
+  instead (counted, never silent). A rebuild reads the wing in one REPEATABLE
+  READ transaction with the rewrite, under the same per-wing advisory lock
+  `replace_wing` takes, and consumes only the deltas its snapshot saw.
+  `verify` is a rebuild that first reports how far the ledger had drifted
+  from the full recompute. Off, or on any other backend, the full recompute
+  runs as before. Design: `docs/designs/incremental-hallways.md`.
+
+  Tests: `tests/test_hallway_ledger_postgres.py` (in the test-postgres job's
+  list in ci.yml) checks after each refresh that the hallway table equals
+  the full recompute's, count and rooms per pair, through inserts, deletes,
+  a changed-text re-mine, a drawer moved to another wing, a room every
+  drawer of a pair leaves, a spelling that moves the map and a new
+  min_count (both rebuild); and that a drain reads no drawer row, a rolled
+  back write leaves no delta, a write committing during a rebuild keeps its
+  delta for the next drain, and dynamics and created_at survive a drain.
