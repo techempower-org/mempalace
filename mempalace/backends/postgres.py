@@ -1413,6 +1413,20 @@ class PostgresCollection(BaseCollection):
         convo_chunker_version: Optional[int] = None,
     ) -> None:
         self._ensure_manifest()
+        from ..redact import stored_identity
+
+        if stored_identity("source_file", source_file) != source_file:
+            # The write boundary rewrites this path in a drawer's metadata, and this side table takes no write
+            # through it: record no row, and clear one an earlier write left. Stored under the rewritten form
+            # instead, two paths that rewrite alike would share one row and one could be taken as mined. With
+            # no row the next mine checks the file's drawers, as a mine without a manifest does.
+            self._cursor().execute(
+                self._sql.SQL("DELETE FROM {} WHERE source_file = %s AND extract_mode = %s").format(
+                    self._manifest_id
+                ),
+                [source_file, extract_mode],
+            )
+            return
         self._cursor().execute(
             self._sql.SQL(
                 "INSERT INTO {} (source_file, extract_mode, source_mtime, chunk_total,"

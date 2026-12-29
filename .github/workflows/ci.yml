@@ -182,6 +182,7 @@ jobs:
           python -m pytest \
             tests/test_backends_postgres.py \
             tests/test_knowledge_graph_age.py \
+            tests/test_mine_redaction_postgres.py \
             tests/test_palace_graph.py \
             tests/test_kg_deletethrough_attach.py \
             tests/test_diary_metadata_redaction_postgres.py \
