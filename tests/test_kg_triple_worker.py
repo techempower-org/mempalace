@@ -204,7 +204,7 @@ class _FakeCursor:
                 for r in candidates:
                     r.started_at = db.now()
                     r.worker_id = worker_id
-                    rows.append((r.drawer_id, r.wing, r.room))
+                    rows.append((r.drawer_id, r.wing, r.room, r.queued_at))
                 self._results = rows
                 self.rowcount = len(rows)
             return
@@ -221,12 +221,22 @@ class _FakeCursor:
             d = db.drawers.get(drawer_id)
             self._results = [(d.document,)] if d else []
             return
+        # Still queued as claimed?
+        if s.startswith("SELECT 1 FROM mempalace_kg_extraction_queue"):
+            drawer_id, queued_at = params
+            row = db.queue.get(drawer_id)
+            self._results = [(1,)] if row and queued_at in (None, row.queued_at) else []
+            return
+        # The edge index (ensure_context_index): already there
+        if "FROM pg_index" in s:
+            self._results = [(True, True)]
+            return
         # Mark completed
         if "SET completed_at = NOW()" in s and "triples_extracted" in s:
-            triples_count, drawer_id = params
+            triples_count, drawer_id, queued_at = params
             with db.lock:
                 row = db.queue.get(drawer_id)
-                if row:
+                if row and queued_at in (None, row.queued_at):
                     row.completed_at = db.now()
                     row.triples_extracted = triples_count
                     row.error = None
@@ -381,6 +391,9 @@ class _FakeKG:
                 "context": context,
             }
         )
+
+    async def delete_drawer_edges(self, drawer_id):
+        self.triples = [t for t in self.triples if t["context"] != f"drawer:{drawer_id}"]
 
     def close(self):
         self.closed = True
@@ -1392,16 +1405,20 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
             observed_held.append(("kg_write", held))
             self.triples.append({"subject": subject})
 
+        async def delete_drawer_edges(self, drawer_id):
+            sem = sem_box.get("sem")
+            observed_held.append(("kg_write", 1 - sem._value if sem else -1))
+
         def close(self):
             pass
 
     orig_mark = kw._mark_completed_async
 
-    async def observing_mark(conn, drawer_id, triple_count):
+    async def observing_mark(conn, drawer_id, triple_count, queued_at=None):
         sem = sem_box.get("sem")
         held = 1 - sem._value if sem else -1
         observed_held.append(("mark_completed", held))
-        await orig_mark(conn, drawer_id, triple_count)
+        await orig_mark(conn, drawer_id, triple_count, queued_at)
 
     orig_extract = kw._extract_under_sem
 
@@ -1436,7 +1453,7 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
     # During the LLM call, one slot is held.
     kg_writes = [h for tag, h in observed_held if tag == "kg_write"]
     mark_writes = [h for tag, h in observed_held if tag == "mark_completed"]
-    assert kg_writes == [0], (observed_held,)  # sem released by KG-write phase
+    assert kg_writes == [0, 0], (observed_held,)  # sem released by KG-write phase
     assert mark_writes == [0], (observed_held,)  # and by mark-completed phase
 
 

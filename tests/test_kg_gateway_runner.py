@@ -1864,8 +1864,11 @@ class _TxPool:
                     raise pool.fail_at.pop(pool.n)
                 pool.events.append(("sql", sql, params))
                 pool.last = sql
+                pool.edges = "to_regclass" in sql and "RELATION" in params[0]
 
             async def fetchone(self):
+                if pool.edges:
+                    return (True,)  # the graph has edges: a drawer's old ones are deleted
                 got = pool.answer(pool.last)
                 return pool.row if got is _ROW else got
 
@@ -1900,7 +1903,11 @@ class _TxPool:
         return self._conn()
 
     def kinds(self):
-        def kind(sql):
+        def kind(sql, params):
+            if "to_regclass" in sql and "RELATION" in params[0]:
+                return "edges"
+            if sql.startswith("DELETE FROM"):
+                return "delete"
             if "advisory_xact_lock_shared" in sql:
                 return "lock"
             if "to_regclass" in sql:
@@ -1909,7 +1916,7 @@ class _TxPool:
                 return "stamp"
             return "update" if "UPDATE" in sql else "write"
 
-        return [e[0] if e[0] != "sql" else kind(e[1]) for e in self.events]
+        return [e[0] if e[0] != "sql" else kind(e[1], e[2]) for e in self.events]
 
 
 _ROW = object()  # answer(): no special row, fetchone returns the pool's row
@@ -1984,39 +1991,63 @@ def test_pgstore_commits_every_write_and_the_claimed_completion_in_one_transacti
     items = _two_writes(store)
     assert all("cypher(" in i and "CREATE (s)-[r:RELATION" in i for i in items)
     assert asyncio.run(store.commit_attempt("d0001", items, 2)) is True
-    assert pool.kinds() == ["lock", "regclass", "write", "write", "update", "commit"]
-    _k, sql, params = pool.events[4]
+    assert pool.kinds() == [
+        "lock",
+        "regclass",
+        "edges",
+        "delete",
+        "write",
+        "write",
+        "update",
+        "commit",
+    ]
+    _k, sql, params = pool.events[6]
     assert "completed_at = NOW()" in sql and "RETURNING drawer_id" in sql
     assert "worker_id = %s AND completed_at IS NULL" in sql
     assert params == (2, None, "d0001", "gw:w1")
+    # the edges of the drawer's earlier text go first, in the same transaction (Flow 1b5c1cec)
+    assert pool.events[3][2] == ('"drawer:d0001"', '"drawer:d0001"')
 
 
 def test_pgstore_a_lost_claim_rolls_the_writes_back(tmp_path, monkeypatch):
     pool = _TxPool(row=None)
     store = _pg(tmp_path, monkeypatch, pool)
     assert asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2)) is False
-    assert pool.kinds() == ["lock", "regclass", "write", "write", "update", "rollback"]
+    assert pool.kinds() == [
+        "lock",
+        "regclass",
+        "edges",
+        "delete",
+        "write",
+        "write",
+        "update",
+        "rollback",
+    ]
 
 
 def test_pgstore_a_failed_write_rolls_the_attempt_back_and_never_completes(tmp_path, monkeypatch):
-    pool = _TxPool(fail_at={4: RuntimeError("syntax")})
+    pool = _TxPool(fail_at={6: RuntimeError("syntax")})
     store = _pg(tmp_path, monkeypatch, pool)
     with pytest.raises(G.WriteFailed):
         asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2))
-    assert pool.kinds() == ["lock", "regclass", "write", "rollback"]
+    assert pool.kinds() == ["lock", "regclass", "edges", "delete", "write", "rollback"]
 
 
 def test_pgstore_a_transient_failure_retries_the_whole_transaction(tmp_path, monkeypatch):
-    pool = _TxPool(fail_at={4: _NoDriver.OperationalError("server closed the connection")})
+    pool = _TxPool(fail_at={6: _NoDriver.OperationalError("server closed the connection")})
     store = _pg(tmp_path, monkeypatch, pool)
     assert asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2)) is True
     assert pool.kinds() == [
         "lock",
         "regclass",
+        "edges",
+        "delete",
         "write",
         "rollback",
         "lock",
         "regclass",
+        "edges",
+        "delete",
         "write",
         "write",
         "update",
@@ -2031,7 +2062,7 @@ def test_pgstore_a_failed_commit_is_an_unknown_outcome_not_a_write_failure(tmp_p
     with pytest.raises(Exception) as e:
         asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2))
     assert not isinstance(e.value, G.WriteFailed)
-    assert pool.kinds() == ["lock", "regclass", "write", "write", "update"]
+    assert pool.kinds() == ["lock", "regclass", "edges", "delete", "write", "write", "update"]
 
 
 def test_pgstore_plan_refuses_a_value_carrying_the_quote_tag_before_any_statement(

@@ -483,7 +483,8 @@ worker's own, unsent). Raises ValueError on a value the literal check refuses.
 async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool
 ```
 
-One transaction: the rollback fence, every write, then the completion, conditional on this
+One transaction: the rollback fence, the delete of the edges extracted from the drawer's earlier
+text (whichever worker wrote them), every write, then the completion, conditional on this
 worker's claim. True: committed (the edges and the completion). False: the claim was not ours;
 rolled back, nothing written. RolledBackDuringRun: the fence refused it; rolled back, nothing
 written. WriteFailed: a statement failed; rolled back, nothing written (a transient failure

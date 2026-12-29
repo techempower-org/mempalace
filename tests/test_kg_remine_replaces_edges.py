@@ -369,3 +369,60 @@ def test_the_worker_installs_the_index_and_the_delete_uses_it(palace):
     work(palace)
     assert palace.of("d1") == [("Bob", "Gateway")]
     assert palace.sql(f'SELECT count(*) FROM "{GRAPH}"."RELATION"') == [(20001,)]
+
+
+def install_index(palace) -> bool:
+    async def go():
+        pool = kw._SyncConnPool(palace.dsn, min_size=1, max_size=1)
+        try:
+            return await kw.ensure_context_index(pool)
+        finally:
+            await pool.aclose()
+
+    return asyncio.run(go())
+
+
+def has_index(palace) -> bool:
+    return palace.sql(
+        "SELECT count(*) FROM pg_indexes WHERE schemaname = %s AND indexname = %s",
+        (GRAPH, kw.CONTEXT_INDEX),
+    ) == [(1,)]
+
+
+@live
+def test_the_index_is_built_over_the_edges_a_graph_already_has(palace):
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    with KnowledgeGraphAGE(palace.dsn) as kg:
+        kg.add_triple("Alice", "uses", "Tool", source="drawer:d1", context="drawer:d1")
+        kg.add_triple("Erin", "uses", "Tool")
+        assert install_index(palace) and has_index(palace)
+        assert install_index(palace), "a second start finds it there"
+        # an edge closed after the build is still found: the update keeps the index right
+        kg.invalidate("Alice", "uses", "Tool", ended="2026-12-28")
+    palace.file("d1", "facts: Bob>Gateway")
+    work(palace)
+    assert palace.edges() == [("Bob", "Gateway"), ("Erin", "Tool")]
+
+
+@live
+def test_a_busy_table_costs_the_index_not_the_run(palace, monkeypatch, caplog):
+    """A writer holds the table: the start gives up after the lock timeout, says so, and works without it."""
+    import psycopg
+
+    palace.sql("SELECT create_elabel(%s, 'RELATION')", (GRAPH,))
+    monkeypatch.setattr(kw, "_INDEX_LOCK_TIMEOUT", "100ms")
+    with psycopg.connect(palace.dsn) as writer:
+        writer.execute(f'LOCK TABLE "{GRAPH}"."RELATION" IN ROW EXCLUSIVE MODE')
+        for text in ("facts: Alice>Palace", "facts: Bob>Gateway"):
+            palace.file("d1", text)
+            work(palace)
+    assert not has_index(palace) and "LockNotAvailable" in caplog.text
+    assert palace.of("d1") == [("Bob", "Gateway")]
+
+
+@live
+def test_the_runner_installs_the_index_too(palace, tmp_path, monkeypatch):
+    palace.file("d1", "facts: Alice>Palace")
+    run_gateway(palace, tmp_path, monkeypatch)
+    assert has_index(palace)

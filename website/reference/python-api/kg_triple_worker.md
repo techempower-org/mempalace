@@ -44,6 +44,31 @@ def snapshot(self) -> dict
 
 ## Functions
 
+### `drawer_edge_params`
+
+```python
+def drawer_edge_params(drawer_id: str) -> tuple
+```
+
+### `delete_drawer_edges`
+
+```python
+async def delete_drawer_edges(cur: Any, drawer_id: str) -> None
+```
+
+Delete the RELATION edges extracted from this drawer's earlier text, in the caller's transaction. AGE makes
+the table with the first edge, so a new graph has none to delete from.
+
+### `ensure_context_index`
+
+```python
+async def ensure_context_index(pool: Any) -> bool
+```
+
+Install the index :func:`delete_drawer_edges` finds its rows by; True when it is there. The deletes are right
+without it, but each then reads the whole RELATION table, so a failure is a warning and never stops the worker.
+The build waits at most ``_INDEX_LOCK_TIMEOUT`` for the table: it must not queue writers behind itself (#556).
+
 ### `run_worker`
 
 ```python

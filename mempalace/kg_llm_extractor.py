@@ -140,6 +140,30 @@ def _scan_balanced_array(s: str) -> Optional[str]:
     return None
 
 
+_ARRAY_KEYS = ("triples", "facts", "result", "results", "data")
+
+
+def is_triple_reply(raw: Optional[str]) -> bool:
+    """Whether the reply holds an answer: a JSON array, an object with one under a usual key, or a lone triple.
+    An empty array is an answer (no facts); prose, an error object or a cut-off reply is not."""
+    raw = (raw or "").strip()
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        candidate = _scan_balanced_array(raw)
+        if candidate is None:
+            return False
+        try:
+            return isinstance(json.loads(candidate), list)
+        except ValueError:
+            return False
+    if isinstance(parsed, dict):
+        return any(isinstance(parsed.get(k), list) for k in _ARRAY_KEYS) or all(
+            isinstance(parsed.get(k), str) for k in ("subject", "predicate", "object")
+        )
+    return isinstance(parsed, list)
+
+
 def _parse_json_blob(raw: str) -> list[dict]:
     """Best-effort parse of the LLM's response into a list of dicts.
 
@@ -169,7 +193,7 @@ def _parse_json_blob(raw: str) -> list[dict]:
             return []
 
     if isinstance(parsed, dict):
-        for key in ("triples", "facts", "result", "results", "data"):
+        for key in _ARRAY_KEYS:
             value = parsed.get(key)
             if isinstance(value, list):
                 parsed = value
@@ -273,7 +297,7 @@ def _extract_assistant_content(payload: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
-async def extract_triples(
+async def extract_triples_or_none(
     client: Any,
     endpoint: str,
     model: str,
@@ -281,7 +305,7 @@ async def extract_triples(
     *,
     timeout: float = 60.0,
     use_response_format: bool = True,
-) -> list[Triple]:
+) -> Optional[list[Triple]]:
     """Call the LLM and parse out validated triples.
 
     Args:
@@ -299,13 +323,16 @@ async def extract_triples(
             on 4xx/5xx for that field, retry without it and fall back to
             regex parsing.
 
-    Returns ``[]`` on any failure (network, JSON parse, validation). The
-    worker decides retry behavior — this function never raises.
+    Returns ``[]`` when there is nothing to extract from or the model
+    answered with no valid triple, and ``None`` when there is no answer to
+    go by (network, HTTP status, a reply holding no JSON array): the caller
+    replaces a drawer's edges on the first and keeps them on the second.
+    Never raises.
     """
     if not drawer_text or not drawer_text.strip():
         return []
     if not endpoint:
-        return []
+        return None
 
     url = endpoint.rstrip("/")
     if not url.endswith("/chat/completions"):
@@ -333,7 +360,7 @@ async def extract_triples(
         resp = await _post(payload)
     except Exception as e:  # noqa: BLE001
         logger.warning("LLM request failed: %s", e)
-        return []
+        return None
 
     status = getattr(resp, "status_code", 500)
     # Only retry without response_format on the two status codes that
@@ -347,7 +374,7 @@ async def extract_triples(
             status = getattr(resp, "status_code", 500)
         except Exception as e:  # noqa: BLE001
             logger.warning("LLM retry without response_format failed: %s", e)
-            return []
+            return None
 
     if status >= 400:
         body_snippet = ""
@@ -356,15 +383,17 @@ async def extract_triples(
         except Exception:  # noqa: BLE001
             pass
         logger.warning("LLM returned HTTP %s: %s", status, body_snippet)
-        return []
+        return None
 
     try:
         payload_json = resp.json()
     except Exception as e:  # noqa: BLE001
         logger.warning("LLM response not JSON: %s", e)
-        return []
+        return None
 
     content = _extract_assistant_content(payload_json)
+    if not is_triple_reply(content):
+        return None
     raw_items = _parse_json_blob(content)
 
     triples: list[Triple] = []
@@ -376,3 +405,24 @@ async def extract_triples(
             break
 
     return triples
+
+
+async def extract_triples(
+    client: Any,
+    endpoint: str,
+    model: str,
+    drawer_text: str,
+    *,
+    timeout: float = 60.0,
+    use_response_format: bool = True,
+) -> list[Triple]:
+    """:func:`extract_triples_or_none`, with ``[]`` for a failed call too."""
+    triples = await extract_triples_or_none(
+        client,
+        endpoint,
+        model,
+        drawer_text,
+        timeout=timeout,
+        use_response_format=use_response_format,
+    )
+    return triples or []

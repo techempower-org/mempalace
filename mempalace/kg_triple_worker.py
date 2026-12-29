@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import socket
@@ -41,7 +42,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
-from .kg_llm_extractor import extract_triples
+from .kg_llm_extractor import extract_triples_or_none
 from .knowledge_graph_age import _cypher_literal, _inline_cypher_params
 
 # Canonical predicate mapping (mempalace #281). The seam is a pure, env-gated
@@ -149,6 +150,9 @@ class _ClaimedDrawer:
     drawer_id: str
     wing: Optional[str]
     room: Optional[str]
+    # When the row was queued, as claimed. A re-mine queues it again with a new time, so this names the text the
+    # claim is for.
+    queued_at: Any = None
 
 
 _CLAIM_SQL = """
@@ -164,7 +168,7 @@ _CLAIM_SQL = """
         FOR UPDATE SKIP LOCKED
     ) sub
     WHERE q.drawer_id = sub.drawer_id
-    RETURNING q.drawer_id, q.wing, q.room
+    RETURNING q.drawer_id, q.wing, q.room, q.queued_at
 """
 
 
@@ -182,7 +186,7 @@ async def _claim_batch_async(
         await cur.execute(_CLAIM_SQL, (worker_id, lease_seconds, batch_size))
         rows = await cur.fetchall()
     await conn.commit()
-    return [_ClaimedDrawer(drawer_id=r[0], wing=r[1], room=r[2]) for r in rows]
+    return [_ClaimedDrawer(*r) for r in rows]
 
 
 def _claim_batch(
@@ -194,7 +198,7 @@ def _claim_batch(
         cur.execute(_CLAIM_SQL, (worker_id, lease_seconds, batch_size))
         rows = cur.fetchall()
     conn.commit()
-    return [_ClaimedDrawer(drawer_id=r[0], wing=r[1], room=r[2]) for r in rows]
+    return [_ClaimedDrawer(*r) for r in rows]
 
 
 async def _fetch_drawer_text_async(conn, drawer_id: str) -> Optional[str]:
@@ -281,7 +285,11 @@ def _derive_valid_from(metadata: Optional[dict]) -> Optional[str]:
     return None
 
 
-async def _mark_completed_async(conn, drawer_id: str, triple_count: int) -> None:
+async def _mark_completed_async(
+    conn, drawer_id: str, triple_count: int, queued_at: Any = None
+) -> None:
+    """Complete the row. With ``queued_at``, only while it is still queued as of then: a row a re-mine queued again
+    since is left open, to be extracted from its new text."""
     async with conn.cursor() as cur:
         await cur.execute(
             """
@@ -289,11 +297,24 @@ async def _mark_completed_async(conn, drawer_id: str, triple_count: int) -> None
             SET completed_at = NOW(),
                 triples_extracted = %s,
                 error = NULL
-            WHERE drawer_id = %s
+            WHERE drawer_id = %s AND queued_at = COALESCE(%s::timestamptz, queued_at)
             """,
-            (triple_count, drawer_id),
+            (triple_count, drawer_id, queued_at),
         )
     await conn.commit()
+
+
+async def _still_queued_as_claimed(conn, drawer: _ClaimedDrawer) -> bool:
+    """False when a re-mine queued the drawer again since the claim: what was extracted is its old text's."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT 1 FROM mempalace_kg_extraction_queue "
+            "WHERE drawer_id = %s AND queued_at = COALESCE(%s::timestamptz, queued_at)",
+            (drawer.drawer_id, drawer.queued_at),
+        )
+        row = await cur.fetchone()
+    await conn.commit()
+    return row is not None
 
 
 def _mark_completed(conn, drawer_id: str, triple_count: int) -> None:
@@ -520,6 +541,79 @@ class _SyncConnPool:
             yield conn
 
 
+# ── A drawer's extracted edges ───────────────────────────────────────
+#
+# Both write paths mark each edge they write with ``source`` and ``context``, both ``drawer:<id>``. That pair is what
+# tells a drawer's extracted edges from everything else: ``kg_add`` stores the bare drawer id as ``source``.
+
+_RELATION_TABLE = f'"{AGE_GRAPH_NAME}"."RELATION"'
+_CONTEXT = """ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties, '"context"'::ag_catalog.agtype])"""
+_SOURCE = _CONTEXT.replace('"context"', '"source"')
+CONTEXT_INDEX = "idx_relation_context"
+CONTEXT_INDEX_SQL = (
+    f"CREATE INDEX IF NOT EXISTS {CONTEXT_INDEX} ON {_RELATION_TABLE} (({_CONTEXT}))"
+)
+_INDEX_LOCK_TIMEOUT = "2s"
+
+# Plain SQL on AGE's label table, as KnowledgeGraphAGE._delete_drawer_mentions does: a Cypher MATCH on an edge property
+# reads every edge of the graph.
+DELETE_DRAWER_EDGES_SQL = (
+    f"DELETE FROM {_RELATION_TABLE} "
+    f"WHERE {_CONTEXT} = %s::ag_catalog.agtype AND {_SOURCE} = %s::ag_catalog.agtype"
+)
+
+
+def drawer_edge_params(drawer_id: str) -> tuple:
+    mark = json.dumps(f"drawer:{drawer_id}")
+    return (mark, mark)
+
+
+async def delete_drawer_edges(cur: Any, drawer_id: str) -> None:
+    """Delete the RELATION edges extracted from this drawer's earlier text, in the caller's transaction. AGE makes
+    the table with the first edge, so a new graph has none to delete from."""
+    await cur.execute("SELECT to_regclass(%s) IS NOT NULL", (_RELATION_TABLE,))
+    row = await cur.fetchone()
+    if row and row[0] is True:
+        await cur.execute(DELETE_DRAWER_EDGES_SQL, drawer_edge_params(drawer_id))
+
+
+async def ensure_context_index(pool: Any) -> bool:
+    """Install the index :func:`delete_drawer_edges` finds its rows by; True when it is there. The deletes are right
+    without it, but each then reads the whole RELATION table, so a failure is a warning and never stops the worker.
+    The build waits at most ``_INDEX_LOCK_TIMEOUT`` for the table: it must not queue writers behind itself (#556)."""
+    try:
+        async with pool.conn() as conn:
+            try:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT to_regclass(%s) IS NOT NULL, EXISTS (SELECT 1 FROM pg_index i "
+                        "JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE n.nspname = %s AND c.relname = %s AND i.indisvalid)",
+                        (_RELATION_TABLE, AGE_GRAPH_NAME, CONTEXT_INDEX),
+                    )
+                    row = await cur.fetchone()
+                    table, index = row
+                    if not index:
+                        await cur.execute(f"SET LOCAL lock_timeout = '{_INDEX_LOCK_TIMEOUT}'")
+                        if not table:
+                            await cur.execute(
+                                "SELECT ag_catalog.create_elabel(%s, 'RELATION')", (AGE_GRAPH_NAME,)
+                            )
+                        await cur.execute(CONTEXT_INDEX_SQL)
+            except BaseException:
+                await conn.rollback()
+                raise
+            await conn.commit()
+        return True
+    except Exception as e:  # noqa: BLE001 — class name only: the gateway runner's logs carry no more
+        logger.warning(
+            "index %s not installed (%s): each drawer's old edges are found by a full scan of RELATION",
+            CONTEXT_INDEX,
+            type(e).__name__,
+        )
+        return False
+
+
 # ── KG write façade ──────────────────────────────────────────────────
 
 
@@ -539,7 +633,7 @@ def _add_triple_cypher(
 
     Sanitization here is structural — values pass through ``_cypher_literal``
     which rejects any string carrying the AGE outer dollar-quote tag.
-    Upstream callers (``extract_triples``) already strip nothing extra,
+    Upstream callers (``extract_triples_or_none``) already strip nothing extra,
     so a hostile LLM output that happens to embed ``$mp_age_q$`` will
     fail loudly here rather than escape the SQL boundary.
 
@@ -608,6 +702,13 @@ class _KGHandle:
     # The gateway runner's logs carry drawer fingerprints and exception classes only; the local
     # worker keeps its detailed retry lines (default).
     log_safe: bool = False
+
+    async def delete_drawer_edges(self, drawer_id: str) -> None:
+        """Delete the edges extracted from this drawer's earlier text (:func:`delete_drawer_edges`), committed."""
+        async with self.pool.conn() as conn:
+            async with conn.cursor() as cur:
+                await delete_drawer_edges(cur, drawer_id)
+            await conn.commit()
 
     async def add_triple(
         self,
@@ -803,14 +904,14 @@ async def _extract_under_sem(
     model: str,
     text: str,
     sem: asyncio.Semaphore,
-) -> list:
+) -> Optional[list]:
     """LLM-only step. Holds an ``sem`` slot for the HTTP call duration.
 
     Pulled out of ``_process_one`` so the sem release happens before any
     triple writes start — DB writes shouldn't occupy an LLM slot.
     """
     async with sem:
-        return await extract_triples(http_client, endpoint, model, text)
+        return await extract_triples_or_none(http_client, endpoint, model, text)
 
 
 async def _process_one(
@@ -828,6 +929,12 @@ async def _process_one(
     Sem narrowing: the semaphore is only held during the LLM call (see
     ``_extract_under_sem``). Triple writes and the completed-mark run
     outside the sem, so a slow DB write never starves a free LLM slot.
+
+    The drawer's earlier edges are deleted right before the new ones are
+    written, so a re-mine with changed text replaces them. A failed model
+    call (``None``) keeps them. A crash in between leaves the row
+    unfinished: its next claim deletes and writes again. A drawer queued
+    again while the call was out is left to its new claim, unwritten.
     """
     try:
         async with pool.conn() as conn:
@@ -836,7 +943,7 @@ async def _process_one(
             )
         if not text:
             async with pool.conn() as conn:
-                await _mark_completed_async(conn, drawer.drawer_id, 0)
+                await _mark_completed_async(conn, drawer.drawer_id, 0, drawer.queued_at)
             stats.drawers_processed += 1
             return
 
@@ -847,7 +954,17 @@ async def _process_one(
         derived_valid_from = _derive_valid_from(drawer_metadata)
         drawer_context = f"drawer:{drawer.drawer_id}"
 
-        triples = await _extract_under_sem(http_client, endpoint, model, text, sem)
+        extracted = await _extract_under_sem(http_client, endpoint, model, text, sem)
+        triples = extracted or []
+
+        async with pool.conn() as conn:
+            if not await _still_queued_as_claimed(conn, drawer):
+                logger.info(
+                    "drawer=%s queued again during the call; nothing written", drawer.drawer_id
+                )
+                return
+        if extracted is not None:
+            await kg.delete_drawer_edges(drawer.drawer_id)
 
         for t in triples:
             # Canonical mapping seam (mempalace #278). Default-OFF: the
@@ -886,7 +1003,7 @@ async def _process_one(
                 )
 
         async with pool.conn() as conn:
-            await _mark_completed_async(conn, drawer.drawer_id, len(triples))
+            await _mark_completed_async(conn, drawer.drawer_id, len(triples), drawer.queued_at)
         stats.drawers_processed += 1
         stats.triples_written += len(triples)
     except Exception as e:  # noqa: BLE001
@@ -991,6 +1108,7 @@ async def run_worker(  # noqa: C901 — producer/consumer orchestration + factor
         if asyncio.iscoroutine(result):
             await result
     kg = kg_factory(pool)
+    await ensure_context_index(pool)
 
     http_client = await http_client_factory()
 

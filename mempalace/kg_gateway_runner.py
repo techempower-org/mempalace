@@ -75,9 +75,9 @@ from .kg_llm_extractor import (
     PROMPT_TEMPLATE,
     Triple,
     _parse_json_blob,
-    _scan_balanced_array,
     _truncate,
     _validate,
+    is_triple_reply,
 )
 
 logger = logging.getLogger("mempalace.kg_gateway_runner")
@@ -139,30 +139,12 @@ def parse_reply(content: str) -> Tuple[bool, List[Triple]]:
     """(parsed, triples). Parsed means a JSON array (or a ``{"triples": [...]}`` style object) was
     found; a parsed ``[]`` is a success with no triples."""
     raw = (content or "").strip()
-    ok = False
-    strict_obj: Any = None
-    try:
-        strict = json.loads(raw)
-        strict_obj = strict
-        if isinstance(strict, list):
-            ok = True
-        elif isinstance(strict, dict):
-            ok = any(
-                isinstance(strict.get(k), list)
-                for k in ("triples", "facts", "result", "results", "data")
-            )
-            ok = ok or all(
-                isinstance(strict.get(k), str) for k in ("subject", "predicate", "object")
-            )
-    except ValueError:
-        cand = _scan_balanced_array(raw)
-        if cand is not None:
-            try:
-                ok = isinstance(json.loads(cand), list)
-            except ValueError:
-                ok = False
-    if not ok:
+    if not is_triple_reply(raw):
         return False, []
+    try:
+        strict_obj: Any = json.loads(raw)
+    except ValueError:
+        strict_obj = None
     triples: List[Triple] = []
     items = _parse_json_blob(raw)
     if isinstance(strict_obj, dict) and all(
@@ -937,6 +919,7 @@ class PgStore:
             r = opener()
             if asyncio.iscoroutine(r):
                 await r
+        await self.kw.ensure_context_index(self.pool)
 
     async def close(self) -> None:
         if self._tag_conn is not None:
@@ -1141,7 +1124,8 @@ class PgStore:
         )
 
     async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool:
-        """One transaction: the rollback fence, every write, then the completion, conditional on this
+        """One transaction: the rollback fence, the delete of the edges extracted from the drawer's earlier
+        text (whichever worker wrote them), every write, then the completion, conditional on this
         worker's claim. True: committed (the edges and the completion). False: the claim was not ours;
         rolled back, nothing written. RolledBackDuringRun: the fence refused it; rolled back, nothing
         written. WriteFailed: a statement failed; rolled back, nothing written (a transient failure
@@ -1157,6 +1141,7 @@ class PgStore:
                     try:
                         async with conn.cursor() as cur:
                             await self._check_fence(cur)
+                            await self.kw.delete_drawer_edges(cur, drawer_id)
                             for sql in items:
                                 await cur.execute(sql)
                             await cur.execute(

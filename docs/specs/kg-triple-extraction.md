@@ -211,8 +211,8 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
 
 - Same triple extracted from multiple drawers: the write path MERGEs the
   two entities but CREATEs the edge, so a repeated triple adds another edge
-  (one per witnessing drawer, each with its own `context`). It is not
-  idempotent, and a re-extracted drawer appends edges (open question 4).
+  (one per witnessing drawer, each with its own `context`). A
+  re-extracted drawer replaces the edges it had (open question 4).
 - Low-quality extractions: `confidence` field on RELATION edges. LLM
   extractions start at 0.7 (higher than regex MENTIONS at 0.5). Can
   be tuned after eval.
@@ -271,9 +271,21 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    re-extract? Probably yes — re-queue on upsert.
    **State 2026-12-16:** the write-through does re-queue on upsert. The gateway runner keeps
    a sha of each drawer's text and skips a re-queued drawer whose text is unchanged: no call,
-   no spend, counted as `skipped_unchanged`. A re-mine with **changed** text still appends a
-   new set of edges in both write paths, because old edges are not invalidated. That part is
-   still open.
+   no spend, counted as `skipped_unchanged`. **Decided 2026-12-28: replace.** Both write paths delete the edges extracted from the drawer's
+   earlier text (`source` and `context` both `drawer:<id>`; `kg_add` never writes that pair) before
+   they write the new ones. Deleted, not closed with `valid_to`: the text changed, which says nothing
+   about when a fact ended, and a live session's drawer is re-mined many times, each a further set of
+   closed edges. A failed model call keeps the old edges. The delete finds its rows through
+   `idx_relation_context`, which either worker installs when it starts. On a large graph, build it first
+   without blocking writers:
+
+   ```sql
+   LOAD 'age'; SET search_path = ag_catalog, "$user", public;
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_relation_context ON mempalace_kg."RELATION"
+     ((agtype_access_operator(VARIADIC ARRAY[properties, '"context"'::agtype])));
+   ```
+
+   Edges appended before this change stay until their drawer is next re-mined with changed text.
 
 ## Success criteria
 
