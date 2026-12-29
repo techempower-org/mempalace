@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -181,13 +183,37 @@ def test_a_text_with_no_facts_left_clears_the_old_edges(palace):
     ids=["no-connection", "http-503", "prose", "no-array", "no-content"],
 )
 def test_a_failed_model_call_keeps_the_edges_it_had(palace, reply):
-    """The worker completes such a row with 0 triples, as before; that is no news about the drawer's facts."""
+    """The worker completes such a row with 0 triples, as before, but says why: its edges are of the old text."""
     palace.file("d1", "facts: Alice>Palace")
     work(palace)
     palace.file("d1", "facts: Bob>Gateway")
     work(palace, Model({"facts: Bob>Gateway": reply}))
     assert palace.of("d1") == [("Alice", "Palace")]
-    assert palace.queue("d1") == (True, 0, None)
+    assert palace.queue("d1") == (True, 0, kw.NO_ANSWER)
+    palace.file("d1", "facts: Bob>Gateway")
+    work(palace)
+    assert palace.of("d1") == [("Bob", "Gateway")] and palace.queue("d1") == (True, 1, None)
+
+
+@live
+@pytest.mark.parametrize("text", ["", " \n"], ids=["empty", "blank"])
+def test_a_text_that_is_gone_clears_the_old_edges(palace, text):
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", text)
+    work(palace)
+    assert palace.of("d1") == [] and palace.queue("d1") == (True, 0, None)
+
+
+@live
+def test_a_drawer_that_is_gone_keeps_its_edges(palace):
+    """Deleting a drawer has its own graph clean-up; an id the read did not find is no news about its text."""
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    palace.file("d1", "facts: Bob>Gateway")
+    palace.sql("DELETE FROM public.mempalace_drawers")
+    work(palace)
+    assert palace.of("d1") == [("Alice", "Palace")] and palace.queue("d1") == (True, 0, None)
 
 
 @live
@@ -340,6 +366,42 @@ def test_the_runner_keeps_the_edges_when_it_extracts_nothing_it_can_read(
 
 
 @live
+def test_the_runner_clears_the_edges_of_a_text_that_is_gone(palace, tmp_path, monkeypatch):
+    palace.file("d1", "facts: Alice>Palace")
+    run_gateway(palace, tmp_path, monkeypatch)
+    palace.file("d1", " ")
+    palace.sql("DELETE FROM public.mempalace_drawers")
+    assert run_gateway(palace, tmp_path, monkeypatch) == {"empty": 1}
+    assert palace.of("d1") == [("Alice", "Palace")], "the drawer is not there: its edges stay"
+    palace.file("d1", " ")
+    assert run_gateway(palace, tmp_path, monkeypatch) == {"empty": 1}
+    assert palace.of("d1") == []
+    assert palace.queue("d1") == (True, 0, "gw:empty_or_missing")
+
+
+@live
+def test_the_runners_clear_is_undone_with_a_lost_claim(palace, tmp_path, monkeypatch):
+    from mempalace import kg_gateway_runner as G
+
+    palace.file("d1", "facts: Alice>Palace")
+    run_gateway(palace, tmp_path, monkeypatch)
+    palace.file("d1", " ")
+    seen, clear = [], G.PgStore.mark_empty
+
+    async def mark_empty(self, *args):
+        if not seen:
+            await asyncio.to_thread(palace.file, "d1", "facts: Alice>Palace, Bob>Gateway")
+        got = await clear(self, *args)
+        seen.append((got, palace.of("d1")))
+        return got
+
+    monkeypatch.setattr(G.PgStore, "mark_empty", mark_empty)
+    assert run_gateway(palace, tmp_path, monkeypatch) == {"claim_lost": 1, "ok": 1}
+    assert seen == [(False, [("Alice", "Palace")])]
+    assert palace.of("d1") == [("Alice", "Palace"), ("Bob", "Gateway")]
+
+
+@live
 def test_the_runners_delete_is_undone_with_a_lost_claim(palace, tmp_path, monkeypatch):
     """Re-queued between the last check and the transaction: the delete rolls back with the writes."""
     palace.file("d1", "facts: Alice>Palace")
@@ -401,11 +463,13 @@ def install_index(palace) -> bool:
     return asyncio.run(go())
 
 
-def has_index(palace) -> bool:
-    return palace.sql(
-        "SELECT count(*) FROM pg_indexes WHERE schemaname = %s AND indexname = %s",
-        (GRAPH, kw.CONTEXT_INDEX),
-    ) == [(1,)]
+def index_valid(palace):
+    """Whether the index is there and usable; None: no such index."""
+    rows = palace.sql(
+        "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)",
+        (f'"{GRAPH}"."{kw.CONTEXT_INDEX}"',),
+    )
+    return rows[0][0] if rows else None
 
 
 @live
@@ -415,7 +479,7 @@ def test_the_index_is_built_over_the_edges_a_graph_already_has(palace):
     with KnowledgeGraphAGE(palace.dsn) as kg:
         kg.add_triple("Alice", "uses", "Tool", source="drawer:d1", context="drawer:d1")
         kg.add_triple("Erin", "uses", "Tool")
-        assert install_index(palace) and has_index(palace)
+        assert install_index(palace) and index_valid(palace)
         assert install_index(palace), "a second start finds it there"
         # an edge closed after the build is still found: the update keeps the index right
         kg.invalidate("Alice", "uses", "Tool", ended="2026-12-28")
@@ -436,15 +500,107 @@ def test_a_busy_table_costs_the_index_not_the_run(palace, monkeypatch, caplog):
         for text in ("facts: Alice>Palace", "facts: Bob>Gateway"):
             palace.file("d1", text)
             work(palace)
-    assert not has_index(palace) and "LockNotAvailable" in caplog.text
+    assert not index_valid(palace) and "LockNotAvailable" in caplog.text
     assert palace.of("d1") == [("Bob", "Gateway")]
+
+
+@live
+def test_edges_are_written_while_the_index_is_built(palace):
+    """A build waits for the transactions open at its start. A plain CREATE INDEX queues every later write of an
+    edge behind itself then, and blocks them all until it is done."""
+    import psycopg
+
+    palace.sql("SELECT create_elabel(%s, 'RELATION')", (GRAPH,))
+    table = f'"{GRAPH}"."RELATION"'
+    with (
+        psycopg.connect(palace.dsn) as holder,
+        psycopg.connect(palace.dsn, autocommit=True) as writer,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        holder.execute(f"LOCK TABLE {table} IN ROW EXCLUSIVE MODE")
+        build = pool.submit(install_index, palace)
+        try:
+            waits = (
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                "AND wait_event_type = 'Lock' AND query ILIKE '%CREATE INDEX%'"
+            )
+            until = time.monotonic() + 20
+            while palace.sql(waits) != [(1,)]:
+                assert time.monotonic() < until and not build.done(), "the build never waited"
+                time.sleep(0.02)
+            writer.execute("SET lock_timeout = '300ms'")
+            writer.execute(f"DELETE FROM {table}")
+            assert not build.done(), "the control: the write ran during the build"
+        finally:
+            holder.rollback()
+        assert build.result(timeout=30) is True
+    assert index_valid(palace)
+
+
+def spoil_index(palace):
+    """What a CONCURRENTLY build that was cut off leaves."""
+    palace.sql(
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(%s)",
+        (f'"{GRAPH}"."{kw.CONTEXT_INDEX}"',),
+    )
+    assert index_valid(palace) is False
+
+
+@live
+def test_an_invalid_leftover_is_built_again(palace):
+    assert install_index(palace)
+    spoil_index(palace)
+    assert install_index(palace) and index_valid(palace)
+
+
+@live
+def test_a_build_under_way_elsewhere_is_left_alone(palace, caplog):
+    """Its index is invalid until it is done: a second start must not take it for a leftover and drop it."""
+    import psycopg
+
+    assert install_index(palace)
+    spoil_index(palace)
+    with psycopg.connect(palace.dsn, autocommit=True) as other:
+        other.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (kw.CONTEXT_INDEX_LOCK,))
+        assert install_index(palace) is False
+        assert index_valid(palace) is False
+    assert "another process is building it" in caplog.text
+    assert install_index(palace) and index_valid(palace)
+
+
+@live
+def test_the_build_leaves_nothing_on_the_pools_connection(palace):
+    """The lock, the timeouts and autocommit are the build's own: the next user of the pool sees none of them."""
+
+    async def go():
+        pool = kw._SyncConnPool(palace.dsn, min_size=1, max_size=1)
+        ask = (
+            "SELECT current_setting('lock_timeout'), current_setting('statement_timeout'), "
+            "(SELECT count(*) FROM pg_locks WHERE locktype = 'advisory')"
+        )
+
+        async def state():
+            async with pool.conn() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(ask)
+                    return conn.autocommit, *(await cur.fetchone())
+
+        try:
+            before = await state()
+            assert await kw.ensure_context_index(pool)
+            return before, await state()
+        finally:
+            await pool.aclose()
+
+    before, after = asyncio.run(go())
+    assert before == after == (False, "0", "0", 0)
 
 
 @live
 def test_the_runner_installs_the_index_too(palace, tmp_path, monkeypatch):
     palace.file("d1", "facts: Alice>Palace")
     run_gateway(palace, tmp_path, monkeypatch)
-    assert has_index(palace)
+    assert index_valid(palace)
 
 
 @live
