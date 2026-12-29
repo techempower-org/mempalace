@@ -61,3 +61,19 @@ def sensitive_chunk_flags(contents: Iterable[str], extra: Sequence[str] = ()) ->
 ```
 
 One flag per chunk, in order: True for a marked chunk and for the chunks that continue it.
+
+### `displaced_private_flags`
+
+```python
+def displaced_private_flags(private: Mapping[str, Optional[str]], ids: Sequence[str], contents: Sequence[str]) -> List[bool]
+```
+
+One flag per chunk: True where it holds text of a stored private drawer that has moved.
+
+``private`` maps drawer id to stored text, ``ids`` are the chunks' own ids. Ids are
+positional, so when a chunk boundary moves, text filed privately can fall into a chunk whose
+id was never private. A private text still whole in the chunk of its own id marks nothing
+else. Any other is looked up in the chunks read in order, whitespace ignored, both as they
+are and as a write would redact them, and marks every chunk that holds part of it. One that
+is not there whole (the source was edited, or read only up to a cut) is followed line by
+line, for lines of ``_LINE_FOLLOWED`` characters or more; its shorter lines are not.

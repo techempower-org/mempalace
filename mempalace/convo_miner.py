@@ -33,7 +33,7 @@ from .jsonl_checkpoint import _TimestampFold, prune_checkpoints, read_bounded
 from .normalize import UnparsedCodexTranscriptError, normalize_conversations
 from .source_identity import identity_metadata, source_directory_identity
 from .entities import entities_metadata
-from .sensitive import configured_markers, sensitive_chunk_flags
+from .sensitive import configured_markers, displaced_private_flags, sensitive_chunk_flags
 from .palace import (
     CONVO_CHUNKER_VERSION,
     NORMALIZE_VERSION,
@@ -1023,11 +1023,17 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
                 [chunk["content"] for chunk, _room, _id in planned], configured_markers()
             )
             # A chunk once filed privately stays private, marker or not: ids are positional, so a
-            # drawer moved by hand (a call relayed without a marker, #588) keeps its place.
-            already_private = _private_ids(palace_path, source_file, extract_mode)
+            # drawer moved by hand (a call relayed without a marker, #588) keeps its place. When
+            # the chunk boundaries have moved since, its text is followed to the chunks it is in.
+            already_private = _private_documents(palace_path, source_file, extract_mode)
+            displaced = displaced_private_flags(
+                already_private,
+                [drawer_id for _chunk, _room, drawer_id in planned],
+                [chunk["content"] for chunk, _room, _id in planned],
+            )
             flags = [
-                flag or drawer_id in already_private
-                for flag, (_chunk, _room, drawer_id) in zip(flags, planned)
+                flag or moved or drawer_id in already_private
+                for flag, moved, (_chunk, _room, drawer_id) in zip(flags, displaced, planned)
             ]
             sensitive = [item for item, flag in zip(planned, flags) if flag]
             planned = [item for item, flag in zip(planned, flags) if not flag]
@@ -1346,20 +1352,20 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
     return drawers_added, room_counts_delta, False
 
 
-def _private_ids(palace_path, source_file, extract_mode) -> set:
-    """Ids the private collection already holds for ``source_file``; none without a palace path
+def _private_documents(palace_path, source_file, extract_mode) -> dict:
+    """``id -> text`` the private collection already holds for ``source_file``; none without a palace path
     or a private collection. Any other failure raises, so the caller leaves the shared drawers
     as they were."""
     from .backends import PalaceNotFoundError
     from .palace import PRIVATE_COLLECTION_NAME, get_collection
 
     if palace_path is None:
-        return set()
+        return {}
     try:
         private = get_collection(palace_path, collection_name=PRIVATE_COLLECTION_NAME, create=False)
     except PalaceNotFoundError:
-        return set()
-    return set(_source_file_stored_documents(private, source_file, extract_mode))
+        return {}
+    return _source_file_stored_documents(private, source_file, extract_mode)
 
 
 def _file_sensitive_chunks(

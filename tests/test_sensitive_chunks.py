@@ -305,7 +305,9 @@ def test_private_text_filed_redacted_is_followed_too(tmp_path, monkeypatch):
     palace = _mine_text(tmp_path, monkeypatch, text)
     _move_by_hand(palace, 0, redact(old))
 
-    _mine_text(tmp_path, monkeypatch, text + "\n\n" + "A later paragraph, long enough for a drawer.")
+    _mine_text(
+        tmp_path, monkeypatch, text + "\n\n" + "A later paragraph, long enough for a drawer."
+    )
     shared = _docs(palace, "mempalace_drawers")
     assert not any("short note" in d or "relay said" in d for d in shared)
     assert any("later paragraph" in d for d in shared)
@@ -325,6 +327,21 @@ def test_private_text_still_in_its_own_chunk_marks_no_other():
     # The same words in another chunk were filed shared on purpose: only a move follows the text.
     chunks = ["the same words", "the same words", "other"]
     assert displaced_private_flags({"0": "the same words"}, ["0", "1", "2"], chunks) == [False] * 3
+
+
+def test_private_text_filed_redacted_and_not_moved_marks_no_other(monkeypatch):
+    import mempalace.redact as redact_module
+
+    real, seen = redact_module.redact, []
+    chunk = "The relay said ghp_" + "A1b2C3d4E5" * 3 + "F6g7H8 and a longer line of plain words"
+    chunks = [chunk, chunk, *["other"] * 50]
+    private = {"0": real(chunk)}
+    assert private["0"] != chunk
+    monkeypatch.setattr(redact_module, "redact", lambda text: seen.append(text) or real(text))
+    ids = [str(n) for n in range(len(chunks))]
+    assert displaced_private_flags(private, ids, chunks) == [False] * len(chunks)
+    # An unmoved drawer costs its own chunk's redaction, not the whole transcript's, every pass.
+    assert seen == [chunk]
 
 
 def test_private_text_edited_since_is_followed_by_its_long_lines():

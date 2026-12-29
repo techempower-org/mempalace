@@ -31,7 +31,9 @@ from __future__ import annotations
 
 import logging
 import re
+from bisect import bisect_right
 from functools import lru_cache
+from itertools import accumulate
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
@@ -133,7 +135,73 @@ def sensitive_chunk_flags(contents: Iterable[str], extra: Sequence[str] = ()) ->
     return flags
 
 
+# A line this long (whitespace not counted) of a private text that is no longer in the source
+# whole is still followed on its own. Shorter ones ("ok", "```") are in too many chunks.
+_LINE_FOLLOWED = 30
+
+
+def _squeeze(text: str) -> str:
+    """``text`` without whitespace and NUL: the form two chunkings of one source agree on."""
+    return "".join(text.replace("\x00", "").split())
+
+
+def _stream(contents: Sequence[str]) -> Tuple[str, List[int]]:
+    """The chunks squeezed and joined, and where each one starts in that."""
+    squeezed = [_squeeze(text) for text in contents]
+    return "".join(squeezed), [0, *accumulate(len(text) for text in squeezed)][:-1]
+
+
+def _mark(needle: str, stream: str, starts: Sequence[int], flags: List[bool]) -> bool:
+    """Flag every chunk holding part of an occurrence of ``needle``; True when there is one."""
+    at = stream.find(needle)
+    found = at != -1
+    while at != -1:
+        first = bisect_right(starts, at) - 1
+        last = bisect_right(starts, at + len(needle) - 1) - 1
+        flags[first : last + 1] = [True] * (last + 1 - first)
+        at = stream.find(needle, at + 1)
+    return found
+
+
 def displaced_private_flags(
     private: Mapping[str, Optional[str]], ids: Sequence[str], contents: Sequence[str]
 ) -> List[bool]:
-    return [False] * len(contents)
+    """One flag per chunk: True where it holds text of a stored private drawer that has moved.
+
+    ``private`` maps drawer id to stored text, ``ids`` are the chunks' own ids. Ids are
+    positional, so when a chunk boundary moves, text filed privately can fall into a chunk whose
+    id was never private. A private text still whole in the chunk of its own id marks nothing
+    else. Any other is looked up in the chunks read in order, whitespace ignored, both as they
+    are and as a write would redact them, and marks every chunk that holds part of it. One that
+    is not there whole (the source was edited, or read only up to a cut) is followed line by
+    line, for lines of ``_LINE_FOLLOWED`` characters or more; its shorter lines are not.
+    """
+    from .redact import redact
+
+    flags = [False] * len(contents)
+    at_id = dict(zip(ids, contents))
+
+    def in_place(needle: str, own: str) -> bool:
+        return needle in _squeeze(own) or needle in _squeeze(redact(own))
+
+    moved = [
+        text
+        for drawer_id, text in private.items()
+        if text and not in_place(_squeeze(text), at_id.get(drawer_id, ""))
+    ]
+    if not moved:
+        return flags
+
+    as_is = _stream(contents)
+    moved = [text for text in moved if not _mark(_squeeze(text), *as_is, flags)]
+    if not moved:
+        return flags
+    redacted = _stream([redact(text) for text in contents])
+    for text in moved:
+        if _mark(_squeeze(text), *redacted, flags):
+            continue
+        for line in map(_squeeze, text.split("\n")):
+            if len(line) >= _LINE_FOLLOWED:
+                _mark(line, *as_is, flags)
+                _mark(line, *redacted, flags)
+    return flags
