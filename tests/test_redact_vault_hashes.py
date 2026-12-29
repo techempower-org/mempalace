@@ -773,6 +773,33 @@ def test_a_context_only_value_seen_uncued_is_still_taken_when_cued(_config, monk
     assert WORDY not in out and GONE in out
 
 
+# Flow 673a7bda (CHECK palace-secret-drawers, 2026-12-29 04:40): the hash pass ran once, before the later passes. A
+# long value after the cue pushed it out of the cue window, so a context-only word after that value stayed; a later
+# pass then shortened the value to a placeholder, the cue came within reach of the word, and a SECOND redact() took
+# it. Built at run time: no credential-shaped literal in the file.
+_LONG_VALUES = [
+    "".join("%02x" % ((i * 37 + 11) % 256) for i in range(32)),  # 64 hex characters
+    "Kq7" + "".join("abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"[(i * 13) % 56] for i in range(57)),
+]
+
+
+@pytest.mark.parametrize("value", _LONG_VALUES)
+@pytest.mark.parametrize("text", ["password: {v} {w}", "password={v} {w}"])  # a quoted JSON value is taken whole
+def test_a_context_only_word_after_a_long_cued_value_goes_on_the_first_call(_config, monkeypatch, text, value):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    t = text.format(v=value, w=WORDY)
+    once = R.redact(t)
+    assert value not in once, once  # a later pass takes the value: the shape this case needs
+    assert WORDY not in once and GONE in once, once
+    assert R.redact(once) == once  # the docstring's promise: a second call changes nothing
+
+
+def test_control_the_word_alone_after_a_short_value_is_already_taken(_config, monkeypatch):
+    _build_with(_config, monkeypatch, _items() + [{"name": "w", "login": {"password": WORDY}}])
+    once = R.redact(f"password: {WORDY}")
+    assert WORDY not in once and R.redact(once) == once
+
+
 def test_a_new_key_loads_a_pass_with_no_cached_misses(_config):
     _write(_config, values=(SHORT,))
     assert PLAIN in R.redact(f"the password is {PLAIN}")
