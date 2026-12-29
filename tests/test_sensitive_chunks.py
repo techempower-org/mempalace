@@ -243,9 +243,10 @@ def test_a_hand_moved_chunk_stays_private_on_every_remine(tmp_path, monkeypatch)
     assert any("Soup" in d for d in _docs(palace, "mempalace_drawers"))
 
 
-def _move_by_hand(palace, index, text):
+def _move_by_hand(palace, index, text, drawers=None):
     """File ``text`` privately under the id of drawer ``index``, as a move by hand made before a
-    re-chunk left it, and take every drawer up to the end of that text out of shared."""
+    re-chunk left it, and take every drawer up to the end of that text out of shared (the
+    first ``drawers`` ones when ``text`` is redacted and cannot be compared)."""
     from mempalace.palace import PRIVATE_COLLECTION_NAME, get_collection
 
     shared = get_collection(palace)
@@ -255,10 +256,12 @@ def _move_by_hand(palace, index, text):
     get_collection(palace, collection_name=PRIVATE_COLLECTION_NAME).upsert(
         ids=[drawer_id], documents=[text], metadatas=[meta]
     )
-    squeezed = "".join(text.split())
-    shared.delete(
-        ids=[i for i, d in zip(got["ids"], got["documents"]) if "".join(d.split()) in squeezed]
-    )
+    if drawers:
+        gone = [rows[n][0] for n in range(index, index + drawers)]
+    else:
+        squeezed = "".join(text.split())
+        gone = [i for i, d in zip(got["ids"], got["documents"]) if "".join(d.split()) in squeezed]
+    shared.delete(ids=gone)
 
 
 def _mine_text(tmp_path, monkeypatch, text):
@@ -337,6 +340,157 @@ def test_private_text_filed_redacted_is_followed_too(tmp_path, monkeypatch):
     shared = _docs(palace, "mempalace_drawers")
     assert not any("short note" in d or "relay said" in d for d in shared)
     assert any("later paragraph" in d for d in shared)
+
+
+_NOTE_TEXT = (
+    "a" * 786 + "\n\n\nprivate_note"
+)  # two chunks; one drawer when joined with one blank line
+_LATER = "A later paragraph that is long enough to be a drawer of its own."
+
+
+def _assert_the_note_is_private(palace):
+    shared = _docs(palace, "mempalace_drawers")
+    assert not any("private_note" in d or "aaaa" in d for d in shared)
+    assert any(_LATER in d for d in shared)
+    private = _docs(palace, "mempalace_private_drawers")
+    assert any("private_note" in d for d in private) and any("aaaa" in d for d in private)
+
+
+@pytest.mark.parametrize("fails_at", [1, 2])
+def test_a_retry_after_a_failed_private_batch_still_follows_the_text(
+    tmp_path, monkeypatch, fails_at
+):
+    # The retry knows the moved text by the stored row alone, so no batch may replace that row
+    # before every chunk the text moved to is filed.
+    import mempalace.palace as palace_module
+
+    palace = _mine_text(tmp_path, monkeypatch, _NOTE_TEXT)
+    _move_by_hand(palace, 0, "a" * 786 + "\n\nprivate_note")
+    real, calls = palace_module.get_collection, []
+
+    class Failing:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def upsert(self, **kwargs):
+            calls.append(kwargs["ids"])
+            if len(calls) == fails_at:
+                raise RuntimeError("the private collection went away")
+            return self._inner.upsert(**kwargs)
+
+    def get_collection(*args, **kwargs):
+        got = real(*args, **kwargs)
+        private = kwargs.get("collection_name") == palace_module.PRIVATE_COLLECTION_NAME
+        return Failing(got) if private else got
+
+    text = _NOTE_TEXT + "\n\n" + _LATER
+    with monkeypatch.context() as m:
+        m.setattr(convo_miner, "DRAWER_UPSERT_BATCH_SIZE", 1)
+        m.setattr(palace_module, "get_collection", get_collection)
+        with pytest.raises(palace_module.MineFileErrors):
+            _mine_text(tmp_path, monkeypatch, text)
+    assert len(calls) == fails_at
+    assert not any("private_note" in d for d in _docs(palace, "mempalace_drawers"))
+
+    _mine_text(tmp_path, monkeypatch, text)
+    _assert_the_note_is_private(palace)
+
+
+def test_a_bounded_pass_does_not_shorten_the_private_text_the_next_one_follows(
+    tmp_path, monkeypatch
+):
+    palace = _mine_text(tmp_path, monkeypatch, _NOTE_TEXT)
+    old = "a" * 786 + "\n\nprivate_note"
+    _move_by_hand(palace, 0, old)
+    text = _NOTE_TEXT + "\n\n" + _LATER
+    with monkeypatch.context() as m:
+        m.setattr(
+            convo_miner,
+            "_read_transcript_bounded",
+            lambda *_a: (("a" * 786, None), True, None),  # the read stops before the note
+        )
+        _mine_text(tmp_path, monkeypatch, text)
+    assert _docs(palace, "mempalace_private_drawers") == [old]
+
+    _mine_text(tmp_path, monkeypatch, text)
+    _assert_the_note_is_private(palace)
+
+
+def test_a_bounded_pass_still_files_private_text_that_grew(tmp_path, monkeypatch):
+    palace = _mine_text(tmp_path, monkeypatch, "a" * 100)
+    _move_by_hand(palace, 0, "a" * 100)
+    grown = "a" * 100 + "\n\nprivate_note"
+    with monkeypatch.context() as m:
+        m.setattr(convo_miner, "_read_transcript_bounded", lambda *_a: ((grown, None), True, None))
+        _mine_text(tmp_path, monkeypatch, grown + "\n\n" + _LATER)
+    assert _docs(palace, "mempalace_private_drawers") == [grown]
+
+
+def test_private_text_is_followed_when_a_boundary_splits_its_redacted_value(tmp_path, monkeypatch):
+    # The indentation is kept now, so the chunk ends 20 characters earlier in the text: inside the value.
+    from mempalace.redact import redact
+
+    token = "ghp_" + "A1b2C3d4E5" * 3 + "F6g7H8"
+    first = "x" * 745 + ":" + token
+    old = first + "\n\nprivate_note"
+    assert len(old) == 800 and redact(old) != old
+    text = " " * 20 + old
+    palace = _mine_text(tmp_path, monkeypatch, text)
+    _move_by_hand(palace, 0, redact(old), drawers=2)
+    assert _docs(palace, "mempalace_drawers") == []
+
+    _mine_text(tmp_path, monkeypatch, text + "\n\n" + _LATER)
+    shared = _docs(palace, "mempalace_drawers")
+    assert not any("private_note" in d or "xxxx" in d for d in shared)
+    assert any(_LATER in d for d in shared)
+
+
+_KEPT = "a private line about the clinic visit"  # 31 characters without its spaces
+
+
+@pytest.mark.parametrize(
+    "stored, chunks, flags",
+    [
+        # the value lies across a boundary; the rest of the text is in the second chunk
+        (
+            f"{_KEPT} [redacted code]\nnote",
+            ["other", f"{_KEPT} 12", "34\nnote", "end"],
+            [0, 1, 1, 0],
+        ),
+        # two values, and a chunk that holds nothing but part of one
+        (
+            f"{_KEPT} [redacted github sha256:0a1b2c3d] and [redacted custom] ends",
+            [f"{_KEPT} ab", "cd", "ef and x", "y ends", "other"],
+            [1, 1, 1, 1, 0],
+        ),
+        # the text begins, or ends, with the value: its half in the next chunk is private too
+        (f"[redacted code] {_KEPT}", ["other", "12", f"34 {_KEPT}"], [0, 1, 1]),
+        (f"{_KEPT} [redacted code]", [f"{_KEPT} 12", "34", "other"], [1, 1, 0]),
+        # but not a chunk the value cannot reach
+        (f"[redacted code] {_KEPT}", ["other", f"{'z' * 201}{_KEPT}"], [0, 1]),
+        (f"{_KEPT} [redacted code]", [f"{_KEPT}{'z' * 201}", "other"], [1, 0]),
+        # a short last piece that also stands inside the value: the farther one is meant
+        (f"{_KEPT} [redacted code] ok", [f"{_KEPT} 1ok2", "34 ok", "other"], [1, 1, 0]),
+        # edited since: a long line is followed around its value
+        (f"gone\n{_KEPT} [redacted code] still", [f"new {_KEPT} 1", "2 still", "other"], [1, 1, 0]),
+        # not this text: a piece is missing, or stands before the others, or too far on
+        (f"{_KEPT} [redacted code] note", [f"{_KEPT} 12", "34 other"], [0, 0]),
+        (f"{_KEPT} [redacted code] note", ["note", f"{_KEPT} 12"], [0, 0]),
+        (f"{_KEPT} [redacted code] note", [f"{_KEPT} 12", "z" * 9000, "note"], [0, 0, 0]),
+        # too little text around the value to know it by
+        ("> [redacted code] ok", ["> yes", "ok"], [0, 0]),
+        ("[redacted code]", ["one", "two"], [0, 0]),
+    ],
+)
+def test_private_text_is_followed_around_a_split_value(monkeypatch, stored, chunks, flags):
+    import mempalace.redact as redact_module
+
+    monkeypatch.setattr(redact_module, "redact", lambda text: text)  # a half of a value has no rule
+    ids = [str(n) for n in range(1, len(chunks) + 1)]
+    assert displaced_private_flags({"0": stored}, ids, chunks) == [bool(f) for f in flags]
 
 
 def test_displaced_text_marks_each_chunk_that_holds_part_of_it():

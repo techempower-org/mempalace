@@ -74,6 +74,8 @@ One flag per chunk: True where it holds text of a stored private drawer that has
 positional, so when a chunk boundary moves, text filed privately can fall into a chunk whose
 id was never private. A private text still whole in the chunk of its own id marks nothing
 else. Any other is looked up in the chunks read in order, whitespace ignored, both as they
-are and as a write would redact them, and marks every chunk that holds part of it. One that
-is not there whole (the source was edited, or read only up to a cut) is followed line by
-line, for lines of ``_LINE_FOLLOWED`` characters or more; its shorter lines are not.
+are and as a write would redact them, and marks every chunk that holds part of it. A redacted
+text whose value a boundary now splits is in neither: it is found by the text around the value
+(:func:`_mark_around_values`). One that is not there whole (the source was edited, or read
+only up to a cut) is followed line by line, for lines of ``_LINE_FOLLOWED`` characters or
+more; its shorter lines are not.

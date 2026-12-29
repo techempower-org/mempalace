@@ -46,7 +46,12 @@ from .normalize import (
 from .rule_candidates import flag_chunks as flag_rule_candidates
 from .source_identity import identity_metadata, source_directory_identity
 from .entities import entities_metadata
-from .sensitive import configured_markers, displaced_private_flags, sensitive_chunk_flags
+from .sensitive import (
+    _holds,
+    configured_markers,
+    displaced_private_flags,
+    sensitive_chunk_flags,
+)
 from .palace import (
     CONVO_CHUNKER_VERSION,
     NORMALIZE_VERSION,
@@ -1062,6 +1067,7 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
                 extract_mode,
                 authored_at,
                 read_mtime=read_mtime,
+                partial=partial,
             )
         except Exception as exc:
             # Leave this collection untouched: its copies of the sensitive chunks are purged only
@@ -1396,14 +1402,28 @@ def _private_documents(palace_path, source_file, extract_mode) -> dict:
 
 
 def _file_sensitive_chunks(
-    palace_path, source_file, items, wing, agent, extract_mode, authored_at, read_mtime=None
-) -> None:
+    palace_path,
+    source_file,
+    items,
+    wing,
+    agent,
+    extract_mode,
+    authored_at,
+    read_mtime=None,
+    partial=False,
+) -> list:
     """File ``items`` (planned ``(chunk, room, drawer_id)``) verbatim into the private collection,
     and return that collection's ids for ``source_file`` the pass no longer plans there (the
     caller deletes them once the shared write has succeeded).
 
     The private collection is created only when there is something to file. Raises on any
     failure, so the caller leaves the shared drawers as they were.
+
+    A stored private text is what the next pass follows when chunk boundaries move
+    (:func:`~mempalace.sensitive.displaced_private_flags`), so it is replaced last. New ids are
+    written first: when a later batch fails, every chunk the text moved to is already private by
+    its id. A ``partial`` pass, which read the file only up to a cut, replaces a stored text only
+    by one that holds all of it.
     """
     from .palace import PRIVATE_COLLECTION_NAME, get_collection
 
@@ -1429,6 +1449,11 @@ def _file_sensitive_chunks(
     changed = [
         item for item in items if not _chunk_matches_stored(item[0]["content"], stored.get(item[2]))
     ]
+    if partial:
+        changed = [
+            item for item in changed if _holds(item[0]["content"], stored.get(item[2]) or "")
+        ]
+    changed.sort(key=lambda item: item[2] in stored)
     if changed:
         filed_at = datetime.now().isoformat()
         source_mtime = read_mtime if read_mtime is not None else _source_mtime_now(source_file)

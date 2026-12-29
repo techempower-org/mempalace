@@ -23,12 +23,16 @@ body: |
     hand kept its place only while the boundaries did. Its text is now followed:
     when it is no longer whole in the chunk of its own id, every chunk that
     holds part of it is filed privately. If the source was edited since, only
-    its unchanged lines of 30 characters or more are followed.
+    its unchanged lines of 30 characters or more are followed. A redacted text
+    whose value a boundary now splits is found by the text around the value.
+  - The stored private text is what the next pass follows, so it is replaced
+    last, after the chunks it moved to are filed, and a pass that read the
+    file only up to a cut never replaces it with less.
   The strict xfail in `tests/test_verbatim_always.py` is gone, and its
   generated conversation property now compares paragraph breaks exactly.
   Not changed: the exchange chunker trims the spaces at both ends of a `>`
   line, and `normalize()` shortens four or more line breaks to three.
-tests: 3 new cases in test_convo_miner_unit.py, 9 in test_sensitive_chunks.py; the xfail in test_verbatim_always.py is now a plain test
+tests: 3 new cases in test_convo_miner_unit.py, 13 in test_sensitive_chunks.py; the xfail in test_verbatim_always.py is now a plain test
 files:
 - mempalace/convo_miner.py
 - mempalace/sensitive.py
