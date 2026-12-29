@@ -96,11 +96,13 @@ def _verbatim(drawer: str, source: str) -> bool:
     return bool(_spans(drawer, source))
 
 
-def _spans(drawer: str, source: str) -> list[tuple[int, int]]:
+def _spans(drawer: str, source: str, every: bool = False) -> list[tuple[int, int]]:
     """The places this matcher accepts the drawer in the source, as (start, end): each placeholder one
     whitespace-free token, accepted when the redactor replaces every token on its own with its placeholder, or turns
     the whole span into exactly the drawer. At each position only the first token allocation the regex finds is
-    tried. When that finds no place, the in-context places (_context_spans)."""
+    tried. When that finds no place, the in-context places (_context_spans). With ``every`` (the coverage reading,
+    _uncovered), the in-context places are added beside the token places, each with every start and end that fits:
+    a drawer with a token place can also have a place only the in-context reading sees (CodeRabbit 5087326114)."""
     places = []
     pattern, placeholders = _pattern(drawer)
     for m in pattern.finditer(source):
@@ -110,12 +112,14 @@ def _spans(drawer: str, source: str) -> list[tuple[int, int]]:
             or redact(whole) == drawer
         ):
             places.append((m.start(), m.start() + len(whole)))
-    if placeholders and not places:
+    if placeholders and every:
+        places = sorted(set(places) | set(_context_spans(drawer, source, every=True)))
+    elif placeholders and not places:
         places = _context_spans(drawer, source)
     return places
 
 
-def _context_spans(drawer: str, source: str) -> list[tuple[int, int]]:
+def _context_spans(drawer: str, source: str, every: bool = False) -> list[tuple[int, int]]:
     """The source spans the redactor turns into exactly this drawer, found without backtracking, for a value the token
     reading cannot see: several tokens taken as one value in context ("12 34 (PIN" redacts to
     "[redacted code] (PIN", Flow f610e579).
@@ -125,9 +129,10 @@ def _context_spans(drawer: str, source: str) -> list[tuple[int, int]]:
     that starts (ends) with a placeholder may start (end) anywhere but on whitespace within _EDGE_REACH characters of
     its first (last) text, nearest first: a chunk starts mid-word after its overlap. Each candidate costs one
     redaction. Bounds: adjacent placeholders, a drawer that is only placeholders, a value holding the text that
-    follows it, or an edge value longer than _EDGE_REACH are not found; nearest first takes the shortest edge value
-    that fits, so a place may not cover all of it (_uncovered: the fixed sources carry no value redacted in
-    context)."""
+    follows it, or an edge value longer than _EDGE_REACH are not found. Membership needs one place, so by default
+    the first start that fits ends the search, with its nearest end: the shortest edge value that fits. ``every``
+    keeps every start and every end that fits (up to _EDGE_REACH squared redactions per occurrence), so the coverage
+    union covers the longest edge value too (CodeRabbit 5087326114)."""
     pieces, pos = [], 0
     for m in _PLACEHOLDER_RX.finditer(drawer):
         pieces.append(drawer[pos : m.start()])
@@ -166,7 +171,11 @@ def _context_spans(drawer: str, source: str) -> list[tuple[int, int]]:
                 hi = min(len(source), at + _EDGE_REACH)
                 ends = [e for e in range(at + 1, hi + 1) if not source[e - 1].isspace()]
             for s in starts:
-                e = next((e for e in ends if redact(source[s:e]) == drawer), None)
+                fits = (e for e in ends if redact(source[s:e]) == drawer)
+                if every:
+                    out.update((s, e) for e in fits)
+                    continue
+                e = next(fits, None)
                 if e is not None:
                     out.add((s, e))
                     break
@@ -179,12 +188,13 @@ def _uncovered(drawers: list[str], source: str) -> str:
 
     A union over possible places, not occurrence-preserving: one stored copy of repeated text covers every
     occurrence, and any line break counts as a legitimate boundary. Over the places _spans accepts, the union errs
-    toward covered; a place _spans misses (its bound) can show as a loss. It catches what "is a span" cannot: text
-    lost at a drawer's edge (a truncated drawer is still a span).
+    toward covered; a place _spans misses (its bound) can show as a loss. Every drawer with a placeholder adds its
+    in-context places, each start and end that fits (``every``). It catches what "is a span" cannot: text lost at a
+    drawer's edge (a truncated drawer is still a span).
     The fixed sources are made of unique lines so each drawer has one place there."""
     seen = bytearray(len(source))
     for d in drawers:
-        for a, b in _spans(d, source):
+        for a, b in _spans(d, source, every=True):
             seen[a:b] = b"\x01" * (b - a)
     return "".join(ch for i, ch in enumerate(source) if not seen[i] and ch != "\n")
 
@@ -263,6 +273,16 @@ def test_the_instrument_sees_a_change():
     assert _uncovered([redact("PIN 4821")], "PIN 4821") == "", (
         "the in-context place covers the whole value, not only its shortest reading"
     )
+    # CodeRabbit 5087326114: a drawer with a token place can have another place only the in-context reading sees,
+    # and that reading keeps every start (a leading value) and every end (a trailing value) that fits
+    assert (
+        _uncovered(["Pin [redacted code] x"], "zz Pin 9 x and Pin 12 34 x zz") == "zz  and  zz"
+    ), "an in-context place beside a token place"
+    assert _uncovered(["[redacted code] (PIN cd"], "zz 12 34 (PIN cd zz") == "zz  zz", "every start"
+    assert redact("Pin 12 34") == "Pin [redacted code]", (
+        "precondition: both digit groups are one value"
+    )
+    assert _uncovered(["Pin [redacted code]"], "zz Pin 12 34") == "zz ", "every end"
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
