@@ -194,12 +194,20 @@ def _stored_matches(collection, drawer_id: str, content: str, meta: dict) -> boo
     stored_meta = (got.get("metadatas") or [None])[0] or {}
     # The whole metadata, typed: a removed key, or True where 1 was stored, is a change. A backend
     # that adds keys of its own simply never matches, which costs a re-embed and nothing else.
-    # What was stored went through mempalace.redact, so compare against that.
+    # What was stored went through the write boundary: its source_key (the store's for a row it holds with one,
+    # else the row's own path's; #815) and then mempalace.redact, so compare against that form.
+    from ..backends.base import _with_source_keys
     from ..redact import redact, redact_metadatas
 
-    return stored_doc == redact(content) and _canonical(stored_meta) == _canonical(
-        redact_metadatas(meta)
+    held_key = stored_meta.get("source_key")
+    expected = redact_metadatas(
+        _with_source_keys(
+            meta,
+            ids=[drawer_id],
+            stored={drawer_id: held_key if isinstance(held_key, str) else None},
+        )
     )
+    return stored_doc == redact(content) and _canonical(stored_meta) == _canonical(expected)
 
 
 def _canonical(meta: dict) -> str:

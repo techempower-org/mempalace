@@ -26,20 +26,26 @@ def _metadata_matches_extract_mode(meta: dict, extract_mode: Optional[str]) -> b
     return extract_mode == "exchange" and meta.get("ingest_mode") in (None, "convos")
 
 
-def _source_manifest(collection, extract_mode: Optional[str], source_files=None) -> dict:
+def _source_manifest(
+    collection, extract_mode: Optional[str], source_files=None, strict: bool = False
+) -> dict:
     """Manifest rows for ``extract_mode`` (postgres, #575), or ``{}`` when there is none.
 
     The convo miner writes one row per source after a pass has filed every chunk, and
     from then on leaves unchanged drawers' ``source_mtime``/``chunk_total`` alone. So a
     current row is the record of the last complete pass, and readers prefer it to the
-    per-drawer groups. Any failure reads as "no manifest", falling back to the drawers.
+    per-drawer groups. Any failure reads as "no manifest", falling back to the drawers;
+    with ``strict`` it raises :class:`MinedSetUnavailable`, for a reader that must not take
+    a failed read for "never mined".
     """
     if extract_mode is None or getattr(collection, "supports_source_manifest", False) is not True:
         return {}
     try:
         files = list(source_files) if source_files is not None else None
         return collection.manifest_get(extract_mode, files) or {}
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise MinedSetUnavailable(f"could not read the source manifest ({exc!r})") from exc
         logger.debug("source manifest read failed; using the drawer groups", exc_info=True)
         return {}
 
@@ -213,6 +219,9 @@ def file_already_mined(
     ``add_drawer()`` call with no partial-batch risk) is trusted on its own,
     exactly as before.
     """
+    # The file that holds source_file now: a transcript moved to <session>.jsonl.zst keeps its .jsonl identity.
+    from ..compressed_source import source_mtime as _source_mtime
+
     try:
         # Under the additive-mining model, a single ``source_file`` can have
         # multiple ``parent_drawer_id`` groups in the palace — one per
@@ -231,23 +240,39 @@ def file_already_mined(
         if manifest_mtime is not None:
             if not check_mtime:
                 return True
-            return abs(manifest_mtime - os.path.getmtime(source_file)) < 0.001
-        current_mtime = os.path.getmtime(source_file) if check_mtime else None
+            return abs(manifest_mtime - _source_mtime(source_file)) < 0.001
+        current_mtime = _source_mtime(source_file) if check_mtime else None
         offset = 0
         # Tracks, per matching stored_mtime group, how many drawers have
         # been seen so far toward that group's own chunk_total (#21).
         group_counts: dict = {}
+        # By literal source_key, then the literal path for rows with no key (written before keys), as main
+        # reads them: a file whose path the write boundary rewrote is found by its key, and a row under the path
+        # with another key is another file's (row c06dd30a; Sen 02:41; xreview r2 on #815). A keyless row under a
+        # path holding a placeholder is a legacy row of an unknown file and proves nothing (xreview r5 on #815).
+        from mempalace.ids import source_key
+        from mempalace.redact import holds_redaction
+
+        key = source_key(source_file)
+        reads = [({"source_key": key}, True)]
+        if not holds_redaction(source_file):
+            reads.append(({"source_file": source_file}, False))
+        seen_ids: set = set()
+        where, keyed = reads.pop(0)
         while True:
             results = collection.get(
-                where={"source_file": source_file},
+                where=where,
                 limit=1000,
                 offset=offset,
                 include=["metadatas"],
             )
             ids = results.get("ids") or []
             metadatas = results.get("metadatas") or []
-            for meta in metadatas:
+            for rid, meta in zip(ids, metadatas):
                 meta = meta or {}
+                if rid in seen_ids or (not keyed and meta.get("source_key") not in (None, key)):
+                    continue
+                seen_ids.add(rid)
                 # extract_mode scoping (was the existing ``else`` branch):
                 if extract_mode is not None and not _metadata_matches_extract_mode(
                     meta, extract_mode
@@ -272,7 +297,11 @@ def file_already_mined(
                 if seen >= chunk_total:
                     return True
             if not ids:
-                break
+                if not reads:
+                    break
+                where, keyed = reads.pop(0)
+                offset = 0
+                continue
             offset += len(ids)
         return False
     except Exception:
@@ -308,6 +337,9 @@ def prefetch_mined_set(
     collection,
     extract_mode: Optional[str] = None,
     source_files: Optional[Iterable[str]] = None,
+    seen: Optional[set] = None,
+    strict: bool = False,
+    by_key: bool = False,
 ) -> dict[str, Optional[float]]:
     """Pre-fetch source_file -> stored source_mtime for files already mined
     at the current NORMALIZE_VERSION, in one bulk pass instead of one
@@ -356,20 +388,45 @@ def prefetch_mined_set(
     comma-joined values. Above the threshold, or when source_files is
     omitted, the behaviour is unchanged: a bulk sweep still benefits more
     from one full scan than from many filtered queries.
+
+    ``seen``, when given, receives every source that has any row in the
+    extract-mode scope, current or not: an older normalize or chunker
+    version, a partial pass short of ``chunk_total``, or a manifest row. It
+    lets a reader tell "never mined" from "mined, but not by a complete
+    current pass" from the same single read, without a second query.
+
+    ``strict`` raises :class:`MinedSetUnavailable` when the source manifest
+    cannot be read, instead of answering from the drawers alone.
+
+    ``by_key`` (needs ``source_files``) finds each file's drawers by their
+    ``source_key`` instead of their stored path, which the write boundary may
+    have rewritten: :func:`file_already_mined`'s keyed read, in bulk. Rows
+    with no key are not counted.
     """
     # Per source_file: per stored_mtime group → count + optional chunk_total.
     # A source is only "mined" once some group is complete.
     # Per source_file: per stored_mtime group → count + optional chunk_total.
     # A source is only "mined" once some group is complete.
     groups: dict[str, dict] = {}
+    if source_files is not None:
+        source_files = list(
+            dict.fromkeys(source_files)
+        )  # read twice: here and the manifest overlay
+    keys: dict[str, str] = {}
+    if by_key:
+        from ..ids import source_key
+
+        keys = {source_key(src): src for src in source_files}
 
     def _absorb(meta):
         meta = meta or {}
-        src = meta.get("source_file")
+        src = keys.get(meta.get("source_key")) if by_key else meta.get("source_file")
         if not src:
             return
         if not _metadata_matches_extract_mode(meta, extract_mode):
             return
+        if seen is not None:
+            seen.add(src)
         if not _meta_is_current(meta, extract_mode):
             return
         stored_mtime = meta.get("source_mtime")
@@ -383,13 +440,15 @@ def prefetch_mined_set(
             except (TypeError, ValueError):
                 pass
 
-    def _scan_all():
-        _scan_collection_metadata(collection, _MINED_SCAN_KEYS, _absorb, groups.clear)
+    def _reset():
+        groups.clear()
+        if seen is not None:
+            seen.clear()
 
-    if source_files is not None:
-        source_files = list(
-            dict.fromkeys(source_files)
-        )  # read twice: here and the manifest overlay
+    def _scan_all():
+        scan_keys = _MINED_SCAN_KEYS + (("source_key",) if by_key else ())
+        _scan_collection_metadata(collection, scan_keys, _absorb, _reset)
+
     # Scoped per-file lookups (fork #566) whenever the caller names its files, up to upstream's threshold (#2567);
     # above it one full metadata stream beats many filtered queries. On postgres a per-file lookup is an indexed
     # query, so it stays scoped at any size.
@@ -398,13 +457,18 @@ def prefetch_mined_set(
     )
     if scoped:
         try:
-            for src in source_files:
-                for page in _iter_scoped_metadata(collection, {"source_file": src}):
+            lookups = (
+                [{"source_key": key} for key in keys]
+                if by_key
+                else [{"source_file": src} for src in source_files]
+            )
+            for where in lookups:
+                for page in _iter_scoped_metadata(collection, where):
                     for meta in page:
                         _absorb(meta)
         except Exception:
             logger.warning("prefetch_mined_set: scoped fetch failed; scanning")
-            groups.clear()
+            _reset()
             _scan_all()
     else:
         # Raises MinedSetUnavailable rather than returning a partial registry (upstream #2593).
@@ -422,7 +486,9 @@ def prefetch_mined_set(
                 mined[src] = mtime_key
                 break
     # A current manifest row is the last complete pass, and outranks the drawer groups.
-    for src, row in _source_manifest(collection, extract_mode, source_files).items():
+    for src, row in _source_manifest(collection, extract_mode, source_files, strict).items():
+        if seen is not None:
+            seen.add(src)
         manifest_mtime = _manifest_mtime(row, extract_mode)
         if manifest_mtime is not None:
             mined[src] = manifest_mtime
@@ -430,7 +496,13 @@ def prefetch_mined_set(
 
 
 # The keys file_already_mined() reads when called without an extract_mode.
-_PROJECT_MINED_KEYS = ("source_file", "source_mtime", "chunk_total", "normalize_version")
+_PROJECT_MINED_KEYS = (
+    "source_file",
+    "source_mtime",
+    "chunk_total",
+    "normalize_version",
+    "source_key",
+)
 
 
 def _is_plain_number(value) -> bool:
@@ -463,6 +535,14 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
     if rows is None:
         return None
     wanted = set(source_files)
+    # a row under a path with another path's key is that other file's (a stored, redacted form): it proves nothing
+    # for this path, as in file_already_mined (row c06dd30a; xreview r3 on #815); nor does a keyless row under a
+    # path holding a placeholder (xreview r5 on #815). It reads by the stored path: a row stored under a redacted
+    # form is not counted here, and its file falls back to file_already_mined.
+    from ..ids import source_key
+    from ..redact import holds_redaction
+
+    wanted_keys = {src: source_key(src) for src in wanted}
     # Per source_file: stored mtime -> [drawer count, largest chunk_total,
     # whether some drawer has no chunk_total].
     groups: dict[str, dict] = {}
@@ -474,6 +554,10 @@ def prefetch_complete_mtimes(collection, source_files) -> Optional[dict[str, tup
             meta = meta or {}
             src = meta.get("source_file")
             if src not in wanted or src in unprovable:
+                continue
+            if meta.get("source_key") != wanted_keys[src] and (
+                meta.get("source_key") is not None or holds_redaction(src)
+            ):
                 continue
             version = meta.get("normalize_version", 1)
             stored_mtime = meta.get("source_mtime")

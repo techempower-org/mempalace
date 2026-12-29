@@ -1239,8 +1239,11 @@ def test_read_text_no_follow_retries_when_a_lease_break_returns_eagain(tmp_path,
 
     def _fake_open(path, flags, *args, **kwargs):
         # os is a process-wide module, so background library activity also
-        # reaches this mock. Inject/count only opens of this fixture.
-        if os.fspath(path) != os.fspath(target):
+        # reaches this mock. Inject/count only opens of this fixture: by its
+        # path, or by its name relative to a directory fd (the reader opens
+        # the file relative to a verified root directory fd).
+        by_name = kwargs.get("dir_fd") is not None and os.fspath(path) == target.name
+        if os.fspath(path) != os.fspath(target) and not by_name:
             return real_open(path, flags, *args, **kwargs)
         calls["n"] += 1
         if calls["n"] == 1:
@@ -1270,8 +1273,13 @@ def test_read_text_no_follow_does_not_retry_eagain_on_a_fifo(tmp_path, monkeypat
     that trusted the errno alone would fail this test rather than hang it.
     """
     fifo = make_fifo(tmp_path, "notes.md")
+    real_open = os.open
 
     def _fake_open(path, flags, *args, **kwargs):
+        if flags & getattr(os, "O_DIRECTORY", 0):
+            # The root and the directories below it: the reader opens the file
+            # relative to a verified root directory fd. A directory open never parks.
+            return real_open(path, flags, *args, **kwargs)
         if flags & os.O_NONBLOCK:
             raise OSError(errno.EAGAIN, os.strerror(errno.EAGAIN), str(path))
         raise AssertionError("must not retry a blocking open on a FIFO")

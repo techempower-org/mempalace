@@ -274,3 +274,11 @@ source_file's is ``&lt;table>_source_file_id_idx`` (it carries id, ORDERED_LOOKU
 ``&lt;table>_source_file_idx`` keeps its name and is left alone); the others are ``&lt;table>_meta_&lt;key>_idx``. A name
 longer than 63 bytes becomes ``&lt;prefix>_&lt;hash of the full name>_idx``, so long table names still get distinct
 names per key.
+
+### `is_statement_cancel`
+
+```python
+def is_statement_cancel(exc: BaseException) -> bool
+```
+
+True for a statement the server cancelled (statement or lock timeout): the connection is fine.

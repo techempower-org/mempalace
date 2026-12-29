@@ -297,6 +297,37 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| The postgres source manifest records no row for a path the write boundary rewrites | — | [`734771d`](https://github.com/techempower-org/mempalace/commit/734771d) |
+| A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend | — | [`8cba5c5`](https://github.com/techempower-org/mempalace/commit/8cba5c5) |
+| a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement | — | [`52697e4`](https://github.com/techempower-org/mempalace/commit/52697e4) |
+| the project miner opens each file relative to a verified root directory fd | — | [`9d8b3c2`](https://github.com/techempower-org/mempalace/commit/9d8b3c2) |
+| the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run | — | [`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca) |
+| The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity | — | [`e2f4c84`](https://github.com/techempower-org/mempalace/commit/e2f4c84) |
+| `mempalace mined-status`: does the palace hold a complete, current mine of each transcript | — | [`854e64f`](https://github.com/techempower-org/mempalace/commit/854e64f) |
+| `mine --workers N` no longer loses text appended to a file while it is being mined | — | [`183a250`](https://github.com/techempower-org/mempalace/commit/183a250) |
+| The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them | — | [`b0f902e`](https://github.com/techempower-org/mempalace/commit/b0f902e) |
+| adding a drawer's first text again no longer undoes an encoding repair | — | [`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95) |
+| KG setup waits at most 2 s for the Drawer table before building its unique index | — | [`aba2b94`](https://github.com/techempower-org/mempalace/commit/aba2b94) |
+| a metadata key that names a credential is told in any casing | — | [`975c413`](https://github.com/techempower-org/mempalace/commit/975c413) |
+| adding the same text again in fewer rows no longer leaves the old layout's last rows behind | — | [`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b) |
+| a hex credential under a metadata key like webhook_id or api_key_id is redacted | — | [`fd2875f`](https://github.com/techempower-org/mempalace/commit/fd2875f) |
+| webhook ids inside JSON are redacted at any depth up to the caps; the text beside them is kept | — | [`70e4c5f`](https://github.com/techempower-org/mempalace/commit/70e4c5f) |
+| a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3 | — | [`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1) |
+| The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources) | — | [`61bfdec`](https://github.com/techempower-org/mempalace/commit/61bfdec) |
+| Every search path sanitizes the query and says what it changed | — | [`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb) |
+| vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public | — | [`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d) |
+| `--mode auto` tries hybrid when bm25-fast filled the limit but found nothing curated | — | [`50b4370`](https://github.com/techempower-org/mempalace/commit/50b4370) |
+| The batched KG write-through commits once its open transaction is 5 s old | — | [`5c8a325`](https://github.com/techempower-org/mempalace/commit/5c8a325) |
+| a phase-reporting mine dumps every thread's stack to `<phase file>.stack` on SIGUSR1 | — | [`fbc8d22`](https://github.com/techempower-org/mempalace/commit/fbc8d22) |
+| CI: the dispatch-only Windows and macOS jobs no longer fail the Tests run | — | [`39854ad`](https://github.com/techempower-org/mempalace/commit/39854ad) |
+| short all-digit vault values are context-only; typed metadata skips the vault-hash pass | — | [`41e097a`](https://github.com/techempower-org/mempalace/commit/41e097a) |
+| The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key | — | [`a1e489c`](https://github.com/techempower-org/mempalace/commit/a1e489c) |
+| the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where | — | [`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d) |
+| a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |
+| escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder | — | [`683546e`](https://github.com/techempower-org/mempalace/commit/683546e) |
+| a PIN word takes every digit group on both sides of it, through the next paragraph | — | [`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51) |
+| each drawer keeps the sha256 of its source path; mining reaches only that file's rows | — | [`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e) |
+| The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source | — | [`3262584`](https://github.com/techempower-org/mempalace/commit/3262584) |
 | a PIN written in prose, and an account number beside it, are redacted | — | [`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb) |
 | sync refuses a missing or database-less palace with exit 2, like purge, prune and mined | — | [`7b8d0c0`](https://github.com/techempower-org/mempalace/commit/7b8d0c0) |
 | mine --dry-run on a convo .jsonl no longer creates, locks or prunes in the checkpoint store | — | [`f36e0ed`](https://github.com/techempower-org/mempalace/commit/f36e0ed) |
@@ -322,8 +353,10 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | the failure-shape recall harness ranks the record's own drawer, not any drawer that names its slug | — | [`6d03565`](https://github.com/techempower-org/mempalace/commit/6d03565) |
 | auto-query fires on design intent (design, propose, a new hook/guard/tool) and searches all wings for prior art | — | [`c309d0b`](https://github.com/techempower-org/mempalace/commit/c309d0b) |
 | drawers above chunk_size are redacted whole before splitting, so no secret straddles a cut | — | [`6c03766`](https://github.com/techempower-org/mempalace/commit/6c03766) |
+| opt-in KG extraction through a gateway, with hard spend caps, pacing, a kill switch and exclusions | — | [`404445d`](https://github.com/techempower-org/mempalace/commit/404445d) |
 | backfill-age: an interrupt raised while reading the error still gives the fallback line | — | [`3882d06`](https://github.com/techempower-org/mempalace/commit/3882d06) |
 | backfill-age failure-line tests cover non-Exception errors, long names, a broken stderr and Windows | — | [`6e7cc1c`](https://github.com/techempower-org/mempalace/commit/6e7cc1c) |
+| the hallway recompute writes only changed pairs; an unchanged wing writes 0 rows | — | [`623f8dc`](https://github.com/techempower-org/mempalace/commit/623f8dc) |
 | backfill-age reads the DSN from MEMPALACE_POSTGRES_DSN, keeping the password out of argv | — | [`077e6e8`](https://github.com/techempower-org/mempalace/commit/077e6e8) |
 | --json on every CLI verb; text-only verbs answer it with one JSON envelope | — | [`476dd45`](https://github.com/techempower-org/mempalace/commit/476dd45) |
 | a re-mine of a growing Claude Code transcript reads only the bytes appended since the last mine | — | [`b4f2b3a`](https://github.com/techempower-org/mempalace/commit/b4f2b3a) |
