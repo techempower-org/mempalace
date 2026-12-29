@@ -483,6 +483,82 @@ def test_a_name_with_too_many_decodings_to_judge_is_withheld(lab):
     assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
 
 
+def public_field(value):
+    return {
+        "fields": [
+            {"name": "ssid", "type": 1, "value": value},
+            {"name": "palace-public", "type": 0, "value": value},
+        ]
+    }
+
+
+GONE = {
+    "replaced": lambda it: it | {"login": {"password": AT}},
+    "deleted": lambda it: None,
+    "retired": lambda it: it | {"name": "RETIRED-" + it["name"]},
+    "declared-public": lambda it: it | {"login": {}} | public_field(it["login"]["password"]),
+}
+
+
+def _gone(lab, name, value, how):
+    """An item called ``name``, after ``value`` was listed for another item and then left the vault."""
+    a, was = item(1, name, PASSWORD), item(2, "Door", value)
+    lab.build(a, was)
+    now = GONE[how](was)
+    lab.items(a, *([now] if now else []))
+    lab.rows(row(PASSWORD))
+    return a
+
+
+@pytest.mark.parametrize("how", GONE)
+@pytest.mark.parametrize("glue", ["old {} desk", "x{}y"], ids=["apart", "glued"])
+def test_a_name_holding_a_listed_value_the_vault_no_longer_has_is_withheld(lab, how, glue):
+    name = glue.format(OTHER)
+    a = _gone(lab, name, OTHER, how)
+    assert lab.redacts({"note": name})
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+@pytest.mark.parametrize(
+    "value, spelled",
+    [
+        (OTHER, _percent(OTHER)),
+        (OTHER, _percent(_percent(OTHER))),
+        (OTHER, "\\u0076" + OTHER[1:]),
+        (OTHER, "&#118;" + OTHER[1:]),
+        (OTHER, OTHER[:6] + "\u200b" + OTHER[6:]),
+        (OTHER, OTHER[:6] + " " + OTHER[6:]),
+        (OTHER, OTHER[:6] + "%20" + OTHER[6:]),
+        (SHORT, SHORT),
+        (SHORT, _percent(SHORT)),
+        ("sunshine", "sunshine"),
+        ("4813" + "57", "4813" + "57"),
+    ],
+    ids=[
+        "percent",
+        "percent-twice",
+        "backslash-u",
+        "html",
+        "split-by-zero-width",
+        "split-by-space",
+        "split-by-encoded-space",
+        "short",
+        "short-percent",
+        "word-without-a-cue",
+        "digits-without-a-cue",
+    ],
+)
+def test_a_value_the_vault_no_longer_has_is_seen_in_every_form_of_a_name(lab, value, spelled):
+    lab.secret |= {value, spelled}
+    a = _gone(lab, f"Router {spelled} desk", value, "replaced")
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
+def test_a_name_holding_no_listed_value_is_shown_after_one_left_the_vault(lab):
+    a = _gone(lab, "Router desk", OTHER, "deleted")
+    assert lab.run()[:2] == (0, line(a, 1))
+
+
 def _once(value, ascii_only=True):
     return json.dumps(value, ensure_ascii=ascii_only)[1:-1]
 
