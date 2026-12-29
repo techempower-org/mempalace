@@ -226,3 +226,52 @@ def test_assert_no_collisions_tolerates_chromadb_get_failure():
     proposed = [("drawer_X", {"source_file": "/f.md", "chunk_index": 0})]
     with pytest.raises(RuntimeError, match="chromadb is sad"):
         assert_no_collisions(proposed, _RaisingCollection())
+
+
+# ── Rows the collection returns beyond the ids asked for ─────────────
+
+
+class _ReturnsMore:
+    """A collection whose ``get(ids=...)`` also returns rows nobody asked for."""
+
+    def __init__(self, rows: list[tuple[str, dict]]):
+        self._rows = rows
+
+    def get(self, ids=None, include=None, **kwargs):
+        return {
+            "ids": [did for did, _ in self._rows],
+            "metadatas": [meta for _, meta in self._rows],
+        }
+
+
+def test_a_returned_row_nobody_asked_for_is_no_collision():
+    """Its id is not in the batch, so nothing about it is overwritten."""
+    proposed = [("drawer_a", {"source_file": "/a.md", "chunk_index": 0})]
+    for meta in ({"source_file": "/b.md", "chunk_index": 0}, {}, None):
+        assert_no_collisions(proposed, _ReturnsMore([("seed_0", meta)]))
+
+
+def test_a_collision_is_still_found_beside_a_row_nobody_asked_for():
+    proposed = [("drawer_a", {"source_file": "/a.md", "chunk_index": 0})]
+    rows = [
+        ("seed_0", {"source_file": "/b.md", "chunk_index": 0}),
+        ("drawer_a", {"source_file": "/c.md", "chunk_index": 0}),
+    ]
+    with pytest.raises(CollisionError) as exc_info:
+        assert_no_collisions(proposed, _ReturnsMore(rows))
+    assert "drawer_a" in str(exc_info.value) and "seed_0" not in str(exc_info.value)
+
+
+def test_one_unasked_id_returned_with_two_chunks_is_still_named():
+    """The rows of such an id are still compared with each other, as before."""
+    proposed = [("drawer_a", {"source_file": "/a.md", "chunk_index": 0})]
+    rows = [("seed_0", {"source_file": "/b.md", "chunk_index": k}) for k in (0, 1)]
+    with pytest.raises(CollisionError, match="seed_0"):
+        assert_no_collisions(proposed, _ReturnsMore(rows))
+
+
+def test_a_stored_row_with_no_metadata_under_a_proposed_id_is_a_collision():
+    """The backend may hand back ``None`` for a row's metadata; nothing says it is the same chunk."""
+    proposed = [("drawer_a", {"source_file": "/a.md", "chunk_index": 0})]
+    with pytest.raises(CollisionError, match="drawer_a"):
+        assert_no_collisions(proposed, _ReturnsMore([("drawer_a", None)]))
