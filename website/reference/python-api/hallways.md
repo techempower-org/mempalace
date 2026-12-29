@@ -180,6 +180,24 @@ Returns:
     List of hallway dicts created for this wing. Records for other
     wings already on disk are preserved.
 
+### `refresh_hallways_for_wing`
+
+```python
+def refresh_hallways_for_wing(wing: str, col = None, config = None, full = None) -> dict
+```
+
+Bring one wing's hallways up to date after a mine.
+
+With ``hallway_incremental`` on, hallways and drawers both in postgres,
+and the ledger installed (``python -m mempalace.hallway_ledger install``),
+the wing's recorded drawer changes are applied to the pair ledger: work
+proportional to the changed drawers, not the wing. Otherwise, the full
+recompute runs (``full``, default :func:`compute_hallways_for_wing`).
+
+Returns ``&#123;"mode": "full"|"incremental"|"rebuild", "reason": str,
+"hallways": int}``. In full mode ``hallways`` is the wing's hallway
+count, as before; otherwise it is the rows written or removed.
+
 ### `list_hallways`
 
 ```python

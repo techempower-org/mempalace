@@ -156,6 +156,10 @@
         "link": "/reference/python-api/general_extractor"
       },
       {
+        "text": "mempalace.hallway_ledger",
+        "link": "/reference/python-api/hallway_ledger"
+      },
+      {
         "text": "mempalace.hallway_store",
         "link": "/reference/python-api/hallway_store"
       },

@@ -47,6 +47,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.format_miner`](./format_miner) — format_miner.py — proposed for mempalace 3.3.6.
 - [`mempalace.fsio`](./fsio) — File publishing that never writes through a link it was not asked to follow.
 - [`mempalace.general_extractor`](./general_extractor) — general_extractor.py — Extract 5 types of memories from text.
+- [`mempalace.hallway_ledger`](./hallway_ledger) — Incremental hallways on postgres: a delta table, a pair ledger, a drain.
 - [`mempalace.hallway_store`](./hallway_store) — Hallway persistence — JSON file (default) or a postgres table (opt-in).
 - [`mempalace.hallways`](./hallways) — Hallways — within-wing entity-to-entity connectors.
 - [`mempalace.hlc`](./hlc) — hlc.py — Hybrid Logical Clock for RFC 004 op ordering
