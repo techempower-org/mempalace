@@ -112,6 +112,8 @@ class Lab:
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch, capfd):
+    if os.name != "posix":
+        pytest.skip("build() needs POSIX private files")
     bin_dir, home = tmp_path / "bin", tmp_path / "home"
     bin_dir.mkdir()
     home.mkdir()
@@ -252,6 +254,26 @@ def test_a_digit_run_of_a_timestamp_is_no_match(lab, metadata, rows):
     digits = "4813" + "57"
     metadata = json.loads(json.dumps(metadata).replace("{}", digits))
     a = item(1, "Licence", identity={"licenseNumber": digits})
+    lab.build(a)
+    lab.rows(row(metadata=metadata))
+    assert lab.redacts(metadata) == bool(rows)
+    assert lab.run()[:2] == (0, line(a, 1) if rows else "")
+
+
+@pytest.mark.parametrize(
+    "metadata, rows",
+    [
+        ({"source_key": "{}"}, 0),
+        ({"source_key": "x {}"}, 1),
+        ({"deep": {"source_key": "{}"}}, 1),
+        ({"another_key": "{}"}, 1),
+    ],
+    ids=["source-key", "more-text", "nested", "another-key"],
+)
+def test_a_source_key_is_no_match_where_the_redactor_keeps_it(lab, metadata, rows):
+    digest = "ab12" * 16
+    metadata = json.loads(json.dumps(metadata).replace("{}", digest))
+    a = item(1, "Digest", digest)
     lab.build(a)
     lab.rows(row(metadata=metadata))
     assert lab.redacts(metadata) == bool(rows)
@@ -411,6 +433,13 @@ def _percent(value):
         (AT, AT.replace("@", "\uff3cu0040")),
         ("Nov" + "@7", "\uff3cNov" + "\uff3cu00407"),  # too short for the hash pass
         ("\u2800" * 4, "\u2800" * 4 + " desk"),
+        (AT, AT.replace("@", "\\100")),
+        (AT, "".join(f"\\{ord(c):03o}" for c in AT)),
+        (AT, AT.replace("@", "\\\\100")),
+        (AT, AT.replace("@", "\\100").lower()),
+        (AT, "\\U00000046" + AT[1:]),
+        (AT, "\\u{46}" + AT[1:]),
+        ("Fern" + "1Gully" + "77", "Fern" + "\\1Gully" + "77"),
     ],
     ids=[
         "percent-one",
@@ -445,6 +474,13 @@ def _percent(value):
         "backslash-u-fullwidth",
         "case-that-an-escape-needs",
         "a-value-that-does-not-show",
+        "octal",
+        "octal-all",
+        "octal-escaped-twice",
+        "octal-and-lower",
+        "backslash-U",
+        "backslash-u-braces",
+        "backslash-digit-that-is-the-digit",
     ],
 )
 @pytest.mark.parametrize("glue", ["Router {}", "x{}y"], ids=["apart", "glued"])
@@ -463,6 +499,7 @@ def test_a_name_holding_a_secret_spelled_another_way_is_withheld(lab, value, spe
         "100% wool & co",
         "50%25 off \\o/ caf\u00e9",
         "C:\\new\\ud800abcdef &amp; more",
+        "Lock \\999 \\U00110000 \\u{110000} \\u{d800}",
         "ROUTER at Home",
         "Cr\u00e8me Br\u00fbl\u00e9e re\u0301sume\u0301 \u2764\ufe0f \ud55c\uae00 \u0939\u093f\u0928\u094d\u0926\u0940",
         "Home Assistant Long Lived Access Page For The Harbor 2026 Kitchen Tablet",
@@ -526,6 +563,7 @@ def test_a_name_holding_a_listed_value_the_vault_no_longer_has_is_withheld(lab, 
         (OTHER, _percent(_percent(OTHER))),
         (OTHER, "\\u0076" + OTHER[1:]),
         (OTHER, "&#118;" + OTHER[1:]),
+        (OTHER, "\\166" + OTHER[1:]),
         (OTHER, OTHER[:6] + "\u200b" + OTHER[6:]),
         (OTHER, OTHER[:6] + " " + OTHER[6:]),
         (OTHER, OTHER[:6] + "%20" + OTHER[6:]),
@@ -540,6 +578,7 @@ def test_a_name_holding_a_listed_value_the_vault_no_longer_has_is_withheld(lab, 
         "percent-twice",
         "backslash-u",
         "html",
+        "octal",
         "split-by-zero-width",
         "split-by-space",
         "split-by-encoded-space",
@@ -768,6 +807,13 @@ def test_exit_3_on_a_file_that_cannot_be_read(lab, how):
     assert lab.calls() == []
 
 
+def test_exit_2_when_the_vault_answer_is_nested_too_deep(lab):
+    lab.build(item(1, "Harbor login", PASSWORD))
+    lab.rows(row(PASSWORD))
+    (lab.vault / "items.json").write_text("[" * 200_000 + "]" * 200_000)
+    _failed(lab, 2)
+
+
 @pytest.mark.parametrize("how", ["no-key", "no-list", "bad-key", "other-key", "open-key"])
 def test_exit_4_when_the_key_is_missing_or_not_the_lists(lab, how):
     lab.build(item(1, "Harbor login", PASSWORD))
@@ -854,6 +900,7 @@ def test_exit_5_on_anything_unforeseen_names_the_type_only(lab, monkeypatch):
     _failed(lab, 5)
 
 
+@pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="no list of open descriptors here")
 @pytest.mark.parametrize("closed", [False, True], ids=["stdout-open", "stdout-closed"])
 def test_output_that_fails_leaves_no_descriptor_open(monkeypatch, closed):
     """Failed output goes to /dev/null through stdout's own number, and nothing else stays open."""
@@ -869,12 +916,12 @@ def test_output_that_fails_leaves_no_descriptor_open(monkeypatch, closed):
             return w
 
     monkeypatch.setattr(sys, "stdout", Broken())
-    before = set(os.listdir("/proc/self/fd"))
+    before = set(os.listdir("/dev/fd"))
     try:
         with pytest.raises(BrokenPipeError):
             VH._print_lines(["x"])
         monkeypatch.undo()
-        assert set(os.listdir("/proc/self/fd")) == before
+        assert set(os.listdir("/dev/fd")) == before
         assert os.path.samestat(os.fstat(w), os.stat(os.devnull))
     finally:
         os.close(r)
@@ -901,3 +948,28 @@ def test_exit_5_when_nobody_reads_the_output(lab, rows):
         os.close(w)
     lab.clean(p.stderr)
     assert (p.returncode, p.stderr) == (5, "vault_hashes attribute: failed (BrokenPipeError)\n")
+
+
+@pytest.mark.parametrize("rows, rc", [(PASSWORD, 0), (None, 3)], ids=["match", "failed"])
+@pytest.mark.parametrize("how", ["closed", "nobody-reads"])
+def test_a_summary_nobody_can_get_changes_nothing_else(lab, how, rows, rc):
+    a = item(1, "Harbor login", PASSWORD)
+    lab.build(a)
+    lab.rows(*([row(rows)] if rows else []))
+    r, w = os.pipe()
+    os.close(r)
+    close = "2>&-" if how == "closed" else ""
+    try:
+        p = subprocess.run(
+            ["/bin/sh", "-c", f'exec "$@" {close}', "sh"]
+            + [sys.executable, "-m", "mempalace.vault_hashes", "attribute", str(lab.file)],
+            stdout=subprocess.PIPE,
+            stderr=w,
+            text=True,
+            timeout=60,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+        )
+    finally:
+        os.close(w)
+    lab.clean(p.stdout)
+    assert (p.returncode, p.stdout) == (rc, line(a, 1) if rows else "")
