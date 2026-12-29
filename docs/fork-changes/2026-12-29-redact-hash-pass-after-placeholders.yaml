@@ -1,0 +1,23 @@
+seq: 274
+id: redact-hash-pass-after-placeholders
+date: '2026-12-29'
+bucket: Fixed
+commit: HEAD
+area: Redaction
+summary: redact() takes a context-only vault word on its first call, after a later pass shortens a long value before it
+body: |
+  The vault-hash pass ran once, before the later passes. A context-only
+  vault entry is taken only near a credential cue, within 48 characters.
+  Where a long value sat between the cue and the word, the window held
+  only the value, so the word stayed. A later pass then shortened the
+  value to a placeholder, and the cue came within reach. A second
+  redact() over the stored text took the word: redact() was not
+  idempotent (CHECK palace-secret-drawers, 2026-12-29). The hash pass now
+  runs again in each late round whenever the text has changed since it
+  last read it. That includes its own placeholders, which shorten the
+  text too. What it takes there starts another round, so the first call
+  reaches the fixed point. Text with nothing for a later pass is read by
+  the hash pass once, as before. skip_vault_hash skips every run.
+tests: tests/test_redact_vault_hashes.py, tests/test_redact_glued_vault_values.py
+files:
+- mempalace/redact.py
