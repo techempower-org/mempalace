@@ -474,6 +474,12 @@ _KEPT = "a private line about the clinic visit"  # 31 characters without its spa
         (f"{_KEPT} [redacted code]", [f"{_KEPT}{'z' * 201}", "other"], [1, 0]),
         # a short last piece that also stands inside the value: the farther one is meant
         (f"{_KEPT} [redacted code] ok", [f"{_KEPT} 1ok2", "34 ok", "other"], [1, 1, 0]),
+        # the same opening stands earlier without the rest
+        (
+            f"{_KEPT} [redacted code] note",
+            [f"{_KEPT} {'z' * 9000}", f"{_KEPT} 12", "34 note"],
+            [0, 1, 1],
+        ),
         # edited since: a long line is followed around its value
         (f"gone\n{_KEPT} [redacted code] still", [f"new {_KEPT} 1", "2 still", "other"], [1, 1, 0]),
         # not this text: a piece is missing, or stands before the others, or too far on
