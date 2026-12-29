@@ -16,9 +16,9 @@ one line per vault item with a value in them: item id, TAB, item name, TAB, numb
 writes nothing. No value, hash, field name or row text is printed; counts go to stderr. A name is printed as
 ``&lt;name withheld>`` when ``redact()`` would change it, or when it holds any vault secret of any length: as it is,
 percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
-characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\uXXXX``, ``\xXX`` or a
-backslash before a character. A listed value the vault no longer has (replaced, deleted, retired since the build) is
-known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
+characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\uXXXX``, ``\u&#123;X}``,
+``\UXXXXXXXX``, ``\xXX``, octal, or a backslash before a character. A listed value the vault no longer has
+(replaced, deleted, retired since the build) is known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
 all those ways but other letter case. Not recognised in a name: base64,
 and what ``build`` leaves out (a declared-public value, a RETIRED- or REVOKED- item, an SSH key item's key, a note's
 unlabelled value that is not token-shaped), unless the list still has it. Every row is judged before the first item

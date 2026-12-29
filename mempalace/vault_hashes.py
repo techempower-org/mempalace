@@ -12,9 +12,9 @@ one line per vault item with a value in them: item id, TAB, item name, TAB, numb
 writes nothing. No value, hash, field name or row text is printed; counts go to stderr. A name is printed as
 ``<name withheld>`` when ``redact()`` would change it, or when it holds any vault secret of any length: as it is,
 percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
-characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\\uXXXX``, ``\\xXX`` or a
-backslash before a character. A listed value the vault no longer has (replaced, deleted, retired since the build) is
-known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
+characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\\uXXXX``, ``\\u{X}``,
+``\\UXXXXXXXX``, ``\\xXX``, octal, or a backslash before a character. A listed value the vault no longer has
+(replaced, deleted, retired since the build) is known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
 all those ways but other letter case. Not recognised in a name: base64,
 and what ``build`` leaves out (a declared-public value, a RETIRED- or REVOKED- item, an SSH key item's key, a note's
 unlabelled value that is not token-shaped), unless the list still has it. Every row is judged before the first item
@@ -80,6 +80,7 @@ from .redact import (
     HASH_KIND,
     _CIPHERS_KEY,
     _PREFIX_LEN,
+    _SOURCE_KEY_VALUE,
     VAULT_HASHES_HEADER,
     VAULT_PREFIX_HEADER,
     _HASH_MAX,
@@ -547,7 +548,7 @@ def _vault_items() -> List[Any]:
     out = _cli(["list", "items"], "")
     try:
         items = json.loads(out.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):  # the last: nested too deep
         items = None
     if not isinstance(items, list) or not items:
         raise BuildFailed("vault answered no item list; old list kept")
@@ -787,10 +788,17 @@ def _unique_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def _kept_source_key(key: str, value: Any) -> bool:
+    """A top-level ``source_key`` in the form the redactor keeps as it is (``redact._redact_metadata``)."""
+    return (
+        key == "source_key" and isinstance(value, str) and bool(_SOURCE_KEY_VALUE.fullmatch(value))
+    )
+
+
 def _rows(path: str) -> Tuple[List[List[Tuple[str, bool]]], bool]:
     """(the ``_strings`` of each row's document and metadata (an object, or its JSON text), whether other users can
-    open the file). A top-level metadata value the redactor keeps from its hash pass (a timestamp, a content hash) is
-    left out; any doubt refuses the whole file, since a row or a value left out would read as no match."""
+    open the file). A top-level metadata value the redactor keeps from its hash pass (a timestamp, a content hash, a
+    source key) is left out; any doubt refuses the whole file, since a row or a value left out would read as no match."""
     rows = []
     is_open = False
     n = 0
@@ -811,7 +819,10 @@ def _rows(path: str) -> Tuple[List[List[Tuple[str, bool]]], bool]:
                     and isinstance(meta, (dict, type(None)))
                 ):
                     raise TypeError
-                judged = {k: None if _typed_value(k, v) else v for k, v in (meta or {}).items()}
+                judged = {
+                    k: None if _typed_value(k, v) or _kept_source_key(k, v) else v
+                    for k, v in (meta or {}).items()
+                }
                 strings = [(s, cued) for s, cued in (*_strings(doc), *_strings(judged)) if s]
                 for s, _cued in strings:
                     s.encode("utf-8")  # a lone surrogate cannot be hashed
@@ -860,6 +871,7 @@ def _hashes_met(first: _RecordingPass, texts: List[Tuple[str, bool]]) -> Set[str
 
 
 _ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", re.S)
+_NUMBERED = re.compile(r"\\(?:U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}|([0-3]?[0-7]{1,2}))")
 _ESCAPED_CONTROL = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
 _NAME_FORMS_MAX = 100
 
@@ -871,9 +883,24 @@ def _unescaped(text: str) -> str:
         e = m.group(1)
         return chr(int(e[1:], 16)) if len(e) > 1 else _ESCAPED_CONTROL.get(e, e)
 
-    # A surrogate pair becomes its character, and half of one a replacement character: that half cannot be hashed.
-    plain = _ESCAPE.sub(char, text)
-    return plain.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return _paired(_ESCAPE.sub(char, text))
+
+
+def _numbered(text: str) -> str:
+    """``text`` less one level of the escapes that name a character by number and that ``_unescaped`` reads another
+    way: ``\\U00000041``, ``\\u{41}`` and octal (``\\101``). A step of its own, as ``\\1`` may also be just "1"."""
+
+    def char(m: re.Match) -> str:
+        n = int(m[3], 8) if m[3] else int(m[1] or m[2], 16)
+        return chr(n) if n <= sys.maxunicode else m[0]
+
+    return _paired(_NUMBERED.sub(char, text))
+
+
+def _paired(text: str) -> str:
+    """``text`` with each surrogate pair as its character, and half of one as a replacement character: that half
+    cannot be hashed."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 # Letters and a symbol that show as nothing: the Hangul fillers (as NFKD leaves them) and the blank Braille cell.
@@ -902,7 +929,7 @@ def _folded(text: str) -> str:
     return _joined(_joined(text).casefold())
 
 
-_DECODINGS = (urllib.parse.unquote, html.unescape, _unescaped)
+_DECODINGS = (urllib.parse.unquote, html.unescape, _unescaped, _numbered)
 
 
 def _name_forms(steps: Iterable[Callable[[str], str]], *texts: str) -> Optional[Set[str]]:
@@ -1037,15 +1064,16 @@ def _attribute(path: str) -> Tuple[List[str], str]:
     )
 
 
-def _print_lines(lines: List[str]) -> None:
+def _print_lines(lines: List[str], stream: Any = None) -> None:
+    stream = stream or sys.stdout
     try:
-        sys.stdout.write("".join(ln + "\n" for ln in lines))
-        sys.stdout.flush()
+        stream.write("".join(ln + "\n" for ln in lines))
+        stream.flush()
     except OSError:
         # What is still buffered would fail again at exit, and Python would exit 120: let it go nowhere.
-        out = sys.stdout.fileno()
+        out = stream.fileno()
         null = os.open(os.devnull, os.O_WRONLY)
-        if null != out:  # they are one when stdout was closed
+        if null != out:  # they are one when the stream was closed
             try:
                 os.dup2(null, out)
             finally:
@@ -1065,7 +1093,12 @@ def attribute(path: str) -> int:
         summary, code = str(exc), exc.code
     except Exception as exc:  # noqa: BLE001 -- fail closed; its type only, its text may hold a value
         summary, code = f"failed ({type(exc).__name__})", EXIT_OTHER
-    print(f"vault_hashes attribute: {summary}", file=sys.stderr)
+    # stderr is None when it was closed from the start, and print() would then write to stdout.
+    if sys.stderr is not None:
+        try:
+            _print_lines([f"vault_hashes attribute: {summary}"], sys.stderr)
+        except OSError:
+            pass  # nobody reads it; the item lines and the exit code stand
     return code
 
 
