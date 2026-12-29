@@ -576,7 +576,8 @@ def test_the_build_leaves_nothing_on_the_pools_connection(palace):
         pool = kw._SyncConnPool(palace.dsn, min_size=1, max_size=1)
         ask = (
             "SELECT current_setting('lock_timeout'), current_setting('statement_timeout'), "
-            "(SELECT count(*) FROM pg_locks WHERE locktype = 'advisory')"
+            "(SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+            "WHERE l.locktype = 'advisory' AND d.datname = current_database())"
         )
 
         async def state():

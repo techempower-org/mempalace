@@ -633,9 +633,8 @@ async def ensure_context_index(pool: Any) -> bool:
                     if await _build_context_index(cur):
                         return True
             finally:
-                await (
-                    conn.close()
-                )  # the advisory lock and the timeouts go with it; the pool opens another
+                # the advisory lock and the timeouts go with the connection; the pool opens another
+                await conn.close()
     except Exception as e:  # noqa: BLE001 — class name only: the gateway runner's logs carry no more
         why = type(e).__name__
     logger.warning(
