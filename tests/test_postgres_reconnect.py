@@ -49,6 +49,19 @@ class _FakeProgrammingError(_FakePsycopgError):
     """A statement-level error: the query was wrong, the socket is fine."""
 
 
+class _FakeQueryCanceled(_FakeOperationalError):
+    """Stands in for ``psycopg.errors.QueryCanceled``: an ``OperationalError`` in psycopg 3, as in psycopg2, raised by a
+    ``statement_timeout`` or a cancel. The statement stopped; the socket did not."""
+
+    sqlstate = "57014"
+
+
+class _FakeLockNotAvailable(_FakeOperationalError):
+    """Stands in for ``psycopg.errors.LockNotAvailable`` (``lock_timeout``): also an ``OperationalError``."""
+
+    sqlstate = "55P03"
+
+
 class _FakeCursor:
     def __init__(self, conn):
         self.conn = conn
@@ -64,7 +77,9 @@ class _FakeCursor:
         if exc is not None:
             # A server-side kill marks the connection closed only *after* the
             # failed statement — which is the whole bug.
-            if isinstance(exc, (_FakeOperationalError, _FakeInterfaceError)):
+            if isinstance(exc, (_FakeOperationalError, _FakeInterfaceError)) and not isinstance(
+                exc, (_FakeQueryCanceled, _FakeLockNotAvailable)
+            ):
                 self.conn.closed = 1
             raise exc
         return self
@@ -226,3 +241,46 @@ def test_reconnect_reapplies_session_settings(monkeypatch, collection):
 
     assert "SET hnsw.iterative_scan = relaxed_order" in live.executed
     assert live.autocommit is True
+
+
+# ---------------------------------------------------------------------------
+# A cancelled statement is a statement error, not a dead connection (Flow fd306ee7)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        _FakeQueryCanceled("canceling statement due to statement timeout"),
+        _FakeLockNotAvailable("canceling statement due to lock timeout"),
+    ],
+)
+def test_a_cancelled_statement_raises_without_reconnecting(collection, exc):
+    """A statement_timeout (or lock_timeout) raises to the caller on the same connection: it is not retried on a fresh
+    one. Before, its OperationalError class read as a dead socket: the good connection was dropped and the statement
+    that had just run into the timeout ran a second time."""
+    conn = _FakeConn(raise_next=[exc])
+    col, mod = collection(conn)
+
+    col._get_conn()
+    with pytest.raises(type(exc)):
+        col.count()
+    assert len(mod.handed_out) == 1, "a cancelled statement must not reconnect or re-run"
+    assert col._conn is conn and not conn.closed, "the connection stays cached"
+
+
+def test_the_real_driver_classes_of_a_cancel_are_not_connection_errors():
+    errors = pytest.importorskip("psycopg.errors", reason="requires the postgres extra")
+    assert not pg._is_connection_error(
+        errors.QueryCanceled("canceling statement due to statement timeout")
+    )
+    assert not pg._is_connection_error(
+        errors.LockNotAvailable("canceling statement due to lock timeout")
+    )
+    # controls: a server-side kill and a closed connection still are
+    assert pg._is_connection_error(
+        errors.AdminShutdown("terminating connection due to administrator command")
+    )
+    import psycopg
+
+    assert pg._is_connection_error(psycopg.InterfaceError("the connection is closed"))

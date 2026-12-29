@@ -605,6 +605,7 @@ class TestCmdSearchAutoFallback:
             "results": [{"text": "a"}, {"text": "b"}],
             "query": "q",
             "source": "bm25-fast",
+            "curated_first_rank": 2,
         }
 
         env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
@@ -618,6 +619,86 @@ class TestCmdSearchAutoFallback:
         m_fast.assert_called_once()
         m_hyb.assert_not_called()
         assert fast_result["source"] == "bm25-fast"
+
+    @staticmethod
+    def _full_fast_nothing_curated():
+        return {
+            "results": [{"text": "a"}, {"text": "b"}],
+            "query": "q",
+            "source": "bm25-fast",
+            "curated_first_rank": None,
+            "depth_examined": 30,
+        }
+
+    def test_full_fast_with_nothing_curated_prefers_hybrid_curated_hit(self):
+        """#537: fast met the limit but its deep fetch held no curated hit,
+        while hybrid reaches one (measured wing 2g: fast none within depth
+        30, hybrid ranks 14..30). Hit count alone must not pick the route."""
+        from mempalace import cli
+
+        fast_result = self._full_fast_nothing_curated()
+        hybrid_result = {
+            "results": [{"text": "a"}, {"text": "doc", "source_kind": "file"}],
+            "source": "hybrid",
+            "curated_first_rank": 14,
+        }
+
+        env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch("mempalace.cli._daemon_search_fast", return_value=fast_result),
+            patch("mempalace.cli._daemon_search_hybrid", return_value=hybrid_result) as m_hyb,
+            patch("builtins.print") as m_print,
+        ):
+            cli.cmd_search(self._args(results=2))
+
+        m_hyb.assert_called_once()
+        assert hybrid_result["source"] == "hybrid (auto-fallback from bm25-fast)"
+        printed = " ".join(str(c) for c in m_print.call_args_list)
+        assert "doc" in printed
+
+    def test_full_fast_with_nothing_curated_keeps_fast_when_hybrid_has_none(self):
+        """Hybrid tried, nothing curated there either: fast's full list
+        stands, unlabelled — no rescue happened."""
+        from mempalace import cli
+
+        fast_result = self._full_fast_nothing_curated()
+        hybrid_result = {
+            "results": [{"text": "x"}, {"text": "y"}],
+            "source": "hybrid",
+            "curated_first_rank": None,
+        }
+
+        env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch("mempalace.cli._daemon_search_fast", return_value=fast_result),
+            patch("mempalace.cli._daemon_search_hybrid", return_value=hybrid_result) as m_hyb,
+        ):
+            cli.cmd_search(self._args(results=2))
+
+        m_hyb.assert_called_once()
+        assert fast_result["source"] == "bm25-fast"
+        assert hybrid_result["source"] == "hybrid"
+        assert "fallback" not in fast_result
+
+    def test_full_fast_with_nothing_curated_survives_hybrid_error(self):
+        """The curation fallback is an optimisation: a hybrid error keeps
+        fast's list and says hybrid was not consulted."""
+        from mempalace import cli
+
+        fast_result = self._full_fast_nothing_curated()
+
+        env = {"PALACE_DAEMON_URL": "http://daemon.example:8085"}
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch("mempalace.cli._daemon_search_fast", return_value=fast_result),
+            patch("mempalace.cli._daemon_search_hybrid", side_effect=cli.DaemonError("down")),
+        ):
+            cli.cmd_search(self._args(results=2))
+
+        assert fast_result["source"] == "bm25-fast"
+        assert any("hybrid fallback unavailable" in w for w in fast_result["warnings"])
 
     def test_both_empty_reports_fallback_and_carries_hybrid_warnings(self):
         """Both arms empty: ``source`` stays the stable "bm25-fast", the fact

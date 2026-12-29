@@ -24,9 +24,13 @@ def _project(tmp_path):
     return src
 
 
-def _fail_purge_for(monkeypatch, module, names):
-    """Wrap the real collection the miner opens; purge raises for ``names``."""
+def _fail_purge_for(monkeypatch, module, names, root):
+    """Wrap the real collection the miner opens; purge raises for ``names`` under ``root``, by path or by the key
+    of its path (the purge deletes by source_key, row c06dd30a)."""
+    from mempalace.ids import source_key
+
     real_get_collection = module.get_collection
+    keys = {source_key(str(p)) for n in names for p in (root / n, (root / n).resolve())}
 
     class PurgeFailsFor:
         def __init__(self, inner):
@@ -36,8 +40,9 @@ def _fail_purge_for(monkeypatch, module, names):
             return getattr(self._inner, attr)
 
         def delete(self, *args, **kwargs):
-            source = (kwargs.get("where") or {}).get("source_file", "")
-            if os.path.basename(source) in names:
+            where = kwargs.get("where") or {}
+            source = where.get("source_file", "")
+            if os.path.basename(source) in names or where.get("source_key") in keys:
                 raise RuntimeError("simulated closed backend handle")
             return self._inner.delete(*args, **kwargs)
 
@@ -60,7 +65,7 @@ def test_project_mine_counts_purge_failures_as_errors_and_fails(
     from mempalace import miner
 
     src = _project(tmp_path)
-    _fail_purge_for(monkeypatch, miner, BAD)
+    _fail_purge_for(monkeypatch, miner, BAD, src)
 
     with pytest.raises(Exception) as excinfo:
         miner.mine(str(src), palace_path, wing_override="w")
@@ -81,7 +86,7 @@ def test_mcp_mine_reports_success_false_with_the_failure_count(monkeypatch, conf
 
     monkeypatch.setattr(mcp_server, "_config", config)
     src = _project(tmp_path)
-    _fail_purge_for(monkeypatch, miner, BAD)
+    _fail_purge_for(monkeypatch, miner, BAD, src)
 
     result = mcp_server.tool_mine(source=str(src), mode="projects", wing="w")
 
@@ -115,7 +120,7 @@ def test_cli_mine_exits_nonzero_when_files_failed(monkeypatch, palace_path, tmp_
     from mempalace import miner
 
     src = _project(tmp_path)
-    _fail_purge_for(monkeypatch, miner, BAD)
+    _fail_purge_for(monkeypatch, miner, BAD, src)
     monkeypatch.setenv("MEMPALACE_HUB_FORWARD", "0")
     monkeypatch.setattr(
         sys,
@@ -188,7 +193,7 @@ def test_daemon_mine_job_reports_the_failure(monkeypatch, palace_path, tmp_path)
     from mempalace import miner, service
 
     src = _project(tmp_path)
-    _fail_purge_for(monkeypatch, miner, BAD)
+    _fail_purge_for(monkeypatch, miner, BAD, src)
 
     result = service.run_mine(
         {"source": str(src), "palace_path": palace_path, "mode": "projects", "wing": "w"}

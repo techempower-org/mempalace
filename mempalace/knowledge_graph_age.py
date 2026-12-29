@@ -90,6 +90,11 @@ def dsn_with_statement_timeout(dsn: str, timeout_ms: int) -> str:
 # Appended to every stats() ``reason`` (#513).
 _NO_WALK_REASON = "a full graph walk is not run here; stats(allow_slow=True) runs one"
 
+# SQLSTATE for lock_not_available, raised when ``lock_timeout`` expires.
+_LOCK_NOT_AVAILABLE = "55P03"
+# How long KG setup waits for the Drawer table before it skips the index build.
+_INDEX_LOCK_TIMEOUT = "2s"
+
 
 # Unique dollar-quote tag for the cypher() outer SQL boundary. Picked so
 # it can't appear inside a sanitized Cypher literal (we reject the tag
@@ -302,6 +307,12 @@ class KnowledgeGraphAGE:
 
     @staticmethod
     def _is_connection_error(exc: BaseException) -> bool:
+        # A statement or lock timeout (QueryCanceled, LockNotAvailable) subclasses OperationalError but is the
+        # statement's failure, not the socket's: rolled back and raised, never re-run on a fresh connection.
+        from .backends.postgres import is_statement_cancel
+
+        if is_statement_cancel(exc):
+            return False
         psycopg2 = _load_psycopg2()
         conn_errors = tuple(
             getattr(psycopg2, name)
@@ -394,12 +405,36 @@ class KnowledgeGraphAGE:
         """Install the Drawer.id unique index if the table exists and is dedup'd.
 
         Skips silently if (a) the Drawer label hasn't been created yet
-        (no writethrough or backfill has fired), or (b) the table still
-        has duplicate ids (cleanup hasn't run). Logs at debug for both.
-        Callers can re-invoke after dedup to install the index then.
+        (no writethrough or backfill has fired). Skips with a warning if
+        (b) the table still has duplicate ids (cleanup hasn't run): no
+        later setup builds the index until an operator dedups the graph,
+        each one counts every Drawer row again, and without the index any
+        two overlapping MERGEs on one id add a duplicate. No tool dedups
+        the graph yet (Flow f5f6c631). This lists the duplicated ids, for
+        the default graph::
+
+            SELECT (properties::text)::jsonb->>'id' AS id, COUNT(*) AS copies
+            FROM "mempalace_kg"."Drawer"
+            GROUP BY 1 HAVING COUNT(*) > 1 ORDER BY copies DESC, id;
+
+        Also skips (c) when a writer holds the Drawer table past the lock
+        timeout, logged at info; the next setup retries (#556).
         """
-        with self._conn.cursor() as cur:
-            self._drawer_unique_index_step(cur, self.GRAPH_NAME)
+        try:
+            with self._conn.cursor() as cur:
+                self._drawer_unique_index_step(cur, self.GRAPH_NAME)
+        except Exception as exc:  # noqa: BLE001 - only a lock timeout is swallowed
+            if getattr(exc, "sqlstate", None) != _LOCK_NOT_AVAILABLE:
+                raise
+            # A writer holds the Drawer table (#556). The rollback leaves the
+            # connection clean; the next KG setup tries again.
+            self._conn.rollback()
+            logger.info(
+                "Drawer unique index not installed: the Drawer table is busy (%s); "
+                "the next KG setup retries",
+                exc,
+            )
+            return
         # Every path commits, the early returns included. Without it the setup
         # connection sat "idle in transaction" holding a snapshot, which blocks
         # CREATE INDEX CONCURRENTLY and holds back vacuum (familiar, 2026-10-20).
@@ -429,11 +464,21 @@ class KnowledgeGraphAGE:
         )
         dup_excess = cur.fetchone()[0]
         if dup_excess and dup_excess > 0:
-            logger.debug(
-                "skipping Drawer unique index: %d duplicate rows exist; run dedup first",
+            logger.warning(
+                "Drawer unique index not installed on graph %s: %d duplicate Drawer rows exist; "
+                "dedup the graph (no tool yet: Flow f5f6c631), then rerun KG setup",
+                graph,
                 dup_excess,
             )
             return
+        # Never queue behind a writer (#556). CREATE INDEX takes a SHARE lock,
+        # which waits for every open write transaction on Drawer (a KG
+        # write-through mid-batch), and while it waits every later writer
+        # queues behind it. Every KnowledgeGraphAGE init ran this, the
+        # daemon's kg_stats among them, so each sat blocked until
+        # statement_timeout cancelled it and the init failed. A short wait,
+        # then give up: the caller rolls back and a later setup retries.
+        cur.execute(f"SET LOCAL lock_timeout = '{_INDEX_LOCK_TIMEOUT}'")
         cur.execute(
             f"CREATE UNIQUE INDEX IF NOT EXISTS drawer_id_unique "
             f'ON "{graph}"."Drawer" (((properties::text)::jsonb->>\'id\'))'
