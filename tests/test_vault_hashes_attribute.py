@@ -88,6 +88,12 @@ class Lab:
     def rows(self, *rows):
         self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
+    def redacts(self, metadata):
+        """Whether a write of ``metadata`` changes it, with the vault list on."""
+        (self.cfg / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+        R._cache["key"] = None
+        return R.redact_metadatas(metadata) != metadata
+
     def calls(self):
         path = self.vault / "calls"
         return path.read_text().splitlines() if path.exists() else []
@@ -211,6 +217,47 @@ def test_an_ordinary_word_matches_only_after_a_credential_cue(lab):
     assert lab.run()[:2] == (0, line(a, 1))
 
 
+@pytest.mark.parametrize("value", ["sunshine", "4813" + "57"], ids=["word", "short-digits"])
+@pytest.mark.parametrize(
+    "metadata, rows",
+    [
+        ({"password": "a {} b"}, 1),
+        ({"login": {"dbPassword": [{"now": "a {} b"}]}}, 1),
+        ({"note": "a {} b"}, 0),
+        ({"password": "x", "note": "a {} b"}, 0),
+    ],
+    ids=["under-the-key", "at-depth", "another-key", "beside-the-key"],
+)
+def test_a_cue_only_value_matches_under_a_credential_key(lab, value, metadata, rows):
+    # As redact_metadatas() judges it: the key makes its whole value credential context.
+    metadata = json.loads(json.dumps(metadata).replace("{}", value))
+    a = item(1, "Porch", value)
+    lab.build(a)
+    lab.rows(row(metadata=metadata))
+    assert lab.redacts(metadata) == bool(rows)
+    assert lab.run()[:2] == (0, line(a, 1) if rows else "")
+
+
+@pytest.mark.parametrize(
+    "metadata, rows",
+    [
+        ({"filed_at": "2026-12-28T08:15:06.{}"}, 0),
+        ({"password": "2026-12-28T08:15:06.{}"}, 1),
+        ({"note": "at 2026-12-28T08:15:06.{}"}, 1),
+        ({"deep": {"filed_at": "2026-12-28T08:15:06.{}"}}, 1),
+    ],
+    ids=["timestamp", "credential-key", "more-text", "nested"],
+)
+def test_a_digit_run_of_a_timestamp_is_no_match(lab, metadata, rows):
+    digits = "4813" + "57"
+    metadata = json.loads(json.dumps(metadata).replace("{}", digits))
+    a = item(1, "Licence", identity={"licenseNumber": digits})
+    lab.build(a)
+    lab.rows(row(metadata=metadata))
+    assert lab.redacts(metadata) == bool(rows)
+    assert lab.run()[:2] == (0, line(a, 1) if rows else "")
+
+
 def test_a_word_another_item_lists_as_strong_is_strong_for_both(lab):
     # The list holds such a value once, in the strong tier (build); both items own it.
     a = item(1, "Porch", "sunshine")
@@ -307,6 +354,24 @@ def test_a_name_the_redactor_changes_is_withheld(lab, name):
     assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        f"https://admin\uff1a{FOREIGN}\uff20router.lan",
+        f"Router pass\u034fword={FOREIGN}",
+        f"Router pass\uff05\uff17\uff17ord={FOREIGN}",
+    ],
+    ids=["url-fullwidth", "assignment-split", "assignment-fullwidth-percent"],
+)
+def test_a_name_the_redactor_changes_once_it_is_plain_is_withheld(lab, name):
+    lab.secret.add(FOREIGN)
+    assert R.redact(name) == name
+    a = item(1, name, PASSWORD)
+    lab.build(a)
+    lab.rows(row(PASSWORD))
+    assert lab.run()[:2] == (0, line(a, 1, "<name withheld>"))
+
+
 def _percent(value):
     return "".join(f"%{b:02X}" for b in value.encode())
 
@@ -331,6 +396,20 @@ def _percent(value):
         ("Caf" + "e", "Caf" + "e\u0301"),  # too short for the hash pass
         (AT, AT[:6] + "&#8203;" + AT[6:]),
         ("nova" + '"' + "Slate" + "66", "\\nova" + '\\"' + "Slate" + "66"),
+        (AT, AT[:6] + "\u034f" + AT[6:]),
+        (AT, AT[:6] + "\ufe0f" + AT[6:]),
+        (AT, AT[:6] + "\u3164" + AT[6:]),
+        (AT, AT[:6] + "\u2800" + AT[6:]),
+        (AT, "\u0336".join(AT)),
+        (AT, AT[:6] + "%CD%8F" + AT[6:]),
+        (AT, AT[:6] + "%00" + AT[6:]),
+        (AT, AT.replace("@", "% 40")),
+        (AT, AT.replace("@", "%4\u034f0")),
+        (AT, AT.replace("@", "\uff05\uff14\uff10")),
+        (AT, AT.replace("@", "% 25 40")),
+        (AT, AT.replace("@", "&# 64;")),
+        (AT, AT.replace("@", "\uff3cu0040")),
+        ("Nova" + "@Slate" + "66", "\uff3cNova" + "\uff3cu0040Slate" + "66"),
     ],
     ids=[
         "percent-one",
@@ -350,6 +429,20 @@ def _percent(value):
         "accent-after-the-end",
         "split-by-encoded-zero-width",
         "escape-that-eats-the-first-letter",
+        "split-by-grapheme-joiner",
+        "split-by-variation-selector",
+        "split-by-hangul-filler",
+        "split-by-blank-braille",
+        "struck-through",
+        "split-by-encoded-grapheme-joiner",
+        "split-by-encoded-control",
+        "percent-split-by-space",
+        "percent-split-by-grapheme-joiner",
+        "percent-fullwidth",
+        "percent-twice-split-by-space",
+        "html-split-by-space",
+        "backslash-u-fullwidth",
+        "case-that-an-escape-needs",
     ],
 )
 @pytest.mark.parametrize("glue", ["Router {}", "x{}y"], ids=["apart", "glued"])
@@ -369,6 +462,8 @@ def test_a_name_holding_a_secret_spelled_another_way_is_withheld(lab, value, spe
         "50%25 off \\o/ caf\u00e9",
         "C:\\new\\ud800abcdef &amp; more",
         "ROUTER at Home",
+        "Cr\u00e8me Br\u00fbl\u00e9e re\u0301sume\u0301 \u2764\ufe0f \ud55c\uae00 \u0939\u093f\u0928\u094d\u0926\u0940",
+        "Home Assistant Long Lived Access Page For The Harbor 2026 Kitchen Tablet",
     ],
 )
 def test_a_name_that_only_looks_encoded_is_printed_as_it_is(lab, name):
@@ -676,6 +771,33 @@ def test_exit_5_on_anything_unforeseen_names_the_type_only(lab, monkeypatch):
 
     monkeypatch.setattr(VH, "secret_fields", boom)
     _failed(lab, 5)
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["stdout-open", "stdout-closed"])
+def test_output_that_fails_leaves_no_descriptor_open(monkeypatch, closed):
+    """Failed output goes to /dev/null through stdout's own number, and nothing else stays open."""
+    r, w = os.pipe()
+
+    class Broken:
+        def write(self, _text):
+            if closed:
+                os.close(w)  # so the next open() is given stdout's number
+            raise BrokenPipeError
+
+        def fileno(self):
+            return w
+
+    monkeypatch.setattr(sys, "stdout", Broken())
+    before = set(os.listdir("/proc/self/fd"))
+    try:
+        with pytest.raises(BrokenPipeError):
+            VH._print_lines(["x"])
+        monkeypatch.undo()
+        assert set(os.listdir("/proc/self/fd")) == before
+        assert os.path.samestat(os.fstat(w), os.stat(os.devnull))
+    finally:
+        os.close(r)
+        os.close(w)
 
 
 @pytest.mark.parametrize("rows", [1, 3000])
