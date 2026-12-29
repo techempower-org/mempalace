@@ -409,7 +409,8 @@ def _percent(value):
         (AT, AT.replace("@", "% 25 40")),
         (AT, AT.replace("@", "&# 64;")),
         (AT, AT.replace("@", "\uff3cu0040")),
-        ("Nova" + "@Slate" + "66", "\uff3cNova" + "\uff3cu0040Slate" + "66"),
+        ("Nov" + "@7", "\uff3cNov" + "\uff3cu00407"),  # too short for the hash pass
+        ("\u2800" * 4, "\u2800" * 4 + " desk"),
     ],
     ids=[
         "percent-one",
@@ -443,12 +444,13 @@ def _percent(value):
         "html-split-by-space",
         "backslash-u-fullwidth",
         "case-that-an-escape-needs",
+        "a-value-that-does-not-show",
     ],
 )
 @pytest.mark.parametrize("glue", ["Router {}", "x{}y"], ids=["apart", "glued"])
 def test_a_name_holding_a_secret_spelled_another_way_is_withheld(lab, value, spelled, glue):
     lab.secret |= {value, spelled}
-    assert value not in spelled or value.endswith("e")
+    assert value not in spelled or value.endswith(("e", "\u2800"))
     a = item(1, glue.format(spelled), value, **hidden(PASSWORD))
     lab.build(a)
     lab.rows(row(PASSWORD))
@@ -464,6 +466,7 @@ def test_a_name_holding_a_secret_spelled_another_way_is_withheld(lab, value, spe
         "ROUTER at Home",
         "Cr\u00e8me Br\u00fbl\u00e9e re\u0301sume\u0301 \u2764\ufe0f \ud55c\uae00 \u0939\u093f\u0928\u094d\u0926\u0940",
         "Home Assistant Long Lived Access Page For The Harbor 2026 Kitchen Tablet",
+        "Home%0AAssistant%0ALong%0ALived%0AAccess%0APage%0AFor%0AThe%0AHarbor%0A2026%0AKitchen%0ATablet",
     ],
 )
 def test_a_name_that_only_looks_encoded_is_printed_as_it_is(lab, name):

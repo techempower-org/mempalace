@@ -846,8 +846,8 @@ def _hashes_met(first: _RecordingPass, texts: List[Tuple[str, bool]]) -> Set[str
     p = first
     while True:
         p.met = set()
-        for t, cued in texts:
-            p.spans(t, cued)
+        for t, _cued in texts:  # a value is met with its cue or without
+            p.spans(t)
         if not p.met:
             return met
         met |= p.met
