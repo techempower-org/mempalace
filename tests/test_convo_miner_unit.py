@@ -226,6 +226,30 @@ class TestChunkExchanges:
         max_len = max(len(c["content"]) for c in chunks)
         assert max_len <= 400, f"oversized chunk under custom chunk_size=400: {max_len}"
 
+    def test_paragraph_gaps_and_indentation_are_the_sources_own(self):
+        """A short paragraph joins the drawer before it with the text that stood between them, and a drawer that
+        starts at a paragraph keeps that line's indentation."""
+        long = "a paragraph long enough to be a drawer of its own"
+        content = f"{long}  \n\n\n\n    - one\n \t\n\n- two\n\n        code({long})\n\n\n"
+        chunks = [c["content"] for c in chunk_exchanges(content)]
+        assert chunks == [
+            f"{long}  \n\n\n\n    - one\n \t\n\n- two",
+            f"        code({long})",
+        ]
+
+    def test_line_groups_keep_the_lines_between_them(self):
+        """No blank-line break in a long text: groups of lines. The blank-looking line at a group's edge stays when
+        the next group joins, and so does its first line's indentation."""
+        lines = [f"line {i} of the log" for i in range(24)] + ["  "] + ["    x"]
+        assert [c["content"] for c in chunk_exchanges("\n".join(lines))] == ["\n".join(lines)]
+
+    def test_paragraphs_with_the_usual_break_chunk_as_before(self):
+        """Breaks of one blank line and no indentation: byte for byte the drawers filed before, so nothing re-files."""
+        paras = [f"paragraph {i} " + "w" * (i * 37 % 90) for i in range(60)]
+        assert [c["content"] for c in chunk_exchanges("\n\n".join(paras) + "\n")] == _old_chunks(
+            paras
+        )
+
     def test_paragraph_loop_no_content_loss(self):
         """Verbatim principle: every char of a single long paragraph lands
         in some drawer in order. The slicing helper must not drop or
@@ -1704,3 +1728,17 @@ class TestSessionManifestFields:
             tracemalloc.stop()
         assert "2500 exchanges" in capsys.readouterr().out
         assert peak < size // 4, (peak, size)
+
+
+def _old_chunks(paras: list) -> list:
+    """What the paragraph chunker filed when it rejoined every paragraph with one blank line (units within
+    CHUNK_SIZE)."""
+    from mempalace.convo_miner import MIN_CHUNK_SIZE
+
+    out: list = []
+    for para in (p.strip() for p in paras):
+        if len(para) <= MIN_CHUNK_SIZE and out and len(out[-1]) + 2 + len(para) <= CHUNK_SIZE:
+            out[-1] += "\n\n" + para
+        else:
+            out.append(para)
+    return out

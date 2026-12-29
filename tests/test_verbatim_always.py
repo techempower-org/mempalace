@@ -7,12 +7,7 @@ miner and is the only change allowed:
 - project files: the text as the miner reads it, stripped at both ends, NUL characters removed (the backends refuse
   NUL; mempalace.convo_miner._chunk_matches_stored names the same rule);
 - conversations: ``mempalace.normalize.normalize(path)`` (the transcript rendered as ``> user`` / reply text), NUL
-  characters removed, and on both sides every paragraph break (a run of line breaks with at least one blank line,
-  with the spaces and tabs around it) read as one blank line (``_paragraph_breaks``). That last one is a stated
-  bound, not the promise: the paragraph chunker (convo_miner._chunk_by_paragraph) splits on blank lines, strips each
-  paragraph and rejoins with one blank line, so a longer run of blank lines, or indentation at a paragraph's start,
-  is not stored as written. ``test_paragraph_breaks_are_kept_exactly`` pins the exact form as a strict xfail, so it
-  turns red (XPASS) the day the chunker keeps them and the bound can go.
+  characters removed.
 
 This is a membership check: a drawer that summarizes, reorders, joins non-adjacent text or adds words of its own fails
 unless the result happens to equal another span of the source; it does not prove a drawer came from the place the
@@ -31,7 +26,6 @@ import string
 from pathlib import Path
 
 import chromadb
-import pytest
 import yaml
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
@@ -114,15 +108,6 @@ def _uncovered(drawers: list[str], source: str) -> str:
         for a, b in _spans(d, source):
             seen[a:b] = b"\x01" * (b - a)
     return "".join(ch for i, ch in enumerate(source) if not seen[i] and ch != "\n")
-
-
-_BREAK = re.compile(r"[ \t]*\n(?:[ \t]*\n)+[ \t]*")
-
-
-def _paragraph_breaks(text: str) -> str:
-    """Every paragraph break (line breaks with a blank line among them, and the spaces and tabs around them) as one
-    blank line: the conversation miner's stated bound, see the module docstring."""
-    return _BREAK.sub("\n\n", text)
 
 
 def _drawers(palace: Path) -> list[tuple[str, dict]]:
@@ -267,15 +252,13 @@ def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     convos.mkdir()
     path = convos / "session.jsonl"
     _transcript(path, turns)
-    source = _paragraph_breaks(normalize(str(path)).replace("\x00", ""))
+    source = normalize(str(path)).replace("\x00", "")
     mine_convos(str(convos), str(tmp / "palace"), wing="verbatim")
     palace = tmp / "palace"
     if not (palace.exists() and any(palace.iterdir())):
         return
     for doc, _meta in _drawers(palace):
-        assert _verbatim(_paragraph_breaks(doc), source), (
-            f"drawer not verbatim from the transcript: {doc[:120]!r}"
-        )
+        assert _verbatim(doc, source), f"drawer not verbatim from the transcript: {doc[:120]!r}"
 
 
 _FIXED = (
@@ -339,42 +322,22 @@ def test_coverage_sees_an_edge_loss():
     assert _uncovered(["> q1\nalpha", "beta", "> q2\ngamma"], src) == " ", "a lost space at a cut"
 
 
-def test_paragraph_breaks_bound_is_only_whitespace():
-    """The bound's reader changes whitespace at paragraph breaks and nothing else."""
-    assert _paragraph_breaks("a\n\n\n\n  b") == "a\n\nb"
-    assert _paragraph_breaks("a\nb\tc  d") == "a\nb\tc  d", (
-        "single line breaks and inner spaces stay"
-    )
-    assert not _verbatim(_paragraph_breaks("a\n\nc"), _paragraph_breaks("a\n\n\nb\n\nc")), (
-        "a dropped paragraph still fails"
-    )
-
-
-class _ParagraphBreakLost(AssertionError):
-    """Raised only by the final check of the bound test, so its xfail cannot hide a setup failure (CodeRabbit)."""
-
-
-@pytest.mark.xfail(
-    raises=_ParagraphBreakLost,
-    strict=True,
-    reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line",
-)
 def test_paragraph_breaks_are_kept_exactly(tmp_path):
     convos = tmp_path / "convos"
     convos.mkdir()
     path = convos / "session.jsonl"
     # two user turns: fewer than three quoted lines, so the paragraph chunker runs; short paragraphs are merged into
-    # the drawer before them, where the break between them is rewritten
-    reply = "\n\n\n".join(f"p{j}" for j in range(40)) + "\n\n" + "word " * 60
+    # the drawer before them, with the break between them as it stood
+    gaps = ("\n\n", "\n\n\n", "\n \n\n", "\n\n    ", "  \n\n\t", "\n\n\n- ")
+    reply = "".join(f"p{j}{gaps[j % len(gaps)]}" for j in range(40)) + "end\n\n" + "word " * 60
     _transcript(path, [("q", reply), ("q2", "short answer")])
     source = normalize(str(path)).replace("\x00", "")
-    assert "\n\n\n" in source, "precondition: the rendered transcript keeps the longer breaks"
+    assert all(gap in source for gap in gaps), (
+        "precondition: the rendered transcript keeps the breaks"
+    )
     mine_convos(str(convos), str(tmp_path / "palace"), wing="verbatim")
     drawers = _drawers(tmp_path / "palace")
     assert len(drawers) >= 1, "the mine filed drawers"
-    assert all(_verbatim(_paragraph_breaks(d), _paragraph_breaks(source)) for d, _m in drawers), (
-        "every drawer is verbatim apart from paragraph breaks"
-    )
     lost = [d for d, _m in drawers if not _verbatim(d, source)]
-    if lost:
-        raise _ParagraphBreakLost(lost[0][:120])
+    assert not lost, f"a paragraph break was rewritten: {lost[0][:120]!r}"
+    assert _uncovered([d for d, _m in drawers], source).strip(" \t") == ""
