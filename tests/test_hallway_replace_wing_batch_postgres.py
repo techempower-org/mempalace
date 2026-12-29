@@ -299,17 +299,38 @@ def test_on_a_callers_connection_a_refusal_leaves_its_transaction_usable(counted
 
 
 def test_a_statement_failing_in_a_later_batch_leaves_the_wing_as_it_was(counted):
-    store, _ = counted
+    import psycopg
+
+    store, kept = counted
+    (column_type,) = kept.execute(
+        "SELECT data_type FROM information_schema.columns"
+        " WHERE table_name = %s AND column_name = 'co_occurrence_count'",
+        [hs.HALLWAY_TABLE],
+    ).fetchone()
+    assert column_type == "integer", "2**40 below only overflows a 32-bit column"
     store.replace_wing("w", [_record("w", i) for i in range(N)], batch_size=BATCH)
     before = _rows(store, "w")
     records = [_record("w", i, co_occurrence_count=50) for i in range(N + 100)]
     # past postgres integer: refused in the last upsert batch, after the new pairs' INSERT and two upsert
     # batches have run in the same transaction, so the rollback has written rows to undo (CodeRabbit 5089584850)
     records[N - 1]["co_occurrence_count"] = 2**40
+    del kept.statements[:]
 
-    with pytest.raises(Exception):  # noqa: B017 - the driver's own error, whatever its class
+    # the overflow itself (SQLSTATE 22003), not any failure: a connection error or a bug that stops
+    # replace_wing before it writes would leave the wing as it was too (CodeRabbit 5091345637)
+    with pytest.raises(psycopg.errors.NumericValueOutOfRange):
         store.replace_wing("w", records, batch_size=BATCH)
 
+    # the statement log ends with the one the server refused; the writes before it ran in the same
+    # transaction, so the rollback below has rows to undo
+    inserts = [sql for sql, _ in kept.statements if sql.startswith("INSERT INTO")]
+    assert inserts, "the error came from a write the store sent, not from before its first write"
+    *sent, refused = inserts
+    assert "ON CONFLICT" in refused, "the refused statement is an upsert batch"
+    assert [s for s in sent if "ON CONFLICT" not in s], "the new pairs' INSERT ran first"
+    assert [s for s in sent if "ON CONFLICT" in s], (
+        "an upsert batch was written before the refused one"
+    )
     assert _rows(store, "w") == before
 
 
