@@ -210,16 +210,17 @@ def record_drawer(self, ts: float, drawer_fp: str, outcome: str, triples: int = 
 #### `seen_unchanged`
 
 ```python
-def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[int]
+def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[Tuple[int, str]]
 ```
 
-The triple count from the last extraction of this exact text under this extractor tag
-(model and prompt), or None. A new tag extracts again.
+(triple count, mark of the edges left) from the last extraction of this exact text under this
+extractor tag (model and prompt), or None. A new tag extracts again, and so does a record with no
+mark: whether its edges are still the drawer's cannot be told.
 
 #### `remember`
 
 ```python
-def remember(self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str) -> None
+def remember(self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str, edges: Optional[str]) -> None
 ```
 
 #### `forget_written`
@@ -364,6 +365,11 @@ The completing transaction's fence refused it: a rollback of the tag committed s
 its stamp, or holds the tag's lock now, or no stamp was read. The transaction was rolled back:
 nothing of it was written (xreview r2 on #813).
 
+### `class EdgesReplaced(Exception)`
+
+The drawer's edges are not the ones this ledger's record of its text left: another writer has replaced or
+deleted them since. Nothing was written; the text is extracted again.
+
 ### `class PgStore`
 
 Queue claims and marks, drawer reads, and AGE writes, on the worker's pool and write path.
@@ -418,12 +424,14 @@ The stamp this run read for ``tag`` at its start, after its tag lock was held.
 #### `skip_unchanged`
 
 ```python
-async def skip_unchanged(self, drawer_id: str, triples: int) -> bool
+async def skip_unchanged(self, drawer_id: str, triples: int, edges: str) -> bool
 ```
 
 Complete a re-queued row whose text this ledger extracted before, without a call, in one
 fenced transaction: refused (RolledBackDuringRun) after a rollback this run did not see, and
 not completed when the row is not this worker's claim or is marked rolled back. True: done.
+Raises EdgesReplaced when the drawer's edges are not those of the mark ``edges``: this ledger
+does not see what another runner, the local worker or a blank text did to them.
 
 #### `claim`
 
@@ -489,12 +497,13 @@ worker's own, unsent). Raises ValueError on a value the literal check refuses.
 #### `commit_attempt`
 
 ```python
-async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool
+async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> Optional[str]
 ```
 
 One transaction: the rollback fence, the delete of the edges extracted from the drawer's earlier
 text (whichever worker wrote them), every write, then the completion, conditional on this
-worker's claim. True: committed (the edges and the completion). False: the claim was not ours;
+worker's claim. Committed (the edges and the completion): the mark of the drawer's edges now
+(``drawer_edges_mark``). None: the claim was not ours;
 rolled back, nothing written. RolledBackDuringRun: the fence refused it; rolled back, nothing
 written. WriteFailed: a statement failed; rolled back, nothing written (a transient failure
 retries the whole transaction first). Any other exception comes from the commit itself:

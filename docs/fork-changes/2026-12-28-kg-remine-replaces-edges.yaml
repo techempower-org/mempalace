@@ -13,11 +13,20 @@ body: |
   - Both the local worker and the gateway runner now delete the edges
     extracted from the drawer's earlier text before they write the new ones.
     Only edges whose source and context are both "drawer:<id>" go, the pair the
-    extractors write; an edge added by hand is never touched.
-  - The gateway runner deletes inside the transaction that writes and completes,
-    so a lost claim or a failed write leaves the old edges as they were.
-  - A model call that fails, or a reply with no JSON array in it, keeps the old
-    edges. The local worker could not tell that from "no facts" before; it
+    extractors write; an edge added by hand is never touched, and kg_add now
+    refuses that pair.
+  - Both delete inside the transaction that writes and completes, so a lost
+    claim or a failed write leaves the old edges as they were. The local worker
+    claims a row whose write failed again, and completes it with the error
+    after the third time. It wrote the other edges and completed the row before.
+  - The local worker does not start with PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS below
+    1, which would send no write at all.
+  - The gateway runner skips a text it has extracted only while the drawer still
+    has the edges that text left. A ledger record from before this change does
+    not say which those are, so its text is sent once more when it is next
+    re-queued.
+  - A model call that fails, or a reply that holds no whole JSON answer (one that
+    is cut off, say), keeps the old edges. The local worker could not tell that from "no facts" before; it
     now completes such a row with an error text that says so, so the drawers
     left with their old text's edges can be listed.
   - A drawer re-mined to a blank text loses its extracted edges.
@@ -32,8 +41,9 @@ body: |
   - Edges appended before this change stay until their drawer is next re-mined
     with changed text. An edge with no context at all is never matched and stays.
 tests: >-
-  27 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
-  database of its own; run by CI's test-postgres job
+  37 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
+  database of its own; run by CI's test-postgres job. The reply shapes are in
+  test_kg_extractor.py
 files:
 - .github/workflows/ci.yml
 - docs/kg-gateway-runner.md
@@ -41,7 +51,12 @@ files:
 - mempalace/kg_gateway_runner.py
 - mempalace/kg_llm_extractor.py
 - mempalace/kg_triple_worker.py
+- mempalace/mcp_server/schemas.py
+- mempalace/mcp_server/tools_kg.py
+- tests/mcp/test_kg.py
+- tests/test_kg_extractor.py
 - tests/test_kg_gateway_runner.py
+- tests/test_kg_gateway_runner_live.py
 - tests/test_kg_remine_replaces_edges.py
 - tests/test_kg_triple_worker.py
 - website/reference/python-api/kg_gateway_runner.md

@@ -34,6 +34,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import socket
 import sys
 import time
@@ -92,6 +93,9 @@ DEFAULT_TRIPLE_CONFIDENCE = 0.7
 # handler ran. It must comfortably exceed the longest time a live worker holds
 # a row mid-flight, otherwise a slow-but-alive worker's batch could be stolen
 # and double-processed. Override via MEMPALACE_KG_CLAIM_LEASE_SECONDS.
+# How often a drawer whose edges the database refuses is claimed again, a model call each time, before its row is
+# completed with the error.
+MAX_WRITE_ATTEMPTS = 3
 DEFAULT_CLAIM_LEASE_SECONDS = 900  # 15 min
 try:
     CLAIM_LEASE_SECONDS = int(
@@ -157,6 +161,8 @@ class _ClaimedDrawer:
     # When the row was queued, as claimed. A re-mine queues it again with a new time, so this names the text the
     # claim is for.
     queued_at: Any = None
+    # What its last claim ended with; a re-mine clears it.
+    error: Optional[str] = None
 
 
 _CLAIM_SQL = """
@@ -172,7 +178,7 @@ _CLAIM_SQL = """
         FOR UPDATE SKIP LOCKED
     ) sub
     WHERE q.drawer_id = sub.drawer_id
-    RETURNING q.drawer_id, q.wing, q.room, q.queued_at
+    RETURNING q.drawer_id, q.wing, q.room, q.queued_at, q.error
 """
 
 
@@ -941,6 +947,19 @@ async def _replace_edges(
     )
 
 
+async def _write_failed(pool: Any, drawer: _ClaimedDrawer, e: Exception) -> None:
+    """Leave the row to be claimed again, with the count of its write attempts in its error, or complete it with
+    that error after the last. Its earlier edges stand."""
+    m = re.match(r"write attempt (\d+) failed", drawer.error or "")
+    attempt = int(m.group(1)) + 1 if m else 1
+    error = f"write attempt {attempt} failed: {e}"[:500]
+    async with pool.conn() as conn:
+        if attempt < MAX_WRITE_ATTEMPTS:
+            await _mark_error_async(conn, drawer.drawer_id, error, drawer.queued_at)
+        else:
+            await _mark_completed_async(conn, drawer.drawer_id, 0, drawer.queued_at, error=error)
+
+
 def _open_age_kg(dsn: str):
     """Open a KnowledgeGraphAGE — separated for tests to monkey-patch.
 
@@ -1010,7 +1029,7 @@ async def _process_one(
     The new edges replace the ones of the drawer's earlier text in the
     transaction that completes the row (:func:`_replace_edges`), so a drawer
     has the edges of one text, whole. A failed write leaves the old ones and
-    the row open, to be claimed again. A failed model call (``None``) keeps
+    the row open, to be claimed again (``MAX_WRITE_ATTEMPTS``). A failed model call (``None``) keeps
     them too: the row is completed with ``NO_ANSWER`` as its error, and the
     next re-mine extracts it again. A drawer queued again meanwhile is left
     to its new claim, unwritten.
@@ -1082,7 +1101,13 @@ async def _process_one(
                     error=NO_ANSWER if extracted is None else None,
                 )
         else:
-            done = await _replace_edges(pool, drawer, writes, len(extracted))
+            try:
+                done = await _replace_edges(pool, drawer, writes, len(extracted))
+            except Exception as e:  # noqa: BLE001
+                logger.warning("edges of drawer=%s not written: %s", drawer.drawer_id, e)
+                stats.errors += 1
+                await _write_failed(pool, drawer, e)
+                return
         if not done:
             logger.info(
                 "drawer=%s queued again, or completed elsewhere, meanwhile; nothing written",

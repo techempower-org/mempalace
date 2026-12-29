@@ -59,6 +59,15 @@ async def delete_drawer_edges(cur: Any, drawer_id: str) -> None
 Delete the RELATION edges extracted from this drawer's earlier text, in the caller's transaction. AGE makes
 the table with the first edge, so a new graph has none to delete from.
 
+### `drawer_edges_mark`
+
+```python
+async def drawer_edges_mark(cur: Any, drawer_id: str) -> str
+```
+
+A mark of the edges :func:`delete_drawer_edges` would delete now, "" for none. AGE never gives an edge id
+twice, so the mark is the same only while they are the same edges; closing one keeps its id.
+
 ### `ensure_context_index`
 
 ```python

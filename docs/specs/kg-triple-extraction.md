@@ -272,10 +272,12 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    **State 2026-12-16:** the write-through does re-queue on upsert. The gateway runner keeps
    a sha of each drawer's text and skips a re-queued drawer whose text is unchanged: no call,
    no spend, counted as `skipped_unchanged`. **Decided 2026-12-28: replace.** Both write paths delete the edges extracted from the drawer's
-   earlier text (`source` and `context` both `drawer:<id>`; `kg_add` never writes that pair) before
+   earlier text (`source` and `context` both `drawer:<id>`; `kg_add` refuses that pair) before
    they write the new ones. Deleted, not closed with `valid_to`: the text changed, which says nothing
    about when a fact ended, and a live session's drawer is re-mined many times, each a further set of
-   closed edges. A failed model call keeps the old edges. The delete finds its rows through
+   closed edges. The delete, the new edges and the row's completion are one transaction in both paths, so
+   a failed write keeps the old edges; the local worker tries such a row three times and then completes it with
+   the error. A failed model call, or a reply that is cut off, keeps the old edges too. The delete finds its rows through
    `idx_relation_context`, which either worker builds when it starts, with `CREATE INDEX CONCURRENTLY`:
    edges are written meanwhile, and that start waits for the build. An invalid index left by a build
    that was cut off is dropped and built again at the next start.

@@ -304,6 +304,26 @@ def test_a_failed_write_keeps_the_old_edges_and_the_row_open(palace, monkeypatch
 
 
 @live
+def test_a_write_that_always_fails_is_given_up(palace, monkeypatch):
+    """Each claim of the row costs a model call: after the last attempt it is completed, and says why."""
+    palace.file("d1", "facts: Alice>Palace")
+    work(palace)
+    with monkeypatch.context() as m:
+        refuse(m, "Gateway", "SELECT 1/0")
+        for text in (
+            "facts: Bob>Gateway",
+            "facts: Carol>Gateway",
+        ):  # a re-mine starts the count again
+            palace.file("d1", text)
+            for n in range(1, kw.MAX_WRITE_ATTEMPTS + 1):
+                assert work(palace).errors == 1
+                done, count, error = palace.queue("d1")
+                assert done is (n == kw.MAX_WRITE_ATTEMPTS) and "division by zero" in error, n
+            assert count == 0 and work(palace).errors == 0
+    assert palace.of("d1") == [("Alice", "Palace")]
+
+
+@live
 def test_a_dropped_connection_writes_the_drawer_once(palace, monkeypatch):
     """The whole replacement is retried, so what the lost connection had written is not there twice."""
     import psycopg
