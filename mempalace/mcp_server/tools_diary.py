@@ -92,7 +92,8 @@ def tool_diary_write(
     if idempotency_key:
         # Named by the key, not the clock: a resend under the same key reaches the same id, so finding what is
         # filed is a read by id on every backend (never a metadata filter, which no index serves on postgres), and
-        # two writes racing under one key meet on the id, where postgres' add() keeps the first row.
+        # two writes racing under one key meet on the id, where postgres' add() keeps the first row (the other
+        # write reads its rows back below: another entry's row there is a refusal, not a success).
         entry_id = f"diary_{wing}_key_{hashlib.sha256(idempotency_key.encode()).hexdigest()[:32]}"
         entry_sha = hashlib.sha256(entry.encode()).hexdigest()
         planned = _diary_row_ids(entry_id, entry, _config.chunk_size)
