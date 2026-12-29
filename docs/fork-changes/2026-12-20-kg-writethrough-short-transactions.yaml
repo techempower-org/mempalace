@@ -2,7 +2,7 @@ seq: 256
 id: kg-writethrough-short-transactions
 date: '2026-12-20'
 bucket: Fixed
-commit: HEAD
+commit: 5c8a325
 area: Performance
 summary: The batched KG write-through commits once its open transaction is 5 s old
 body: |

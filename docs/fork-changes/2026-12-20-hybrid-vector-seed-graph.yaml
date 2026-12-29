@@ -2,7 +2,7 @@ seq: 259
 id: hybrid-vector-seed-graph
 date: '2026-12-20'
 bucket: Fixed
-commit: HEAD
+commit: 61bfdec
 area: Search
 summary: The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources)
 body: |

@@ -39,8 +39,8 @@ seed, every hidden custom field (less one the item declares "palace-public"; the
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
-login password or hidden field that is an ordinary word (``context_only``) is written ``c &lt;hex>``, matched only
-after a credential cue. The same build first writes ``&lt;config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
+login password or hidden field that is an ordinary word, or all digits and shorter than 9 (``context_only``), is
+written ``c &lt;hex>``, matched only after a credential cue. The same build first writes ``&lt;config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
 strong value's first 10 characters with the lengths of the values that start that way, never a value, so a strong
 value glued inside a longer token is found too; the list then names that file (``mempalace.redact``,
 ``VAULT_PREFIX_FILE``: its leakage and the generation marks).
@@ -138,13 +138,21 @@ def ordinary_word(value: str, words: frozenset) -> bool
 A word of the system English dictionaries (case-insensitive). No shape rule: a random one-case string is a
 real secret (a random 12-letter one holds ~56 bits) and stays matched everywhere.
 
+### `short_digits`
+
+```python
+def short_digits(value: str) -> bool
+```
+
+All ASCII digits, fewer than _DIGITS_FLOOR of them (a value of 6+ characters: shorter ones are never listed).
+
 ### `context_only`
 
 ```python
 def context_only(value: str, kind: str, words: frozenset) -> bool
 ```
 
-Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary word.
+Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary word or a short digit run.
 
 ### `build`
 
