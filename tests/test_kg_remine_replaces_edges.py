@@ -373,6 +373,27 @@ def test_a_late_worker_leaves_the_newer_edges_alone(palace, monkeypatch, text):
 
 
 @live
+def test_a_worker_whose_lease_ran_out_leaves_the_finished_row_alone(palace):
+    """Another worker took over the same claim (the same ``queued_at``) and finished it during the call: its
+    edges and its completion stand."""
+    text = "facts: Alice>Palace"
+    palace.file("d1", text)
+    taken_over = []
+
+    def take_over():
+        palace.sql(
+            "UPDATE public.mempalace_kg_extraction_queue SET started_at = NOW() - INTERVAL '1 day'"
+        )
+        work(palace, Model({text: Reply(facts("facts: Bob>Gateway, Carol>Runner"))}))
+        taken_over.append((palace.of("d1"), palace.queue("d1")))
+
+    work(palace, Model(during=take_over))
+    newer = ([("Bob", "Gateway"), ("Carol", "Runner")], (True, 2, None))
+    assert taken_over == [newer], "the control"
+    assert (palace.of("d1"), palace.queue("d1")) == newer
+
+
+@live
 @pytest.mark.parametrize("limit", [0, -1])
 def test_a_write_limit_below_one_stops_the_worker_before_it_claims(palace, monkeypatch, limit):
     palace.file("d1", "facts: Alice>Palace")

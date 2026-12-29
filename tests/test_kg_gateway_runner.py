@@ -1654,6 +1654,7 @@ def test_a_record_from_before_the_edges_mark_is_extracted_again(tmp_path):
     old.commit()
     old.close()
     h.ledger = h.runner.ledger = h.runner.gate.ledger = G.Ledger(path, h.cfg.day_tz)
+    assert h.ledger.seen_unchanged(id_sha, text_sha, h.runner.tag) is None
     assert h.run() == 0 and len(h.http.calls) == 1 and h.store.done["d0001"] == (1, None)
     _requeue(h)
     assert h.run() == 0 and len(h.http.calls) == 1
