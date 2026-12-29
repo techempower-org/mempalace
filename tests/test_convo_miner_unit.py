@@ -245,7 +245,7 @@ class TestChunkExchanges:
 
     def test_paragraphs_with_the_usual_break_chunk_as_before(self):
         """Breaks of one blank line and no indentation: byte for byte the drawers filed before, so nothing re-files."""
-        paras = [f"paragraph {i} " + "w" * (i * 37 % 90) for i in range(60)]
+        paras = [f"paragraph {i} " + "w" * (1 + i * 37 % 90) for i in range(60)]
         assert [c["content"] for c in chunk_exchanges("\n\n".join(paras) + "\n")] == _old_chunks(
             paras
         )

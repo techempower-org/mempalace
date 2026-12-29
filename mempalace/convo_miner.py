@@ -589,22 +589,44 @@ def _split_bounded(content: str, chunk_size: int) -> list:
 
 
 def _chunk_by_paragraph(content: str, chunk_size: int, min_chunk_size: int) -> list:
-    """Fallback: chunk by paragraph breaks."""
-    chunks = []
-    paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
+    """Fallback: chunk by paragraph breaks.
+
+    Every unit is a span of ``content`` less the blank lines at its edges, so
+    a paragraph keeps its indentation and trailing spaces. A small one joins
+    the previous drawer with the text that stood between the two, however
+    many blank lines that is.
+    """
+    separator, units = "\n\n", content.split("\n\n")
 
     # If no paragraph breaks and long content, chunk by line groups
-    if len(paragraphs) <= 1 and content.count("\n") > _LINE_FALLBACK_MIN_NEWLINES:
+    if (
+        sum(1 for u in units if u.strip()) <= 1
+        and content.count("\n") > _LINE_FALLBACK_MIN_NEWLINES
+    ):
         lines = content.split("\n")
-        for i in range(0, len(lines), _LINE_GROUP_SIZE):
-            group = "\n".join(lines[i : i + _LINE_GROUP_SIZE]).strip()
-            _emit_bounded(chunks, group, chunk_size, min_chunk_size)
-        return chunks
+        separator = "\n"
+        units = [
+            "\n".join(lines[i : i + _LINE_GROUP_SIZE])
+            for i in range(0, len(lines), _LINE_GROUP_SIZE)
+        ]
 
-    for para in paragraphs:
-        _emit_bounded(chunks, para, chunk_size, min_chunk_size, joiner="\n\n")
-
+    chunks: list = []
+    pos = filed_to = 0
+    for unit in units:
+        if unit.strip():
+            start, end = _blank_edges(unit)
+            gap = content[filed_to : pos + start]
+            _emit_bounded(chunks, unit[start:end], chunk_size, min_chunk_size, joiner=gap)
+            filed_to = pos + end
+        pos += len(unit) + len(separator)
     return chunks
+
+
+def _blank_edges(text: str) -> tuple:
+    """``(start, end)`` of ``text`` without the blank lines at its edges; it has a line that is not blank."""
+    start = text.rfind("\n", 0, len(text) - len(text.lstrip())) + 1
+    end = text.find("\n", len(text.rstrip()))
+    return start, len(text) if end == -1 else end
 
 
 # =============================================================================

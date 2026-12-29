@@ -7,7 +7,8 @@ miner and is the only change allowed:
 - project files: the text as the miner reads it, stripped at both ends, NUL characters removed (the backends refuse
   NUL; mempalace.convo_miner._chunk_matches_stored names the same rule);
 - conversations: ``mempalace.normalize.normalize(path)`` (the transcript rendered as ``> user`` / reply text), NUL
-  characters removed.
+  characters removed. Bound: the exchange chunker trims the spaces at both ends of a ``>`` line; the generated turns
+  have none there, so no test here sees it.
 
 This is a membership check: a drawer that summarizes, reorders, joins non-adjacent text or adds words of its own fails
 unless the result happens to equal another span of the source; it does not prove a drawer came from the place the

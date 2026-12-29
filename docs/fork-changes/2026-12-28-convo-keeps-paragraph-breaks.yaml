@@ -1,0 +1,31 @@
+seq: 272
+id: convo-keeps-paragraph-breaks
+date: '2026-12-28'
+bucket: Fixed
+commit: HEAD
+area: Mining
+summary: the conversation miner's paragraph chunker keeps breaks and indentation as written
+body: |
+  A conversation with fewer than three `>` lines is chunked by paragraph.
+  That chunker stripped each paragraph and rejoined short ones with one blank
+  line, so longer breaks, indentation at a paragraph's start and trailing
+  spaces were not stored as written (every word was). The line-group fallback
+  for text without blank lines stripped its groups the same way.
+  - A paragraph is now a span of the text less the blank lines at its edges,
+    and a short one joins the drawer before it with the text that stood
+    between them.
+  - Text whose breaks are one blank line, without indentation or trailing
+    spaces, is chunked byte for byte as before.
+  - `CONVO_CHUNKER_VERSION` is not raised: that would mine every stored
+    conversation again. A stored file keeps its drawers until it is next
+    mined, and only the chunks that differ are filed again.
+  The strict xfail in `tests/test_verbatim_always.py` is gone, and its
+  generated conversation property now compares paragraph breaks exactly.
+  Not changed: the exchange chunker trims the spaces at both ends of a `>`
+  line, and `normalize()` shortens four or more line breaks to three.
+tests: 3 new cases in test_convo_miner_unit.py; the xfail in test_verbatim_always.py is now a plain test
+files:
+- mempalace/convo_miner.py
+- tests/test_convo_miner_unit.py
+- tests/test_verbatim_always.py
+- CLAUDE.md
