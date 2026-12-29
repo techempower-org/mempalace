@@ -550,3 +550,21 @@ def test_another_process_cannot_write_while_a_keyed_write_is_between_its_check_a
         "another process took the palace lock while a keyed write was between its check and its add"
     )
     assert out["w"]["success"] is True, out
+
+
+def test_a_name_the_sanitizer_rejects_is_answered_and_files_nothing(
+    monkeypatch, config, palace_path, kg
+):
+    """The input checks moved into _diary_clean_inputs (the C901 split on #843): a rejected name is still the
+    answer, with or without a key, and nothing is filed."""
+    col = _setup(monkeypatch, config, palace_path, kg)
+    from mempalace.mcp_server import tool_diary_write
+
+    for kw, field in (
+        ({"agent_name": ""}, "agent_name"),
+        ({"agent_name": "a", "topic": ""}, "topic"),
+    ):
+        for key in ("", "k-bad-name"):
+            got = tool_diary_write(entry="an entry", wing="w", idempotency_key=key, **kw)
+            assert got["success"] is False and field in got["error"], (kw, key, got)
+    assert _rows_with_key(col, "k-bad-name") == []
