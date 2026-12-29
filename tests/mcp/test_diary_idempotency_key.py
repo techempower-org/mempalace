@@ -276,7 +276,9 @@ def _racing_collection(monkeypatch):
         def add(self, *a, **kw):
             ids = list(kw.get("ids") or [])
             metas = [dict(m, idempotency_entry_sha256="0" * 64) for m in kw.get("metadatas") or []]
-            self._col.add(ids=ids, documents=["the other writer's entry"] * len(ids), metadatas=metas)
+            self._col.add(
+                ids=ids, documents=["the other writer's entry"] * len(ids), metadatas=metas
+            )
             # ours meets the other's row on the id and is skipped, as postgres' add() does
 
     def _raced(*a, **kw):
@@ -286,7 +288,9 @@ def _racing_collection(monkeypatch):
     monkeypatch.setattr(mcp_server, "_get_collection", _raced)
 
 
-def test_a_different_entry_filed_between_the_check_and_the_add_is_refused(monkeypatch, config, palace_path, kg):
+def test_a_different_entry_filed_between_the_check_and_the_add_is_refused(
+    monkeypatch, config, palace_path, kg
+):
     """CodeRabbit 5081337376 on #843: two writers with different entries under one key both pass the check; the
     backend keeps the first row and skips the second, which was answered success. The stored row is read back."""
     col = _setup(monkeypatch, config, palace_path, kg)
@@ -325,7 +329,9 @@ def test_a_replay_under_another_chunk_layout_is_refused(monkeypatch, config, pal
     assert _rows_with_key(col, "k-lay-1") == [first["entry_id"]]
 
     big = "word " * 520  # 2600 characters
-    assert len(storage_chunks(big, 1000)) != len(storage_chunks(big, 800))  # the shape this case needs
+    assert len(storage_chunks(big, 1000)) != len(
+        storage_chunks(big, 800)
+    )  # the shape this case needs
     for before, after, key in ((1000, 800, "k-lay-2"), (800, 1000, "k-lay-3")):
         _chunk_size(monkeypatch, config, before)
         one = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key=key)
@@ -337,7 +343,9 @@ def test_a_replay_under_another_chunk_layout_is_refused(monkeypatch, config, pal
         assert sorted(_rows_with_key(col, key)) == sorted(one["chunk_ids"]), (before, after)
 
 
-def test_a_replay_as_one_row_of_an_entry_filed_as_chunks_is_refused(monkeypatch, config, palace_path, kg):
+def test_a_replay_as_one_row_of_an_entry_filed_as_chunks_is_refused(
+    monkeypatch, config, palace_path, kg
+):
     """The other direction of CodeRabbit 5081337382: chunks at chunk_size 800, the replay at 1000 plans one row.
     Its plan has no split to compare, so the chunk row outside it is what refuses; the row was filed beside them."""
     col = _setup(monkeypatch, config, palace_path, kg)
@@ -354,7 +362,9 @@ def test_a_replay_as_one_row_of_an_entry_filed_as_chunks_is_refused(monkeypatch,
     assert sorted(_rows_with_key(col, "k-lay-4")) == sorted(first["chunk_ids"])
 
 
-def test_control_a_replay_in_the_same_layout_is_still_a_duplicate(monkeypatch, config, palace_path, kg):
+def test_control_a_replay_in_the_same_layout_is_still_a_duplicate(
+    monkeypatch, config, palace_path, kg
+):
     _setup(monkeypatch, config, palace_path, kg)
     from mempalace.mcp_server import tool_diary_write
 
@@ -377,7 +387,9 @@ def test_a_partial_replay_with_the_same_chunk_count_but_other_boundaries_is_refu
     from mempalace.mcp_server import tool_diary_write
 
     big = "word " * 520
-    assert len(storage_chunks(big, 1000)) == len(storage_chunks(big, 900))  # the shape this case needs
+    assert len(storage_chunks(big, 1000)) == len(
+        storage_chunks(big, 900)
+    )  # the shape this case needs
     assert storage_chunks(big, 1000) != storage_chunks(big, 900)
     _chunk_size(monkeypatch, config, 1000)
     first = tool_diary_write(agent_name="a", entry=big, wing="w", idempotency_key="k-bound")
@@ -396,7 +408,9 @@ def test_a_partial_replay_with_the_same_chunk_count_but_other_boundaries_is_refu
     assert sorted(_rows_with_key(col, "k-bound")) == sorted(first["chunk_ids"])
 
 
-def test_a_short_and_a_chunked_write_racing_under_one_key_file_one_entry(monkeypatch, config, palace_path, kg):
+def test_a_short_and_a_chunked_write_racing_under_one_key_file_one_entry(
+    monkeypatch, config, palace_path, kg
+):
     """CodeRabbit 5086662374 on #843: a short write and a chunked one under one key use different ids, so both
     passed the check and both were filed. Keyed writes under one key are serialized from the check to the read-back:
     the second waits, then finds the first and is refused."""
@@ -432,10 +446,14 @@ def test_a_short_and_a_chunked_write_racing_under_one_key_file_one_entry(monkeyp
     long_done = threading.Event()
 
     def short():
-        out["short"] = tool_diary_write(agent_name="a", entry="a short entry", wing="w", idempotency_key="k-race2")
+        out["short"] = tool_diary_write(
+            agent_name="a", entry="a short entry", wing="w", idempotency_key="k-race2"
+        )
 
     def chunked():
-        out["long"] = tool_diary_write(agent_name="b", entry="word " * 520, wing="w", idempotency_key="k-race2")
+        out["long"] = tool_diary_write(
+            agent_name="b", entry="word " * 520, wing="w", idempotency_key="k-race2"
+        )
         long_done.set()
 
     t1 = threading.Thread(target=short, name="short-writer")
@@ -453,3 +471,82 @@ def test_a_short_and_a_chunked_write_racing_under_one_key_file_one_entry(monkeyp
     assert out["short"]["success"] is True, out
     assert out["long"]["success"] is False and "different entry" in out["long"]["error"], out
     assert _rows_with_key(col, "k-race2") == [out["short"]["entry_id"]]
+
+
+_LOCK_PROBE = """
+import sys
+from mempalace.palace import MineAlreadyRunning, mine_palace_lock
+
+try:
+    with mine_palace_lock(sys.argv[1]):
+        print("acquired")
+except MineAlreadyRunning:
+    print("refused")
+"""
+
+
+def test_another_process_cannot_write_while_a_keyed_write_is_between_its_check_and_its_add(
+    monkeypatch, config, palace_path, kg
+):
+    """nebula on #843 (mutant D2): the key lock serializes this process's threads only. Across processes a keyed
+    write holds the palace lock from its check to its read-back, so another process (another MCP server, a mine)
+    cannot file under the key meanwhile. col.add takes the palace lock too, but only for the add itself: without the
+    outer lock the window between the check and the add was open to another process."""
+    import os
+    import subprocess
+    import sys
+    import threading
+
+    import mempalace
+
+    _setup(monkeypatch, config, palace_path, kg)
+    from mempalace import mcp_server
+    from mempalace.mcp_server import tool_diary_write
+
+    real = mcp_server._get_collection
+    in_add, release = threading.Event(), threading.Event()
+
+    class _Held:
+        def __init__(self, c):
+            self._c = c
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+        def add(self, *a, **kw):
+            in_add.set()
+            release.wait(30)
+            return self._c.add(*a, **kw)
+
+    def _held(*a, **kw):
+        c = real(*a, **kw)
+        return _Held(c) if c else c
+
+    monkeypatch.setattr(mcp_server, "_get_collection", _held)
+    out = {}
+
+    def write():
+        out["w"] = tool_diary_write(
+            agent_name="a", entry="a short entry", wing="w", idempotency_key="k-proc"
+        )
+
+    t = threading.Thread(target=write, name="keyed-writer")
+    t.start()
+    try:
+        assert in_add.wait(10), "the keyed write never reached its add"
+        root = os.path.dirname(os.path.dirname(os.path.abspath(mempalace.__file__)))
+        probe = subprocess.run(
+            [sys.executable, "-c", _LOCK_PROBE, palace_path],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        release.set()
+    t.join(20)
+    assert probe.returncode == 0, probe.stderr[-2000:]
+    assert probe.stdout.strip() == "refused", (
+        "another process took the palace lock while a keyed write was between its check and its add"
+    )
+    assert out["w"]["success"] is True, out
