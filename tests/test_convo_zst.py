@@ -301,3 +301,35 @@ def test_mine_sessions_says_why_it_skipped_a_zst(sessions, tmp_path, monkeypatch
     mine_sessions(str(sessions), str(tmp_path / "palace"), wing="w", dry_run=True)
     captured = capsys.readouterr()
     assert "skipped 1" in captured.out and "mempalace[zstd]" in captured.err
+
+
+def test_a_zst_lists_the_rule_candidates_its_jsonl_gives(sessions, tmp_path, monkeypatch):
+    """The user's messages are collected on the full read of a .zst as on the bounded read of its .jsonl, so a rule on
+    a later line of a message is listed from both, and an assistant line that reads like one from neither."""
+    turns = [
+        ("user", "Look at the invoice export.\nNever send an invoice without the tax line."),
+        ("assistant", "The export has nine columns.\n\nAlways check the totals before sending."),
+        ("user", "What does the second column of the export hold?"),
+        ("assistant", "The second column holds the customer number."),
+    ]
+    s = sessions / f"{uuid.uuid4()}.jsonl"
+    s.write_text(
+        "".join(
+            json.dumps({"type": role, "message": {"role": role, "content": text}}) + "\n"
+            for role, text in turns
+        ),
+        encoding="utf-8",
+    )
+
+    def listed(name):
+        out = tmp_path / f"rules-{name}"
+        monkeypatch.setenv("MEMPALACE_RULE_CANDIDATES_DIR", str(out))
+        monkeypatch.setenv("MEMPALACE_RULE_MEMORY_GLOB", str(tmp_path / "none" / "*.md"))
+        mine_convos(str(sessions), str(tmp_path / name), wing="w")
+        return "".join(p.read_text(encoding="utf-8") for p in sorted(out.glob("*.md")))
+
+    plain = listed("plain")
+    _compress(s)
+    assert "Never send an invoice without the tax line." in plain
+    assert "Always check the totals" not in plain
+    assert listed("zst") == plain

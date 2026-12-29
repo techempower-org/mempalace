@@ -40,8 +40,10 @@ from .compressed_source import source_mtime as _source_mtime
 from .normalize import (
     JSONL_STREAM_MAX_BYTES,
     UnparsedCodexTranscriptError,
+    collect_user_messages,
     normalize_conversations,
 )
+from .rule_candidates import flag_chunks as flag_rule_candidates
 from .source_identity import identity_metadata, source_directory_identity
 from .entities import entities_metadata
 from .sensitive import configured_markers, sensitive_chunk_flags
@@ -916,6 +918,7 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
     palace_path=None,
     partial=False,
     read_mtime=None,
+    user_messages=None,
     progress=None,
 ):
     """Lock the source file, reconcile it against what the palace already
@@ -1328,6 +1331,17 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
             return drawers_added, room_counts_delta, PURGE_FAILED
         _write_source_manifest(
             use_manifest, collection, source_file, extract_mode, source_mtime, chunk_total
+        )
+        # Lines of the user's that read as standing rules go to a per-day
+        # review list (#584): checked on the user's messages (role still
+        # known), listed under this pass's new/changed chunks only, redacted as
+        # the drawers are; ``planned`` holds no private chunk. Never raises.
+        flag_rule_candidates(
+            changed,
+            wing,
+            source_file,
+            user_messages=user_messages,
+            file_chunks=planned,
         )
         if unchanged:
             print(
@@ -2197,28 +2211,33 @@ def _mine_convos_impl(
 
         progress = {"file": i, "files_total": len(files), "drawers_filed": total_drawers}
         report_phase("normalize", **progress)
-        # A Claude Code .jsonl resumes from its checkpoint and reads only the
-        # bytes appended since the last mine; it yields the normalized
-        # transcript and authored_at in one pass (row a6cabee8). None: any
-        # other file, read in full as before.
-        incremental, partial, read_mtime = _read_transcript_bounded(
-            str(filepath), max_new_bytes, cfg_verbatim, not dry_run, read_mtime
-        )
-        partial_files += partial
-        conversations = _normalize_convo_conversations(
-            filepath,
-            source_file,
-            collection,
-            wing,
-            agent,
-            extract_mode,
-            dry_run,
-            verbatim=cfg_verbatim,
-            incremental=incremental[0] if incremental is not None else None,
-            read_mtime=read_mtime,
-            partial=partial,
-            failed=files_failed,
-        )
+        # The user's messages, with their role still attached, for the
+        # rule-candidate flagger (#584); the rendered transcript marks only
+        # the first line of each. The block wraps the bounded read too: a
+        # Claude Code .jsonl renders its transcript there (row a6cabee8).
+        with collect_user_messages() as user_messages:
+            # A Claude Code .jsonl resumes from its checkpoint and reads only the
+            # bytes appended since the last mine; it yields the normalized
+            # transcript and authored_at in one pass (row a6cabee8). None: any
+            # other file, read in full as before.
+            incremental, partial, read_mtime = _read_transcript_bounded(
+                str(filepath), max_new_bytes, cfg_verbatim, not dry_run, read_mtime
+            )
+            partial_files += partial
+            conversations = _normalize_convo_conversations(
+                filepath,
+                source_file,
+                collection,
+                wing,
+                agent,
+                extract_mode,
+                dry_run,
+                verbatim=cfg_verbatim,
+                incremental=incremental[0] if incremental is not None else None,
+                read_mtime=read_mtime,
+                partial=partial,
+                failed=files_failed,
+            )
         if conversations is None:
             continue
 
@@ -2318,6 +2337,7 @@ def _mine_convos_impl(
             palace_path=palace_path,
             partial=partial,
             read_mtime=read_mtime,
+            user_messages=user_messages,
             progress=progress,
         )
         if skipped == PURGE_FAILED:

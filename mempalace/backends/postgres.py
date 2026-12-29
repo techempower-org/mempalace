@@ -422,6 +422,17 @@ def _scrub_unstorable(
             meta.update(scrubbed_meta)
 
 
+# SQLSTATEs of a statement the server stopped on a live connection: query_canceled (a statement_timeout, a cancel)
+# and lock_not_available (a lock_timeout). Their classes subclass OperationalError in psycopg 3 and psycopg2, the
+# class a dead socket raises too, so they are told apart by SQLSTATE before the class test.
+STATEMENT_CANCEL_SQLSTATES = frozenset({"57014", "55P03"})
+
+
+def is_statement_cancel(exc: BaseException) -> bool:
+    """True for a statement the server cancelled (statement or lock timeout): the connection is fine."""
+    return getattr(exc, "sqlstate", None) in STATEMENT_CANCEL_SQLSTATES
+
+
 def _is_connection_error(exc: BaseException) -> bool:
     """True when the socket is gone, false when the statement was merely bad.
 
@@ -438,8 +449,12 @@ def _is_connection_error(exc: BaseException) -> bool:
     ``OperationalError``/``InterfaceError`` class, with a message fallback for
     the wrappers that do not inherit from either. ``AdminShutdown``, which is
     what a ``pg_terminate_backend`` or a smart shutdown actually raises,
-    subclasses ``OperationalError``.
+    subclasses ``OperationalError``. So do ``QueryCanceled`` and ``LockNotAvailable``, which are statement errors:
+    a statement or lock timeout stops the statement and leaves the connection healthy, and re-running a statement
+    that just ran into the timeout on a fresh connection costs a second timeout. They are ruled out first.
     """
+    if is_statement_cancel(exc):
+        return False
     try:
         psycopg2, _sql = _load_psycopg2()
     except Exception:  # pragma: no cover - the driver is a hard dependency here
@@ -1398,6 +1413,20 @@ class PostgresCollection(BaseCollection):
         convo_chunker_version: Optional[int] = None,
     ) -> None:
         self._ensure_manifest()
+        from ..redact import stored_identity
+
+        if stored_identity("source_file", source_file) != source_file:
+            # The write boundary rewrites this path in a drawer's metadata, and this side table takes no write
+            # through it: record no row, and clear one an earlier write left. Stored under the rewritten form
+            # instead, two paths that rewrite alike would share one row and one could be taken as mined. With
+            # no row the next mine checks the file's drawers, as a mine without a manifest does.
+            self._cursor().execute(
+                self._sql.SQL("DELETE FROM {} WHERE source_file = %s AND extract_mode = %s").format(
+                    self._manifest_id
+                ),
+                [source_file, extract_mode],
+            )
+            return
         self._cursor().execute(
             self._sql.SQL(
                 "INSERT INTO {} (source_file, extract_mode, source_mtime, chunk_total,"
