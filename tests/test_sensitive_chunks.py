@@ -460,6 +460,12 @@ _KEPT = "a private line about the clinic visit"  # 31 characters without its spa
             ["other", f"{_KEPT} 12", "34\nnote", "end"],
             [0, 1, 1, 0],
         ),
+        # no line is long enough to be followed alone, the text as a whole is
+        (
+            "the clinic visit\nwas moved to [redacted code]\nby the nurse",
+            ["other", "the clinic visit\nwas moved to 12", "34\nby the nurse", "end"],
+            [0, 1, 1, 0],
+        ),
         # two values, and a chunk that holds nothing but part of one
         (
             f"{_KEPT} [redacted github sha256:0a1b2c3d] and [redacted custom] ends",
