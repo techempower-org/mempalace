@@ -121,6 +121,7 @@ def test_no_call_is_made_once_the_deadline_has_passed(monkeypatch, call):
 
 class _Hang(BaseHTTPRequestHandler):
     def _hang(self):
+        self.server.calls.append(self.path)
         time.sleep(6)
         try:
             self.send_response(200)
@@ -139,14 +140,45 @@ class _Hang(BaseHTTPRequestHandler):
 @pytest.fixture
 def hanging_daemon():
     srv = HTTPServer(("127.0.0.1", 0), _Hang)
+    srv.calls = []
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    yield srv
     srv.shutdown()
 
 
 # An explicit recall needs a "?" (signals._check_explicit). It takes the hybrid
 # /mcp path, the call that outlived the hook budget.
 _PROMPT = "remind me what the drain mine heartbeat was for in palace-daemon?"
+
+
+# Runs the real entry point (what ``python -m mempalace.auto_query`` runs) and
+# reports how long it took by a clock that starts once the interpreter is up and
+# the imports are done. The parent's clock also counts the spawn and the imports,
+# which the deadline code cannot shorten: a loaded host took 3.017 s against the
+# 3.0 s bound that way (load 11.5, 2026-12-29).
+#
+# argv[1]: "own:<s>" sets the deadline <s> seconds after that clock's start;
+# "env" leaves the environment as the parent made it, which is the hook's way.
+_DRIVER = """
+import os, runpy, sys, time
+import mempalace.auto_query.runner
+
+deadline = sys.argv.pop(1)
+started = time.monotonic()
+if deadline.startswith("own:"):
+    os.environ["MEMPALACE_AQ_DEADLINE"] = repr(time.time() + float(deadline[4:]))
+try:
+    runpy.run_module("mempalace.auto_query", run_name="__main__", alter_sys=True)
+finally:
+    print("OWN_SECONDS: %.3f" % (time.monotonic() - started), file=sys.stderr)
+"""
+
+
+def _stderr_field(proc, name):
+    lines = [ln for ln in proc.stderr.splitlines() if ln.startswith(name + ": ")]
+    assert lines, f"no {name} line:\n" + proc.stderr[-400:]
+    return json.loads(lines[0][len(name) + 2 :])
 
 
 def _slow_start(tmp_path, seconds):
@@ -157,13 +189,14 @@ def _slow_start(tmp_path, seconds):
     return str(late)
 
 
-def _classify(daemon_url, deadline_s, tmp_path, slow_start_s=0):
+def _classify(daemon, tmp_path, own_deadline_s=None, hook_deadline_s=None, slow_start_s=0):
+    """Run the classifier; return (its own seconds, the finished process)."""
     pythonpath = [str(REPO)]
     if slow_start_s:
         pythonpath.insert(0, _slow_start(tmp_path, slow_start_s))
     env = dict(
         os.environ,
-        PALACE_DAEMON_URL=daemon_url,
+        PALACE_DAEMON_URL=daemon.url,
         PALACE_API_KEY="x",
         HOME=str(tmp_path),
         PYTHONPATH=os.pathsep.join(pythonpath),
@@ -172,14 +205,14 @@ def _classify(daemon_url, deadline_s, tmp_path, slow_start_s=0):
         AUTO_QUERY_MODE="balanced",
     )
     env.pop("MEMPALACE_AQ_DEADLINE", None)
-    if deadline_s is not None:
-        env["MEMPALACE_AQ_DEADLINE"] = repr(time.time() + deadline_s)
-    t0 = time.monotonic()
+    if hook_deadline_s is not None:
+        env["MEMPALACE_AQ_DEADLINE"] = repr(time.time() + hook_deadline_s)
     proc = subprocess.run(
         [
             sys.executable,
-            "-m",
-            "mempalace.auto_query",
+            "-c",
+            _DRIVER,
+            "env" if own_deadline_s is None else f"own:{own_deadline_s}",
             "--prompt",
             _PROMPT,
             "--wing",
@@ -195,7 +228,8 @@ def _classify(daemon_url, deadline_s, tmp_path, slow_start_s=0):
         text=True,
         timeout=30,
     )
-    return time.monotonic() - t0, proc
+    assert proc.returncode == 0, proc.stderr[-400:]
+    return _stderr_field(proc, "OWN_SECONDS"), proc
 
 
 @pytest.mark.parametrize("slow_start_s", [0, 3.0], ids=["prompt-start", "slow-start"])
@@ -203,15 +237,24 @@ def test_the_classifier_finishes_by_the_deadline_with_a_receipt(
     hanging_daemon, tmp_path, slow_start_s
 ):
     """The bound is on the classifier, so a loaded host's slow start is not in it."""
-    elapsed, proc = _classify(hanging_daemon, 2.0, tmp_path, slow_start_s)
-    assert proc.returncode == 0, proc.stderr[-400:]
+    elapsed, proc = _classify(
+        hanging_daemon, tmp_path, own_deadline_s=2.0, slow_start_s=slow_start_s
+    )
     assert elapsed < 3.0, f"took {elapsed:.1f}s against a 2.0s deadline"
-    receipt = [ln for ln in proc.stderr.splitlines() if ln.startswith("RECEIPT: ")]
-    assert receipt, "a degraded run must still say what happened:\n" + proc.stderr[-400:]
-    assert json.loads(receipt[0][len("RECEIPT: ") :]).get("error"), receipt[0]
+    assert _stderr_field(proc, "RECEIPT").get("error"), "a degraded run must say what happened"
+
+
+def test_a_start_that_outlives_the_hook_deadline_calls_nothing_and_leaves_a_receipt(
+    hanging_daemon, tmp_path
+):
+    """The hook sets its deadline before the spawn, so a slow start can spend it all."""
+    _, proc = _classify(hanging_daemon, tmp_path, hook_deadline_s=1.0, slow_start_s=1.5)
+    assert hanging_daemon.calls == []
+    assert _stderr_field(proc, "RECEIPT").get("error"), "a degraded run must say what happened"
 
 
 def test_without_a_deadline_the_classifier_waits_out_the_hang(hanging_daemon, tmp_path):
     """Positive control: the same hang, no deadline, outlives a 4 s hook budget."""
-    elapsed, _ = _classify(hanging_daemon, None, tmp_path)
+    elapsed, _ = _classify(hanging_daemon, tmp_path)
+    assert hanging_daemon.calls, "precondition: the classifier did call the daemon"
     assert elapsed > 4.0, f"precondition: the hang must outlast the hook budget ({elapsed:.1f}s)"

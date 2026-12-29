@@ -1,0 +1,21 @@
+seq: 277
+id: auto-query-deadline-test-own-clock
+date: '2026-12-29'
+bucket: Fixed
+commit: HEAD
+area: Auto-query
+summary: the auto-query deadline test times the classifier by the child's own clock, so a loaded host's slow interpreter start no longer fails it
+body: |
+  The end-to-end deadline test bounded the classifier at 3.0 s (a 2.0 s
+  deadline plus 1.0 s slack) by the parent's clock. That clock also counts
+  starting the interpreter and importing the package, which the deadline
+  code cannot shorten. On a host at load 11.5 it read 3.017 s and failed.
+
+  The test now runs the same entry point through a small driver that starts
+  its clock, and the deadline, once the imports are done. The bound is
+  unchanged. A second test covers the hook's own case, a deadline that a
+  slow start has already spent: the classifier makes no daemon call and
+  still prints its receipt. No product code changes.
+tests: '1 new, 1 now parametrized (a simulated 3 s interpreter start failed the old measurement at 3.4 s and passes the new one)'
+files:
+- tests/test_auto_query_deadline.py
