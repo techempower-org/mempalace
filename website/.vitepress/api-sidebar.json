@@ -60,6 +60,10 @@
         "link": "/reference/python-api/compact_recovery"
       },
       {
+        "text": "mempalace.compressed_source",
+        "link": "/reference/python-api/compressed_source"
+      },
+      {
         "text": "mempalace.config",
         "link": "/reference/python-api/config"
       },
@@ -394,6 +398,10 @@
       {
         "text": "mempalace.rrf",
         "link": "/reference/python-api/rrf"
+      },
+      {
+        "text": "mempalace.rule_candidates",
+        "link": "/reference/python-api/rule_candidates"
       },
       {
         "text": "mempalace.searcher",
