@@ -2,7 +2,7 @@ seq: 266
 id: rule-candidates
 date: '2026-11-23'
 bucket: Added
-commit: HEAD
+commit: b0f902e
 area: Mining
 summary: The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them
 body: |
@@ -35,7 +35,7 @@ body: |
   without those words is missed. It is not filtered by wing, so a consumer that
   sends it to a cloud model must apply the knowledge-graph runner's skip wings
   and private path prefixes itself.
-tests: '56 (tests/test_rule_candidates.py)'
+tests: 56 (tests/test_rule_candidates.py)
 fork_pr: 658
 files:
 - mempalace/rule_candidates.py
