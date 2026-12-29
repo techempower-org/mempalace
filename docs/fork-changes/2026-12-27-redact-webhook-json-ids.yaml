@@ -2,7 +2,7 @@ seq: 260
 id: redact-webhook-json-ids
 date: '2026-12-27'
 bucket: Fixed
-commit: HEAD
+commit: 70e4c5f
 area: Security
 summary: webhook ids inside JSON are redacted at any depth up to the caps; the text beside them is kept
 body: |
@@ -30,8 +30,8 @@ body: |
 
   Text that is not valid JSON, is longer than 4,194,304 characters or nests
   past 64 levels goes through the text rules as before.
-fork_pr: 730
 tests: test_redact.py (23 test items red first)
+fork_pr: 730
 files:
 - mempalace/redact.py
 - tests/test_redact.py

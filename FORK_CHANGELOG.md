@@ -18,7 +18,94 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-28]
+
+
+### Added
+
+
+- **A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend** ([`8cba5c5`](https://github.com/techempower-org/mempalace/commit/8cba5c5))
+  tool_diary_write keeps an AAAK-shaped entry verbatim in the aaak_source
+  metadata value, beside the expanded document. That value is the whole entry,
+  so it must be redacted as the document is. The new
+  tests/test_diary_metadata_redaction_postgres.py writes such an entry through
+  tool_diary_write on a postgres collection, with a vault hash list holding a
+  value built at run time, on the one-row path and on the chunked path, and
+  reads every stored row back from the table itself: neither a document nor
+  any metadata value holds the value, and the placeholder is in aaak_source.
+  A control takes the value off the list and sees it stored, so the green
+  comes from the vault-hash pass. Dropping the boundary's metadata redaction,
+  the per-value redaction, or the hash pass each turns it red. It runs in
+  CI's test-postgres job (added to its file list) and wherever
+  TEST_POSTGRES_DSN names a throwaway database; it skips elsewhere.
+
+
+### Fixed
+
+
+- **The postgres source manifest records no row for a path the write boundary rewrites** ([`734771d`](https://github.com/techempower-org/mempalace/commit/734771d))
+  The convos miner's source manifest (`<table>_source_manifest`, postgres
+  only) is a side table that takes no write through the redacting boundary,
+  so it stored a session path exactly as given, where the same path in a
+  drawer's metadata is stored in its rewritten form (a vault-listed value or
+  a PIN cue in a directory name). `PostgresCollection.manifest_put` now
+  records no row for a path the boundary rewrites, and clears one an earlier
+  write left. Keying the row by the rewritten form instead would let two paths
+  that rewrite alike share one row, so one could be taken as mined; with no
+  row the next mine checks the file's drawers, as a mine without a manifest
+  does on every backend.
+
+  Tests: `tests/test_mine_redaction_postgres.py` runs `mempalace mine` as the
+  palace daemon's child does (`--mode convos` on one session file and on its
+  directory, `--mode projects`), with a vault hash list holding a value built
+  at run time in the transcript text and on the source path, then reads every
+  row of every table in a database of its own: none holds the value. A
+  control with the value off the list sees it stored. A plain path keeps its
+  manifest row; a second mine of the same session keeps every drawer as it
+  was. The file joins the test-postgres job's list in ci.yml.
+
+
+- **a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement** ([`52697e4`](https://github.com/techempower-org/mempalace/commit/52697e4))
+  psycopg's QueryCanceled (a statement_timeout or a cancel, SQLSTATE 57014)
+  and LockNotAvailable (a lock_timeout, 55P03) subclass OperationalError,
+  the class a dead socket raises too. Both reconnect paths took them for a
+  dead connection. The drawers backend dropped a healthy connection and
+  ran the statement that had just timed out a second time on a fresh one.
+  The AGE knowledge graph did the same to its cypher, so each KG statement
+  timeout cost two. They are now told apart by SQLSTATE: a cancelled
+  statement raises on the same connection (the KG rolls back first), and
+  a dead socket still reconnects once.
+
+  *Tests:* tests/test_postgres_reconnect.py, tests/test_kg_age_reconnect.py
+  *Files:* `mempalace/backends/postgres.py`, `mempalace/knowledge_graph_age.py`
+
+
 ## [2026-12-27]
+
+
+### Changed
+
+
+- **the project miner opens each file relative to a verified root directory fd** ([`9d8b3c2`](https://github.com/techempower-org/mempalace/commit/9d8b3c2))
+  `miner._read_text_no_follow` opens the mine root once as a directory, then
+  each directory below it from its parent's fd with `O_NOFOLLOW |
+  O_DIRECTORY`, then the file from the last one with `O_NOFOLLOW`, as
+  before. Every name on the path must be a plain directory or file under
+  the root when it is opened; otherwise the file is not read, as a file
+  that is itself a link already was not.
+
+  Nothing the scan finds changes: `scan_project` walks without following
+  links and skips a file that is one. A root named through a link still
+  reads its files, and a path given under the root as named or as resolved
+  is found under either. Where `open` takes no `dir_fd` (Windows) the file
+  is opened by its path, as before.
+
+  Tests: `tests/test_read_relative_to_root_fd.py`. Two fakes of `os.open` in
+  `tests/test_non_regular_file_guards.py` now also see the open by name
+  relative to a directory fd, and let the directory opens through.
+
+  The parallel prepare path relies on #839, which reads each file through
+  this same reader; a mine case at one and two workers holds both paths to it.
 
 
 ### Fixed
@@ -190,6 +277,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* test_redact_credential_id_keys.py (156 of 188 fail on main)
   *Files:* `mempalace/redact.py`, `tests/test_redact_credential_id_keys.py`
+
+
+- **webhook ids inside JSON are redacted at any depth up to the caps; the text beside them is kept** ([`70e4c5f`](https://github.com/techempower-org/mempalace/commit/70e4c5f))
+  The webhook text rules (#692) read a JSON value only as far as its first
+  bracket, quote or escape, so an id in a list, an object or JSON stored in a
+  string stayed. A line, or a whole document, that parses as JSON is now
+  walked, and every key, string and number under a webhook key is replaced:
+
+  - in JSON inside a string, up to 4 levels deep, also when the label is
+    spelled with `\u` escapes that are themselves escaped;
+  - beside a byte array, whose placeholder would break the JSON: the walk runs
+    before the passes that write placeholders.
+
+  Only the id itself is replaced; the text beside it stays byte-identical,
+  whitespace and escapes too. An earlier form of this change wrote the whole
+  line back with its escapes spelled out and then ran every pass a second
+  time. That second round is gone.
+
+  Not caught: a credential pattern, configured or built-in, does not match a
+  secret that a JSON escape splits. `ghp_\u0041b1C2...` (a GitHub key) and,
+  with `acme_[0-9]{8}` configured, `acme_\u00312345678` stay as written,
+  beside a webhook id or not, as on main. The earlier form caught them beside
+  a webhook id. Two rules still apply: a piece of the secret long enough for
+  the token rule is redacted, and the PIN rule reads escaped letters.
+
+  Text that is not valid JSON, is longer than 4,194,304 characters or nests
+  past 64 levels goes through the text rules as before.
+
+  *Tests:* test_redact.py (23 test items red first)
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`, `website/reference/python-api/redact.md`
 
 
 - **a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3** ([`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1))
@@ -990,7 +1107,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
-- **The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity** (`HEAD` — pending resolution)
+- **The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity** ([`e2f4c84`](https://github.com/techempower-org/mempalace/commit/e2f4c84))
   A transcript retention job may compress a fully mined session file and
   delete the original. The convo miner and mine_sessions now read
   <session>.jsonl.zst in its place: source_file is recorded as the .jsonl
@@ -1340,6 +1457,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **short all-digit vault values are context-only; typed metadata skips the vault-hash pass** ([`41e097a`](https://github.com/techempower-org/mempalace/commit/41e097a))
+  A 6-digit vault value equalled the microsecond fraction of drawer timestamps,
+  so the vault-hash pass turned filed_at and last_modified values into
+  "...T08:15:06.[redacted vault listed]", which is no longer a timestamp.
+  - vault_hashes: a login password or hidden field of 6 to 8 ASCII digits (a
+    shorter value is never listed) is listed context-only ("c <hex>"), taken in
+    document text only right after a credential cue, and in metadata anywhere
+    under a credential-named key.
+    Below 9 digits an exact match with an unrelated digit run (a timestamp's
+    fraction, a date, a count) is too likely over a whole palace. Card numbers,
+    identity numbers, TOTP seeds and note tokens keep their kind at any length.
+  - redact: a top-level metadata value that is wholly an ISO 8601 date-time
+    (every field in range, under any key that does not name a credential, since
+    credential keys are judged before the typed-value rule) or a content_hash
+    list of sha256 digests skips only the vault-hash pass; every other pass
+    still runs on it. A value with anything more than that shape goes through every pass. The
+    content_hash exemption is by key as well as by shape: a listed 64-hex
+    value under content_hash is kept (a system-written digest field). So is
+    one under source_key, which was kept whole before this change. Under any
+    other key it is redacted.
+  - A metadata key that names a credential (password, pin, secret, token and
+    also passcode, pinCode, otp, totp, cvv, pins, passwords, mypin,
+    authorization, bearer) cues its whole
+    value, at any depth. The key is judged in linear time at any length.
+  - A short digit password in document text is taken after the cues main's
+    strong hash took it by: "sshpass -p", "curl -u user:", "login user /", "the
+    pin was:", "the password for X is", a separator after the cue word ("->",
+    "=>", "-", "|", "(") and "unlock/door/access code"; and before one: "echo
+    value | sudo -S", also with options and their arguments before the -S. The
+    labels otp, totp, passcode and passwords cue a value in text too. Not
+    taken, named: a value with no cue at all, and a value glued to its flag
+    ("sshpass -pVALUE").
+  - collision_scan: a file whose path was stored redacted under the earlier list
+    is mined again after a rebuild, not refused as another file. The row's
+    source_key decides; a row without one must fit the path around its
+    placeholders.
+
+  *Tests:* 31 new test functions in test_redact_vault_hashes.py, among them test_a_short_digit_password_is_listed_context_only, test_a_value_that_only_looks_typed_still_goes_through_the_pass, test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted and test_a_credential_key_is_judged_before_the_typed_value_rule; 4 in test_collision_scan.py for rows a collection returns unasked or with no metadata
+  *Files:* `mempalace/collision_scan.py`, `mempalace/redact.py`, `mempalace/vault_hashes.py`, `tests/test_collision_scan.py`, `tests/test_redact_vault_hashes.py`, `website/reference/python-api/redact.md`, `website/reference/python-api/vault_hashes.md`
 
 
 - **backfill-age: an interrupt raised while reading the error still gives the fallback line** ([`3882d06`](https://github.com/techempower-org/mempalace/commit/3882d06))
@@ -1852,6 +2010,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Added
+
+
+- **The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them** ([`b0f902e`](https://github.com/techempower-org/mempalace/commit/b0f902e))
+  A rule said once in a session ("we should use the good dragon voices") sat
+  in the palace verbatim with no memory, no CLAUDE.md line and no hook, and a
+  lane in another project broke it (#584). Now every line of the user's
+  messages that reads as a standing rule (always / never / every / "we should
+  use" / "standing rule" / "from now on" / "I thought we") is appended,
+  with the id of the newly filed drawer holding it, to
+  `~/.mempalace/rule_candidates/rule-candidates-YYYY-MM-DD.md`
+  (`MEMPALACE_RULE_CANDIDATES_DIR`; `MEMPALACE_RULE_CANDIDATES=0` turns it off).
+  A line whose words cover an existing memory's `name:` slug
+  (`MEMPALACE_RULE_MEMORY_GLOB`, default `~/.claude/projects/*/memory/*.md`) is
+  dropped, and a line already listed on an earlier day is not listed again.
+  Subagent transcripts and harness-injected turns are skipped, compaction
+  summaries and skill or command bodies too: the palace keeps those as before,
+  but their record says the harness wrote them. The check runs on
+  the user's messages as `normalize.collect_user_messages` gathers them, not on
+  the rendered chunk text: the transcript marks only a message's first line with
+  `>`, so a rule on its third line would otherwise be missed and an assistant
+  blockquote taken for the user's. The flagging never fails a mine.
+  The list holds no more than the shared palace does: a line is written as its
+  drawer stores it, with secrets redacted, a line with any part in a private
+  drawer is not listed, and the files are readable by their owner only, also
+  when they or their directory existed with wider modes. A line
+  the chunker cut is found in the file's joined chunks, so it is listed under a
+  drawer that does hold part of it.
+  `mempalace rules --since YYYY-MM-DD` prints the lists.
+  The list is a prompt for a review, not a capture of the rules: a rule phrased
+  without those words is missed. It is not filtered by wing, so a consumer that
+  sends it to a cloud model must apply the knowledge-graph runner's skip wings
+  and private path prefixes itself.
+
+  *Tests:* 56 (tests/test_rule_candidates.py)
+  *Files:* `mempalace/rule_candidates.py`, `mempalace/normalize.py`, `mempalace/jsonl_checkpoint.py`, `mempalace/convo_miner.py`, `mempalace/cli/parser.py`, `mempalace/cli/cmd_serve.py`, `tests/test_rule_candidates.py`
 
 
 - **the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where** ([`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d))
