@@ -2,7 +2,7 @@ seq: 270
 id: read-relative-to-root-fd
 date: '2026-12-27'
 bucket: Changed
-commit: HEAD
+commit: 9d8b3c2
 area: Reliability
 summary: the project miner opens each file relative to a verified root directory fd
 body: |
