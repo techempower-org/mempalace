@@ -2,7 +2,7 @@ seq: 253
 id: vault-hash-short-digits-typed-metadata
 date: '2026-12-17'
 bucket: Fixed
-commit: HEAD
+commit: 41e097a
 area: Privacy
 summary: short all-digit vault values are context-only; typed metadata skips the vault-hash pass
 body: |
@@ -41,13 +41,7 @@ body: |
     is mined again after a rebuild, not refused as another file. The row's
     source_key decides; a row without one must fit the path around its
     placeholders.
-tests: >-
-  31 new test functions in test_redact_vault_hashes.py, among them
-  test_a_short_digit_password_is_listed_context_only,
-  test_a_value_that_only_looks_typed_still_goes_through_the_pass,
-  test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted and
-  test_a_credential_key_is_judged_before_the_typed_value_rule; 4 in
-  test_collision_scan.py for rows a collection returns unasked or with no metadata
+tests: 31 new test functions in test_redact_vault_hashes.py, among them test_a_short_digit_password_is_listed_context_only, test_a_value_that_only_looks_typed_still_goes_through_the_pass, test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted and test_a_credential_key_is_judged_before_the_typed_value_rule; 4 in test_collision_scan.py for rows a collection returns unasked or with no metadata
 files:
 - mempalace/collision_scan.py
 - mempalace/redact.py
