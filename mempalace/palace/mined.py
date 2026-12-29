@@ -213,6 +213,9 @@ def file_already_mined(
     ``add_drawer()`` call with no partial-batch risk) is trusted on its own,
     exactly as before.
     """
+    # The file that holds source_file now: a transcript moved to <session>.jsonl.zst keeps its .jsonl identity.
+    from ..compressed_source import source_mtime as _source_mtime
+
     try:
         # Under the additive-mining model, a single ``source_file`` can have
         # multiple ``parent_drawer_id`` groups in the palace — one per
@@ -231,8 +234,8 @@ def file_already_mined(
         if manifest_mtime is not None:
             if not check_mtime:
                 return True
-            return abs(manifest_mtime - os.path.getmtime(source_file)) < 0.001
-        current_mtime = os.path.getmtime(source_file) if check_mtime else None
+            return abs(manifest_mtime - _source_mtime(source_file)) < 0.001
+        current_mtime = _source_mtime(source_file) if check_mtime else None
         offset = 0
         # Tracks, per matching stored_mtime group, how many drawers have
         # been seen so far toward that group's own chunk_total (#21).
