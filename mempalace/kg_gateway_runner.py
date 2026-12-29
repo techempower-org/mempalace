@@ -1080,6 +1080,24 @@ class PgStore:
         row = await self._exec(_COMPLETE_SQL, (triples, error, drawer_id, self.worker_id), "one")
         return row is not None
 
+    async def mark_empty(self, drawer_id: str, error: str) -> bool:
+        """:meth:`mark_done` for a drawer whose text is now blank: the edges extracted from its earlier text go in
+        the same transaction, and stay when the claim was no longer ours."""
+        async with self.pool.conn() as conn:
+            try:
+                async with conn.cursor() as cur:
+                    await self.kw.delete_drawer_edges(cur, drawer_id)
+                    await cur.execute(_COMPLETE_SQL, (0, error, drawer_id, self.worker_id))
+                    row = await cur.fetchone()
+            except BaseException:
+                await _quiet_rollback(conn)
+                raise
+            if row is None:
+                await conn.rollback()
+                return False
+            await conn.commit()
+            return True
+
     async def still_claimed(self, drawer_id: str) -> bool:
         row = await self._exec(
             "SELECT 1 FROM mempalace_kg_extraction_queue "
@@ -1446,9 +1464,13 @@ class Runner:
         fp = fingerprint(row.drawer_id)
         self.gate.check_stop()
         doc, meta, wing = await self.store.fetch(row.drawer_id)
-        if doc is None or not doc.strip():
+        if doc is None:
             await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "empty_or_missing")
             self._done(fp, "empty")
+            return
+        if not doc.strip():
+            done = await self.store.mark_empty(row.drawer_id, ERROR_PREFIX + "empty_or_missing")
+            self._done(fp, "empty" if done else "claim_lost")
             return
         why = exclusion(doc, meta, wing or row.wing, self.cfg)
         if why:

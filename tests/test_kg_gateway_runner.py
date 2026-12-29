@@ -154,6 +154,9 @@ class FakeStore:
         self.done[drawer_id] = (triples, error)
         return True
 
+    async def mark_empty(self, drawer_id, error):
+        return await self.mark_done(drawer_id, 0, error)
+
     async def still_claimed(self, drawer_id):
         if drawer_id in self.lost_before_write:
             self.lost_before_write.discard(drawer_id)

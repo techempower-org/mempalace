@@ -106,6 +106,10 @@ except ValueError:
     )
     CLAIM_LEASE_SECONDS = DEFAULT_CLAIM_LEASE_SECONDS
 
+# The ``error`` of a row completed after a model call that gave nothing to go by: its edges, if it has any, are of the
+# drawer's earlier text. Completed, not left open: with the model down, open rows would be claimed again without end.
+NO_ANSWER = "no usable model reply; earlier edges kept"
+
 AGE_GRAPH_NAME = "mempalace_kg"
 # Same dollar-quote tag KnowledgeGraphAGE uses for its synchronous writes.
 # Kept in sync so adversarial-value checks in ``_cypher_literal`` apply
@@ -286,9 +290,9 @@ def _derive_valid_from(metadata: Optional[dict]) -> Optional[str]:
 
 
 async def _mark_completed_async(
-    conn, drawer_id: str, triple_count: int, queued_at: Any = None
+    conn, drawer_id: str, triple_count: int, queued_at: Any = None, error: Optional[str] = None
 ) -> None:
-    """Complete the row. With ``queued_at``, only while it is still queued as of then: a row a re-mine queued again
+    """Complete the row, with the ``error`` it ended with if any. With ``queued_at``, only while it is still queued as of then: a row a re-mine queued again
     since is left open, to be extracted from its new text."""
     async with conn.cursor() as cur:
         await cur.execute(
@@ -296,10 +300,10 @@ async def _mark_completed_async(
             UPDATE mempalace_kg_extraction_queue
             SET completed_at = NOW(),
                 triples_extracted = %s,
-                error = NULL
+                error = %s
             WHERE drawer_id = %s AND queued_at = COALESCE(%s::timestamptz, queued_at)
             """,
-            (triple_count, drawer_id, queued_at),
+            (triple_count, error, drawer_id, queued_at),
         )
     await conn.commit()
 
@@ -551,9 +555,18 @@ _CONTEXT = """ag_catalog.agtype_access_operator(VARIADIC ARRAY[properties, '"con
 _SOURCE = _CONTEXT.replace('"context"', '"source"')
 CONTEXT_INDEX = "idx_relation_context"
 CONTEXT_INDEX_SQL = (
-    f"CREATE INDEX IF NOT EXISTS {CONTEXT_INDEX} ON {_RELATION_TABLE} (({_CONTEXT}))"
+    f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {CONTEXT_INDEX} ON {_RELATION_TABLE} (({_CONTEXT}))"
 )
-_INDEX_LOCK_TIMEOUT = "2s"
+_DROP_CONTEXT_INDEX_SQL = f'DROP INDEX CONCURRENTLY IF EXISTS "{AGE_GRAPH_NAME}"."{CONTEXT_INDEX}"'
+# (the table is there, the index is valid; None: no index)
+_CONTEXT_INDEX_STATE_SQL = (
+    "SELECT to_regclass(%s) IS NOT NULL, (SELECT i.indisvalid FROM pg_index i "
+    "JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = %s AND c.relname = %s)"
+)
+CONTEXT_INDEX_LOCK = "mempalace.kg.idx_relation_context"
+# How long the build waits for transactions older than itself. Writers do not queue behind it meanwhile.
+_INDEX_LOCK_TIMEOUT = "60s"
 
 # Plain SQL on AGE's label table, as KnowledgeGraphAGE._delete_drawer_mentions does: a Cypher MATCH on an edge property
 # reads every edge of the graph.
@@ -577,41 +590,60 @@ async def delete_drawer_edges(cur: Any, drawer_id: str) -> None:
         await cur.execute(DELETE_DRAWER_EDGES_SQL, drawer_edge_params(drawer_id))
 
 
+async def _context_index_state(cur: Any) -> tuple:
+    await cur.execute(_CONTEXT_INDEX_STATE_SQL, (_RELATION_TABLE, AGE_GRAPH_NAME, CONTEXT_INDEX))
+    return await cur.fetchone()
+
+
+async def _build_context_index(cur: Any) -> bool:
+    """Build the index on an autocommit connection of its own (CONCURRENTLY runs in no transaction). False when
+    another process is building it: that index is invalid until it is done, and must not be taken for a leftover."""
+    await cur.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (CONTEXT_INDEX_LOCK,))
+    if (await cur.fetchone())[0] is not True:
+        return False
+    await cur.execute(f"SET lock_timeout = '{_INDEX_LOCK_TIMEOUT}'")
+    await cur.execute("SET statement_timeout = 0")
+    table, valid = await _context_index_state(cur)  # again, now that no one else changes it
+    if not table:
+        await cur.execute("SELECT ag_catalog.create_elabel(%s, 'RELATION')", (AGE_GRAPH_NAME,))
+    if valid is False:  # what a build that was cut off leaves; IF NOT EXISTS would keep it
+        await cur.execute(_DROP_CONTEXT_INDEX_SQL)
+    await cur.execute(CONTEXT_INDEX_SQL)
+    return True
+
+
 async def ensure_context_index(pool: Any) -> bool:
     """Install the index :func:`delete_drawer_edges` finds its rows by; True when it is there. The deletes are right
     without it, but each then reads the whole RELATION table, so a failure is a warning and never stops the worker.
-    The build waits at most ``_INDEX_LOCK_TIMEOUT`` for the table: it must not queue writers behind itself (#556)."""
+
+    Built CONCURRENTLY: a plain CREATE INDEX blocks every write of an edge until it is done, and queues them behind
+    itself while it waits (#556). The start waits for the build, and at most ``_INDEX_LOCK_TIMEOUT`` for each older
+    transaction; a build cut off there leaves an invalid index, which the next start drops and builds again."""
+    why = "another process is building it"
     try:
         async with pool.conn() as conn:
-            try:
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        "SELECT to_regclass(%s) IS NOT NULL, EXISTS (SELECT 1 FROM pg_index i "
-                        "JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
-                        "WHERE n.nspname = %s AND c.relname = %s AND i.indisvalid)",
-                        (_RELATION_TABLE, AGE_GRAPH_NAME, CONTEXT_INDEX),
-                    )
-                    row = await cur.fetchone()
-                    table, index = row
-                    if not index:
-                        await cur.execute(f"SET LOCAL lock_timeout = '{_INDEX_LOCK_TIMEOUT}'")
-                        if not table:
-                            await cur.execute(
-                                "SELECT ag_catalog.create_elabel(%s, 'RELATION')", (AGE_GRAPH_NAME,)
-                            )
-                        await cur.execute(CONTEXT_INDEX_SQL)
-            except BaseException:
-                await conn.rollback()
-                raise
+            async with conn.cursor() as cur:
+                _table, valid = await _context_index_state(cur)
             await conn.commit()
-        return True
+            if valid:
+                return True
+            try:
+                await conn.set_autocommit(True)
+                async with conn.cursor() as cur:
+                    if await _build_context_index(cur):
+                        return True
+            finally:
+                await (
+                    conn.close()
+                )  # the advisory lock and the timeouts go with it; the pool opens another
     except Exception as e:  # noqa: BLE001 — class name only: the gateway runner's logs carry no more
-        logger.warning(
-            "index %s not installed (%s): each drawer's old edges are found by a full scan of RELATION",
-            CONTEXT_INDEX,
-            type(e).__name__,
-        )
-        return False
+        why = type(e).__name__
+    logger.warning(
+        "index %s not installed (%s): each drawer's old edges are found by a full scan of RELATION",
+        CONTEXT_INDEX,
+        why,
+    )
+    return False
 
 
 # ── KG write façade ──────────────────────────────────────────────────
@@ -932,7 +964,8 @@ async def _process_one(
 
     The drawer's earlier edges are deleted right before the new ones are
     written, so a re-mine with changed text replaces them. A failed model
-    call (``None``) keeps them. A crash in between leaves the row
+    call (``None``) keeps them: the row is completed with ``NO_ANSWER`` as
+    its error, and the next re-mine extracts it again. A crash in between leaves the row
     unfinished: its next claim deletes and writes again. A drawer queued
     again while the call was out is left to its new claim, unwritten.
     """
@@ -942,6 +975,8 @@ async def _process_one(
                 conn, drawer.drawer_id
             )
         if not text:
+            if text is not None:  # there, but emptied: its old facts go too
+                await kg.delete_drawer_edges(drawer.drawer_id)
             async with pool.conn() as conn:
                 await _mark_completed_async(conn, drawer.drawer_id, 0, drawer.queued_at)
             stats.drawers_processed += 1
@@ -1003,7 +1038,13 @@ async def _process_one(
                 )
 
         async with pool.conn() as conn:
-            await _mark_completed_async(conn, drawer.drawer_id, len(triples), drawer.queued_at)
+            await _mark_completed_async(
+                conn,
+                drawer.drawer_id,
+                len(triples),
+                drawer.queued_at,
+                error=NO_ANSWER if extracted is None else None,
+            )
         stats.drawers_processed += 1
         stats.triples_written += len(triples)
     except Exception as e:  # noqa: BLE001

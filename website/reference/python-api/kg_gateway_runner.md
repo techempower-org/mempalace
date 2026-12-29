@@ -446,6 +446,15 @@ async def mark_done(self, drawer_id: str, triples: int, error: Optional[str]) ->
 True when this claim was still ours and is now complete; False when a re-mine re-queued
 the row (the upsert clears ``worker_id``) or another worker owns it.
 
+#### `mark_empty`
+
+```python
+async def mark_empty(self, drawer_id: str, error: str) -> bool
+```
+
+:meth:`mark_done` for a drawer whose text is now blank: the edges extracted from its earlier text go in
+the same transaction, and stay when the claim was no longer ours.
+
 #### `still_claimed`
 
 ```python

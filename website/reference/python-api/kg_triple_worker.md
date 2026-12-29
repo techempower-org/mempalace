@@ -67,7 +67,10 @@ async def ensure_context_index(pool: Any) -> bool
 
 Install the index :func:`delete_drawer_edges` finds its rows by; True when it is there. The deletes are right
 without it, but each then reads the whole RELATION table, so a failure is a warning and never stops the worker.
-The build waits at most ``_INDEX_LOCK_TIMEOUT`` for the table: it must not queue writers behind itself (#556).
+
+Built CONCURRENTLY: a plain CREATE INDEX blocks every write of an edge until it is done, and queues them behind
+itself while it waits (#556). The start waits for the build, and at most ``_INDEX_LOCK_TIMEOUT`` for each older
+transaction; a build cut off there leaves an invalid index, which the next start drops and builds again.
 
 ### `run_worker`
 

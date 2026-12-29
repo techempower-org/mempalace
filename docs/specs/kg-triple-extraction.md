@@ -276,16 +276,13 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    they write the new ones. Deleted, not closed with `valid_to`: the text changed, which says nothing
    about when a fact ended, and a live session's drawer is re-mined many times, each a further set of
    closed edges. A failed model call keeps the old edges. The delete finds its rows through
-   `idx_relation_context`, which either worker installs when it starts. On a large graph, build it first
-   without blocking writers:
+   `idx_relation_context`, which either worker builds when it starts, with `CREATE INDEX CONCURRENTLY`:
+   edges are written meanwhile, and that start waits for the build. An invalid index left by a build
+   that was cut off is dropped and built again at the next start.
 
-   ```sql
-   LOAD 'age'; SET search_path = ag_catalog, "$user", public;
-   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_relation_context ON mempalace_kg."RELATION"
-     ((agtype_access_operator(VARIADIC ARRAY[properties, '"context"'::agtype])));
-   ```
-
-   Edges appended before this change stay until their drawer is next re-mined with changed text.
+   Edges appended before this change stay until their drawer is next re-mined with changed text. An edge
+   with no `context` at all is never matched, so it stays: its `source` alone does not say that an
+   extractor wrote it.
 
 ## Success criteria
 

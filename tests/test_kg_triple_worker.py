@@ -233,13 +233,13 @@ class _FakeCursor:
             return
         # Mark completed
         if "SET completed_at = NOW()" in s and "triples_extracted" in s:
-            triples_count, drawer_id, queued_at = params
+            triples_count, error, drawer_id, queued_at = params
             with db.lock:
                 row = db.queue.get(drawer_id)
                 if row and queued_at in (None, row.queued_at):
                     row.completed_at = db.now()
                     row.triples_extracted = triples_count
-                    row.error = None
+                    row.error = error
             self._results = []
             return
         # Mark error
@@ -1414,11 +1414,11 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
 
     orig_mark = kw._mark_completed_async
 
-    async def observing_mark(conn, drawer_id, triple_count, queued_at=None):
+    async def observing_mark(conn, drawer_id, triple_count, queued_at=None, error=None):
         sem = sem_box.get("sem")
         held = 1 - sem._value if sem else -1
         observed_held.append(("mark_completed", held))
-        await orig_mark(conn, drawer_id, triple_count, queued_at)
+        await orig_mark(conn, drawer_id, triple_count, queued_at, error)
 
     orig_extract = kw._extract_under_sem
 
