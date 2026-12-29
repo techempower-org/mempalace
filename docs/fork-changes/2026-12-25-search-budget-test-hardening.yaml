@@ -1,10 +1,10 @@
-seq: 249
+seq: 274
 id: search-budget-test-hardening
 date: '2026-12-25'
 bucket: Fixed
 commit: HEAD
 area: CLI
-summary: search --budget-ms help names the budget as per hybrid request; its stand-in daemon test is stricter
+summary: search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter
 body: |
   The `search --budget-ms` help now says the budget is per hybrid request, not a
   deadline for the whole command: `--mode auto` spends time on the fast route
