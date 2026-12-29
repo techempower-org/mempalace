@@ -3,6 +3,7 @@ id: redact-hash-pass-after-placeholders
 date: '2026-12-29'
 bucket: Fixed
 commit: HEAD
+fork_pr: 854
 area: Redaction
 summary: redact() takes a context-only vault word on its first call, after a later pass shortens a long value before it
 body: |
