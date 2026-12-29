@@ -102,20 +102,16 @@ def tool_diary_write(
         filed = _diary_rows_filed(
             col, planned + [i for i in (entry_id, f"{entry_id}_chunk_000000") if i not in planned]
         )
-        if any(sha != entry_sha for sha in filed.values()):
-            logger.warning(
-                "Diary entry refused: idempotency key of %s already names a different entry",
-                entry_id,
-            )
-            return {
-                "success": False,
-                "entry_id": entry_id,
-                "error": (
-                    f"idempotency_key already names a different entry in wing {wing!r} ({entry_id}); "
-                    "nothing written: send this entry under a key of its own"
-                ),
-                "warnings": warnings,
-            }
+        if any(m.get("idempotency_entry_sha256") != entry_sha for m in filed.values()):
+            return _diary_key_refusal(entry_id, wing, warnings)
+        # The same entry in another chunk layout (chunk_size changed between the write and its replay): a row
+        # outside the planned ids, or a chunk of another split (CodeRabbit 5081337382 on #843). Filing the missing
+        # rows would put a second copy beside it, or mix two splits: refused, named, nothing written.
+        if any(
+            rid not in planned or (len(planned) > 1 and m.get("split_total") != len(planned))
+            for rid, m in filed.items()
+        ):
+            return _diary_key_refusal(entry_id, wing, warnings, layout=True)
         filed_ids = set(filed) & set(planned)
         if len(filed_ids) == len(planned):
             logger.info(
@@ -189,6 +185,18 @@ def tool_diary_write(
                 documents=[embed_text],
                 metadatas=[{**base_metadata, "chunk_index": 0}],
             )
+            if idempotency_key:
+                # Two writers under one key can both pass the check above; the backend keeps the first row and
+                # skips the other (postgres: ON CONFLICT (id) DO NOTHING). So the row is read back: another
+                # entry's is the named refusal, not a success (CodeRabbit 5081337376 on #843).
+                landed = _diary_rows_filed(col, [entry_id])
+                if entry_id not in landed:
+                    raise RuntimeError(
+                        "Diary write was acknowledged but its row does not read back. "
+                        "The palace index may be stale; run reconnect or repair."
+                    )
+                if landed[entry_id].get("idempotency_entry_sha256") != entry_sha:
+                    return _diary_key_refusal(entry_id, wing, warnings)
             logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic}")
             for _w in warnings:
                 logger.warning("room taxonomy: %s (entry=%s)", _w, entry_id)
@@ -309,12 +317,29 @@ def _diary_row_ids(entry_id: str, entry: str, chunk_size: int) -> list:
 
 def _diary_rows_filed(col, row_ids: list) -> dict:
     """The rows of ``row_ids`` already filed, read by id (the primary key on postgres; no metadata index needed):
-    id -> the ``idempotency_entry_sha256`` it holds (None for a row without one, which matches no entry)."""
+    id -> its metadata (``{}`` for a row without any: its ``idempotency_entry_sha256`` is then None, which matches no
+    entry)."""
     got = col.get(ids=list(row_ids), include=["metadatas"])
     metas = _get_result_metadatas(got) or []
     return {
-        rid: (metas[i] or {}).get("idempotency_entry_sha256") if i < len(metas) else None
+        rid: dict(metas[i] or {}) if i < len(metas) else {}
         for i, rid in enumerate(_get_result_ids(got))
+    }
+
+
+def _diary_key_refusal(entry_id: str, wing: str, warnings: list, layout: bool = False) -> dict:
+    """The named refusal of a keyed write whose key already names something else: another entry, or (``layout``)
+    this entry filed in another chunk layout. Nothing is written; the caller keeps the entry."""
+    what = "this entry in another chunk layout" if layout else "a different entry"
+    logger.warning("Diary entry refused: idempotency key of %s already names %s", entry_id, what)
+    return {
+        "success": False,
+        "entry_id": entry_id,
+        "error": (
+            f"idempotency_key already names {what} in wing {wing!r} ({entry_id}); "
+            "nothing written: send this entry under a key of its own"
+        ),
+        "warnings": warnings,
     }
 
 
