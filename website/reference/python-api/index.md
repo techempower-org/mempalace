@@ -23,6 +23,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.closet_llm`](./closet_llm) — closet_llm.py — Generate closets via a user-configured LLM for richer indexing.
 - [`mempalace.collision_scan`](./collision_scan) — Pre-mining defense against drawer_id collisions.
 - [`mempalace.compact_recovery`](./compact_recovery) — Re-inject what a compaction took away (techempower-org/mempalace#449).
+- [`mempalace.compressed_source`](./compressed_source) — Session transcripts compressed with zstd: ``&lt;session>.jsonl.zst``.
 - [`mempalace.config`](./config) — MemPalace configuration system.
 - [`mempalace.convo_miner`](./convo_miner) — convo_miner.py — Mine conversations into the palace.
 - [`mempalace.convo_scanner`](./convo_scanner) — convo_scanner.py — Parse Claude Code conversation directories into ProjectInfo.
@@ -59,6 +60,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.kg_canonical_vocab`](./kg_canonical_vocab) — Closed-vocabulary predicate mapping spike (issue #72).
 - [`mempalace.kg_canonical_writepass`](./kg_canonical_writepass) — Guarded post-extraction canonical-mapping write pass (issue #72, approach a).
 - [`mempalace.kg_delete_queue`](./kg_delete_queue) — Deferred AGE delete-through (#558, #610).
+- [`mempalace.kg_gateway_runner`](./kg_gateway_runner) — Paced, capped KG triple extraction through an OpenAI-compatible gateway.
 - [`mempalace.kg_llm_extractor`](./kg_llm_extractor) — LLM-based triple extractor for the async KG worker.
 - [`mempalace.kg_normalize`](./kg_normalize) — Normalize knowledge-graph predicates onto a closed vocabulary.
 - [`mempalace.kg_predicate_norm`](./kg_predicate_norm) — Predicate normalization for the AGE knowledge graph (issue #50).
@@ -106,6 +108,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.room_taxonomy`](./room_taxonomy) — Canonical room taxonomy — soft-warn validation.
 - [`mempalace.rooms`](./rooms) — Closed room sets for a wing: propose with an LLM, assign with a fast decider.
 - [`mempalace.rrf`](./rrf) — Reciprocal Rank Fusion — combine ranked lists from N retrievers.
+- [`mempalace.rule_candidates`](./rule_candidates) — Rule candidates: user lines that read as standing rules, listed for review (#584).
 - [`mempalace.searcher`](./searcher) — searcher.py — Find anything. Exact words.
 - [`mempalace.sensitive`](./sensitive) — Which conversation chunks are sensitive, and so go to the private collection.
 - [`mempalace.server_registry`](./server_registry) — Per-palace discovery registry for the MemPalace HTTP MCP hub.
@@ -122,8 +125,8 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.transport`](./transport) — transport.py — The RFC 004 transport seam (Layer 1).
 - [`mempalace.tunnels_tool`](./tunnels_tool) — Propose and prune cross-wing tunnels from the hallway graph.
 - [`mempalace.update_awareness`](./update_awareness) — Opt-in, cached release awareness without automatic installation.
-- [`mempalace.vault_hashes`](./vault_hashes) — Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
-- [`mempalace.vault_scrub`](./vault_scrub) — Blank vault values out of old session transcripts, keeping every other byte (Flow 49bccf86, Sen 2026-12-13).
+- [`mempalace.vault_hashes`](./vault_hashes) — Build the vault hash list that ``mempalace.redact`` checks every write against.
+- [`mempalace.vault_scrub`](./vault_scrub) — Blank vault values out of old session transcripts, keeping every other byte (2026-12-13).
 - [`mempalace.version`](./version) — Single source of truth for the MemPalace package version.
 - [`mempalace.wal`](./wal) — Side-effect-free write-ahead log for MemPalace write operations.
 - [`mempalace.wing_split`](./wing_split) — Split a machine-level transcript wing into one wing per source project.

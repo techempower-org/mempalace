@@ -673,6 +673,33 @@ def scales_linearly():
     return assert_scales_linearly
 
 
+# Env vars mempalace itself writes into os.environ when run in-process: cli --palace/--backend (cmd_init,
+# cmd_query, _apply_backend_arg), service, daemon, the MCP guards and the hermes bridge.
+_MEMPALACE_WRITTEN_ENV = (
+    "MEMPALACE_PALACE_PATH",
+    "MEMPALACE_BACKEND",
+    "MEMPALACE_BACKEND_EXPLICIT",
+)
+
+
+@pytest.fixture(autouse=True)
+def _restore_mempalace_written_env():
+    """Each test ends with the env vars mempalace writes as they were when it started (Flow 8c23e906).
+
+    A test that ran one of those paths in-process left its value for every later test: in shard order,
+    test_cli_json_every_verb's real ``init --palace <tmp>`` left MEMPALACE_PALACE_PATH set, and six later tests
+    read config from that missing palace (test_hub_forward, test_mcp_light_server, test_palace_graph).
+    tests/test_env_isolation.py pins this.
+    """
+    saved = {name: os.environ.get(name) for name in _MEMPALACE_WRITTEN_ENV}
+    yield
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
 @pytest.fixture(autouse=True)
 def _reset_backend_instances():
     """Each test ends with the backend registry reset (row e6432ca0).
