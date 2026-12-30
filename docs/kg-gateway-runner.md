@@ -66,7 +66,11 @@ sharing a queue also cost more than one would:
   another runner; both calls are paid, each
   in its own ledger, and only the new claimer writes (`claim_lost`);
 - the unchanged-text skip is kept per ledger, so a re-queued drawer claimed by a different runner is
-  extracted again;
+  extracted again, although its text is unchanged. So is one claimed by the same runner after its
+  `STATE_DIR` was replaced. The new edges are then treated as those of a changed text (see Re-queued
+  drawers). Where that adds them to the old ones, the graph holds the same fact twice, once per ledger.
+  With the same model and prompt both carry the same `extractor` tag: nothing on an edge says which ledger
+  wrote it, and a rollback of the tag deletes both. One runner per database, with one ledger, avoids it;
 - the kill switch defaults to each runner's own `$STATE_DIR/STOP`: set one shared
   `MEMPALACE_KG_GW_STOP_FILE` for all of them, or stop each.
 

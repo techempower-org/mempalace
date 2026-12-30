@@ -25,6 +25,17 @@ pytestmark = pytest.mark.skipif(
 
 GRAPH = "mempalace_kg"
 
+# CI's test-postgres job sets it to "1": there a database these tests cannot use is a failure, not a skip.
+REQUIRE_ENV = "MEMPALACE_REQUIRE_GATEWAY_LIVE"
+
+
+def not_scratch(graph, tables):
+    """Skip on a database that is in use; fail where the tests are required."""
+    why = f"not a scratch database (graph={bool(graph)}, tables={tables})"
+    if os.environ.get(REQUIRE_ENV) == "1":
+        pytest.fail(f"{why}: run this file before any that creates palace tables or the graph")
+    pytest.skip(why)
+
 
 def _sql(conn, sql, params=None):
     with conn.cursor() as cur:
@@ -59,7 +70,7 @@ def scratch(tmp_path, request):
         if _sql(conn, "SELECT to_regclass(%s)", (f"public.{t}",))[0][0] is not None
     ]
     if graph or tables:
-        pytest.skip(f"not a scratch database (graph={bool(graph)}, tables={tables})")
+        not_scratch(graph, tables)
     # register each drop as its object is created, so a failure part-way still cleans up
     _sql(conn, f"SELECT create_graph('{GRAPH}')")
     request.addfinalizer(lambda: _sql(conn, f"SELECT drop_graph('{GRAPH}', true)"))
