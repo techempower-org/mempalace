@@ -1934,6 +1934,15 @@ def _sub_pass(
             # run already walked, and re-walking it for every glued match was quadratic (Oracle H1 on #782).
             while i < len(matches) and matches[i].start() < end:
                 end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
+                if seen is not None and matches[i].group("_mprkeep") is None:
+                    # replaced as part of the take, so recorded (money N2 on #817)
+                    seen.add(
+                        next(
+                            k
+                            for j, k in enumerate(kinds)
+                            if matches[i].group(f"_mpr{j}") is not None
+                        )
+                    )
                 i += 1
             if (start, end) != (m.start(), m.end()):
                 kind += "cut"
@@ -2042,7 +2051,8 @@ def vault_hits(text: str) -> List[str]:
     only while no pass matched inside or across an existing placeholder, and "the text changed" cannot tell a vault
     value from a credential shape (claude-config#160). Raises as ``redact()`` does when the vault cannot be read.
     Only these passes can produce a vault label: the later rules (codes, assignments, shapes, byte arrays) write
-    placeholders of their own kinds."""
+    placeholders of their own kinds. A vault value an earlier pass already took (a vendor-shaped token, a webhook
+    id) is no hit, because ``redact()`` files it under that pass's kind, not the vault's."""
     passes = patterns()
     if not text:
         return []

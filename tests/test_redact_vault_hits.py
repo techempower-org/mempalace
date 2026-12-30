@@ -37,7 +37,9 @@ def _write(cfg, values=(PLAIN,), key=KEY):
     (cfg / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
     kp, lp = cfg / R.VAULT_HASH_KEY_FILE, cfg / R.VAULT_HASHES_FILE
     kp.write_text(key.hex() + "\n")
-    lp.write_text(R.VAULT_HASHES_HEADER + "\n" + "".join(R.vault_hash(key, v) + "\n" for v in values))
+    lp.write_text(
+        R.VAULT_HASHES_HEADER + "\n" + "".join(R.vault_hash(key, v) + "\n" for v in values)
+    )
     os.chmod(kp, 0o600)
     os.chmod(lp, 0o600)
     R._cache["key"] = None
@@ -83,13 +85,17 @@ def test_a_pass_that_swallows_a_placeholder_still_reports_its_hit(_config, monke
     monkeypatch.setattr(R, "patterns", lambda: [(rx, ["vault demo"])])
     text = f"see [redacted vault demo] {value} here"
     out = R.redact(text)
-    assert out.count("[redacted vault demo]") == text.count("[redacted vault demo]")  # the count cannot tell
+    assert out.count("[redacted vault demo]") == text.count(
+        "[redacted vault demo]"
+    )  # the count cannot tell
     assert R.vault_hits(text) == ["demo"]
 
 
 def test_only_vault_kinds_are_hits_labels_unique_and_sorted(_config, monkeypatch):
     a, b = "alpha" + "value" + "one", "bravo" + "value" + "two"
-    rx = re.compile(r"(?P<_mprkeep>(?!))|(?P<_mpr0>" + a + r")|(?P<_mpr1>" + b + r")|(?P<_mpr2>zzshape)")
+    rx = re.compile(
+        r"(?P<_mprkeep>(?!))|(?P<_mpr0>" + a + r")|(?P<_mpr1>" + b + r")|(?P<_mpr2>zzshape)"
+    )
     monkeypatch.setattr(R, "patterns", lambda: [(rx, ["vault zeta", "vault alpha", "shape"])])
     assert R.vault_hits(f"{b} {a} {a} zzshape") == ["alpha", "zeta"]
 
@@ -101,3 +107,33 @@ def test_vault_hits_matches_what_redact_replaces(_config):
         out = R.redact(text)
         added = out.count("[redacted vault ") - text.count("[redacted vault ")
         assert bool(R.vault_hits(text)) == (added > 0), text.replace(PLAIN, "<v>")
+
+
+def test_a_value_the_webhook_pass_takes_first_is_no_vault_hit(_config):
+    # redact() runs the webhook-JSON pass before the vault pass, so a listed value under a webhook key is gone (as a
+    # webhook id) before the vault pass looks; vault_hits must read that same text, or it reports a hit redact() never
+    # makes (money N1 on #817).
+    wid = (
+        "1" + "234567890123456789"
+    )  # built at run time: a 19-digit webhook id, listed in the vault too
+    _write(_config, values=(wid,))
+    text = json.dumps({"webhook_id": wid, "note": "x"})
+    assert "[redacted vault" not in R.redact(text)
+    assert R.vault_hits(text) == []
+    assert R.vault_hits(f"plain {wid} here") == [
+        "listed"
+    ]  # the same value outside a webhook key is a hit
+
+
+def test_a_kind_glued_into_a_whole_run_take_is_recorded():
+    # A whole-run kind's take swallows a later match that starts inside its run (two values glued into one run are
+    # one take). That match is replaced too, so its kind is recorded: a vault kind glued after a vendor value is
+    # still a vault hit (money N2 on #817).
+    rx = re.compile(
+        r"(?P<_mprkeep>\[redacted [^\]]*\])|(?P<_mpr0>gh" + r"p_[a-z]{10})|(?P<_mpr1>zz[a-z]{4}zz)"
+    )
+    text = "see " + "gh" + "p_" + "a" * 10 + "zzabcdzz" + " end"
+    seen: set = set()
+    out = R._sub_pass(rx, ["github", "vault glued"], text, seen=seen)
+    assert out.count("[redacted") == 1 and "zzabcdzz" not in out
+    assert seen == {"github", "vault glued"}
