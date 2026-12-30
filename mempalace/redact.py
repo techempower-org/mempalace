@@ -677,21 +677,48 @@ _DIGEST_KEY_BEFORE = re.compile(
     r"(?<![A-Za-z0-9])(?P<key>(?:[A-Za-z0-9]+[_.-])*(?i:sha(?:1|224|256|384|512)?|md5|digest|checksum))"
     r"(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?\Z"
 )
+# a key part naming a secret: a password, token or key word anywhere in the part, or a guessable value whose digest
+# is brute-forced in seconds (a PIN, an account, card or routing number, an SSN, a one-time code) as a whole part,
+# so "spinner_sha256" keeps its hex and "vm_pin_md5" does not
 _DIGEST_KEY_SECRET = re.compile(r"(?i:pass|pwd|secret|token|key|cred|auth)")
+_DIGEST_KEY_GUESSABLE = frozenset(
+    ("pin", "acct", "account", "ssn", "card", "cvv", "cvc", "routing", "otp", "totp")
+)
 
 
 def _digest_key_before(text: str, start: int) -> bool:
     m = _DIGEST_KEY_BEFORE.search(text, max(0, start - 80), start)
-    return m is not None and not _DIGEST_KEY_SECRET.search(m.group("key"))
+    if m is None or _DIGEST_KEY_SECRET.search(m.group("key")):
+        return False
+    return not any(
+        part.lower() in _DIGEST_KEY_GUESSABLE for part in _NAME_SEP.split(m.group("key"))
+    )
+
+
+_CAMEL_PART = re.compile(r"[a-z][A-Z]")
+# a credential word before a run: "password Crane-...", "login saved: ...", "passphrase is ..."
+_CREDENTIAL_CUE_BEFORE = re.compile(
+    r"(?<![A-Za-z])(?i:password|passwd|passphrase|passcode|pass|pwd|pw|login)(?:[ \t]+[A-Za-z]+)?[ \t]*[:=]?[ \t]*\Z"
+)
 
 
 def _is_file_name(s: str) -> bool:
     """A token-kind run that is a name joined by "_" or "-" ("LeaseRenewal2026_SignedCopy-v3", the stem of a file
     name; "CompanionApp2026_Release"): two or more parts, each a word, UPPER or camelCase with digits only at a
-    word's end, and not mixed at the rate random text is (row d703f066, 2026-12-30). A random token's parts break
-    the word shape ("Ab3x"), so it is still taken."""
+    word's end, at least one of them camelCase, and not mixed at the rate random text is (row d703f066, 2026-12-30). A
+    random token's parts break the word shape ("Ab3x"), so it is still taken, and so is a generated passphrase:
+    plain words joined by "-" or "_" ("Crane-Sudden-Velvet7-Orbit") have no camelCase part."""
     parts = _NAME_SEP.split(s)
-    return len(parts) >= 2 and all(len(p) >= 2 for p in parts) and _is_name(s)
+    return (
+        len(parts) >= 2
+        and all(len(p) >= 2 for p in parts)
+        and any(_CAMEL_PART.search(p) for p in parts)
+        and _is_name(s)
+    )
+
+
+def _credential_cue_before(text: str, start: int) -> bool:
+    return _CREDENTIAL_CUE_BEFORE.search(text, max(0, start - 40), start) is not None
 
 
 def _redact_shapes(text: str, skip_hex: bool = False) -> str:
@@ -710,7 +737,11 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
             return m.group(0)
         if kind == "hex" and _digest_key_before(text, m.start()):
             return m.group(0)
-        if kind == "token" and _is_file_name(m.group(0)):
+        if (
+            kind == "token"
+            and _is_file_name(m.group(0))
+            and not _credential_cue_before(text, m.start())
+        ):
             return m.group(0)
         return _placeholder(kind, m.group(0))
 
@@ -2684,12 +2715,14 @@ _PIN_PAIR_REACH = 200
 # is kept only where _pin_word_start agrees: "\\\\u201cPIN" and "a\\\\nPIN" are a literal backslash and a word
 _PIN_LEFT = r"(?:(?<![A-Za-z_])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
 _PIN_END = r"(?![A-Za-z_])"
-# "Pin" before a determiner, a pronoun or "to" is the verb ("Pin the fix to release 4.21.3", "Pin it", row d703f066):
-# no cue. "PIN" in capitals is always one
+# "Pin" before an article or an object pronoun is the verb ("Pin the fix to release 4.21.3", "Pin it", row d703f066):
+# no cue, unless a run of 4-8 digits follows within _PIN_PAIR_REACH characters on its line ("Enter the Pin the bank
+# sent: 4821"). Possessives, "to" and "that" are left out: a notice writes "Enter your Pin to access voicemail" and
+# "Use the Pin that we sent you". "PIN" in capitals is always one
 _PIN_SUFFIX = r"[ \t]*#|[ \t]+(?i:number|code|no\.?)"
 _PIN_VERB_NEXT = (
-    r"[ \t]+(?:the|a|an|it|its|this|that|these|those|them|to|down|each|every|all|both|our|their|his|her|my|your)"
-    r"(?![A-Za-z_])"
+    r"[ \t]+(?:the|a|an|it|these|those|them|down|each|every|all|both)(?![A-Za-z_])"
+    r"(?![^\n]{0,200}?(?<![0-9])[0-9]{4,8}(?![0-9]))"
 )
 _PIN_WORD = (
     r"(?:PIN(?:" + _PIN_SUFFIX + r")?|Pin(?:" + _PIN_SUFFIX + r"|(?!" + _PIN_VERB_NEXT + r"))"
@@ -2763,6 +2796,10 @@ _PIN_ESCAPE = r"\\u[0-9A-Fa-f]{4}"
 _PIN_HELD = re.compile(_PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
 _PIN_HELD_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|" + _PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
+# a PIN word and what may stand between it and its value: "PIN 4821", "PIN: 4821", "PIN is 4821", "PIN # 4821"
+_PIN_VALUE_BEFORE = re.compile(
+    _PIN_LEFT + _PIN_WORD + _PIN_END + r"(?:[ \t]*[:#=]|[ \t]+(?i:is|was))?[ \t]*\Z"
+)
 # an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
 # "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
 _ACCOUNT_LABEL = re.compile(
@@ -3104,12 +3141,32 @@ def _pin_hex_id(text: str, m: "re.Match[str]") -> bool:
     )
 
 
+def _pin_date8(part: str) -> bool:
+    return (
+        len(part) == 8
+        and part[:2] in ("19", "20")
+        and "01" <= part[4:6] <= "12"
+        and "01" <= part[6:] <= "31"
+    )
+
+
 def _pin_dashed_id(text: str, m: "re.Match[str]") -> bool:
-    return sum(1 for part in m.group().split("-") if any(c.isalpha() for c in part)) >= 2
+    parts = m.group().split("-")
+    if sum(1 for part in parts if any(c.isalpha() for c in part)) < 2:
+        return False
+    # a part of 4-8 plain digits may be a PIN ("gv-vm-4821-box"): kept only as a YYYYMMDD date or after an id label
+    if any(p.isdigit() and 4 <= len(p) <= 8 and not _pin_date8(p) for p in parts):
+        return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
+    return True
 
 
 def _pin_any(text: str, m: "re.Match[str]") -> bool:
     return True
+
+
+def _pin_not_value(text: str, m: "re.Match[str]") -> bool:
+    """A measure or a clock time, but not the value right after a PIN word ("PIN 4821 s", "PIN: 48:21")."""
+    return _PIN_VALUE_BEFORE.search(text, max(0, m.start() - 40), m.start()) is None
 
 
 _PIN_ID_SHAPES = (
@@ -3126,9 +3183,9 @@ _PIN_ID_SHAPES = (
             r"(?:[ \t\u00a0]?(?:ms|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?)|[ \t\u00a0][sh])"
             r"(?![A-Za-z0-9_])"
         ),
-        _pin_any,
+        _pin_not_value,
     ),
-    (re.compile(r"(?<![0-9:.])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?![0-9:])"), _pin_any),
+    (re.compile(r"(?<![0-9:.])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?![0-9:])"), _pin_not_value),
     (re.compile(r"(?<![A-Za-z0-9%])%[0-9]{1,3}(?![0-9A-Za-z])"), _pin_any),
 )
 
