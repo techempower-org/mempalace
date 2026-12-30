@@ -2319,7 +2319,9 @@ def process_file(
                 present = _present_ids(collection, batch_ids, source_file)
                 written_ids.extend(i for i in batch_ids if i not in present)
                 upserts_tried += 1
-                _upsert_over_kept(collection, judged, batch_ids, batch_docs, batch_metas, source_file)
+                _upsert_over_kept(
+                    collection, judged, batch_ids, batch_docs, batch_metas, source_file
+                )
                 drawers_added += len(batch_docs)
                 all_metas.extend(batch_metas)
         except Exception:
@@ -2425,7 +2427,9 @@ def _purge_source(collection, source_file: str, spare=()) -> None:
     _report_legacy(legacy, source_file)
 
 
-def _upsert_over_kept(collection, judged: dict, ids: list, documents: list, metadatas: list, source_file) -> None:
+def _upsert_over_kept(
+    collection, judged: dict, ids: list, documents: list, metadatas: list, source_file
+) -> None:
     """One write batch. A judged drawer the rebuild kept (``judged`` holds it and this batch reuses its id) is
     deleted just before the upsert that replaces it, so the fresh row holds no key of the old one (an upsert merges
     metadata on chroma), and is put back from the snapshot when that upsert raises: the verdict is never only in
@@ -2820,7 +2824,9 @@ def _write_prepared(
                 present = _present_ids(collection, batch_ids, source_file)
                 written_ids.extend(i for i in batch_ids if i not in present)
                 upserts_tried += 1
-                _upsert_over_kept(collection, judged, batch_ids, batch_docs, batch_metas, source_file)
+                _upsert_over_kept(
+                    collection, judged, batch_ids, batch_docs, batch_metas, source_file
+                )
                 drawers_added += len(batch_docs)
                 all_metas.extend(batch_metas)
         except Exception:
