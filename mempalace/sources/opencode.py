@@ -23,6 +23,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 from datetime import datetime, timezone
+
+from ..date_window import filed_at_now
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
@@ -329,12 +331,7 @@ class OpenCodeSourceAdapter(BaseSourceAdapter):
                 created_iso = _utc_iso(time_created or 0)
                 # Pre-compute once per session so every chunk of the same
                 # session shares the same filed_at timestamp.
-                filed_at = (
-                    datetime.now(timezone.utc)
-                    .replace(microsecond=0)
-                    .isoformat()
-                    .replace("+00:00", "Z")
-                )
+                filed_at = filed_at_now()  # the filed_at convention, naive local (#506)
                 session_version = str(time_updated or time_created or 0)
                 for chunk in chunks:
                     content = chunk["content"]

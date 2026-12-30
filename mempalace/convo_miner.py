@@ -23,6 +23,7 @@ from typing import Optional
 from .backends import PalaceNotFoundError
 from .mine_phase import report as report_phase
 from .collision_scan import assert_no_collisions
+from .date_window import to_filed_at
 from .ids import (
     ID_RECIPE,
     make_convo_drawer_id,
@@ -1749,7 +1750,8 @@ def mine_sessions(
             "agent": agent,
             "wing": wing,
             "room": "sessions",
-            "filed_at": first_ts or last_ts,
+            # the transcript's own time (UTC, "...Z"), in the filed_at convention (#506)
+            "filed_at": to_filed_at(first_ts or last_ts),
         }
 
         if dry_run:

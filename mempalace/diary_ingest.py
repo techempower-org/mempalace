@@ -22,6 +22,8 @@ import logging
 import os
 import re
 from datetime import datetime, timezone
+
+from .date_window import filed_at_now
 from pathlib import Path
 
 from .config import MempalaceConfig, _atomic_write_json as atomic_write_json  # no fsio in the fork
@@ -159,7 +161,8 @@ def ingest_diaries(
         # not only on entry-count growth.
         content_changed = prev_hash is not None and curr_hash != prev_hash
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(timezone.utc).isoformat()  # ingested_at stays UTC
+        filed_at = filed_at_now()  # the filed_at convention, naive local (#506)
         entities = _extract_entities_for_metadata(text)
         source_file = str(diary_path)
 
@@ -176,7 +179,7 @@ def ingest_diaries(
                 "room": "daily",
                 "source_file": source_file,
                 "source_session": "daily_diary",
-                "filed_at": now_iso,
+                "filed_at": filed_at,
             }
             # Which directory this diary was read from, so ``sync`` decides an
             # ingested drawer by the same reading as a mined one (#2320).
@@ -290,7 +293,7 @@ def ingest_diaries(
                         "wing": wing,
                         "room": "daily",
                         "source_file": source_file,
-                        "filed_at": now_iso,
+                        "filed_at": filed_at,
                     }
                     if entities:
                         closet_meta["entities"] = entities

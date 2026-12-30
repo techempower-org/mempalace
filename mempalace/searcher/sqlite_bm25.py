@@ -43,13 +43,20 @@ def _window_sql_prefilters(since_dt, before_dt) -> list:
     mirroring the wing/room double-check) can't recover it. Day
     granularity costs at most one extra day of candidates per bound;
     Python decides the exact window.
+
+    One more day on each side (#506): a UTC ``filed_at`` written before
+    #506 is compared at its local instant, whose date can be a day before
+    or after the date in its text (offsets are under 24 h).
     """
     prefilters = []
     if since_dt is not None:
-        prefilters.append((">=", since_dt.date().isoformat()))
+        try:
+            prefilters.append((">=", (since_dt - timedelta(days=1)).date().isoformat()))
+        except OverflowError:
+            pass  # since at the calendar floor: nothing to narrow below
     if before_dt is not None:
         try:
-            upper = (before_dt + timedelta(days=1)).date().isoformat()
+            upper = (before_dt + timedelta(days=2)).date().isoformat()
         except OverflowError:
             # before at the calendar ceiling ("9999-12-31" as an open-ended
             # sentinel): there is no next day to bound by, so skip the SQL

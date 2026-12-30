@@ -9,6 +9,8 @@ import mimetypes
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+from .date_window import to_filed_at
 from pathlib import Path
 from typing import Any, Optional
 
@@ -319,7 +321,8 @@ def store_media_asset(asset: MediaAsset, palace_path: str, *, drawer_collection=
             "embedding_modalities": str(embedder.modalities),
             "indexed_at": indexed_at,
             "last_modified": indexed_at,
-            "filed_at": prior.get("filed_at") or indexed_at,
+            # the same instant as indexed_at (UTC), in the filed_at convention, naive local (#506)
+            "filed_at": prior.get("filed_at") or to_filed_at(indexed_at),
         }
     )
     collection.upsert(

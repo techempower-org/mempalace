@@ -111,7 +111,7 @@ class MediaAdapter(BaseSourceAdapter):
             "embedding_dimension": FieldSpec("int", True, "Stored vector width"),
             "embedding_modalities": FieldSpec("string", True, "Loaded provider modalities"),
             "indexed_at": FieldSpec("string", True, "UTC indexing time"),
-            "filed_at": FieldSpec("string", True, "UTC indexing time"),
+            "filed_at": FieldSpec("string", True, "local indexing time, naive ISO (#506)"),
             "last_modified": FieldSpec("string", True, "UTC last index update time"),
         }
         return AdapterSchema(fields=fields, version="1.0")
