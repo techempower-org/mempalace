@@ -57,9 +57,12 @@ def _bump(src):
 
 
 def _writer(path, src, tmp_path, monkeypatch):
-    def write(c, tag, n=3):
+    def write(c, tag, n=3, line_start=None):
         _bump(src)
         chunks = [{"content": f"{tag} chunk {i} " * 30, "chunk_index": i} for i in range(n)]
+        if line_start is not None:
+            for i, chunk in enumerate(chunks):
+                chunk["line_start"] = line_start + i
         if path == "prepared":
             prepared = miner._PreparedFile(
                 src, src.read_text(encoding="utf-8"), "general", chunks, os.path.getmtime(src), None
@@ -148,11 +151,15 @@ def test_a_judged_drawer_whose_chunk_is_gone_still_goes(tmp_path, two_per_batch,
     write(col, "old", 3)
     rid = _judge_chunk(col, src, 2)
     write(col, "shorter", 2)
-    assert col.get(ids=[rid], include=[])["ids"] == [], "a judged drawer of a chunk that is gone stayed"
+    assert col.get(ids=[rid], include=[])["ids"] == [], (
+        "a judged drawer of a chunk that is gone stayed"
+    )
 
 
 @pytest.mark.parametrize("path", ["prepared", "process_file"])
-def test_the_rebuilt_judged_drawer_holds_no_key_of_the_old_row(tmp_path, two_per_batch, monkeypatch, path):
+def test_the_rebuilt_judged_drawer_holds_no_key_of_the_old_row(
+    tmp_path, two_per_batch, monkeypatch, path
+):
     """The kept drawer is replaced, not merged into (an upsert merges metadata on chroma): a key only the old
     revision had (here line_start) is gone, and the fresh text is stored, verdict carried."""
     col = _palace(tmp_path)
@@ -167,3 +174,103 @@ def test_the_rebuilt_judged_drawer_holds_no_key_of_the_old_row(tmp_path, two_per
     assert got["documents"][0].startswith("new chunk 2"), "the fresh text was not stored"
     assert {k: got["metadatas"][0].get(k) for k in JUDGED} == JUDGED
     assert "line_start" not in got["metadatas"][0], "a key of the old row survived the rebuild"
+
+
+class WritesThenRaises:
+    """The real collection, with upsert number ``n`` writing its whole batch and then raising: a backend or wrapper
+    that is not atomic per call (nebula on #858, mutant E5)."""
+
+    def __init__(self, col, n):
+        self._col = col
+        self._n = n
+        self.calls = 0
+
+    def upsert(self, **kw):
+        self.calls += 1
+        self._col.upsert(**kw)
+        if self.calls == self._n:
+            raise RuntimeError(f"simulated failure after upsert {self._n} wrote")
+
+    def __getattr__(self, name):
+        return getattr(self._col, name)
+
+
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_a_put_back_after_a_batch_that_wrote_restores_the_old_row_whole(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    """nebula on #858 (E5): the failed batch did write the fresh row (a line_start the old revision had none of);
+    the put-back deletes it before restoring, so the restored row is the old one whole, verdict kept, and no key of
+    the fresh revision survives chroma's merging upsert."""
+    col = _palace(tmp_path)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, "old")
+    rid = _judge_chunk(col, src, 2)
+    assert "line_start" not in col.get(ids=[rid], include=["metadatas"])["metadatas"][0], (
+        "precondition"
+    )
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        write(WritesThenRaises(col, 2), "new", line_start=100)
+    got = col.get(ids=[rid], include=["metadatas", "documents"])
+    assert got["ids"] == [rid], "the put-back lost the judged drawer"
+    assert got["documents"][0].startswith("old chunk 2"), (
+        "the put-back did not restore the old text"
+    )
+    assert {k: got["metadatas"][0].get(k) for k in JUDGED} == JUDGED
+    assert "line_start" not in got["metadatas"][0], (
+        "a key of the failed fresh row survived the put-back"
+    )
+
+
+_SOURCE_LOCK_PROBE = """
+import fcntl, sys
+with open(sys.argv[1], "a+b") as f:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print("acquired")
+    except BlockingIOError:
+        print("refused")
+"""
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="the probe uses fcntl.flock, as mine_lock does on POSIX"
+)
+@pytest.mark.parametrize("path", ["prepared", "process_file"])
+def test_the_rebuild_purge_runs_under_the_sources_mine_lock(
+    tmp_path, two_per_batch, monkeypatch, path
+):
+    """nebula nit 1 on #858: with drawers spared the purge deletes by the ids it read, so a row another writer added
+    between that read and the delete would stay. What covers it is the per-source mine_lock both write paths hold
+    around the purge and the write: no other miner of the source can add a row in that window. Pinned from another
+    process, as such a writer would be."""
+    import subprocess
+    import sys
+
+    from mempalace import palace
+
+    col = _palace(tmp_path)
+    src = _source(tmp_path)
+    write = _writer(path, src, tmp_path, monkeypatch)
+    write(col, "old")
+    _judge_chunk(col, src, 2)
+    lock_path = palace._mine_lock_path(str(src))
+    real = miner._purge_for_rebuild
+    probes = []
+
+    def probing(*a, **kw):
+        out = subprocess.run(
+            [sys.executable, "-c", _SOURCE_LOCK_PROBE, lock_path],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        probes.append(out.stdout.strip() or out.stderr[-500:])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(miner, "_purge_for_rebuild", probing)
+    write(col, "new")
+    assert probes == ["refused"], (
+        f"another process took the source's lock during the purge: {probes}"
+    )
