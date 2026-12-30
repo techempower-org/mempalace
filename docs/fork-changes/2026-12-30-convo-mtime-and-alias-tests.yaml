@@ -4,7 +4,7 @@ date: '2026-12-30'
 bucket: Changed
 commit: HEAD
 area: Convo mining, Postgres backend
-summary: tests that a late append is mined once, that a failed checkpoint save starts again from 0, and that two aliases of one table index it once
+summary: regression tests for late appends, failed checkpoint saves and shared-table aliases
 body: |
   Follow-ups from the #734, #803 and #805 reviews. Tests, and one docstring:
   - every pre-read mtime test now mines a second time: the tail is absent after the first

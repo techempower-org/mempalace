@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 
-- **tests that a late append is mined once, that a failed checkpoint save starts again from 0, and that two aliases of one table index it once** (`HEAD` — pending resolution)
+- **regression tests for late appends, failed checkpoint saves and shared-table aliases** (`HEAD` — pending resolution)
   Follow-ups from the #734, #803 and #805 reviews. Tests, and one docstring:
   - every pre-read mtime test now mines a second time: the tail is absent after the first
     mine, present after the second, and no passage is filed twice (row 1db8ddc0);
@@ -615,11 +615,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   *Files:* `mempalace/redact.py`, `tests/test_redact.py`
 
 
-- **hybrid search legs keep a MemoryError, edit hits atomically, and name a closet open failure** (`HEAD` — pending resolution)
+- **optional search legs raise a MemoryError, edit hits atomically and name a closet open failure** (`HEAD` — pending resolution)
   Follow-ups from the #800-#802 reviews of the optional search legs:
   - `_run_search_leg` lets a `MemoryError` propagate from an optional leg (it is the
     process out of memory, not the leg failing); the catch policy is in its docstring
-    (row 05e89657);
+    (row 05e89657). The handlers inside two legs, the enrichment's neighbor fetch and the
+    rerank scorer, let it through too;
   - closet enrichment runs on copies of the hits and commits only on success, so a
     leg that fails after editing some hits leaves every hit as it was (row 4ad5eda3);
   - only a not-found closets collection is a plain drawer-only search; an open that
@@ -636,7 +637,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     shape across both repos stays open in palace-daemon).
 
   *Tests:* test_search_degraded_legs.py (MemoryError from a leg and from the closet open; an enrichment that edits two hits then raises; a PermissionError on the closet open; no closets is not degraded; nested also_in; the healthy tests assert no key)
-  *Files:* `mempalace/searcher/query.py`, `tests/test_search_degraded_legs.py`
+  *Files:* `mempalace/searcher/query.py`, `mempalace/searcher/candidates.py`, `mempalace/cross_encoder_rerank.py`, `tests/test_search_degraded_legs.py`
 
 
 ## [2026-12-24]

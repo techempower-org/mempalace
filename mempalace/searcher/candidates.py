@@ -323,6 +323,8 @@ def _enrich_closet_hits(
                         "metadatas",
                     ],
                 )
+            except MemoryError:
+                raise  # the process, not this fetch: see _run_search_leg
             except Exception:
                 logger.debug(
                     "Neighbor fetch failed for %s",

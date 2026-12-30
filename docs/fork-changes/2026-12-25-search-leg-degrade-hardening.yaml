@@ -4,12 +4,13 @@ date: '2026-12-25'
 bucket: Fixed
 commit: HEAD
 area: Search
-summary: hybrid search legs keep a MemoryError, edit hits atomically, and name a closet open failure
+summary: optional search legs raise a MemoryError, edit hits atomically and name a closet open failure
 body: |
   Follow-ups from the #800-#802 reviews of the optional search legs:
   - `_run_search_leg` lets a `MemoryError` propagate from an optional leg (it is the
     process out of memory, not the leg failing); the catch policy is in its docstring
-    (row 05e89657);
+    (row 05e89657). The handlers inside two legs, the enrichment's neighbor fetch and the
+    rerank scorer, let it through too;
   - closet enrichment runs on copies of the hits and commits only on success, so a
     leg that fails after editing some hits leaves every hit as it was (row 4ad5eda3);
   - only a not-found closets collection is a plain drawer-only search; an open that
@@ -27,4 +28,6 @@ body: |
 tests: test_search_degraded_legs.py (MemoryError from a leg and from the closet open; an enrichment that edits two hits then raises; a PermissionError on the closet open; no closets is not degraded; nested also_in; the healthy tests assert no key)
 files:
 - mempalace/searcher/query.py
+- mempalace/searcher/candidates.py
+- mempalace/cross_encoder_rerank.py
 - tests/test_search_degraded_legs.py

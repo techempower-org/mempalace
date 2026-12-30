@@ -227,9 +227,14 @@ def rerank(
 
     try:
         raw_scores = scorer(pairs)
+    except MemoryError:
+        # The process is out of memory, not the reranker failing: searcher's
+        # _run_search_leg lets it propagate, so it must reach there. A GPU's
+        # out-of-memory is a RuntimeError and is handled below.
+        raise
     except Exception:
         # Reranking is a quality lift, not a correctness invariant. If it
-        # fails (model unavailable, OOM, etc.) we keep the fused ordering
+        # fails (model unavailable, GPU OOM, etc.) we keep the fused ordering
         # so the caller still gets a usable result set. Log loud so the
         # operator sees the regression in the daemon logs.
         logger.exception("cross_encoder_rerank: scorer failed; returning fused order")
