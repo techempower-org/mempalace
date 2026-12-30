@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -104,85 +105,97 @@ def _truncate(text: str, limit: int = TEXT_TAIL_LIMIT) -> str:
     return text[-limit:]
 
 
-def _scan_balanced_array(s: str) -> Optional[str]:
-    """Return the first balanced ``[...]`` substring, respecting JSON strings.
+_ARRAY_KEYS = ("triples", "facts", "result", "results", "data")
+_NAMED_KEYS = _ARRAY_KEYS[:2]  # these say what an empty list under them is a list of
+_DECODER = json.JSONDecoder()
+_BRACKET_RE = re.compile(r"[\[{]")
+_OBJECT_START_RE = re.compile(r'\{\s*["}]')
+_LIST_FIRST_RE = re.compile(r'\{\s*"(' + "|".join(_ARRAY_KEYS) + r')"\s*:\s*(?=\[)')
+_FENCE_OPEN_RE = re.compile(r"```\w*\Z")
 
-    Linear scan, no regex backtracking. Used when the model leaks prose
-    around its JSON output and a strict ``json.loads`` fails. The previous
-    regex (``\\[\\s*\\{.*?\\}...\\]`` with re.DOTALL) had catastrophic
-    backtracking on long, malformed inputs and could freeze the async
-    event loop for seconds at a time.
+
+def _json_at(s: str, i: int) -> tuple[Any, int]:
+    """The JSON value that starts at ``i`` and where it ends; ``(None, -1)`` when none does."""
+    try:
+        return _DECODER.raw_decode(s, i)
+    except (ValueError, RecursionError):
+        return None, -1
+
+
+def _list_of_triples(items: list, says_none: bool) -> Optional[list]:
+    """``items`` when they can be the answer: an object is among them, or there are none and the reply
+    ``says_none``. A list of anything else (``[503]``) is not one."""
+    return items if (says_none if not items else any(isinstance(i, dict) for i in items)) else None
+
+
+def _answer_in(value: Any, alone: bool) -> Optional[list]:
+    """The list of triples ``value`` is: an array, an object with one under a usual key, or a lone triple. An
+    empty one only when the reply gives it as its answer: ``value`` stands ``alone`` in it, or the list is under a
+    key that names it; never beside an error."""
+    if isinstance(value, dict):
+        for key in _ARRAY_KEYS:
+            if isinstance(value.get(key), list):
+                says_none = (alone or key in _NAMED_KEYS) and not value.get("error")
+                return _list_of_triples(value[key], says_none)
+        single = {k: value.get(k) for k in ("subject", "predicate", "object")}
+        return [single] if all(isinstance(v, str) for v in single.values()) else None
+    return _list_of_triples(value, alone) if isinstance(value, list) else None
+
+
+def _alone(raw: str, start: int, end: int) -> bool:
+    """Whether ``raw[start:end]`` is the whole reply, or all that a code fence in it holds."""
+    before, after = raw[:start].rstrip(), raw[end:].lstrip()
+    if _FENCE_OPEN_RE.search(before[-20:]):
+        return not after or after.startswith("```")
+    return not before and not after
+
+
+def _reply_items(raw: Optional[str]) -> Optional[list]:
+    """The items of the answer a reply holds, prose or a code fence around it or not; None: it holds none.
+
+    An answer is a whole JSON value. In a value that is cut off, a list further in says nothing about the triples
+    (``{"analysis": [], "triples": [{"subj``), so the search ends there. One case is kept: an object that begins
+    with the list of triples, that list whole, whatever is wrong behind it. An empty list in prose is no answer
+    (``Temporarily unavailable []``), since taking it for one deletes the drawer's edges.
     """
-    start = s.find("[")
-    if start < 0:
-        return None
-    depth = 0
-    in_string = False
-    escape = False
-    for i in range(start, len(s)):
-        c = s[i]
-        if in_string:
-            if escape:
-                escape = False
-            elif c == "\\":
-                escape = True
-            elif c == '"':
-                in_string = False
-            continue
-        if c == '"':
-            in_string = True
-        elif c == "[":
-            depth += 1
-        elif c == "]":
-            depth -= 1
-            if depth == 0:
-                return s[start : i + 1]
-    return None
+    raw = (raw or "").strip()
+    i = 0
+    while True:
+        bracket = _BRACKET_RE.search(raw, i)
+        if bracket is None:
+            return None
+        i = bracket.start()
+        value, end = _json_at(raw, i)
+        if end < 0:
+            if raw[i] == "{" and not _OBJECT_START_RE.match(raw, i):
+                i += 1  # a brace in prose
+                continue
+            lead = _LIST_FIRST_RE.match(raw, i)
+            value, end = _json_at(raw, lead.end()) if lead else (None, -1)
+            if end < 0:
+                return None
+            says_none = lead.group(1) in _NAMED_KEYS and not raw[end:].strip(" \n\r\t,}")
+            return _list_of_triples(value, says_none)
+        items = _answer_in(value, _alone(raw, i, end))
+        if items is not None:
+            return items
+        i = end
+
+
+def is_triple_reply(raw: Optional[str]) -> bool:
+    """Whether the reply holds an answer: a JSON array of objects, an object with one under a usual key, or a lone
+    triple. An empty array is an answer (no facts) when it is the whole reply, all a code fence holds, or under
+    ``triples`` or ``facts``. Prose, with an empty array in it or not, an error object or a cut-off reply is not."""
+    return _reply_items(raw) is not None
 
 
 def _parse_json_blob(raw: str) -> list[dict]:
-    """Best-effort parse of the LLM's response into a list of dicts.
-
-    Strategy:
-    1. Strict ``json.loads`` — works when ``response_format=json_object``
-       returns a clean ``{"triples": [...]}`` or bare JSON array.
-    2. Linear bracket-counting scan for the outer ``[...]`` — handles
-       cases where the model leaks prose before/after the JSON.
-
-    Returns ``[]`` rather than raising so the worker can record a
-    completion (with zero triples) instead of re-queueing forever.
-    """
-    if not raw:
+    """The dicts of the answer the LLM's response holds (:func:`_reply_items`); ``[]`` when it holds none."""
+    items = _reply_items(raw)
+    if items is None:
+        logger.debug("no answer found in LLM response: %r", (raw or "")[:200])
         return []
-    raw_stripped = raw.strip()
-    try:
-        parsed = json.loads(raw_stripped)
-    except (json.JSONDecodeError, ValueError):
-        candidate = _scan_balanced_array(raw_stripped)
-        if candidate is None:
-            logger.debug("no JSON array found in LLM response: %r", raw_stripped[:200])
-            return []
-        try:
-            parsed = json.loads(candidate)
-        except (json.JSONDecodeError, ValueError) as e:
-            logger.debug("scanned JSON failed to parse: %s", e)
-            return []
-
-    if isinstance(parsed, dict):
-        for key in ("triples", "facts", "result", "results", "data"):
-            value = parsed.get(key)
-            if isinstance(value, list):
-                parsed = value
-                break
-        else:
-            single = {k: parsed.get(k) for k in ("subject", "predicate", "object")}
-            if all(isinstance(v, str) for v in single.values()):
-                return [single]
-            return []
-
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, dict)]
+    return [item for item in items if isinstance(item, dict)]
 
 
 # The AGE dollar-quote tag the cypher wrapper uses to delimit the outer
@@ -205,6 +218,11 @@ def _strip_age_dq_tag(value: str) -> str:
     return value
 
 
+# What Postgres refuses in any text: NUL, and a surrogate, which has no UTF-8 form. A write that carries one fails
+# every time.
+_UNSTORABLE_RE = re.compile("[\x00\ud800-\udfff]")
+
+
 def _validate(item: dict) -> Optional[Triple]:
     """Coerce a raw dict to a Triple, or return ``None`` if invalid."""
     subject = item.get("subject")
@@ -218,6 +236,8 @@ def _validate(item: dict) -> Optional[Triple]:
     predicate = _normalize_predicate(predicate)
 
     if not subject or not object_ or not predicate:
+        return None
+    if any(_UNSTORABLE_RE.search(v) for v in (subject, predicate, object_)):
         return None
     if subject.lower() == object_.lower():
         return None
@@ -233,7 +253,7 @@ def _validate(item: dict) -> Optional[Triple]:
     object_ = _strip_age_dq_tag(object_)
 
     valid_from = item.get("valid_from")
-    if valid_from is not None and not isinstance(valid_from, str):
+    if not isinstance(valid_from, str) or _UNSTORABLE_RE.search(valid_from):
         valid_from = None
 
     return Triple(
@@ -273,7 +293,7 @@ def _extract_assistant_content(payload: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
-async def extract_triples(
+async def extract_triples_or_none(
     client: Any,
     endpoint: str,
     model: str,
@@ -281,7 +301,7 @@ async def extract_triples(
     *,
     timeout: float = 60.0,
     use_response_format: bool = True,
-) -> list[Triple]:
+) -> Optional[list[Triple]]:
     """Call the LLM and parse out validated triples.
 
     Args:
@@ -299,13 +319,16 @@ async def extract_triples(
             on 4xx/5xx for that field, retry without it and fall back to
             regex parsing.
 
-    Returns ``[]`` on any failure (network, JSON parse, validation). The
-    worker decides retry behavior — this function never raises.
+    Returns ``[]`` when there is nothing to extract from or the model
+    answered with no valid triple, and ``None`` when there is no answer to
+    go by (network, HTTP status, a reply holding no JSON array): the caller
+    replaces a drawer's edges on the first and keeps them on the second.
+    Never raises.
     """
     if not drawer_text or not drawer_text.strip():
         return []
     if not endpoint:
-        return []
+        return None
 
     url = endpoint.rstrip("/")
     if not url.endswith("/chat/completions"):
@@ -333,7 +356,7 @@ async def extract_triples(
         resp = await _post(payload)
     except Exception as e:  # noqa: BLE001
         logger.warning("LLM request failed: %s", e)
-        return []
+        return None
 
     status = getattr(resp, "status_code", 500)
     # Only retry without response_format on the two status codes that
@@ -347,7 +370,7 @@ async def extract_triples(
             status = getattr(resp, "status_code", 500)
         except Exception as e:  # noqa: BLE001
             logger.warning("LLM retry without response_format failed: %s", e)
-            return []
+            return None
 
     if status >= 400:
         body_snippet = ""
@@ -356,15 +379,17 @@ async def extract_triples(
         except Exception:  # noqa: BLE001
             pass
         logger.warning("LLM returned HTTP %s: %s", status, body_snippet)
-        return []
+        return None
 
     try:
         payload_json = resp.json()
     except Exception as e:  # noqa: BLE001
         logger.warning("LLM response not JSON: %s", e)
-        return []
+        return None
 
     content = _extract_assistant_content(payload_json)
+    if not is_triple_reply(content):
+        return None
     raw_items = _parse_json_blob(content)
 
     triples: list[Triple] = []
@@ -376,3 +401,24 @@ async def extract_triples(
             break
 
     return triples
+
+
+async def extract_triples(
+    client: Any,
+    endpoint: str,
+    model: str,
+    drawer_text: str,
+    *,
+    timeout: float = 60.0,
+    use_response_format: bool = True,
+) -> list[Triple]:
+    """:func:`extract_triples_or_none`, with ``[]`` for a failed call too."""
+    triples = await extract_triples_or_none(
+        client,
+        endpoint,
+        model,
+        drawer_text,
+        timeout=timeout,
+        use_response_format=use_response_format,
+    )
+    return triples or []

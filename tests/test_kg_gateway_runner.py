@@ -100,6 +100,7 @@ class FakeStore:
         self.done: dict = {}
         self.released: List[str] = []
         self.writes: List[tuple] = []
+        self.edges: dict = {}  # drawer_id -> the mark of its edges now
         # one-shot re-queues (a re-mine): the row loses its claim once and is claimable again
         self.lost_before_write: set = set()  # while the call was out
         self.lost_before_mark: set = set()  # between the check and the mark
@@ -120,9 +121,12 @@ class FakeStore:
         if self.stamps.get(tag) != seen:
             raise G.RolledBackDuringRun("a rollback of the tag committed during this run")
 
-    async def skip_unchanged(self, drawer_id, triples):
-        """The fenced skip: refused after a rollback; not completed while the row says rolled back."""
+    async def skip_unchanged(self, drawer_id, triples, edges):
+        """The fenced skip: refused after a rollback; not completed while the row says rolled back; raises when
+        the drawer's edges are not the ones marked ``edges``."""
         self._fenced()
+        if edges not in (G.ANY_EDGES, self.edges.get(drawer_id, "")):
+            raise G.EdgesReplaced
         if self.errors.get(drawer_id) == G.ERROR_PREFIX + "rolled_back":
             self.claimed.discard(drawer_id)
             return False
@@ -153,6 +157,9 @@ class FakeStore:
             return False
         self.done[drawer_id] = (triples, error)
         return True
+
+    async def mark_empty(self, drawer_id, error):
+        return await self.mark_done(drawer_id, 0, error)
 
     async def still_claimed(self, drawer_id):
         if drawer_id in self.lost_before_write:
@@ -185,9 +192,10 @@ class FakeStore:
         except Exception as e:  # noqa: BLE001
             raise G.WriteFailed(type(e).__name__) from None
         if not await self.mark_done(drawer_id, triples, None):
-            return False
+            return None
         self.writes.extend(staged)
-        return True
+        self.edges[drawer_id] = f"after {len(self.writes)} writes" if staged else ""
+        return self.edges[drawer_id]
 
 
 def drawer(i: int, doc: Optional[str] = None, meta: Optional[dict] = None, wing: str = "work"):
@@ -548,6 +556,9 @@ def test_parse_reply_shapes():
     [
         ("plain text about Alice", {}, "vault_wing", "skip_wing"),
         ("plain text about Alice", {"judged_class": "secret"}, "work", "judged_secret"),
+        # with no text left as well: an excluded drawer keeps its edges, so it is not taken for an emptied one
+        (" ", {"judged_class": "secret"}, "work", "judged_secret"),
+        ("", {}, "vault_wing", "skip_wing"),
         ("plain text about Alice", {"source_file": "~/private/notes.md"}, "work", "private_path"),
         ("token ghp_" + "a1B2" * 9 + " in a note", {}, "work", "secrets_strong_pass"),
     ],
@@ -1196,7 +1207,7 @@ def test_seen_records_are_scoped_to_the_tag_and_cleared_by_a_rollback(tmp_path):
     tag = h.runner.tag
     ids = {d: hashlib.sha256(d.encode()).hexdigest() for d in ("d0001", "d0002")}
     texts = {d: hashlib.sha256(h.store.drawers[d][0].encode()).hexdigest() for d in ids}
-    assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], tag) == 1
+    assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], tag) == (1, "after 1 writes")
     assert h.ledger.seen_unchanged(ids["d0001"], texts["d0001"], "other-model/vocab-x") is None
     # a committed rollback forgets every record under the tag, zero-triple ones too
     assert h.ledger.forget_written(tag) == 2
@@ -1627,6 +1638,32 @@ def test_a_ledger_from_before_the_sent_flag_counts_its_rows_as_sends(tmp_path):
     assert sorted(led.starts_since(T0 - 1, sent_only=True)) == [T0, T0 + 2]
 
 
+def test_a_record_from_before_the_edges_mark_is_extracted_again(tmp_path):
+    """A ledger written by the earlier runner cannot say which edges a text left behind, so nothing shows that
+    they are still there: the text is sent once more, and its new record is trusted."""
+    import sqlite3
+
+    h = Harness(tmp_path, [drawer(1)])
+    text_sha = hashlib.sha256(h.store.drawers["d0001"][0].encode()).hexdigest()
+    path = tmp_path / "old" / "ledger.sqlite3"
+    path.parent.mkdir()
+    old = sqlite3.connect(str(path))
+    old.executescript(
+        "CREATE TABLE seen (id_sha TEXT PRIMARY KEY, text_sha TEXT NOT NULL, triples INTEGER NOT NULL,"
+        " at REAL NOT NULL, tag TEXT NOT NULL DEFAULT '');"
+    )
+    id_sha = hashlib.sha256(b"d0001").hexdigest()
+    old.execute("INSERT INTO seen VALUES (?, ?, 1, ?, ?)", (id_sha, text_sha, T0, h.runner.tag))
+    old.commit()
+    old.close()
+    h.ledger = h.runner.ledger = h.runner.gate.ledger = G.Ledger(path, h.cfg.day_tz)
+    assert h.ledger.seen_unchanged(id_sha, text_sha, h.runner.tag) is None
+    assert h.run() == 0 and len(h.http.calls) == 1 and h.store.done["d0001"] == (1, None)
+    _requeue(h)
+    assert h.run() == 0 and len(h.http.calls) == 1
+    assert h.store.done["d0001"] == (1, G.ERROR_PREFIX + "skipped_unchanged")
+
+
 def test_a_send_confirmed_after_midnight_is_counted_against_the_new_day(tmp_path):
     """r4 #1: a call admitted at 23:59:59 against yesterday's day cap and confirmed after midnight went out
     with its reservation booked on yesterday, so today's cap never saw it. Confirmation on another day
@@ -1864,8 +1901,11 @@ class _TxPool:
                     raise pool.fail_at.pop(pool.n)
                 pool.events.append(("sql", sql, params))
                 pool.last = sql
+                pool.edges = "to_regclass" in sql and "RELATION" in params[0]
 
             async def fetchone(self):
+                if pool.edges:
+                    return (True,)  # the graph has edges: a drawer's old ones are deleted
                 got = pool.answer(pool.last)
                 return pool.row if got is _ROW else got
 
@@ -1900,7 +1940,13 @@ class _TxPool:
         return self._conn()
 
     def kinds(self):
-        def kind(sql):
+        def kind(sql, params):
+            if "to_regclass" in sql and "RELATION" in params[0]:
+                return "edges"
+            if sql.startswith("DELETE FROM"):
+                return "delete"
+            if "string_agg" in sql:
+                return "mark"
             if "advisory_xact_lock_shared" in sql:
                 return "lock"
             if "to_regclass" in sql:
@@ -1909,7 +1955,7 @@ class _TxPool:
                 return "stamp"
             return "update" if "UPDATE" in sql else "write"
 
-        return [e[0] if e[0] != "sql" else kind(e[1]) for e in self.events]
+        return [e[0] if e[0] != "sql" else kind(e[1], e[2]) for e in self.events]
 
 
 _ROW = object()  # answer(): no special row, fetchone returns the pool's row
@@ -1983,43 +2029,71 @@ def test_pgstore_commits_every_write_and_the_claimed_completion_in_one_transacti
     store = _pg(tmp_path, monkeypatch, pool)
     items = _two_writes(store)
     assert all("cypher(" in i and "CREATE (s)-[r:RELATION" in i for i in items)
-    assert asyncio.run(store.commit_attempt("d0001", items, 2)) is True
-    assert pool.kinds() == ["lock", "regclass", "write", "write", "update", "commit"]
-    _k, sql, params = pool.events[4]
+    assert asyncio.run(store.commit_attempt("d0001", items, 2)) == "d0001"  # the pool's one answer
+    assert pool.kinds() == [
+        "lock",
+        "regclass",
+        "edges",
+        "delete",
+        "write",
+        "write",
+        "update",
+        "edges",
+        "mark",
+        "commit",
+    ]
+    _k, sql, params = pool.events[6]
     assert "completed_at = NOW()" in sql and "RETURNING drawer_id" in sql
     assert "worker_id = %s AND completed_at IS NULL" in sql
     assert params == (2, None, "d0001", "gw:w1")
+    # the edges of the drawer's earlier text go first, in the same transaction (Flow 1b5c1cec)
+    assert pool.events[3][2] == ('"drawer:d0001"', '"drawer:d0001"')
 
 
 def test_pgstore_a_lost_claim_rolls_the_writes_back(tmp_path, monkeypatch):
     pool = _TxPool(row=None)
     store = _pg(tmp_path, monkeypatch, pool)
-    assert asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2)) is False
-    assert pool.kinds() == ["lock", "regclass", "write", "write", "update", "rollback"]
-
-
-def test_pgstore_a_failed_write_rolls_the_attempt_back_and_never_completes(tmp_path, monkeypatch):
-    pool = _TxPool(fail_at={4: RuntimeError("syntax")})
-    store = _pg(tmp_path, monkeypatch, pool)
-    with pytest.raises(G.WriteFailed):
-        asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2))
-    assert pool.kinds() == ["lock", "regclass", "write", "rollback"]
-
-
-def test_pgstore_a_transient_failure_retries_the_whole_transaction(tmp_path, monkeypatch):
-    pool = _TxPool(fail_at={4: _NoDriver.OperationalError("server closed the connection")})
-    store = _pg(tmp_path, monkeypatch, pool)
-    assert asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2)) is True
+    assert asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2)) is None
     assert pool.kinds() == [
         "lock",
         "regclass",
+        "edges",
+        "delete",
+        "write",
+        "write",
+        "update",
+        "rollback",
+    ]
+
+
+def test_pgstore_a_failed_write_rolls_the_attempt_back_and_never_completes(tmp_path, monkeypatch):
+    pool = _TxPool(fail_at={6: RuntimeError("syntax")})
+    store = _pg(tmp_path, monkeypatch, pool)
+    with pytest.raises(G.WriteFailed):
+        asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2))
+    assert pool.kinds() == ["lock", "regclass", "edges", "delete", "write", "rollback"]
+
+
+def test_pgstore_a_transient_failure_retries_the_whole_transaction(tmp_path, monkeypatch):
+    pool = _TxPool(fail_at={6: _NoDriver.OperationalError("server closed the connection")})
+    store = _pg(tmp_path, monkeypatch, pool)
+    assert asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2)) == "d0001"
+    assert pool.kinds() == [
+        "lock",
+        "regclass",
+        "edges",
+        "delete",
         "write",
         "rollback",
         "lock",
         "regclass",
+        "edges",
+        "delete",
         "write",
         "write",
         "update",
+        "edges",
+        "mark",
         "commit",
     ]
 
@@ -2031,7 +2105,8 @@ def test_pgstore_a_failed_commit_is_an_unknown_outcome_not_a_write_failure(tmp_p
     with pytest.raises(Exception) as e:
         asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2))
     assert not isinstance(e.value, G.WriteFailed)
-    assert pool.kinds() == ["lock", "regclass", "write", "write", "update"]
+    assert e.value.edges == "d0001", "what it leaves if it landed"
+    assert pool.kinds()[-3:] == ["update", "edges", "mark"], "no commit, and no rollback either"
 
 
 def test_pgstore_plan_refuses_a_value_carrying_the_quote_tag_before_any_statement(
@@ -2443,15 +2518,15 @@ def test_pgstore_the_skip_is_one_fenced_transaction(tmp_path, monkeypatch):
     row this worker claims that is not marked rolled back."""
     pool = _TxPool(answer=_fence_stamp())
     store = _pg(tmp_path, monkeypatch, pool, fence="2026-12-25 08:00:00+00")
-    assert asyncio.run(store.skip_unchanged("d0001", 3)) is True
-    assert pool.kinds() == ["lock", "regclass", "stamp", "update", "commit"]
+    assert asyncio.run(store.skip_unchanged("d0001", 3, "d0001")) is True
+    assert pool.kinds() == ["lock", "regclass", "stamp", "edges", "mark", "update", "commit"]
     _k, lock_sql, lock_params = pool.events[0]
     assert "pg_try_advisory_xact_lock_shared" in lock_sql
     assert lock_params == (G.tag_lock_key("test-model@abc"),)
     _k, stamp_sql, stamp_params = pool.events[2]
     assert "rolled_back_at = %s::timestamptz" in stamp_sql
     assert stamp_params == ("2026-12-25 08:00:00+00", "test-model@abc")
-    _k, sql, params = pool.events[3]
+    _k, sql, params = pool.events[5]
     assert "completed_at = NOW()" in sql and "worker_id = %s AND completed_at IS NULL" in sql
     assert "error IS DISTINCT FROM %s" in sql
     assert params == (3, G.ERROR_PREFIX + "skipped_unchanged", "d0001", "gw:w1", "gw:rolled_back")
@@ -2475,7 +2550,7 @@ def test_pgstore_a_rollback_since_the_start_refuses_the_skip_and_the_attempt(
         store = _pg(tmp_path, monkeypatch, pool, fence=fence)
         with pytest.raises(G.RolledBackDuringRun):
             if go == "skip":
-                asyncio.run(store.skip_unchanged("d0001", 3))
+                asyncio.run(store.skip_unchanged("d0001", 3, "d0001"))
             else:
                 asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2))
         kinds = pool.kinds()
@@ -2490,7 +2565,7 @@ def test_pgstore_refuses_to_complete_without_the_runs_stamp(tmp_path, monkeypatc
         store = _pg(tmp_path, monkeypatch, pool, fence=_NO_FENCE)
         with pytest.raises(G.RolledBackDuringRun):
             if go == "skip":
-                asyncio.run(store.skip_unchanged("d0001", 3))
+                asyncio.run(store.skip_unchanged("d0001", 3, "d0001"))
             else:
                 asyncio.run(store.commit_attempt("d0001", _two_writes(store), 2))
         assert [e for e in pool.events if e[0] != "rollback"] == []

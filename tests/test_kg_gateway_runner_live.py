@@ -461,7 +461,7 @@ def test_live_a_rollback_during_the_run_fences_completions_and_counts_every_edge
             for d, ts in triples.items():
                 claim(d)
                 items = [store.plan(G.Triple(s, "works_on", o), d, None, tag)[1] for s, o in ts]
-                assert await store.commit_attempt(d, items, len(items)) is True
+                assert await store.commit_attempt(d, items, len(items))
             assert edges() == 4
             assert G.rollback(DSN, tag, commit=False) == {
                 "tag": tag,
@@ -477,7 +477,7 @@ def test_live_a_rollback_during_the_run_fences_completions_and_counts_every_edge
                 remine(d)
                 claim(d)
             with pytest.raises(G.RolledBackDuringRun):
-                await store.skip_unchanged("f-1", 3)
+                await store.skip_unchanged("f-1", 3, "")
             assert row("f-1") == (False, None)
             items = [store.plan(G.Triple("Dave", "works_on", "Ledger"), "f-2", None, tag)[1]]
             with pytest.raises(G.RolledBackDuringRun):
@@ -485,7 +485,7 @@ def test_live_a_rollback_during_the_run_fences_completions_and_counts_every_edge
             assert row("f-2") == (False, None) and edges() == 0
             # a run that read the new stamp completes
             store.set_fence(tag, await store.rollback_stamp(tag))
-            assert await store.skip_unchanged("f-1", 3) is True
+            assert await store.skip_unchanged("f-1", 3, "") is True
             assert row("f-1") == (True, "gw:skipped_unchanged")
             # a rollback holding the tag's lock (exclusive) refuses the completion
             import psycopg
@@ -497,7 +497,7 @@ def test_live_a_rollback_during_the_run_fences_completions_and_counts_every_edge
                 with pytest.raises(G.RolledBackDuringRun):
                     await store.commit_attempt("f-2", items, 1)
             assert row("f-2") == (False, None) and edges() == 0
-            assert await store.commit_attempt("f-2", items, 1) is True
+            assert await store.commit_attempt("f-2", items, 1)
             assert edges() == 1
         finally:
             await store.close()

@@ -1,0 +1,68 @@
+seq: 271
+id: kg-remine-replaces-edges
+date: '2026-12-28'
+bucket: Fixed
+commit: HEAD
+area: Knowledge graph
+summary: a drawer re-mined with changed text replaces its extracted KG edges instead of adding to them
+body: |
+  Triple extraction MERGEs the two entities and CREATEs the edge, so each
+  re-mine of a changed drawer added a further full set of RELATION edges and
+  the facts of the old text stayed (open question 4 of
+  docs/specs/kg-triple-extraction.md).
+  - Both the local worker and the gateway runner now delete the edges
+    extracted from the drawer's earlier text before they write the new ones.
+    Only edges whose source and context are both "drawer:<id>" go, the pair the
+    extractors write; an edge added by hand is never touched, and kg_add now
+    refuses that pair.
+  - Both delete inside the transaction that writes and completes, so a lost
+    claim or a failed write leaves the old edges as they were. The local worker
+    claims a row whose write failed again, and completes it with the error
+    after the third time. It wrote the other edges and completed the row before.
+  - The local worker does not start with PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS below
+    1, which would send no write at all.
+  - The gateway runner skips a text it has extracted only while the drawer still
+    has the edges that text left. A ledger record from before this change does
+    not say which those are, so its text is sent once more when it is next
+    re-queued.
+  - A model call that fails, or a reply that holds no whole JSON answer (one that
+    is cut off, say), keeps the old edges. The local worker could not tell that from "no facts" before; it
+    now completes such a row with an error text that says so, so the drawers
+    left with their old text's edges can be listed.
+  - An empty list counts as "no facts" only when it is the whole reply, all a
+    code fence holds, or under "triples" or "facts" with no error beside it.
+    One inside prose ("Temporarily unavailable []") keeps the old edges.
+  - A drawer re-mined to a blank text loses its extracted edges, unless the
+    gateway runner excludes the drawer: then it keeps them.
+  - A drawer re-mined while the local worker's call was out is no longer
+    completed with the old text's triples: nothing is written, and its queue
+    row stays open for the new text.
+  - An index on the edge's context (idx_relation_context), installed by either
+    worker when it starts, with CREATE INDEX CONCURRENTLY, so edges are written
+    while it is built. One start builds it at a time, and an invalid index left
+    by a build that was cut off is dropped and built again. Without it the
+    delete is still right, but reads the whole RELATION table.
+  - Edges appended before this change stay until their drawer is next re-mined
+    with changed text. An edge with no context at all is never matched and stays.
+tests: >-
+  44 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
+  database of its own; run by CI's test-postgres job. The reply shapes are in
+  test_kg_extractor.py
+files:
+- .github/workflows/ci.yml
+- docs/kg-gateway-runner.md
+- docs/specs/kg-triple-extraction.md
+- mempalace/kg_gateway_runner.py
+- mempalace/kg_llm_extractor.py
+- mempalace/kg_triple_worker.py
+- mempalace/mcp_server/schemas.py
+- mempalace/mcp_server/tools_kg.py
+- tests/mcp/test_kg.py
+- tests/test_kg_extractor.py
+- tests/test_kg_gateway_runner.py
+- tests/test_kg_gateway_runner_live.py
+- tests/test_kg_remine_replaces_edges.py
+- tests/test_kg_triple_worker.py
+- website/reference/python-api/kg_gateway_runner.md
+- website/reference/python-api/kg_llm_extractor.md
+- website/reference/python-api/kg_triple_worker.md

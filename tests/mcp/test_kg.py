@@ -87,6 +87,20 @@ class TestKGTools:
         # An already-ended fact must not be reported as still current.
         assert facts[0]["current"] is False
 
+    def test_kg_add_refuses_the_extractors_mark(self, monkeypatch, config, palace_path, kg):
+        """Source and context both ``drawer:<id>`` mark the edges extracted from that drawer: its next
+        re-mine deletes them, so a fact added by hand must not carry the pair."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace.mcp_server import tool_kg_add
+
+        fact = {"subject": "Alice", "predicate": "likes", "object": "coffee"}
+        for field in ("source_drawer_id", "source_file", "source_closet"):
+            result = tool_kg_add(**fact, **{field: "drawer:d1"}, context="drawer:d1")
+            assert result["success"] is False and "bare drawer id" in result["error"], field
+        assert kg.query_entity("Alice") == []
+        for source, context in (("d1", "drawer:d1"), ("drawer:d1", None), ("x", "x")):
+            assert tool_kg_add(**fact, source_drawer_id=source, context=context)["success"]
+
     def test_kg_add_forwards_source_provenance(self, monkeypatch, config, palace_path, kg):
         """Regression #1314 case 3: source_file / source_drawer_id reach storage."""
         _patch_mcp_server(monkeypatch, config, kg)

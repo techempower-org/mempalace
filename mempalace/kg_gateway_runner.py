@@ -75,9 +75,9 @@ from .kg_llm_extractor import (
     PROMPT_TEMPLATE,
     Triple,
     _parse_json_blob,
-    _scan_balanced_array,
     _truncate,
     _validate,
+    is_triple_reply,
 )
 
 logger = logging.getLogger("mempalace.kg_gateway_runner")
@@ -137,32 +137,14 @@ def fingerprint(drawer_id: str) -> str:
 
 def parse_reply(content: str) -> Tuple[bool, List[Triple]]:
     """(parsed, triples). Parsed means a JSON array (or a ``{"triples": [...]}`` style object) was
-    found; a parsed ``[]`` is a success with no triples."""
+    found (``is_triple_reply``); a ``[]`` given as the answer is a success with no triples."""
     raw = (content or "").strip()
-    ok = False
-    strict_obj: Any = None
-    try:
-        strict = json.loads(raw)
-        strict_obj = strict
-        if isinstance(strict, list):
-            ok = True
-        elif isinstance(strict, dict):
-            ok = any(
-                isinstance(strict.get(k), list)
-                for k in ("triples", "facts", "result", "results", "data")
-            )
-            ok = ok or all(
-                isinstance(strict.get(k), str) for k in ("subject", "predicate", "object")
-            )
-    except ValueError:
-        cand = _scan_balanced_array(raw)
-        if cand is not None:
-            try:
-                ok = isinstance(json.loads(cand), list)
-            except ValueError:
-                ok = False
-    if not ok:
+    if not is_triple_reply(raw):
         return False, []
+    try:
+        strict_obj: Any = json.loads(raw)
+    except ValueError:
+        strict_obj = None
     triples: List[Triple] = []
     items = _parse_json_blob(raw)
     if isinstance(strict_obj, dict) and all(
@@ -449,9 +431,13 @@ CREATE TABLE IF NOT EXISTS seen (
     text_sha TEXT NOT NULL,
     triples INTEGER NOT NULL,
     at REAL NOT NULL,
-    tag TEXT NOT NULL DEFAULT ''
+    tag TEXT NOT NULL DEFAULT '',
+    edges TEXT
 );
 """
+
+# ``seen.edges`` of a text the model gave no readable reply for: it wrote no edges, so any may be there
+ANY_EDGES = "any"
 
 
 class Ledger:
@@ -476,6 +462,13 @@ class Ledger:
         if "sent" not in {r[1] for r in self.db.execute("PRAGMA table_info(calls)")}:
             try:
                 self.db.execute("ALTER TABLE calls ADD COLUMN sent INTEGER NOT NULL DEFAULT 1")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
+        # a ledger from before ``edges``: NULL, which no drawer's edges match, so each text is sent once more
+        if "edges" not in {r[1] for r in self.db.execute("PRAGMA table_info(seen)")}:
+            try:
+                self.db.execute("ALTER TABLE seen ADD COLUMN edges TEXT")
             except sqlite3.OperationalError as e:
                 if "duplicate column" not in str(e).lower():
                     raise
@@ -547,20 +540,25 @@ class Ledger:
             (ts, drawer_fp, outcome, triples),
         )
 
-    def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[int]:
-        """The triple count from the last extraction of this exact text under this extractor tag
-        (model and prompt), or None. A new tag extracts again."""
+    def seen_unchanged(self, id_sha: str, text_sha: str, tag: str) -> Optional[Tuple[int, str]]:
+        """(triple count, mark of the edges left) from the last extraction of this exact text under this
+        extractor tag (model and prompt), or None. A new tag extracts again, and so does a record with no
+        mark: whether its edges are still the drawer's cannot be told."""
         row = self.db.execute(
-            "SELECT text_sha, triples, tag FROM seen WHERE id_sha = ?", (id_sha,)
+            "SELECT text_sha, triples, tag, edges FROM seen WHERE id_sha = ?", (id_sha,)
         ).fetchone()
-        return int(row[1]) if row and row[0] == text_sha and row[2] == tag else None
+        if not row or row[0] != text_sha or row[2] != tag or row[3] is None:
+            return None
+        return int(row[1]), row[3]
 
-    def remember(self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str) -> None:
+    def remember(
+        self, id_sha: str, text_sha: str, triples: int, ts: float, tag: str, edges: Optional[str]
+    ) -> None:
         self.db.execute(
-            "INSERT INTO seen (id_sha, text_sha, triples, at, tag) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(id_sha) DO UPDATE SET text_sha = excluded.text_sha, "
-            "triples = excluded.triples, at = excluded.at, tag = excluded.tag",
-            (id_sha, text_sha, triples, ts, tag),
+            "INSERT INTO seen (id_sha, text_sha, triples, at, tag, edges) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id_sha) DO UPDATE SET text_sha = excluded.text_sha, triples = excluded.triples, "
+            "at = excluded.at, tag = excluded.tag, edges = excluded.edges",
+            (id_sha, text_sha, triples, ts, tag, edges),
         )
 
     def forget_written(self, tag: str) -> int:
@@ -835,6 +833,7 @@ class Unsettled:
     id_sha: str
     text_sha: str
     written: int
+    edges: Optional[str] = None  # the mark of the edges it left, when known
     # the key in Runner.unsettled: one per attempt, never the drawer
     attempt: str = field(default_factory=lambda: uuid.uuid4().hex)
 
@@ -903,8 +902,18 @@ _SKIP_SQL = (
 )
 
 
+class EdgesReplaced(Exception):
+    """The drawer's edges are not the ones this ledger's record of its text left: another writer has replaced or
+    deleted them since. Nothing was written; the text is extracted again."""
+
+
 class _CommitUnknown(Exception):
-    """The commit itself raised: the transaction may or may not have landed."""
+    """The commit itself raised: the transaction may or may not have landed. ``edges``: the mark of the edges
+    it leaves if it did."""
+
+    def __init__(self, reason: str, edges: str):
+        super().__init__(reason)
+        self.edges = edges
 
 
 async def _quiet_rollback(conn: Any) -> None:
@@ -937,6 +946,7 @@ class PgStore:
             r = opener()
             if asyncio.iscoroutine(r):
                 await r
+        await self.kw.ensure_context_index(self.pool)
 
     async def close(self) -> None:
         if self._tag_conn is not None:
@@ -1021,14 +1031,21 @@ class PgStore:
         if row[0] is not True:  # a later stamp, or one where this run read none (NULL)
             raise RolledBackDuringRun("a rollback of the tag committed during this run")
 
-    async def skip_unchanged(self, drawer_id: str, triples: int) -> bool:
+    async def skip_unchanged(self, drawer_id: str, triples: int, edges: str) -> bool:
         """Complete a re-queued row whose text this ledger extracted before, without a call, in one
         fenced transaction: refused (RolledBackDuringRun) after a rollback this run did not see, and
-        not completed when the row is not this worker's claim or is marked rolled back. True: done."""
+        not completed when the row is not this worker's claim or is marked rolled back. True: done.
+        Raises EdgesReplaced when the drawer's edges are not those of the mark ``edges``: this ledger
+        does not see what another runner, the local worker or a blank text did to them."""
         async with self.pool.conn() as conn:
             try:
                 async with conn.cursor() as cur:
                     await self._check_fence(cur)
+                    if edges not in (
+                        ANY_EDGES,
+                        await self.kw.drawer_edges_mark(cur, drawer_id),
+                    ):
+                        raise EdgesReplaced
                     await cur.execute(
                         _SKIP_SQL,
                         (
@@ -1097,6 +1114,24 @@ class PgStore:
         row = await self._exec(_COMPLETE_SQL, (triples, error, drawer_id, self.worker_id), "one")
         return row is not None
 
+    async def mark_empty(self, drawer_id: str, error: str) -> bool:
+        """:meth:`mark_done` for a drawer whose text is now blank: the edges extracted from its earlier text go in
+        the same transaction, and stay when the claim was no longer ours."""
+        async with self.pool.conn() as conn:
+            try:
+                async with conn.cursor() as cur:
+                    await self.kw.delete_drawer_edges(cur, drawer_id)
+                    await cur.execute(_COMPLETE_SQL, (0, error, drawer_id, self.worker_id))
+                    row = await cur.fetchone()
+            except BaseException:
+                await _quiet_rollback(conn)
+                raise
+            if row is None:
+                await conn.rollback()
+                return False
+            await conn.commit()
+            return True
+
     async def still_claimed(self, drawer_id: str) -> bool:
         row = await self._exec(
             "SELECT 1 FROM mempalace_kg_extraction_queue "
@@ -1140,9 +1175,13 @@ class PgStore:
             k.pop("subject"), k.pop("predicate"), k.pop("object_"), **k
         )
 
-    async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool:
-        """One transaction: the rollback fence, every write, then the completion, conditional on this
-        worker's claim. True: committed (the edges and the completion). False: the claim was not ours;
+    async def commit_attempt(
+        self, drawer_id: str, items: Sequence[str], triples: int
+    ) -> Optional[str]:
+        """One transaction: the rollback fence, the delete of the edges extracted from the drawer's earlier
+        text (whichever worker wrote them), every write, then the completion, conditional on this
+        worker's claim. Committed (the edges and the completion): the mark of the drawer's edges now
+        (``drawer_edges_mark``). None: the claim was not ours;
         rolled back, nothing written. RolledBackDuringRun: the fence refused it; rolled back, nothing
         written. WriteFailed: a statement failed; rolled back, nothing written (a transient failure
         retries the whole transaction first). Any other exception comes from the commit itself:
@@ -1157,23 +1196,26 @@ class PgStore:
                     try:
                         async with conn.cursor() as cur:
                             await self._check_fence(cur)
+                            await self.kw.delete_drawer_edges(cur, drawer_id)
                             for sql in items:
                                 await cur.execute(sql)
                             await cur.execute(
                                 _COMPLETE_SQL, (triples, None, drawer_id, self.worker_id)
                             )
                             row = await cur.fetchone()
+                            if row is not None:
+                                edges = await self.kw.drawer_edges_mark(cur, drawer_id)
                     except BaseException:
                         await _quiet_rollback(conn)
                         raise
                     if row is None:
                         await conn.rollback()
-                        return False
+                        return None
                     try:
                         await conn.commit()
                     except Exception as e:  # noqa: BLE001 — the outcome is unknown
-                        raise _CommitUnknown(type(e).__name__) from None
-                    return True
+                        raise _CommitUnknown(type(e).__name__, edges) from None
+                    return edges
             except (_CommitUnknown, RolledBackDuringRun):
                 raise
             except transient as e:
@@ -1455,13 +1497,32 @@ class Runner:
         self.stats.triples += triples
         self.ledger.record_drawer(self.clock.now(), fp, outcome, triples)
 
+    async def _skip(self, row: Claimed, fp: str, id_sha: str, text_sha: str) -> bool:
+        """Finish a row re-queued (a re-mine) with a text this ledger has extracted, without a call. False:
+        extract it."""
+        prior = self.ledger.seen_unchanged(id_sha, text_sha, self.tag)
+        # a row a rollback emptied is extracted again, whatever this ledger remembers (xreview r1 on #813)
+        if prior is None or row.error == ERROR_PREFIX + ROLLED_BACK:
+            return False
+        # its triples are already in the graph, unless another writer replaced them since, or a rollback this
+        # run did not see removed them: the store checks both (r2 on #813)
+        try:
+            skipped = await self.store.skip_unchanged(row.drawer_id, *prior)
+        except RolledBackDuringRun as e:
+            raise self._rolled_back(fp, e) from None
+        except EdgesReplaced:
+            logger.info("drawer %s: its edges were replaced since this text; extracting again", fp)
+            return False
+        self._done(fp, "skipped_unchanged" if skipped else "claim_lost")
+        return True
+
     async def process(self, row: Claimed) -> None:
         from . import kg_triple_worker as kw
 
         fp = fingerprint(row.drawer_id)
         self.gate.check_stop()
         doc, meta, wing = await self.store.fetch(row.drawer_id)
-        if doc is None or not doc.strip():
+        if doc is None:
             await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "empty_or_missing")
             self._done(fp, "empty")
             return
@@ -1471,18 +1532,14 @@ class Runner:
             self._done(fp, f"excluded:{why}")
             logger.info("drawer %s excluded (%s)", fp, why)
             return
+        # after the exclusion: an excluded drawer keeps its edges, whatever its text
+        if not doc.strip():
+            done = await self.store.mark_empty(row.drawer_id, ERROR_PREFIX + "empty_or_missing")
+            self._done(fp, "empty" if done else "claim_lost")
+            return
         id_sha = hashlib.sha256(row.drawer_id.encode()).hexdigest()
         text_sha = hashlib.sha256(doc.encode("utf-8", "surrogatepass")).hexdigest()
-        prior = self.ledger.seen_unchanged(id_sha, text_sha, self.tag)
-        # a row a rollback emptied is extracted again, whatever this ledger remembers (xreview r1 on #813)
-        if prior is not None and row.error != ERROR_PREFIX + ROLLED_BACK:
-            # re-queued (a re-mine) with the same text: its triples are already in the graph, unless a
-            # rollback this run did not see removed them: the store's fence refuses that (r2 on #813)
-            try:
-                skipped = await self.store.skip_unchanged(row.drawer_id, prior)
-            except RolledBackDuringRun as e:
-                raise self._rolled_back(fp, e) from None
-            self._done(fp, "skipped_unchanged" if skipped else "claim_lost")
+        if await self._skip(row, fp, id_sha, text_sha):
             return
         messages = build_messages(self.template, doc)
 
@@ -1517,7 +1574,7 @@ class Runner:
                 self._done(fp, "claim_lost")
                 logger.info("drawer %s re-queued during the call; nothing remembered", fp)
                 return
-            self.ledger.remember(id_sha, text_sha, 0, self.clock.now(), self.tag)
+            self.ledger.remember(id_sha, text_sha, 0, self.clock.now(), self.tag, ANY_EDGES)
             self._done(fp, "parse_failed")
             logger.info("drawer %s parse failed twice; skipped, nothing written", fp)
             return
@@ -1556,7 +1613,7 @@ class Runner:
         try:
             # every edge and the completion in one transaction, the completion only while the claim
             # is ours: a failed write or a lost claim leaves no edge of this attempt
-            committed = await self.store.commit_attempt(row.drawer_id, items, written)
+            u.edges = await self.store.commit_attempt(row.drawer_id, items, written)
         except WriteFailed as e:
             logger.warning("drawer %s writes failed (%s); nothing written", fp, e)
             await self._write_failed(row, fp)
@@ -1564,10 +1621,11 @@ class Runner:
         except RolledBackDuringRun as e:
             raise self._rolled_back(fp, e) from None
         except Exception as e:  # noqa: BLE001 — class name only
+            u.edges = getattr(e, "edges", None)
             logger.warning("drawer %s commit unknown (%s); reading the row", fp, type(e).__name__)
             await self._settle_or_keep(u)
             return
-        await self._settle(u, "done" if committed else "lost")
+        await self._settle(u, "lost" if u.edges is None else "done")
 
     def _rolled_back(self, fp: str, e: RolledBackDuringRun) -> "Fatal":
         """The fence refused a completion: this run's ledger may trust edges a rollback removed. Nothing
@@ -1627,7 +1685,9 @@ class Runner:
         state is no receipt for this attempt (xreview r1 on #813)."""
         self.unsettled.pop(u.attempt, None)
         if state == "done":
-            self.ledger.remember(u.id_sha, u.text_sha, u.written, self.clock.now(), self.tag)
+            self.ledger.remember(
+                u.id_sha, u.text_sha, u.written, self.clock.now(), self.tag, u.edges
+            )
             self._done(u.fp, "ok", u.written)
             return
         if state == "ours":
