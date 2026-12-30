@@ -689,8 +689,9 @@ _DIGEST_KEY_BEFORE = re.compile(
 )
 # a key part naming a secret: a password, token or key word anywhere in the part, or a guessable value whose digest
 # is brute-forced in seconds (a PIN, an account, card or routing number, an SSN, a one-time code) as a whole part
-# or a whole camelCase piece of one, so "spinner_sha256" and "spinnerPinned_md5" keep their hex and "vm_pin_md5"
-# and "voicemailPin_md5" do not
+# or a whole camelCase piece of one, or a part that is a PIN name (_PIN_NAME: "pincode", "PINcode"), so
+# "spinner_sha256", "spinnerPinned_md5" and "pinball_sha256" keep their hex and "vm_pin_md5", "voicemailPin_md5" and
+# "pincode_md5" do not
 _DIGEST_KEY_SECRET = re.compile(r"(?i:pass|pwd|secret|token|key|cred|auth)")
 # the pieces of a key part split at camelCase: "voicemailPin" -> "voicemail", "Pin"; "CVVCode" -> "CVV", "Code"
 # the words of a digest key: any run of "_", ".", "-" or blanks between them ("pin__sha256", "password sha256")
@@ -705,9 +706,12 @@ def _digest_key_before(text: str, start: int) -> bool:
     m = _DIGEST_KEY_BEFORE.search(text, max(0, start - 80), start)
     if m is None or _DIGEST_KEY_SECRET.search(m.group("key")):
         return False
+    parts = _KEY_WORD_SEP.split(m.group("key"))
+    if any(_PIN_NAME.search(part) for part in parts):
+        return False
     return not any(
         piece.lower() in _DIGEST_KEY_GUESSABLE
-        for part in _KEY_WORD_SEP.split(m.group("key"))
+        for part in parts
         for piece in _CAMEL_PIECE.findall(part)
     )
 
@@ -2820,7 +2824,7 @@ _PIN_VALUE_PREFIX = (
     _PIN_LEFT
     + _PIN_WORD
     + _PIN_END
-    + r"(?:[ \t\u00a0]+(?i:is|was|now|to|changed|set|reset)){0,3}(?:[ \t\u00a0]*[:#=,])?[ \t\u00a0]*[\"']?"
+    + r"(?:[ \t\u00a0]+(?i:is|was|now|to|changed|set|reset)){0,3}(?:[ \t\u00a0]*(?:[:#=,;(]|->|-))?[ \t\u00a0]*[\"']?"
 )
 _PIN_VALUE_BEFORE = re.compile(_PIN_VALUE_PREFIX + r"\Z")
 # a later digit group of the same value ("PIN 48 21 seconds", "PIN 48:21 s")
@@ -3179,9 +3183,9 @@ def _pin_dashed_id(text: str, m: "re.Match[str]") -> bool:
     parts = m.group().split("-")
     if sum(1 for part in parts if any(c.isalpha() for c in part)) < 2:
         return False
-    # a run of 4-8 digits in a part may be a PIN ("gv-vm-4821-box", "gv-vm-4821a-box"): kept only as a YYYYMMDD
-    # date or after an id label
-    if any(4 <= len(r) <= 8 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)):
+    # a run of 4+ digits in a part may be a PIN or an account number ("gv-vm-4821-box", "gv-vm-4821a-box",
+    # "acme-east-482148214-box"): kept only as a YYYYMMDD date or after an id label
+    if any(len(r) >= 4 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)):
         return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
     return True
 
@@ -3191,9 +3195,12 @@ def _pin_any(text: str, m: "re.Match[str]") -> bool:
 
 
 def _pin_not_value(text: str, m: "re.Match[str]") -> bool:
-    """A measure or a clock time, but not the value right after a PIN word ("PIN 4821 s", "PIN: 48:21"), nor a
-    later digit group of that value ("PIN 48 21 seconds")."""
-    lo = max(0, m.start() - 60)
+    """A measure or a clock time, but not the value right after a PIN word ("PIN 4821 s", "PIN: 48:21", "PIN; 4821 s",
+    "PIN -> 4821 min", any padding between), nor a later digit group of that value ("PIN 48 21 seconds")."""
+    j = m.start()
+    while j > 0 and text[j - 1] in " \t\u00a0":
+        j -= 1
+    lo = max(0, j - 60)
     return (
         _PIN_VALUE_BEFORE.search(text, lo, m.start()) is None
         and _PIN_VALUE_CONTINUES.search(text, lo, m.start()) is None
