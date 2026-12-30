@@ -3,7 +3,7 @@ id: age-vertex-id-index
 date: '2026-12-29'
 bucket: Fixed
 commit: HEAD
-area: PostgreSQL
+area: Knowledge graph
 summary: KG setup adds a btree on id to each AGE vertex label, the index AGE 1.8 finds edge endpoints by
 body: |
   For each edge it writes, AGE checks that both endpoint vertices exist. AGE
