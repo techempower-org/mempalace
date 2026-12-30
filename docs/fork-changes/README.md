@@ -125,6 +125,11 @@ Before opening the sweep pull request, check:
 - running the three renderers a second time changes nothing;
 - `scripts/check-docs.sh` exits 0 both plain and with `--strict-resolved`.
 
+`scripts/sweep-fork-changes.sh` runs the resolver and the renderers and
+asserts each of these before it commits, and refuses a branch that adds an
+entry file. Run it with `--dry-run` first. The runbook, including what to do
+when it refuses, is [SWEEP.md](SWEEP.md).
+
 ⚠️ A pull request is **never checked for a stale fork-change render**. On a
 pull request CI sets `FORK_DOCS_RENDER_AFTER_MERGE=1`, so `check-docs.sh`
 only checks that the entries render, not that `FORK_CHANGELOG.md` and

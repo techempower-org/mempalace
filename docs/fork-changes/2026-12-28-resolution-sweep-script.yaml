@@ -1,0 +1,25 @@
+seq: 274
+id: resolution-sweep-script
+date: '2026-12-28'
+bucket: Added
+commit: HEAD
+area: Docs
+summary: scripts/sweep-fork-changes.sh runs the resolution sweep and asserts its preconditions before committing
+body: |
+  The sweep that resolves landed `commit: HEAD` entries is the lead's last
+  step of every wave, but the script that encoded its checks lived in
+  gitignored scratch. It is now `scripts/sweep-fork-changes.sh`, with its
+  runbook in `docs/fork-changes/SWEEP.md`. Before it commits it checks that
+  the branch contains origin/main, that origin/main carries the file-add
+  resolver and `--include-head` (without which the "zero placeholders
+  remain" check reads zero whatever the truth), that the branch adds no
+  entry of its own, that no `commit: HEAD` remains and every written sha is
+  an ancestor, that the renderers are idempotent, that check-docs passes
+  plain and `--strict-resolved`, and that ruff and the suite pass. The base
+  checks run before anything is written; a test drives the script over a
+  throwaway repo whose base lacks `--include-head` and sees it refuse.
+tests: tests/test_sweep_fork_changes.py
+files:
+- scripts/sweep-fork-changes.sh
+- docs/fork-changes/SWEEP.md
+- docs/fork-changes/README.md
