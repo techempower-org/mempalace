@@ -15,15 +15,19 @@ What is stored is a function of the file's bytes, at a byte offset that
 ends on a line feed: the transcript of the blocks that can no longer change
 (every block but the last; see ``normalize._final_block_start``) as pieces,
 the :class:`~mempalace.normalize._ClaudeCodeFold` state of the last block
-(its one or two messages, and tool_use_map), and the newest ``timestamp``.
+(its one or two messages, which of them the harness wrote, and
+tool_use_map), and the newest ``timestamp``.
 Nothing about the palace is in it, so a mine that fails after the read leaves
 a checkpoint that is still true, and the drawer reconcile in
 ``convo_miner._file_chunks_locked`` is unchanged.
 
-A resume's peak is the transcript it returns, the stored closed text, and for
-user turns that text spellchecked once more, plus O(tail): about 2x the
-transcript when the text is mostly assistant and tool output, about 3x when it
-is mostly user turns (measured with tracemalloc, tests/test_mine_resume_memory.py).
+A resume's peak is about 2x the transcript it returns, plus O(tail), whether
+the text is mostly assistant and tool output or mostly user turns (measured
+with tracemalloc, tests/test_mine_resume_memory.py): each stored piece is
+dropped once it is rendered into the transcript, and a save reads the stored
+pieces again from the checkpoint, a second pass under the same lock. Keeping
+them through the join held the stored text, the rendered user text and the
+transcript at once, about 3x for user-heavy text.
 Format 2 stored every message and rebuilt the whole fold: the decompressed
 record and the parsed one at once, the message list, a re-join of all of it,
 and on save a second serialisation, about 7x the transcript at its peak. Now
@@ -194,3 +198,32 @@ docstring. When the checkpoint store cannot be used (not private, its
 lock held too long) the file is read in full, in one pass, and nothing is
 stored. With ``save=False`` (a preview) the store is not touched at all: no
 directory, no lock file, no prune; the file is read in full.
+
+### `read_bounded`
+
+```python
+def read_bounded(source_file: str, max_new_bytes: int, verbatim: bool = False, save: bool = True, stat_out: Optional[dict] = None) -> Tuple[Optional[Tuple[str, Optional[str]]], bool]
+```
+
+``(result, partial)``: :func:`read_claude_code_jsonl`, parsing at most
+about ``max_new_bytes`` new bytes.
+
+The read stops at the first line boundary at least ``max_new_bytes`` past
+the checkpoint and saves the checkpoint there; ``result`` is then the read
+of the transcript up to that boundary and ``partial`` is True. The next
+read resumes at the boundary, so repeated bounded reads of an unchanged
+file end with the result one full read gives.
+
+The bound applies only when the checkpoint is saved: a read that cannot
+save (a preview, a file under ``CHECKPOINT_MIN_BYTES``, a store it cannot
+use, a failed write) has nowhere to resume, so it reads the whole file and
+``partial`` is False. ``max_new_bytes`` 0 means no bound.
+
+``stat_out``: when given, the read sets ``stat_out["mtime"]`` to the
+``st_mtime`` of the open file it read, from the same ``fstat`` that bounds
+the read at ``st_size``. The read stops at that size, so an append after
+the stat is not read and leaves the file newer than the stamp: the next
+mine reads it. It is not a snapshot: an overwrite or truncation in place
+during the read is not covered, nor an mtime that does not advance. A read
+again after a failed checkpoint save sets it again from its own stat. Not
+set when the file was not opened.

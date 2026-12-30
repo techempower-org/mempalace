@@ -392,3 +392,29 @@ def test_a_refusal_after_a_judgement_with_a_ledger_is_an_error_and_keeps_the_ver
     assert stats["judged"] == 1 and stats["error"].startswith("ConnectionRefusedError")
     assert "judge" not in stats and stats["waiting"] == 1
     assert len(ledger) == 1 and len(saves) == 1 and saves[0] == ledger
+
+
+def test_a_memory_linked_into_another_project_is_governed_by_both_projects_rules(tmp_path):
+    # #796 reads a file shared by symlink once, under the real file's path; the projects that link
+    # to it keep their rules over it (CodeRabbit on #796: membership was lost with the dropped link).
+    from mempalace.dream import inventory
+
+    home_claude = tmp_path / "home" / ".claude"
+    repo_a = tmp_path / "Projects" / "a"
+    repo_b = tmp_path / "Projects" / "b"
+    other = tmp_path / "Projects" / "other"
+    for d in (home_claude, repo_a, repo_b, other):
+        d.mkdir(parents=True)
+    root = tmp_path / "projects"
+    folder_a = root / c._project_key(repo_a.resolve()) / "memory"
+    folder_b = root / c._project_key(repo_b.resolve()) / "memory"
+    folder_a.mkdir(parents=True)
+    folder_b.mkdir(parents=True)
+    real = folder_a / "m.md"
+    real.write_text("---\nname: m\ntype: feedback\n---\n\nbody\n", encoding="utf-8")
+    (folder_b / "m.md").symlink_to(real)
+    [mem] = inventory.read_memories(root)
+    assert mem.path == real and mem.links == (folder_b / "m.md",)
+    for repo in (repo_a, repo_b):
+        assert c.applies(mem, c.Rule("r:1", "r", "", repo / "CLAUDE.md"), [home_claude])
+    assert not c.applies(mem, c.Rule("o:1", "o", "", other / "CLAUDE.md"), [home_claude])

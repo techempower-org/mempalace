@@ -10,7 +10,7 @@ direction: false-confidence
 direction_basis: as-observed
 provenance: added-by-review
 instances:
-- source: 'nebula-claude-md-audit, #531 — the rename control'
+- source: 'a CLAUDE.md audit, #531 — the rename control'
   ref: techempower-org/mempalace#531
   date: '2026-09-18'
   detail: The harness docstring asserted "a renamed file must fail the set check". The code compared slug

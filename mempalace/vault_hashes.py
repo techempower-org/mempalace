@@ -1,20 +1,22 @@
-"""Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
+"""Build the vault hash list that ``mempalace.redact`` checks every write against.
 
     python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.{service,timer}`` run ``diff``
-(report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
-list whenever its inode, mtime, ctime or size changes.
+(report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
+daemon needs no reload: ``redact.patterns()`` re-reads the list whenever its inode, mtime, ctime or size changes.
+The list's mtime is when the build that wrote it began to fetch, so an item revised during a build is newer than it.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
-seed, every hidden custom field (less one the item declares "palace-public") and every text field under a secret label, a card's number and code, an identity's
+seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
-login password or hidden field that is an ordinary word (``context_only``) is written ``c <hex>``, matched only
-after a credential cue. The same build first writes ``<config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
+login password or hidden field that is an ordinary word, or all digits and shorter than 9 (``context_only``), is
+written ``c <hex>``, matched only after a credential cue. The same build first writes ``<config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
 strong value's first 10 characters with the lengths of the values that start that way, never a value, so a strong
 value glued inside a longer token is found too; the list then names that file (``mempalace.redact``,
 ``VAULT_PREFIX_FILE``: its leakage and the generation marks).
@@ -43,9 +45,11 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime
 from typing import Any, Iterable, List, Optional, Tuple
 
 from .redact import (
+    _CIPHERS_KEY,
     _PREFIX_LEN,
     VAULT_HASHES_HEADER,
     VAULT_PREFIX_HEADER,
@@ -54,7 +58,9 @@ from .redact import (
     _HASH_TOKENS,
     _HASH_TRAIL,
     SecretPatternsUnavailable,
+    _cli_data_path,
     _hash_files,
+    _keep_revision_keys,
     _load_hashes,
     _prefix_file,
     _prefix_key,
@@ -69,7 +75,7 @@ from .redact import (
 _SECRET_FIELD_TYPES = {1}  # Bitwarden custom field type 1 = hidden
 _TEXT_FIELD_TYPE = 0  # a plain text custom field: listed only under a secret label (secret_label)
 
-# Labels a vault gives a code shown once, beyond the redactor's key names (Flow 868b38ff: realmwatch's confirmed
+# Labels a vault gives a code shown once, beyond the redactor's key names (realmwatch's confirmed
 # leaks held values under text fields named "api_key" and "security_code" that the list did not cover). A label can
 # PROMOTE a text field; it never demotes a value (secret_fields' docstring). The code word must END the label, as the
 # redactor's own key-name rule requires: "Recovery codes" names the secret, "Recovery codes help URL" only mentions
@@ -116,10 +122,15 @@ _SLUG_WORD_MIN = 4
 #   accepted limit, since such a string is published by design;
 # - or when the item's owner declares it public: a plain text custom field named "palace-public" listing values
 #   (whitespace or comma separated) leaves exactly those out of that item's note tokens and its hidden custom fields
-#   (one whose value, trimmed, equals a declared value: an SSID kept next to its PSK, 2026-12-18), and nothing else
-#   (a login password, its history, a TOTP seed, a card, an identity number or a secret-labelled text field equal to
-#   one is still listed). For port names, fingerprints, network names and any public value with no checkable
-#   encoding.
+#   (one whose value, trimmed, equals a declared value: an SSID kept next to its PSK, 2026-12-18), a login item's
+#   (type 1) password that, trimmed, is a whole 8-4-4-4-12 hex UUID equal to a declared value (an id stored as a
+#   password, Sen 2026-12-26, Flow e22be5bf), and nothing else (any other login password, a password's history, a
+#   TOTP seed, a card, an identity number or a secret-labelled text field equal to one is still listed; a
+#   declaration in a hidden field declares nothing). For port names, fingerprints, network names and any public
+#   value with no checkable encoding.
+# A whole item is left out when its name starts with "RETIRED-" or "REVOKED-" (case-insensitive, after leading
+# whitespace; Sen 2026-12-26 17:3x): its values are dead, not leaks, and listing them only redacts history that
+# mentions them. The prefix must start the name: "Retiredness notes" or "api RETIRED-x" lists as usual.
 _NKEY = re.compile(r"[NCOAUX][A-Z2-7]{55}")
 _NKEY_PUBLIC_PREFIX = {13 << 3, 2 << 3, 14 << 3, 0, 20 << 3, 23 << 3}  # N C O A U X
 _AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
@@ -184,6 +195,27 @@ def _age_recipient(s: str) -> bool:
 def _public_value(s: str) -> bool:
     """Whether a note token is a public key encoding that checks (see the block above)."""
     return _nkey_public(s) or _age_recipient(s)
+
+
+_DEAD_PREFIXES = ("retired-", "revoked-")
+
+
+def _dead_item(name: Any) -> bool:
+    """An item whose name starts with RETIRED- or REVOKED- (see the block above): it contributes no values."""
+    return isinstance(name, str) and name.lstrip().lower().startswith(_DEAD_PREFIXES)
+
+
+_LOGIN_ITEM_TYPE = 1  # Bitwarden item type 1 = login
+
+
+def _declared_uuid_password(item: dict, password: Any, declared: frozenset) -> bool:
+    """A login item's password that is, trimmed, a whole UUID listed in the item's palace-public field."""
+    if type(item.get("type")) is not int or item["type"] != _LOGIN_ITEM_TYPE:
+        return False
+    if not isinstance(password, str):
+        return False
+    p = password.strip()
+    return bool(_UUID.fullmatch(p)) and p in declared
 
 
 def _declared_public(fields: Any) -> frozenset:
@@ -307,19 +339,23 @@ def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]:
                     out.append((s, kind))
 
     for it in items:
-        if not isinstance(it, dict):
+        if not isinstance(it, dict) or _dead_item(it.get("name")):
             continue
+        fields = it.get("fields")
+        declared = _declared_public(fields)
         login = it.get("login") or {}
         if isinstance(login, dict):
-            add(login.get("password"))
+            password = login.get("password")
+            # A login item's UUID password the owner declares public is left out (block above); its history and
+            # TOTP are not.
+            if not _declared_uuid_password(it, password, declared):
+                add(password)
             add(login.get("totp"), FIXED)
         # A rotated password is still a secret: it sits in old transcripts and mail, and may be reused elsewhere.
         history = it.get("passwordHistory")
         for h in history if isinstance(history, list) else []:
             if isinstance(h, dict):
                 add(h.get("password"))
-        fields = it.get("fields")
-        declared = _declared_public(fields)
         for f in fields if isinstance(fields, list) else []:
             if not isinstance(f, dict) or type(f.get("type")) is not int:
                 continue
@@ -384,9 +420,29 @@ def ordinary_word(value: str, words: frozenset) -> bool:
     return value.lower() in words
 
 
+# A short all-digit value (row fe1e83a8, 2026-12-17): a PIN or a numeric password of fewer than 9 digits is one of
+# at most 10^8 strings, and digit runs of that length fill every write: the microseconds of every ISO timestamp (6
+# digits, uniform), dates (8), counts, ports, pids and ids. Listed strong, a 6-digit value takes the fraction of about
+# one timestamp in a million: it did, in 11 metadata leaves of 6 drawers ("...T08:15:06.[redacted vault listed]"). The
+# floor is where an exact collision becomes negligible over a whole palace: at 9 digits one random 9-digit run in
+# 10^9 matches, and a palace of about 2M drawers holds well under 10^8 runs of exactly 9 digits (one per drawer would
+# be 2*10^6, an expected 0.002 false hits); at 8 digits the same count gives 0.02, and 8-digit runs (YYYYMMDD dates)
+# are common. So below 9 a FREE digit value is context-only: taken right after a credential cue ("pin 123456",
+# "password: 123456"), never in prose, a timestamp or a count. FIXED values keep their kind at every length (a card,
+# an identity number, a TOTP seed or a note's token is never demoted): an all-digit FIXED value of 6-8 digits, such as
+# a short licence number, stays strong and can still take an equal digit run anywhere in a document, the safe
+# direction; in metadata the typed values below are out of the hash pass's reach (redact._typed_value).
+_DIGITS_FLOOR = 9
+
+
+def short_digits(value: str) -> bool:
+    """All ASCII digits, fewer than _DIGITS_FLOOR of them (a value of 6+ characters: shorter ones are never listed)."""
+    return value.isascii() and value.isdigit() and len(value) < _DIGITS_FLOOR
+
+
 def context_only(value: str, kind: str, words: frozenset) -> bool:
-    """Listed "c <hex>": a login password or hidden field (FREE) that is an ordinary word."""
-    return kind == FREE and ordinary_word(value, words)
+    """Listed "c <hex>": a login password or hidden field (FREE) that is an ordinary word or a short digit run."""
+    return kind == FREE and (ordinary_word(value, words) or short_digits(value))
 
 
 def _key(path: str) -> bytes:
@@ -448,7 +504,7 @@ def _cli(args: List[str], what: str) -> bytes:
 
 def _vault_items() -> List[Any]:
     # The CLI lists its LOCAL copy, which changes only on an unlock or a sync: without this sync, an item added
-    # in the vault after that copy was taken is never hashed, however often the list is rebuilt (Flow 4186c47c).
+    # in the vault after that copy was taken is never hashed, however often the list is rebuilt.
     _cli(["sync"], "sync ")
     out = _cli(["list", "items"], "")
     try:
@@ -545,6 +601,7 @@ def build() -> int:
             "a list exists without its key; remove the list to start over; nothing written"
         )
     _remove_leftovers(list_path, key_path)
+    started = time.time()
     items = (
         _vault_items()
     )  # before any key is made: a failed fetch makes no key and keeps the old list
@@ -570,15 +627,81 @@ def build() -> int:
             f.write("".join("c " + h + "\n" for h in cue_hashes))
             f.flush()
             os.fsync(f.fileno())
+        # refresh() compares revisions with this: an edit made since the fetch began may not be in the list.
+        os.utime(tmp, (started, started))
         os.replace(tmp, list_path)
     finally:
         _unlink_quiet(tmp)
     print(
         f"vault_hashes: {len(hashes) - len(marks) + len(cue_hashes)} hashes from {len(items)} items written (0600); "
-        f"{len(cue_hashes)} context-only (ordinary words: rotate those passwords); prefix file: "
+        f"{len(cue_hashes)} context-only (ordinary words or short digit runs: rotate those passwords); prefix file: "
         f"{'none' if not marks else f'{prefix_text.count(chr(10)) - 1} prefixes, at most {most} lengths under one'}"
     )
     return 0
+
+
+# refresh() also rebuilds a list this old with no newer item: an item can appear with an old revision (shared into
+# the account), and the vault's clock can be further off than the slack.
+_REFRESH_BACKSTOP = 3 * 3600.0
+# revisionDate is the vault server's clock, the list's mtime this host's. An item this much older than the list still
+# counts as newer; at worst that is one build too many.
+_CLOCK_SLACK = 120.0
+
+
+def _newest_revision() -> Optional[float]:
+    """The latest revisionDate (POSIX time) in the vault CLI's local copy, or None on any doubt: an unreadable file,
+    an unknown shape, more than one account, no item, or an item whose date is missing, malformed or has no zone.
+    No CLI call and no decryption: the date is stored in the clear, and every other field is dropped as it is parsed
+    (``redact._keep_revision_keys``)."""
+    try:
+        with open(_cli_data_path(), "rb") as f:
+            doc = json.load(f, object_pairs_hook=_keep_revision_keys)
+        (items,) = (v for k, v in doc.items() if _CIPHERS_KEY.fullmatch(k))
+        dates = [
+            datetime.fromisoformat(it["revisionDate"].replace("Z", "+00:00"))
+            for it in items.values()
+        ]
+        if not all(d.tzinfo for d in dates):
+            return None
+        return max(d.timestamp() for d in dates)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ):
+        return None  # the caller rebuilds, and says why
+
+
+def refresh() -> int:
+    """Build when the list may lack a vault item: an item revised since the list's fetch began, revisions that cannot
+    be read, no list, or a list older than ``_REFRESH_BACKSTOP``. Otherwise only the CLI's ``sync`` runs, and nothing
+    is decrypted or written."""
+    list_path, _key_path = _hash_files()
+    try:
+        built = os.stat(list_path).st_mtime
+    except FileNotFoundError:
+        built = None
+    if built is None:
+        why = "no list"
+    elif time.time() - built > _REFRESH_BACKSTOP:
+        why = f"the list is over {_REFRESH_BACKSTOP / 3600:g} h old"
+    else:
+        # The local copy changes only on an unlock, a sync or an edit made here.
+        _cli(["sync"], "sync ")
+        newest = _newest_revision()
+        if newest is None:
+            why = "vault item revisions unreadable"
+        elif newest > built - _CLOCK_SLACK:
+            why = "a vault item is newer than the list"
+        else:
+            print("vault_hashes refresh: current: no vault item is newer than the list")
+            return 0
+    print(f"vault_hashes refresh: {why}; building", flush=True)
+    return build()
 
 
 EXIT_STALE = 1
@@ -669,12 +792,14 @@ def _guarded(fn, what: str) -> int:
         return EXIT_FAILED
 
 
-USAGE = "usage: python -m mempalace.vault_hashes build | diff | status [--max-age HOURS]"
+USAGE = "usage: python -m mempalace.vault_hashes build | refresh | diff | status [--max-age HOURS]"
 
 
 def main(argv: List[str]) -> int:
     if argv == ["build"]:
         return _guarded(build, "build")
+    if argv == ["refresh"]:
+        return _guarded(refresh, "refresh")
     if argv == ["diff"]:
         return _guarded(diff, "diff")
     if argv == ["status"]:

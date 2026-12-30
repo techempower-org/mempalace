@@ -2,23 +2,25 @@
 
 Source: [`mempalace/vault_hashes.py`](https://github.com/techempower-org/mempalace/blob/main/mempalace/vault_hashes.py)
 
-Build the vault hash list that ``mempalace.redact`` checks every write against (Flow 462f3772).
+Build the vault hash list that ``mempalace.redact`` checks every write against.
 
     python -m mempalace.vault_hashes build     # a vault CLI ``sync``, then one ``list items``; prints counts only
+    python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
-(report-only) or ``build`` every 3 h (Flow 4186c47c). The daemon needs no reload: ``redact.patterns()`` re-reads the
-list whenever its inode, mtime, ctime or size changes.
+(report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
+daemon needs no reload: ``redact.patterns()`` re-reads the list whenever its inode, mtime, ctime or size changes.
+The list's mtime is when the build that wrote it began to fetch, so an item revised during a build is newer than it.
 
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
-seed, every hidden custom field (less one the item declares "palace-public") and every text field under a secret label, a card's number and code, an identity's
+seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
 token-shaped string) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
-login password or hidden field that is an ordinary word (``context_only``) is written ``c &lt;hex>``, matched only
-after a credential cue. The same build first writes ``&lt;config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
+login password or hidden field that is an ordinary word, or all digits and shorter than 9 (``context_only``), is
+written ``c &lt;hex>``, matched only after a credential cue. The same build first writes ``&lt;config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
 strong value's first 10 characters with the lengths of the values that start that way, never a value, so a strong
 value glued inside a longer token is found too; the list then names that file (``mempalace.redact``,
 ``VAULT_PREFIX_FILE``: its leakage and the generation marks).
@@ -103,19 +105,37 @@ def ordinary_word(value: str, words: frozenset) -> bool
 A word of the system English dictionaries (case-insensitive). No shape rule: a random one-case string is a
 real secret (a random 12-letter one holds ~56 bits) and stays matched everywhere.
 
+### `short_digits`
+
+```python
+def short_digits(value: str) -> bool
+```
+
+All ASCII digits, fewer than _DIGITS_FLOOR of them (a value of 6+ characters: shorter ones are never listed).
+
 ### `context_only`
 
 ```python
 def context_only(value: str, kind: str, words: frozenset) -> bool
 ```
 
-Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary word.
+Listed "c &lt;hex>": a login password or hidden field (FREE) that is an ordinary word or a short digit run.
 
 ### `build`
 
 ```python
 def build() -> int
 ```
+
+### `refresh`
+
+```python
+def refresh() -> int
+```
+
+Build when the list may lack a vault item: an item revised since the list's fetch began, revisions that cannot
+be read, no list, or a list older than ``_REFRESH_BACKSTOP``. Otherwise only the CLI's ``sync`` runs, and nothing
+is decrypted or written.
 
 ### `diff`
 

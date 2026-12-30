@@ -879,7 +879,7 @@ def _print_daemon_mined(data: dict, *, want_json: bool, limit: int) -> None:
         if block.get("truncated") and limit:
             hidden = total_sources - len(sources)
             if hidden > 0:
-                print(f"    ... {hidden} more (use --limit 0 to show all)")
+                print(f"    ... {hidden} more (raise --limit; the daemon refuses 0, #620)")
         print()
     print(f"{'=' * 55}\n")
 

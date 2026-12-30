@@ -553,9 +553,11 @@ class TestSyncOnServerBackend:
         with (
             patch("mempalace.cli._daemon_strict", return_value=False),
             patch("mempalace.sync.sync_palace") as synced,
+            pytest.raises(SystemExit) as exc,
         ):
             mempalace_cli_sync(_sync_args(palace=str(missing)))
 
+        assert exc.value.code == 2, "palace unavailable, per cli.py's contract (#494)"
         assert "No palace found" in capsys.readouterr().out
         synced.assert_not_called()
 
@@ -565,9 +567,11 @@ class TestSyncOnServerBackend:
         with (
             patch("mempalace.cli._daemon_strict", return_value=False),
             patch("mempalace.sync.sync_palace") as synced,
+            pytest.raises(SystemExit) as exc,
         ):
             mempalace_cli_sync(_sync_args(palace=str(palace)))
 
+        assert exc.value.code == 2, "palace unavailable, per cli.py's contract (#494)"
         assert "has no" in capsys.readouterr().out
         synced.assert_not_called()
 

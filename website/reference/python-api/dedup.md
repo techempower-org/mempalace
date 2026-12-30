@@ -53,8 +53,8 @@ def dedup_source_group(col, drawer_ids, threshold = DEFAULT_THRESHOLD, dry_run =
 
 Dedup drawers within one source_file group.
 
-Greedy: sort by doc length (longest first), keep if not too similar
-to any already-kept drawer. Returns (kept_ids, deleted_ids).
+Greedy: sort by doc length (longest first, ties by drawer id), keep if
+not too similar to any already-kept drawer. Returns (kept_ids, deleted_ids).
 
 ### `show_stats`
 

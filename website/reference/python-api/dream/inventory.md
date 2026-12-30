@@ -56,6 +56,26 @@ harness folders, and one ``memory`` is often a symlink to the other: read throug
 memory would pair with itself at similarity 1.0, and merging such a "pair" would delete the
 only copy. A real folder wins over a symlink to it; otherwise the first in sorted order.
 
+### `memory_files_with_links`
+
+```python
+def memory_files_with_links(root: Path) -> List[Tuple[Path, Tuple[Path, ...]]]
+```
+
+Every memory file under :func:`memory_folders`, each real file once, with the other names it
+was found under. One memory kept in several projects as symlinks to one file is one memory, not
+copies of it (Flow b811d413): read through every link, it paired with itself at 1.0 and read
+"detected" every night. A real file wins over a link to it, else the first in folder order; a
+dangling link or a link cycle is skipped. The order of the files kept is unchanged.
+
+### `memory_files`
+
+```python
+def memory_files(root: Path) -> List[Path]
+```
+
+The paths of :func:`memory_files_with_links`: each real memory file once.
+
 ### `read_memories`
 
 ```python

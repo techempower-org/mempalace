@@ -45,6 +45,7 @@ from typing import Callable, Iterator, Optional
 
 from chromadb.errors import NotFoundError as ChromaNotFoundError
 
+from .backends.base import _restores_source_keys
 from .backends.chroma import ChromaBackend, _clear_chroma_system_cache, hnsw_capacity_status
 
 # sqlite_read_uri stays in this module's namespace: callers and tests reach the
@@ -496,6 +497,8 @@ class RebuildCollectionError(RuntimeError):
         self.live_replaced = live_replaced
 
 
+# Writes every row again from its snapshot: each keeps its own source_key (CodeRabbit on #815, 5056172720).
+@_restores_source_keys
 def _rebuild_collection_via_temp(
     backend,
     palace_path: str,
@@ -616,6 +619,8 @@ def _rebuild_collection_via_temp(
         ) from exc
 
 
+# Writes every row again from its snapshot: each keeps its own source_key (CodeRabbit on #815, 5056172720).
+@_restores_source_keys
 def _promote_temp_collection(
     backend,
     palace_path: str,
@@ -2070,6 +2075,8 @@ class RebuildCleanupError(Exception):
         self.archive_path = archive_path
 
 
+# Writes every row again from its snapshot: each keeps its own source_key (CodeRabbit on #815, 5056172720).
+@_restores_source_keys
 def _rebuild_one_collection(
     *,
     backend: ChromaBackend,

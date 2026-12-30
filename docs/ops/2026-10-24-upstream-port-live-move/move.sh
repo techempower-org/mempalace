@@ -9,8 +9,20 @@ VENV=/home/jp/.local/share/palace-daemon/venv
 TARGET=95026931
 export UV_CACHE_DIR=/mnt/ollama-models/mempalace-gate/uvcache
 log() { echo "[$(date +%T)] $*"; }
+# The key goes to curl on stdin as one config line, never in argv (/proc/<pid>/cmdline is readable host-wide;
+# the dt#601 class). The bash builtin printf writes it, so no process argv carries the key. Backslash and double
+# quote are escaped for curl's config grammar. A key holding CR or LF (it could add config lines) or longer than
+# 4096 bytes prints nothing and returns 1.
+_pd_key_cfg(){
+  local LC_ALL=C k=$1
+  case $k in *$'\n'*|*$'\r'*) return 1 ;; esac
+  [ "${#k}" -le 4096 ] || return 1
+  k=${k//\\/\\\\}; k=${k//\"/\\\"}
+  builtin printf 'header = "X-API-Key: %s"\n' "$k"
+}
+KCFG=$(_pd_key_cfg "${PALACE_API_KEY:-}") || { echo "PALACE_API_KEY holds CR/LF or is over 4096 bytes" >&2; exit 2; }
 
-st=$(curl -s -H "X-API-Key: ${PALACE_API_KEY:-}" http://localhost:8085/mine/status)
+st=$(builtin printf '%s\n' "$KCFG" | curl -s -K - http://localhost:8085/mine/status)
 echo "$st" | python3 -c "import json,sys; d=json.load(sys.stdin); busy=d.get('processing') or d.get('active_mines'); print('mine status:', {k: d.get(k) for k in ('queued','processing','active_mines','drainer_running')}); sys.exit(1 if busy else 0)" \
   || { log "ABORT: a mine is in flight (queued-but-deferred entries are fine: they persist and drain on restart)"; exit 2; }
 [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || { log "ABORT: live checkout has tracked changes"; exit 2; }
@@ -27,6 +39,6 @@ log "syncing the daemon venv"
 uv pip install -q --python "$VENV/bin/python" -e "$REPO[postgres]"
 "$VENV/bin/python" -c "import mempalace, hnswlib; print('venv ok:', mempalace.__file__)"
 log "starting palace-daemon"; sudo systemctl start palace-daemon
-for i in $(seq 1 90); do curl -s -o /dev/null -w '%{http_code}' -H "X-API-Key: ${PALACE_API_KEY:-}" http://localhost:8085/health | grep -q 200 && break; sleep 2; done
-curl -s -H "X-API-Key: ${PALACE_API_KEY:-}" http://localhost:8085/health | head -c 300; echo
+for i in $(seq 1 90); do builtin printf '%s\n' "$KCFG" | curl -s -o /dev/null -w '%{http_code}' -K - http://localhost:8085/health | grep -q 200 && break; sleep 2; done
+builtin printf '%s\n' "$KCFG" | curl -s -K - http://localhost:8085/health | head -c 300; echo
 log "move done: HEAD $(git -C "$REPO" rev-parse --short=8 HEAD)"
