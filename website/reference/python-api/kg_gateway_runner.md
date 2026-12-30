@@ -341,8 +341,11 @@ async def aclose(self) -> None
 #### `chat`
 
 ```python
-async def chat(self, messages: List[dict]) -> Tuple[int, Any]
+async def chat(self, messages: List[dict]) -> Tuple[int, Any, Optional[str]]
 ```
+
+(status, parsed body, the Retry-After header or None). That header is the only one read, and it is
+never logged.
 
 ### `class Claimed`
 
@@ -646,6 +649,17 @@ def read_key(path: Path) -> str
 ```
 
 The key, from a regular file owned by this user and unreadable by group and others.
+
+### `retry_after_s`
+
+```python
+def retry_after_s(value: Optional[str], now: float) -> float
+```
+
+Seconds to wait after a 429: the Retry-After header (delta seconds or an HTTP date, RFC 9110 10.2.3)
+bounded to [BACKOFF_429_MIN_S, BACKOFF_429_MAX_S], else BACKOFF_429_S when the header is absent or
+unreadable. The bound keeps a huge value from parking the runner; it asks again after (mp#789, ported onto
+#813's runner).
 
 ### `plan_write`
 

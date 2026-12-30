@@ -26,7 +26,9 @@ body: |
   tokens plus max_tokens out) is reserved in a SQLite ledger before the call
   is sent and settled from the response's usage. A timeout, a 5xx, or missing or
   incomplete usage keeps the reservation, so the caps hold with calls in flight and
-  across restarts. A parse failure is retried once, then the drawer is
+  across restarts. A 429 waits the response's Retry-After (seconds or an
+  HTTP date), bounded to 1-600 s, or 60 s when it is absent or unreadable.
+  A parse failure is retried once, then the drawer is
   skipped and counted, with nothing written. Each attempt's edges and the
   queue row's completion (conditional on the claim) commit in one
   transaction, so an attempt's edges never commit without its completion
