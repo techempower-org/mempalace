@@ -325,6 +325,51 @@ DEFAULT_COLLECTION_NAME = "mempalace_drawers"
 DEFAULT_BACKEND = "chroma"
 DEFAULT_EMBEDDINGGEMMA2_REVISION = "914f7f89142e33e77833254d9c9b90c3cef7303b"
 logger = logging.getLogger(__name__)
+
+# JSON sidecars that live inside the palace dir (#488). Code that puts a fresh palace dir in place of the old one
+# (migrate, an in-place repair rebuild) copies these across, as it does the KG SQLite.
+PALACE_SIDECAR_FILES = ("tunnels.json", "hallways.json")
+_SIDECAR_OUTSIDE_WARNED: set = set()
+
+
+def sidecar_outside_palace(current: str) -> str:
+    """Where releases before #488 kept the sidecar now at ``current`` (``<palace>/<name>``): beside the palace
+    dir, ``<parent of palace>/<name>``."""
+    return os.path.join(os.path.dirname(os.path.dirname(current)), os.path.basename(current))
+
+
+def warn_sidecar_outside_palace(current: str, log: logging.Logger) -> str:
+    """Name a sidecar file still at its pre-#488 place, beside the palace dir, once a process. Returns that path.
+
+    The file there is never read, merged or moved: sibling palaces shared it, so which palace's entries it holds
+    is not knowable here, and merging graph state from two places could overwrite newer data. When the palace dir
+    holds its own file too, that one wins.
+    """
+    outside = sidecar_outside_palace(current)
+    if outside == current or not os.path.exists(outside):
+        return outside
+    key = (current, outside)
+    if key in _SIDECAR_OUTSIDE_WARNED:
+        return outside
+    _SIDECAR_OUTSIDE_WARNED.add(key)
+    if os.path.exists(current):
+        log.warning(
+            "'%s' (where releases before #488 kept it, beside the palace dir) is ignored: this palace reads "
+            "'%s'. Nothing is merged. Sibling palaces shared the old file; remove it once none of them needs it.",
+            outside,
+            current,
+        )
+    else:
+        log.warning(
+            "'%s' (where releases before #488 kept it, beside the palace dir) is ignored: this palace now reads "
+            "'%s', which does not exist yet. If the old file belongs to this palace alone, move it there; if "
+            "sibling palaces shared it, copy it to each. Nothing is merged or moved automatically.",
+            outside,
+            current,
+        )
+    return outside
+
+
 _EMBEDDINGGEMMA2_DIMENSIONS = frozenset({768, 512, 256, 128})
 # Upper bound for embeddinggemma2_batch_size: larger values are almost
 # certainly a typo and would allocate far beyond any GPU's memory.
@@ -1169,20 +1214,27 @@ class MempalaceConfig:
 
     @property
     def tunnel_file(self):
-        """Path to the tunnel file, sibling of palace_path."""
-        return os.path.join(os.path.dirname(self.palace_path), "tunnels.json")
+        """Path to the tunnel file, inside palace_path.
+
+        It used to sit beside the palace dir, so sibling palaces (``~/palaces/a``
+        and ``~/palaces/b``) read and wrote one file (#488). A file still there
+        is named in a warning, never read: see ``warn_sidecar_outside_palace``.
+        """
+        return os.path.join(self.palace_path, "tunnels.json")
 
     @property
     def hallway_file(self):
-        """Path to the hallway file, sibling of palace_path.
+        """Path to the hallway file, inside palace_path.
 
         Mirrors ``tunnel_file`` so within-wing hallway state is scoped to the
-        configured palace and survives palace rebuilds (it does not live in
-        ChromaDB which can be recreated). Prior to this property the path was
-        hardcoded under ``~/.mempalace/hallways.json`` and multiple palaces on
-        one host silently shared one file (see ``hallways._legacy_hallway_file``).
+        configured palace. It is not stored in ChromaDB, and the palace dir
+        swaps (migrate, an in-place repair rebuild) carry it across
+        (``PALACE_SIDECAR_FILES``). Before it was palace-scoped the path was
+        hardcoded under ``~/.mempalace/hallways.json`` (see
+        ``hallways._legacy_hallway_file``), and until #488 it sat beside the
+        palace dir, where sibling palaces shared it.
         """
-        return os.path.join(os.path.dirname(self.palace_path), "hallways.json")
+        return os.path.join(self.palace_path, "hallways.json")
 
     @property
     def collection_name(self):

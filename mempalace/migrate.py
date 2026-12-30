@@ -30,7 +30,7 @@ from contextlib import closing
 from datetime import datetime
 
 from .backups import copy_palace_dir, prune_backups
-from .config import MempalaceConfig
+from .config import PALACE_SIDECAR_FILES, MempalaceConfig
 
 
 def _restore_stale_palace(palace_path: str, stale_path: str) -> None:
@@ -356,6 +356,13 @@ def migrate(palace_path: str, dry_run: bool = False, confirm: bool = False):
         final_count = col.count()
         del col
         del fresh_backend
+
+        # The palace's JSON sidecars live inside the palace dir (#488), and the
+        # old dir is removed after the swap: the new one gets them first.
+        for name in PALACE_SIDECAR_FILES:
+            src = os.path.join(palace_path, name)
+            if os.path.isfile(src) and not os.path.islink(src):
+                shutil.copy2(src, os.path.join(temp_palace, name))
 
         # Swap: rename old palace aside, then move new one into place.
         # This avoids a window where both old and new are missing.

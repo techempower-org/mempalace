@@ -2321,6 +2321,31 @@ def _preserve_knowledge_graph_sqlite(source_palace: str, dest_palace: str) -> li
     return copied
 
 
+def _preserve_palace_sidecars(source_palace: str, dest_palace: str) -> list[str]:
+    """Copy the palace's JSON sidecars (tunnels.json, hallways.json) into a rebuilt palace dir.
+
+    They live inside the palace dir since #488, and rebuild_from_sqlite reconstructs into a fresh directory, so
+    without this an in-place rebuild would leave them behind in the archive. Same rules as the KG copy above.
+    """
+    from .config import PALACE_SIDECAR_FILES
+
+    copied: list[str] = []
+    for filename in PALACE_SIDECAR_FILES:
+        src = os.path.join(source_palace, filename)
+        dst = os.path.join(dest_palace, filename)
+        if not os.path.isfile(src) or os.path.abspath(src) == os.path.abspath(dst):
+            continue
+        os.makedirs(dest_palace, exist_ok=True)
+        try:
+            _copy_file_no_follow(src, dst, replace=True)
+        except RuntimeError:
+            continue
+        copied.append(filename)
+    if copied:
+        print(" Preserved palace sidecars: " + ", ".join(copied))
+    return copied
+
+
 def rebuild_from_sqlite(
     source_palace: str,
     dest_palace: str,
@@ -2732,6 +2757,7 @@ def _rebuild_from_sqlite_locked(
 
     os.makedirs(dest_palace, exist_ok=True)
     _preserve_knowledge_graph_sqlite(source_palace, dest_palace)
+    _preserve_palace_sidecars(source_palace, dest_palace)
 
     # Backend lifetime is wrapped in try/finally so the dest palace's
     # PersistentClient handle (opened lazily inside ``create_collection``
