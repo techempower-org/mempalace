@@ -1,0 +1,22 @@
+seq: 272
+id: diary-metadata-redaction-postgres
+date: '2026-12-28'
+bucket: Added
+commit: 8cba5c5
+area: Tests
+summary: A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend
+body: |
+  tool_diary_write keeps an AAAK-shaped entry verbatim in the aaak_source
+  metadata value, beside the expanded document. That value is the whole entry,
+  so it must be redacted as the document is. The new
+  tests/test_diary_metadata_redaction_postgres.py writes such an entry through
+  tool_diary_write on a postgres collection, with a vault hash list holding a
+  value built at run time, on the one-row path and on the chunked path, and
+  reads every stored row back from the table itself: neither a document nor
+  any metadata value holds the value, and the placeholder is in aaak_source.
+  A control takes the value off the list and sees it stored, so the green
+  comes from the vault-hash pass. Dropping the boundary's metadata redaction,
+  the per-value redaction, or the hash pass each turns it red. It runs in
+  CI's test-postgres job (added to its file list) and wherever
+  TEST_POSTGRES_DSN names a throwaway database; it skips elsewhere.
+fork_pr: 845

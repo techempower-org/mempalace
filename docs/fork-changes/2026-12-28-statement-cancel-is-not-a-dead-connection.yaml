@@ -1,0 +1,21 @@
+seq: 272
+id: statement-cancel-is-not-a-dead-connection
+date: '2026-12-28'
+bucket: Fixed
+commit: 52697e4
+area: PostgreSQL
+summary: a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement
+body: |
+  psycopg's QueryCanceled (a statement_timeout or a cancel, SQLSTATE 57014)
+  and LockNotAvailable (a lock_timeout, 55P03) subclass OperationalError,
+  the class a dead socket raises too. Both reconnect paths took them for a
+  dead connection. The drawers backend dropped a healthy connection and
+  ran the statement that had just timed out a second time on a fresh one.
+  The AGE knowledge graph did the same to its cypher, so each KG statement
+  timeout cost two. They are now told apart by SQLSTATE: a cancelled
+  statement raises on the same connection (the KG rolls back first), and
+  a dead socket still reconnects once.
+tests: tests/test_postgres_reconnect.py, tests/test_kg_age_reconnect.py
+files:
+- mempalace/backends/postgres.py
+- mempalace/knowledge_graph_age.py

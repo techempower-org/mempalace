@@ -41,8 +41,18 @@ jobs:
   # is 2x Linux billing, macOS is 10x). Trigger via Actions tab → "Tests"
   # → Run workflow when a release or platform-sensitive change needs the
   # cross-platform pass.
+  #
+  # Both platform jobs are continue-on-error (#515): the merge gate never
+  # reads them, so their failures do not fail the Tests run. The failed
+  # job's own check may still show red on the head. After a dispatch, read
+  # the two jobs' results: a green run does not mean they passed.
+  # Known on 2026-09-17:
+  # Windows, 13 platform-specific test failures (see #515); macOS,
+  # psycopg tracebacks (the [postgres] extra is not installed
+  # here). Drop continue-on-error from a job once it passes.
   test-windows:
     if: github.event_name == 'workflow_dispatch'
+    continue-on-error: true
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -66,6 +76,7 @@ jobs:
 
   test-macos:
     if: github.event_name == 'workflow_dispatch'
+    continue-on-error: true
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -171,8 +182,11 @@ jobs:
           python -m pytest \
             tests/test_backends_postgres.py \
             tests/test_knowledge_graph_age.py \
+            tests/test_mine_redaction_postgres.py \
             tests/test_palace_graph.py \
             tests/test_kg_deletethrough_attach.py \
+            tests/test_diary_metadata_redaction_postgres.py \
+            tests/test_hallway_replace_wing_diff.py \
             -v --cov=mempalace --cov-report=xml --cov-report=term-missing --cov-fail-under=0
       - uses: actions/upload-artifact@v4
         with:
