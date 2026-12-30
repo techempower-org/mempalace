@@ -358,7 +358,13 @@ def _get_collection_postgres(create=False):
     resilience design 2026-05-21).
     """
     global _collection_cache, _postgres_backend_cache, _metadata_cache, _metadata_cache_time
-    global _last_backend_error
+    global _last_backend_error, _collection_open_error
+    from ..backends.base import (
+        DimensionMismatchError,
+        EmbedderIdentityMismatchError,
+        EmbedderIdentityRecordError,
+    )
+
     try:
         if _postgres_backend_cache is None:
             from ..backends.postgres import PostgresBackend
@@ -374,11 +380,20 @@ def _get_collection_postgres(create=False):
                 id=_config.palace_path,
                 local_path=_config.palace_path,
             )
-            _collection_cache = _postgres_backend_cache.get_collection(
+            collection = _postgres_backend_cache.get_collection(
                 palace=palace_ref,
                 collection_name=_config.collection_name,
                 create=create,
             )
+            # The RFC 001 check the chroma branch runs through _checked_chroma_collection, on
+            # every open this branch makes, a backend cache hit included: a palace recorded with
+            # another model is refused before any write (#803, CodeRabbit 5047946262).
+            from ..palace import _enforce_embedder_identity
+
+            _enforce_embedder_identity(
+                collection, _config.palace_path, _config.collection_name, create=create
+            )
+            _collection_cache = collection
             _metadata_cache = None
             _metadata_cache_time = 0
 
@@ -388,7 +403,18 @@ def _get_collection_postgres(create=False):
                 _maybe_attach_writethrough(_collection_cache, _config.postgres_dsn)
 
         _last_backend_error = None
+        _collection_open_error = None
         return _collection_cache
+    except (
+        EmbedderIdentityMismatchError,
+        DimensionMismatchError,
+        EmbedderIdentityRecordError,
+    ) as exc:
+        # Deterministic, as in the chroma branch: refuse without caching the collection, so every
+        # call refuses; the backend stays (postgres is up, this is not an outage).
+        _collection_open_error = _model_mismatch_error(exc)
+        _collection_cache = None
+        return None
     except Exception as e:
         logger.exception(
             "_get_collection_postgres failed (palace=%s, create=%s, dsn-set=%s)",

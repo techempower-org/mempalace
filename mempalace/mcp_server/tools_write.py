@@ -1915,7 +1915,7 @@ def tool_rate_memory(drawer_id: str, useful: bool):
 
     col = _get_collection()
     if not col:
-        return _no_palace()
+        return _collection_error_or_no_palace()
     try:
         existing = col.get(ids=[drawer_id], include=["metadatas"])
         if not existing["ids"]:
@@ -1979,7 +1979,7 @@ def tool_rename_wing(from_wing: str, to_wing: str, batch_size: int = 500):
 
     col = _get_collection()
     if not col:
-        return _no_palace()
+        return _collection_error_or_no_palace()
 
     try:
         result = col.rename_wing(
@@ -2030,7 +2030,7 @@ def tool_list_tags(wing: str = None, room: str = None, min_count: int = 1):
 
     col = _get_collection()
     if not col:
-        return _no_palace()
+        return _collection_error_or_no_palace()
     try:
         where = None
         if wing and room:
