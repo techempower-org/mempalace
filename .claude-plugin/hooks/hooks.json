@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "python3 /home/jp/Projects/palace-daemon/clients/hook.py --hook stop --harness claude-code",
-            "timeout": 30000
+            "timeout": 30
           }
         ]
       }
@@ -30,7 +30,7 @@
           {
             "type": "command",
             "command": "python3 /home/jp/Projects/palace-daemon/clients/hook.py --hook precompact --harness claude-code",
-            "timeout": 30000
+            "timeout": 30
           }
         ]
       }
@@ -41,7 +41,7 @@
           {
             "type": "command",
             "command": "python3 /home/jp/Projects/palace-daemon/clients/hook.py --hook postcompact --harness claude-code",
-            "timeout": 10000
+            "timeout": 10
           }
         ]
       }

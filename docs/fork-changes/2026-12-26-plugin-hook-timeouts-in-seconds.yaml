@@ -1,0 +1,21 @@
+seq: 258
+id: plugin-hook-timeouts-in-seconds
+date: '2026-12-26'
+bucket: Fixed
+commit: HEAD
+area: Hooks
+summary: plugin hook timeouts are seconds (30, 30, 10), not 30000 and 10000 (~8.3 h and ~2.8 h)
+body: |
+  Claude Code reads a hook's `timeout` as seconds ("Seconds before
+  canceling", 600 s default for command hooks:
+  https://code.claude.com/docs/en/hooks). The plugin's hooks.json gave Stop
+  and PreCompact 30000 and PostCompact 10000, read as about 8.3 and 2.8
+  hours, far past the default the bounds were meant to undercut (#1465).
+  They are now 30, 30 and 10 seconds, the intent the old millisecond note
+  stated. test_claude_plugin_hook_config.py's bounds are back in seconds, and
+  a scan fails on any timeout over 600 anywhere in the file, a repeated key
+  included.
+tests: 'test_claude_plugin_hook_config.py (red first: 4 of 9); 6 of 6 hooks.json mutants red'
+files:
+- .claude-plugin/hooks/hooks.json
+- tests/test_claude_plugin_hook_config.py
