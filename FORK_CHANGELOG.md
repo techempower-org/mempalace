@@ -18,6 +18,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-30]
+
+
+### Changed
+
+
+- **tests that a late append is mined once, that a failed checkpoint save starts again from 0, and that two aliases of one table index it once** (`HEAD` — pending resolution)
+  Follow-ups from the #734, #803 and #805 reviews. Tests, and one docstring:
+  - every pre-read mtime test now mines a second time: the tail is absent after the first
+    mine, present after the second, and no passage is filed twice (row 1db8ddc0);
+  - an append during a read that resumes from a checkpoint, and a final record cut short,
+    are each mined by the next run (row d127267e);
+  - an append that leaves the mtime unchanged is not seen until the file changes again.
+    That bound is written in `_source_mtime_now` and pinned by a test (row c1b3fe7c);
+  - the failed-save test makes the checkpoint store's write fail part-way, and shows the
+    second read starts at 0 with no checkpoint left (row 5f0c4856);
+  - the embedding-stub check looks for conftest's own stub, not any lambda (row 8b2cf469);
+  - two palaces on one Postgres table set it up once and build one vector index, though
+    the index-check counters are per object (row b432abc2).
+
+  *Tests:* test_convo_mtime_before_read.py, test_backends_postgres.py
+  *Files:* `mempalace/convo_miner.py`, `tests/conftest.py`, `tests/test_convo_mtime_before_read.py`, `tests/test_backends_postgres.py`
+
+
 ## [2026-12-29]
 
 
@@ -589,6 +613,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* test_redact.py (red first at
   *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
+- **hybrid search legs keep a MemoryError, edit hits atomically, and name a closet open failure** (`HEAD` — pending resolution)
+  Follow-ups from the #800-#802 reviews of the optional search legs:
+  - `_run_search_leg` lets a `MemoryError` propagate from an optional leg (it is the
+    process out of memory, not the leg failing); the catch policy is in its docstring
+    (row 05e89657);
+  - closet enrichment runs on copies of the hits and commits only on success, so a
+    leg that fails after editing some hits leaves every hit as it was (row 4ad5eda3);
+  - only a not-found closets collection is a plain drawer-only search; an open that
+    fails for another reason (a PermissionError) is named as a degraded
+    `closet_boost` leg, and a `MemoryError` there propagates (row fa53370b);
+  - the reranker keeps a deep copy of the whole pool. Measured on real hits: 2.1 ms and
+    273 KiB at 500 hits, 7.5 ms and 1.1 MiB at 2000, too little to share the tail with
+    it (row 1a1d41df); a rerank that edits the nested `also_in` and then raises proves
+    why the copy must be deep (row fe15e3e7);
+  - the `degraded` key's union of values is written next to the leg table: `True`
+    from this module (with `degraded_legs`), `"bm25-fast"` from palace-daemon's
+    /search/hybrid budget fallback; a healthy search carries no `degraded` key at
+    all, and the healthy tests now assert that (row 9ec8893f, mempalace half; one
+    shape across both repos stays open in palace-daemon).
+
+  *Tests:* test_search_degraded_legs.py (MemoryError from a leg and from the closet open; an enrichment that edits two hits then raises; a PermissionError on the closet open; no closets is not degraded; nested also_in; the healthy tests assert no key)
+  *Files:* `mempalace/searcher/query.py`, `tests/test_search_degraded_legs.py`
 
 
 ## [2026-12-24]

@@ -1,0 +1,26 @@
+seq: 276
+id: convo-mtime-and-alias-tests
+date: '2026-12-30'
+bucket: Changed
+commit: HEAD
+area: Convo mining, Postgres backend
+summary: tests that a late append is mined once, that a failed checkpoint save starts again from 0, and that two aliases of one table index it once
+body: |
+  Follow-ups from the #734, #803 and #805 reviews. Tests, and one docstring:
+  - every pre-read mtime test now mines a second time: the tail is absent after the first
+    mine, present after the second, and no passage is filed twice (row 1db8ddc0);
+  - an append during a read that resumes from a checkpoint, and a final record cut short,
+    are each mined by the next run (row d127267e);
+  - an append that leaves the mtime unchanged is not seen until the file changes again.
+    That bound is written in `_source_mtime_now` and pinned by a test (row c1b3fe7c);
+  - the failed-save test makes the checkpoint store's write fail part-way, and shows the
+    second read starts at 0 with no checkpoint left (row 5f0c4856);
+  - the embedding-stub check looks for conftest's own stub, not any lambda (row 8b2cf469);
+  - two palaces on one Postgres table set it up once and build one vector index, though
+    the index-check counters are per object (row b432abc2).
+tests: test_convo_mtime_before_read.py, test_backends_postgres.py
+files:
+- mempalace/convo_miner.py
+- tests/conftest.py
+- tests/test_convo_mtime_before_read.py
+- tests/test_backends_postgres.py

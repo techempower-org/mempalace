@@ -149,7 +149,7 @@ def test_required_leg_failure_raises(palace_path, seeded_collection, monkeypatch
         search_memories("JWT authentication", palace_path)
 
 
-# --- follow-ups from the #800-#802 reviews (rows 05e89657 4ad5eda3 fa53370b 1a1d41df) ---
+# --- follow-ups from the #800-#802 reviews (rows 05e89657 4ad5eda3 fa53370b fe15e3e7) ---
 
 
 def test_memory_error_in_an_optional_leg_propagates(with_closets, monkeypatch):
@@ -231,31 +231,6 @@ def _fusion_recording_also_in(monkeypatch):
     return out
 
 
-def test_the_reranker_is_given_a_copy_of_the_head_it_reads_and_the_tail_as_is(
-    palace_path, seeded_collection, monkeypatch
-):
-    """Only the top_n slice is deep-copied (measured: 14-68 ms at 500-2000 hits against 1.5 ms)."""
-    import mempalace.cross_encoder_rerank as cer
-
-    rec = _fusion_recording_also_in(monkeypatch)
-    seen = {}
-
-    def _spy(_query, hits, **kw):
-        seen["hits"] = list(hits)
-        return hits
-
-    monkeypatch.setattr(
-        searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 1}
-    )
-    monkeypatch.setattr(cer, "rerank", _spy)
-    search_memories("JWT authentication", palace_path, n_results=5)
-    fused, given = rec["fused"], seen["hits"]
-    assert len(fused) > 1, "need a tail to tell a slice from the whole list"
-    assert len(given) == len(fused)
-    assert given[0] is not fused[0] and given[0]["also_in"] is not fused[0]["also_in"]
-    assert all(g is f for g, f in zip(given[1:], fused[1:]))
-
-
 def test_a_rerank_that_mutates_nested_also_in_then_raises_leaves_it_untouched(
     palace_path, seeded_collection, monkeypatch
 ):
@@ -265,7 +240,7 @@ def test_a_rerank_that_mutates_nested_also_in_then_raises_leaves_it_untouched(
     rec = _fusion_recording_also_in(monkeypatch)
 
     def _mutate_nested_then_boom(_query, hits, **_k):
-        for h in hits[:1]:
+        for h in hits:  # past top_n too: the whole pool is the reranker's own copy
             h["also_in"][0]["drawer_id"] = "rewritten"
             h["also_in"].append({"drawer_id": "injected"})
         raise RuntimeError("leg exploded half-way")
@@ -278,7 +253,9 @@ def test_a_rerank_that_mutates_nested_also_in_then_raises_leaves_it_untouched(
     assert result["degraded_legs"] == ["cross_encoder_rerank"]
     for h in result["results"]:
         assert [c["drawer_id"] for c in h["also_in"]] == ["copy_of_" + str(h.get("drawer_id"))]
-    assert rec["fused"][0]["also_in"][0]["drawer_id"].startswith("copy_of_")
+    assert len(rec["fused"]) > 1, "the pool has a tail past top_n"
+    for h in rec["fused"]:
+        assert [c["drawer_id"] for c in h["also_in"]] == ["copy_of_" + str(h.get("drawer_id"))]
 
 
 def test_memory_error_opening_the_closets_propagates(palace_path, seeded_collection, monkeypatch):

@@ -18,6 +18,7 @@ Pairs with the postgres backend code in `mempalace/backends/postgres.py`
 """
 
 import os
+import uuid
 
 import pytest
 
@@ -1579,3 +1580,65 @@ def test_the_kg_delete_hook_hears_only_of_rows_that_went_on_postgres(stale_tail_
     finally:
         col.set_kg_deletethrough(None)
     assert told == [ids[1:], ids[:1], ["never_stored"]]
+
+
+def test_collections_aliased_onto_one_table_set_it_up_once(monkeypatch):
+    """Two palaces on one table get a PostgresCollection each, so the index-check counter and the local row estimate
+    are per object (mp#803 r2 #2, row b432abc2). What the table ends up with must not depend on that: the second
+    alias adds no index at setup, and finds the vector index the first one built instead of building another."""
+    import psycopg
+
+    import mempalace.backends.postgres as pg
+
+    monkeypatch.setattr(pg, "VECTOR_INDEX_MIN_ROWS", 1)
+    monkeypatch.setattr(pg, "VECTOR_INDEX_CHECK_INTERVAL_ROWS", 2)
+    table = f"alias_test_{uuid.uuid4().hex[:12]}"
+    backend = PostgresBackend(dsn=POSTGRES_DSN)
+
+    def alias(name):
+        return backend.get_collection(
+            palace=_palace_ref(name),
+            collection_name=name,
+            create=True,
+            options={"table_name": table},
+        )
+
+    def add(col, *ids):
+        col.add(
+            ids=list(ids),
+            documents=[f"document {i}" for i in ids],
+            embeddings=[[0.1 * (n + 1)] * 384 for n in range(len(ids))],
+            metadatas=[{"wing": "test"} for _ in ids],
+        )
+
+    with psycopg.connect(POSTGRES_DSN, autocommit=True) as conn:
+
+        def indexes():
+            rows = conn.execute(
+                "SELECT indexname FROM pg_indexes WHERE tablename = %s ORDER BY 1", (table,)
+            )
+            return [r[0] for r in rows.fetchall()]
+
+        try:
+            first = alias("alias_one")
+            at_setup = indexes()
+            second = alias("alias_two")
+            assert first is not second and first.table_name == second.table_name
+            assert at_setup and indexes() == at_setup, "the second alias's setup added no index"
+
+            add(first, "a", "b")
+            assert first._vector_index_ready
+            built = indexes()
+            assert set(built) - set(at_setup) == {f"{table}_vec_idx"}
+            # Another name, as a migration leaves it: IF NOT EXISTS alone would not stop a second build.
+            conn.execute(f'ALTER INDEX "{table}_vec_idx" RENAME TO "{table}_embedding_hnsw"')
+            built = indexes()
+
+            assert not second._vector_index_ready, "the state is per object"
+            add(second, "c", "d")
+            assert second._vector_index_ready, "the second alias found the first one's index"
+            assert indexes() == built, "and built none of its own"
+            assert first.count() == second.count() == 4
+        finally:
+            backend.close()
+            conn.execute(f'DROP TABLE IF EXISTS "{table}"')

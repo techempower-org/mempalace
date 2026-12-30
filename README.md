@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| tests that a late append is mined once, that a failed checkpoint save starts again from 0, and that two aliases of one table index it once | — | `HEAD` — pending resolution |
 | CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure | — | [`a555863`](https://github.com/techempower-org/mempalace/commit/a555863) |
 | a failed re-mine on chroma no longer loses a drawer's triage verdict | — | [`48cdbd9`](https://github.com/techempower-org/mempalace/commit/48cdbd9) |
 | search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter | — | [`384542c`](https://github.com/techempower-org/mempalace/commit/384542c) |
@@ -331,6 +332,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where | — | [`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d) |
 | a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |
 | escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder | — | [`683546e`](https://github.com/techempower-org/mempalace/commit/683546e) |
+| hybrid search legs keep a MemoryError, edit hits atomically, and name a closet open failure | — | `HEAD` — pending resolution |
 | a PIN word takes every digit group on both sides of it, through the next paragraph | — | [`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51) |
 | each drawer keeps the sha256 of its source path; mining reaches only that file's rows | — | [`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e) |
 | The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source | — | [`3262584`](https://github.com/techempower-org/mempalace/commit/3262584) |

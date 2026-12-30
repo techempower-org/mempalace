@@ -633,23 +633,22 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     if _cer_cfg is not None:
         from .. import cross_encoder_rerank as _cer
 
-        # The reranker works on its own deep copy of the head it reads (the top_n hits; the
-        # tail passes through untouched): one that reorders, drops or annotates candidates and
-        # then raises must leave the fused hits exactly as they were, since those are the
-        # fallback (xreview r1 on #802). A deep copy of the whole pool cost 14-68 ms at
-        # 500-2000 hits against 1.5 ms for the slice (scratch measure, row 1a1d41df).
+        # The reranker works on its own deep copy: one that reorders, drops or annotates
+        # candidates and then raises must leave the fused hits exactly as they were, since
+        # those are the fallback (xreview r1 on #802).
+        # The whole pool is copied: 2.1 ms and 273 KiB for 500 real hits, 7.5 ms and 1.1 MiB for 2000
+        # (median of 9, 2026-12-30), too little to be worth sharing the tail with the reranker (row 1a1d41df).
         import copy
 
         fused_hits = hits
-        _top_n = _cer_cfg["top_n"]
         hits = _run_search_leg(
             "cross_encoder_rerank",
             degraded_legs,
             lambda: _cer.rerank(
                 query,
-                copy.deepcopy(fused_hits[:_top_n]) + fused_hits[_top_n:],
+                copy.deepcopy(fused_hits),
                 model_name=_cer_cfg["model"],
-                top_n=_top_n,
+                top_n=_cer_cfg["top_n"],
             ),
             fallback=fused_hits,
         )
