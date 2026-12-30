@@ -233,11 +233,17 @@ def test_the_stand_in_closes_its_socket():
     assert srv.socket.fileno() == -1
 
 
-def test_the_repo_root_check_refuses_an_installed_copy(tmp_path):
+def test_the_repo_root_check_refuses_an_installed_copy(tmp_path, monkeypatch):
     stub = tmp_path / "site-packages" / "mempalace" / "cli" / "__init__.py"
     stub.parent.mkdir(parents=True)
     stub.write_text("")
-    with pytest.raises(AssertionError, match="not under"):
-        _repo_root_of(str(stub))
-    # and the real one passes
+    # A synthetic checkout beside the stub: with --basetemp inside the repo, tmp_path is under the real
+    # _REPO_ROOT, and the check rightly accepts the stub there (CodeRabbit on #859).
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    with monkeypatch.context() as m:
+        m.setattr(sys.modules[__name__], "_REPO_ROOT", str(checkout))
+        with pytest.raises(AssertionError, match="not under"):
+            _repo_root_of(str(stub))
+    # and the real one passes, against the real root
     assert _repo_root_of(cli.__file__) == _REPO_ROOT
