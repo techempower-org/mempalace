@@ -474,9 +474,7 @@ def _looks_encoded(s: str) -> bool:
         return True
     if "/" not in s:
         return False
-    # slash-joined names ("CronCreate/CronDelete/CronList", row d703f066): every piece a word or camelCase name
-    pieces = s.split("/")
-    if len(pieces) >= 2 and all(len(p) >= 3 and _NAME_PART.fullmatch(p) for p in pieces):
+    if _is_slash_names(s):
         return False
     if upper * 100 < 15 * n or lower * 100 < 15 * n:
         return False
@@ -518,11 +516,18 @@ def _assignment_end(s: str) -> int:
     return m.end() if m else -1
 
 
+def _is_slash_names(s: str) -> bool:
+    """Slash-joined names ("CronCreate/CronDelete/CronList", row d703f066): every piece a word or camelCase
+    name. Not encoded, unless a credential word comes right before it (see :func:`_redact_encoded`)."""
+    pieces = s.split("/")
+    return len(pieces) >= 2 and all(len(p) >= 3 and _NAME_PART.fullmatch(p) for p in pieces)
+
+
 def _is_encoded(s: str) -> bool:
     return len(s) >= 20 and len(set(s)) >= _SHAPE_MIN_DISTINCT and _looks_encoded(s)
 
 
-def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
+def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, int]]:
     """The spans of ``s`` the combined shape pass (token, hex, quoted) replaces when run on ``s`` alone.
 
     An approximation of what that pass does in the surrounding text, not a simulation of it: without its
@@ -536,7 +541,7 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
         if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-        if kind == "token" and _is_file_name(m.group(0)):
+        if kind == "token" and not cued and _is_file_name(m.group(0)):
             continue
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
@@ -586,6 +591,10 @@ def _keeps_name(s: str, eq: int) -> bool:
 def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         s = m.group(0)
+        cued = _credential_cue_before(text, m.start())
+        # a slash-joined value right after a credential word is a value, names or not
+        if cued and _is_slash_names(s):
+            return _placeholder("encoded", s)
         # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
         # run's mix, so the value is judged alone first, and only it is replaced; the name stays when
         # it has a name's shape, else it is value bytes too and the whole run goes (xreview r1 of #691).
@@ -603,7 +612,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
         # span: after the name when the left side is a name, else the whole run. A value the later
         # pass takes whole ("line%3D<hex>") is left to it, so its kind stays.
         if eq > 0:
-            spans = _shape_spans(s, skip_hex)
+            spans = _shape_spans(s, skip_hex, cued)
             if spans:
                 start = eq if _keeps_name(s, eq) else 0
                 if spans != [(start, len(s))]:
@@ -674,7 +683,8 @@ def _redact_letters(text: str) -> str:
 # no key (row d703f066, 2026-12-30: a refile sample took a voice pipeline's scripts_sha256). A key that also names a
 # secret ("password_sha256", "api_key_digest") does not keep it. A JSON quote may be escaped in a raw JSONL line.
 _DIGEST_KEY_BEFORE = re.compile(
-    r"(?<![A-Za-z0-9])(?P<key>(?:[A-Za-z0-9]+[_.-])*(?i:sha(?:1|224|256|384|512)?|md5|digest|checksum))"
+    r"(?<![A-Za-z0-9])(?P<key>(?:[A-Za-z0-9]+(?:[_.-]+|[ \t]+))*"
+    r"(?i:sha(?:1|224|256|384|512)?|md5|digest|checksum))"
     r"(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?\Z"
 )
 # a key part naming a secret: a password, token or key word anywhere in the part, or a guessable value whose digest
@@ -683,6 +693,8 @@ _DIGEST_KEY_BEFORE = re.compile(
 # and "voicemailPin_md5" do not
 _DIGEST_KEY_SECRET = re.compile(r"(?i:pass|pwd|secret|token|key|cred|auth)")
 # the pieces of a key part split at camelCase: "voicemailPin" -> "voicemail", "Pin"; "CVVCode" -> "CVV", "Code"
+# the words of a digest key: any run of "_", ".", "-" or blanks between them ("pin__sha256", "password sha256")
+_KEY_WORD_SEP = re.compile(r"[_.\- \t]+")
 _CAMEL_PIECE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _DIGEST_KEY_GUESSABLE = frozenset(
     ("pin", "acct", "account", "ssn", "card", "cvv", "cvc", "routing", "otp", "totp")
@@ -695,15 +707,17 @@ def _digest_key_before(text: str, start: int) -> bool:
         return False
     return not any(
         piece.lower() in _DIGEST_KEY_GUESSABLE
-        for part in _NAME_SEP.split(m.group("key"))
+        for part in _KEY_WORD_SEP.split(m.group("key"))
         for piece in _CAMEL_PIECE.findall(part)
     )
 
 
 _CAMEL_PART = re.compile(r"[a-z][A-Z]")
-# a credential word before a run: "password Crane-...", "login saved: ...", "passphrase is ..."
+# a credential word before a run: "password Crane-...", "login saved: ...", "password is now ...", "api key ...",
+# 'secret "...'; up to two words between, then at most one ":" or "=" and an opening quote
 _CREDENTIAL_CUE_BEFORE = re.compile(
-    r"(?<![A-Za-z])(?i:password|passwd|passphrase|passcode|pass|pwd|pw|login)(?:[ \t]+[A-Za-z]+)?[ \t]*[:=]?[ \t]*\Z"
+    r"(?<![A-Za-z])(?i:password|passwd|passphrase|passcode|pass|pwd|pw|login|secret|token|api[ \t_-]?key|key"
+    r"|credentials?|auth)(?:[ \t]+[A-Za-z]+){0,2}[ \t]*[:=]?[ \t]*[\"']?\Z"
 )
 
 
@@ -2727,7 +2741,7 @@ _PIN_END = r"(?![A-Za-z_])"
 _PIN_SUFFIX = r"[ \t]*#|[ \t]+(?i:number|code|no\.?)"
 _PIN_VERB_NEXT = (
     r"[ \t]+(?:the|a|an|it|these|those|them|down|each|every|all|both)(?![A-Za-z_])"
-    r"(?![^\n]{0,200}?(?<![0-9])[0-9]{4,8}(?![0-9]))"
+    r"(?![^\n]{0,200}?(?<![0-9.])[0-9](?:[ \t,-]{0,2}[0-9]){3,7}(?![0-9]))"
 )
 _PIN_WORD = (
     r"(?:PIN(?:" + _PIN_SUFFIX + r")?|Pin(?:" + _PIN_SUFFIX + r"|(?!" + _PIN_VERB_NEXT + r"))"
@@ -2802,9 +2816,15 @@ _PIN_HELD = re.compile(_PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
 _PIN_HELD_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|" + _PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
 # a PIN word and what may stand between it and its value: "PIN 4821", "PIN: 4821", "PIN is 4821", "PIN # 4821"
-_PIN_VALUE_BEFORE = re.compile(
-    _PIN_LEFT + _PIN_WORD + _PIN_END + r"(?:[ \t]*[:#=,]|[ \t]+(?i:is|was))?[ \t]*\Z"
+_PIN_VALUE_PREFIX = (
+    _PIN_LEFT
+    + _PIN_WORD
+    + _PIN_END
+    + r"(?:[ \t\u00a0]+(?i:is|was|now|to|changed|set|reset)){0,3}(?:[ \t\u00a0]*[:#=,])?[ \t\u00a0]*[\"']?"
 )
+_PIN_VALUE_BEFORE = re.compile(_PIN_VALUE_PREFIX + r"\Z")
+# a later digit group of the same value ("PIN 48 21 seconds", "PIN 48:21 s")
+_PIN_VALUE_CONTINUES = re.compile(_PIN_VALUE_PREFIX + r"(?:[0-9]{1,8}[ \t\u00a0:.,-]{1,2}){1,3}\Z")
 # an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
 # "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
 _ACCOUNT_LABEL = re.compile(
@@ -3159,8 +3179,9 @@ def _pin_dashed_id(text: str, m: "re.Match[str]") -> bool:
     parts = m.group().split("-")
     if sum(1 for part in parts if any(c.isalpha() for c in part)) < 2:
         return False
-    # a part of 4-8 plain digits may be a PIN ("gv-vm-4821-box"): kept only as a YYYYMMDD date or after an id label
-    if any(p.isdigit() and 4 <= len(p) <= 8 and not _pin_date8(p) for p in parts):
+    # a run of 4-8 digits in a part may be a PIN ("gv-vm-4821-box", "gv-vm-4821a-box"): kept only as a YYYYMMDD
+    # date or after an id label
+    if any(4 <= len(r) <= 8 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)):
         return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
     return True
 
@@ -3170,8 +3191,13 @@ def _pin_any(text: str, m: "re.Match[str]") -> bool:
 
 
 def _pin_not_value(text: str, m: "re.Match[str]") -> bool:
-    """A measure or a clock time, but not the value right after a PIN word ("PIN 4821 s", "PIN: 48:21")."""
-    return _PIN_VALUE_BEFORE.search(text, max(0, m.start() - 40), m.start()) is None
+    """A measure or a clock time, but not the value right after a PIN word ("PIN 4821 s", "PIN: 48:21"), nor a
+    later digit group of that value ("PIN 48 21 seconds")."""
+    lo = max(0, m.start() - 60)
+    return (
+        _PIN_VALUE_BEFORE.search(text, lo, m.start()) is None
+        and _PIN_VALUE_CONTINUES.search(text, lo, m.start()) is None
+    )
 
 
 _PIN_ID_SHAPES = (
