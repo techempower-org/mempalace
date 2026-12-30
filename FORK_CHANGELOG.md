@@ -18,6 +18,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-29]
+
+
+### Added
+
+
+- **CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure** ([`a555863`](https://github.com/techempower-org/mempalace/commit/a555863))
+  `tests/test_kg_gateway_runner_live.py` proves the runner's claims, its
+  rollback fence and its tagged writes on a real AGE database, but CI never
+  ran it. It is now the first file of the test-postgres job. It has to be
+  first: the tests want a database with no palace tables and no graph, and
+  skip on any other, and the job's other files create both. At the end of
+  the list all five were skipped, the job was as green as before, and
+  `mempalace/kg_gateway_runner.py` stayed at 0% there; first, all five run
+  and that file reaches 58%.
+
+  The job sets `MEMPALACE_REQUIRE_GATEWAY_LIVE=1`, which turns that skip
+  into a failure, so a later reorder cannot switch the tests off unseen.
+  The same holds when the step has no `TEST_POSTGRES_DSN`: required, the
+  five tests fail instead of skipping. An empty `TEST_POSTGRES_DSN` counts
+  as unset, so it never reaches libpq's defaults. Anywhere else they skip
+  as before.
+
+  `docs/kg-gateway-runner.md` says what two ledgers on one database do to
+  the graph: a drawer claimed by the second is extracted again, and where
+  its edges are added to the first one's, each fact is there twice under
+  the same tag.
+
+
+### Fixed
+
+
+- **a failed re-mine on chroma no longer loses a drawer's triage verdict** ([`48cdbd9`](https://github.com/techempower-org/mempalace/commit/48cdbd9))
+  On a backend that does not carry verdicts in place (chroma), the project
+  miner re-filed a changed source by deleting all its drawers and holding
+  their verdicts only in memory until the write put them back. A write
+  that failed before the judged drawer's batch lost the verdict for good,
+  and so did a retry after an earlier failure had restored it. The purge
+  now keeps a judged drawer whose chunk comes back; it is deleted just
+  before the batch that replaces it (so no key of the old row survives
+  chroma's merging upsert) and put back from the snapshot if that batch
+  fails. A judged drawer whose chunk is gone is deleted, as before.
+
+  *Tests:* tests/test_rebuild_keeps_judged_drawers.py
+  *Files:* `mempalace/miner.py`
+
+
 ## [2026-12-28]
 
 
@@ -488,6 +535,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter** ([`384542c`](https://github.com/techempower-org/mempalace/commit/384542c))
+  The `search --budget-ms` help now says the budget is per hybrid request, not a
+  deadline for the whole command: `--mode auto` spends time on the fast route
+  first and the deeper re-fetch gets its own budget (row ac64d158). The test's
+  stand-in daemon records every request, GETs on any route included, so "exits 2
+  before any request" means any, and closes its socket (row b11b2569). The repo
+  root comes from the test file's own path and cli.__file__ must lie under it, so
+  an installed mempalace can never stand in (row e388a509).
+
+  *Tests:* test_cli_search_budget.py (help text; a stray GET is recorded; socket closed; an installed copy is refused)
+  *Files:* `mempalace/cli/parser.py`, `tests/test_cli_search_budget.py`
 
 
 - **escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder** ([`683546e`](https://github.com/techempower-org/mempalace/commit/683546e))
