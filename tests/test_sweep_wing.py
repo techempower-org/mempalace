@@ -147,9 +147,14 @@ def _args(**overrides):
 
 
 def _route(policy):
-    from tests.test_cli_write_routing import _route as route
+    import importlib.util
+    import pathlib
 
-    return route(policy)
+    sibling = pathlib.Path(__file__).with_name("test_cli_write_routing.py")
+    spec = importlib.util.spec_from_file_location("_sibling_cli_write_routing", sibling)
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+    return helpers._route(policy)
 
 
 def test_the_cli_takes_a_wing_flag(capsys):
