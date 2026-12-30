@@ -2859,6 +2859,24 @@ def test_rebuild_from_sqlite_in_place_archives_when_opted_in(tmp_path):
     assert rebuilt.count() == 15
 
 
+def test_rebuild_from_sqlite_in_place_carries_the_palace_sidecar_files(tmp_path):
+    """tunnels.json and hallways.json live inside the palace dir (#488). An in-place rebuild starts a fresh
+    directory, so it must copy them from the archive, as it copies the KG SQLite (#1816); the archive keeps its
+    own copies."""
+    palace = tmp_path / "palace"
+    _seed_palace(palace, "mempalace_drawers", [("d1", "body", {"wing": "w", "room": "r"})])
+    (palace / "tunnels.json").write_text('[{"id": "t1"}]', encoding="utf-8")
+    (palace / "hallways.json").write_text('{"hallways": [{"id": "h1"}]}', encoding="utf-8")
+
+    counts = repair.rebuild_from_sqlite(str(palace), str(palace), archive_existing_dest=True)
+    assert counts["mempalace_drawers"] == 1
+
+    assert (palace / "tunnels.json").read_text(encoding="utf-8") == '[{"id": "t1"}]'
+    assert (palace / "hallways.json").read_text(encoding="utf-8") == '{"hallways": [{"id": "h1"}]}'
+    (archive,) = [p for p in tmp_path.iterdir() if p.name.startswith("palace.pre-rebuild-")]
+    assert (archive / "tunnels.json").is_file() and (archive / "hallways.json").is_file()
+
+
 def test_rebuild_from_sqlite_in_place_refuses_without_archive_flag(tmp_path):
     """Source == dest without archive flag must abort untouched. The
     most catastrophic possible regression of this code path is silently

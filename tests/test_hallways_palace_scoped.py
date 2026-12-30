@@ -3,8 +3,8 @@
 The pre-3.4 hallway store was hardcoded at ``~/.mempalace/hallways.json``
 regardless of the configured ``palace_path``, so two palaces on one host
 silently shared one file. This file covers the migration: ``hallways.py``
-now resolves the path through ``MempalaceConfig.hallway_file`` (sibling of
-``palace_path``), mirroring the 3.3.6 tunnel-file migration in
+now resolves the path through ``MempalaceConfig.hallway_file`` (inside the
+palace dir since #488), mirroring the 3.3.6 tunnel-file migration in
 ``palace_graph._get_tunnel_file``.
 
 Style and structure mirror ``tests/test_palace_graph_tunnels.py``'s
@@ -27,32 +27,28 @@ with patch.dict("sys.modules", {"chromadb": MagicMock()}):
 
 
 class TestHallwayFileResolution:
-    def test_default_hallway_file_is_sibling_of_default_palace(self):
-        # The default palace now lives at ``<config_dir>/palace`` because the
-        # config dir follows the XDG Base Directory spec (#46), so its hallway
-        # sibling resolves to ``<config_dir>/hallways.json``. DEFAULT_PALACE_PATH
-        # is the frozen legacy constant and is no longer the default base, so the
-        # expectation is derived from the resolved ``config_dir`` instead.
+    def test_default_hallway_file_is_inside_the_default_palace(self):
+        # Inside the palace dir since #488: beside it, sibling palaces shared one file.
         cfg = MempalaceConfig()
-        expected = os.path.join(cfg.config_dir, "hallways.json")
+        expected = os.path.join(cfg.palace_path, "hallways.json")
         assert cfg.hallway_file == expected
         assert hallways_mod._get_hallway_file(cfg) == expected
 
     def test_hallway_file_follows_palace_path(self, tmp_path):
-        """Custom palace_path → hallway sits beside the palace, not at the
+        """Custom palace_path → hallway sits inside the palace, not at the
         hardcoded legacy location."""
         custom_dir = tmp_path / "custom-palace"
         cfg = MempalaceConfig(config_dir=tmp_path)
         cfg._file_config["palace_path"] = str(custom_dir)
-        assert cfg.hallway_file == str(tmp_path / "hallways.json")
-        assert hallways_mod._get_hallway_file(cfg) == str(tmp_path / "hallways.json")
+        assert cfg.hallway_file == str(custom_dir / "hallways.json")
+        assert hallways_mod._get_hallway_file(cfg) == str(custom_dir / "hallways.json")
 
     def test_palace_env_var_redirects_hallway_file(self, tmp_path, monkeypatch):
         """MEMPALACE_PALACE_PATH must redirect the hallway file too."""
         custom_palace = tmp_path / "envpalace" / "palace"
         monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(custom_palace))
         cfg = MempalaceConfig()
-        assert cfg.hallway_file == str(tmp_path / "envpalace" / "hallways.json")
+        assert cfg.hallway_file == str(custom_palace / "hallways.json")
 
 
 # =============================================================================
@@ -125,8 +121,8 @@ class TestMultiPalaceIsolation:
         file_b = MempalaceConfig().hallway_file
 
         assert file_a != file_b
-        assert file_a == str(tmp_path / "a" / "hallways.json")
-        assert file_b == str(tmp_path / "b" / "hallways.json")
+        assert file_a == str(palace_a / "hallways.json")  # inside the palace dir (#488)
+        assert file_b == str(palace_b / "hallways.json")
 
     def test_save_then_load_under_different_palace_returns_empty(self, tmp_path, monkeypatch):
         """End-to-end: writing hallways under palace-A and then loading under
@@ -158,7 +154,7 @@ class TestMultiPalaceIsolation:
                 }
             ]
         )
-        assert os.path.exists(str(tmp_path / "a" / "hallways.json"))
+        assert os.path.exists(str(palace_a / "hallways.json"))
 
         monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(palace_b))
         assert hallways_mod._load_hallways() == []

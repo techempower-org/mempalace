@@ -1401,7 +1401,7 @@ class TestDiaryIngest:
 
 class TestTunnels:
     """Tunnels are explicit cross-wing connections stored in
-    ``<palace_path_parent>/tunnels.json``. Each test points the resolver at
+    ``<palace_path>/tunnels.json``. Each test points the resolver at
     a fresh tmp file so tests don't cross-contaminate or touch the user's
     real tunnels."""
 
