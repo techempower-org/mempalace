@@ -2,7 +2,7 @@ seq: 271
 id: kg-remine-replaces-edges
 date: '2026-12-28'
 bucket: Fixed
-commit: HEAD
+commit: 276ccd6
 area: Knowledge graph
 summary: a drawer re-mined with changed text replaces its extracted KG edges instead of adding to them
 body: |
@@ -44,10 +44,7 @@ body: |
     delete is still right, but reads the whole RELATION table.
   - Edges appended before this change stay until their drawer is next re-mined
     with changed text. An edge with no context at all is never matched and stays.
-tests: >-
-  44 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a
-  database of its own; run by CI's test-postgres job. The reply shapes are in
-  test_kg_extractor.py
+tests: 44 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a database of its own; run by CI's test-postgres job. The reply shapes are in test_kg_extractor.py
 files:
 - .github/workflows/ci.yml
 - docs/kg-gateway-runner.md
