@@ -406,7 +406,7 @@ TOOLS = {
                 },
                 "cli_compatible": {
                     "type": "boolean",
-                    "description": "Preserve standalone CLI candidate selection, ranking, and output. Used by the CLI Hub forwarder.",
+                    "description": "Preserve standalone CLI candidate selection, ranking, and output. Used by the CLI Hub forwarder. Refused with include_trace (and with media or code task search).",
                 },
                 "include_media": {
                     "type": "boolean",

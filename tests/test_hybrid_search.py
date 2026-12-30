@@ -353,7 +353,9 @@ def test_no_closet_preview_under_a_tag_filter(tmp_path, monkeypatch):
 # ── per-stage timing in the include_trace trace ───────────────────────────
 # search_memories(include_trace=True) reports exclusive wall-clock ms per stage
 # (embed, vector, bm25, graph, rrf, rerank, filters). The stages must add up to the call
-# within trace["tolerance_ms"], and a slow stand-in stage must dominate.
+# within trace["tolerance_ms"], and a slow stand-in stage must dominate. The tolerance is a
+# target, not a bound: these stand-ins time every stage, so the check holds here, while a real
+# call can leave more than it in unattributed_ms (see stage_trace).
 
 import time  # noqa: E402
 
