@@ -41,15 +41,27 @@ api_key="${PALACE_API_KEY:-}"
 # python3 is more portable than relying on jq for url-encoding.
 encoded_query=$(python3 -c 'import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))' "$query")
 
-auth_header=()
+# The key goes to curl on stdin as one config line, never in argv (/proc/<pid>/cmdline is readable host-wide;
+# the dt#601 class). The bash builtin printf writes it; backslash and double quote are escaped for curl's
+# config grammar; a key holding CR or LF, or longer than 4096 bytes, is refused.
+_auth_cfg(){
+  local LC_ALL=C k=$1
+  case $k in *$'\n'*|*$'\r'*) return 1 ;; esac
+  [ "${#k}" -le 4096 ] || return 1
+  k=${k//\\/\\\\}; k=${k//\"/\\\"}
+  builtin printf 'header = "Authorization: Bearer %s"\n' "$k"
+}
+auth_cfg=""
 if [ -n "$api_key" ]; then
-    auth_header=(-H "Authorization: Bearer $api_key")
+    auth_cfg=$(_auth_cfg "$api_key") || {
+        echo "PALACE_API_KEY holds CR/LF or is over 4096 bytes; refusing to send it" >&2
+        exit 1
+    }
 fi
 
 # --fail makes curl exit non-zero on 4xx/5xx; -s silences progress;
 # --max-time keeps a stuck daemon from hanging the caller.
-response=$(curl -sS --fail --max-time 10 \
-    "${auth_header[@]}" \
+response=$(builtin printf '%s\n' "$auth_cfg" | curl -sS --fail --max-time 10 -K - \
     "${daemon_url}/search?q=${encoded_query}&limit=${limit}" 2>&1) || {
     echo "palace-daemon unreachable at ${daemon_url}: ${response}" >&2
     exit 2

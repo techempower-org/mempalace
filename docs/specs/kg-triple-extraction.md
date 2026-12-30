@@ -253,8 +253,9 @@ Parallelizable across GPUs (P102 + GTX 970) or by wing partitioning.
    extractor runs.
    - Its spend is settled from the gateway's reported token counts: tokens a gateway bills but does not
      report there are not counted.
-   - Its day cap counts each call against the day it was admitted, so a calendar day's billed spend can
-     exceed the cap by the calls in flight at midnight.
+   - Its day cap counts each call against the day it is confirmed, right before it is sent (a call
+     admitted before midnight and confirmed after it is admitted again against the new day), so a
+     calendar day's billed spend can exceed the cap by the calls in flight at midnight.
 2. **Fan-out cap**: How many triples per drawer is reasonable? 10 cap
    in prompt, but some drawers are session transcripts with dozens of
    facts. Consider splitting long drawers before extraction.

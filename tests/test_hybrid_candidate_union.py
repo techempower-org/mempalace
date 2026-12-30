@@ -518,11 +518,17 @@ class TestUnionDedupKey:
                 raise AssertionError("postgres path must not call the collection's lexical_search")
 
         hits = [_vector_hit("P", "/p/notes.md", 0)]
-        _merge_bm25_union_candidates(hits, _NoLexicalCollection(), "FROBNITZ_TIMEOUT", "code", "", n_results=5)
-        assert len(hits) == 1, f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+        _merge_bm25_union_candidates(
+            hits, _NoLexicalCollection(), "FROBNITZ_TIMEOUT", "code", "", n_results=5
+        )
+        assert len(hits) == 1, (
+            f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+        )
 
     @pytest.mark.parametrize("missing_id", [None, ""])
-    def test_postgres_arm_does_not_duplicate_a_vector_hit_that_lacks_a_drawer_id(self, monkeypatch, missing_id):
+    def test_postgres_arm_does_not_duplicate_a_vector_hit_that_lacks_a_drawer_id(
+        self, monkeypatch, missing_id
+    ):
         """xreview 731 r2 item 2, postgres arm: a vector hit with an absent or empty drawer id and the postgres row
         of the same chunk with a resolved id. The old key matched them on (full path, chunk index); so must this."""
         import sys
@@ -571,8 +577,12 @@ class TestUnionDedupKey:
                 raise AssertionError("postgres path must not call the collection's lexical_search")
 
         hits = [_vector_hit(missing_id, "/p/notes.md", 0)]
-        _merge_bm25_union_candidates(hits, _NoLexicalCollection(), "FROBNITZ_TIMEOUT", "code", "", n_results=5)
-        assert len(hits) == 1, f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+        _merge_bm25_union_candidates(
+            hits, _NoLexicalCollection(), "FROBNITZ_TIMEOUT", "code", "", n_results=5
+        )
+        assert len(hits) == 1, (
+            f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+        )
 
     def test_rows_of_one_parent_without_chunk_index_are_all_kept(self, tmp_path):
         """Two legacy rows resolving to one parent with no chunk_index and distinct sources: the old key kept
@@ -614,8 +624,20 @@ class TestUnionDedupKey:
             ids=["A0", "B0"],
             documents=["QUUXBETA under a.", "QUUXBETA under b."],
             metadatas=[
-                {"wing": "w", "room": "r", "source_file": "/a/x.md", "chunk_index": 0, "parent_drawer_id": "P"},
-                {"wing": "w", "room": "r", "source_file": "/b/x.md", "chunk_index": 0, "parent_drawer_id": "P"},
+                {
+                    "wing": "w",
+                    "room": "r",
+                    "source_file": "/a/x.md",
+                    "chunk_index": 0,
+                    "parent_drawer_id": "P",
+                },
+                {
+                    "wing": "w",
+                    "room": "r",
+                    "source_file": "/b/x.md",
+                    "chunk_index": 0,
+                    "parent_drawer_id": "P",
+                },
             ],
         )
         hits = []
@@ -629,8 +651,20 @@ class TestUnionDedupKey:
             ids=["P_c0", "P_c1"],
             documents=["QUUXGAMMA chunk zero.", "QUUXGAMMA chunk one."],
             metadatas=[
-                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 0, "parent_drawer_id": "P"},
-                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 1, "parent_drawer_id": "P"},
+                {
+                    "wing": "w",
+                    "room": "r",
+                    "source_file": "/p/n.md",
+                    "chunk_index": 0,
+                    "parent_drawer_id": "P",
+                },
+                {
+                    "wing": "w",
+                    "room": "r",
+                    "source_file": "/p/n.md",
+                    "chunk_index": 1,
+                    "parent_drawer_id": "P",
+                },
             ],
         )
         hits = [_vector_hit("P", "/p/n.md", 0)]
@@ -662,8 +696,20 @@ class TestUnionDedupKey:
             ids=["P_c0", "P_c1"],
             documents=["QUUXEPSILON chunk zero.", "QUUXEPSILON chunk one."],
             metadatas=[
-                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 0, "parent_drawer_id": "P"},
-                {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 1, "parent_drawer_id": "P"},
+                {
+                    "wing": "w",
+                    "room": "r",
+                    "source_file": "/p/n.md",
+                    "chunk_index": 0,
+                    "parent_drawer_id": "P",
+                },
+                {
+                    "wing": "w",
+                    "room": "r",
+                    "source_file": "/p/n.md",
+                    "chunk_index": 1,
+                    "parent_drawer_id": "P",
+                },
             ],
         )
         hits = [_vector_hit(missing_id, "/p/n.md", 0)]
@@ -681,11 +727,17 @@ class TestUnionDedupKey:
         class _Collection:
             def lexical_search(self, **kwargs):
                 meta = {"wing": "w", "room": "r", "source_file": "/p/n.md", "chunk_index": 0}
-                return LexicalResult(hits=[LexicalHit(id="", document="QUUXETA chunk zero.", metadata=meta, score=1.0)])
+                return LexicalResult(
+                    hits=[
+                        LexicalHit(id="", document="QUUXETA chunk zero.", metadata=meta, score=1.0)
+                    ]
+                )
 
         hits = [_vector_hit("P", "/p/n.md", 0)]
         _merge_bm25_union_candidates(hits, _Collection(), "QUUXETA", None, None, n_results=10)
-        assert len(hits) == 1, f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+        assert len(hits) == 1, (
+            f"the same stored chunk came back twice: {[h.get('matched_via') for h in hits]}"
+        )
         assert hits[0]["matched_via"] == "vector"
 
     def test_a_row_with_a_chunk_index_but_no_source_keeps_the_old_skip(self, tmp_path):
@@ -698,7 +750,13 @@ class TestUnionDedupKey:
             documents=["QUUXZETA pathless row.", "QUUXZETA row with a source."],
             metadatas=[
                 {"wing": "w", "room": "r", "chunk_index": 0, "parent_drawer_id": "P"},
-                {"wing": "w", "room": "r", "source_file": "/p/s.md", "chunk_index": 0, "parent_drawer_id": "S"},
+                {
+                    "wing": "w",
+                    "room": "r",
+                    "source_file": "/p/s.md",
+                    "chunk_index": 0,
+                    "parent_drawer_id": "S",
+                },
             ],
         )
         hits = []

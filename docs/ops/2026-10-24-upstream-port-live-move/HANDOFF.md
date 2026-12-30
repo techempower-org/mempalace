@@ -1,6 +1,6 @@
 # HANDOFF — memorypalace port live move (Sat 2026-10-24, window from 05:15, hard stop 06:30 PDT)
 
-Lane: morpheus-palace / palace-nemotron-d9. Lead: jp-58 (`uds:/run/user/1000/cc-socks/946638.sock`).
+Handoff for the live move; the lead is jp-58.
 PR techempower-org/mempalace#578, head **95026931**; CI re-gated PASS by jp-58 (29 runs: 25 success, 4 skipped).
 Full gate report: `final-gate/REPORT.md`. This folder: `~/Projects/memorypalace/scratch/upstream-sync-2026-10-21/final-gate/`.
 

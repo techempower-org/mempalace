@@ -622,6 +622,35 @@ class _KGHandle:
         context: Optional[str] = None,
         extractor: Optional[str] = None,
     ) -> None:
+        sql = self.add_triple_sql(
+            subject,
+            predicate,
+            object_,
+            source=source,
+            valid_from=valid_from,
+            confidence=confidence,
+            raw_relation_type=raw_relation_type,
+            context=context,
+            extractor=extractor,
+        )
+        await _execute_with_retry(self.pool, sql, drawer_hint=source, log_safe=self.log_safe)
+
+    def add_triple_sql(
+        self,
+        subject: str,
+        predicate: str,
+        object_: str,
+        *,
+        source: str,
+        valid_from: Optional[str] = None,
+        confidence: float = DEFAULT_TRIPLE_CONFIDENCE,
+        raw_relation_type: Optional[str] = None,
+        context: Optional[str] = None,
+        extractor: Optional[str] = None,
+    ) -> str:
+        """The one statement ``add_triple`` sends, validated and rendered, unsent: the gateway
+        runner sends it inside its own transaction (each attempt's writes and its completion
+        commit together). Raises ValueError on a value carrying the outer dollar-quote tag."""
         # Defense in depth: reject any value carrying the AGE outer
         # dollar-quote tag before the inlining step. ``_cypher_literal``
         # raises ValueError on hit; we let it bubble up so callers see
@@ -655,12 +684,11 @@ class _KGHandle:
         # ("name constant"). psycopg3 binds %s as a server-side $1 param
         # which AGE rejects. Render the graph name inline as a literal.
         # AGE_GRAPH_NAME is a module constant validated below.
-        sql = (
+        return (
             f"SELECT * FROM cypher('{AGE_GRAPH_NAME}', "
             f"{_AGE_DQ_OPEN}{cypher_inlined}{_AGE_DQ_CLOSE}) "
             f"AS (ok agtype)"
         )
-        await _execute_with_retry(self.pool, sql, drawer_hint=source, log_safe=self.log_safe)
 
 
 async def _execute_with_retry(

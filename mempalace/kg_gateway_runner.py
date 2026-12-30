@@ -17,7 +17,12 @@ The guards. Each is checked before every call, retries included:
   1. kill switch: the stop file exists, so release the claimed rows and exit 0;
   2. deadline: exit 0;
   3. total cap: spent + reserved + this call's worst case > the cap, so exit 0;
-  4. day cap: the same per calendar day in ``DAY_TZ``, so release and sleep to the next day;
+  4. day cap: the same per calendar day in ``DAY_TZ``, so release and sleep to the next day. A
+     call counts on the day it is confirmed, right before its HTTP request starts; the request
+     may reach the gateway after a local midnight that falls during connection setup. So at most
+     ``CONCURRENCY`` calls, each at most its worst case, can land on the gateway's next day while
+     booked on the day before. The day cap paces spend; the total cap and the gateway's own key
+     budget are the money limits, and neither depends on the day;
   5. pacer: at most ``RATE_PER_MIN`` call starts in any trailing 60 s (ceiling 50), at most
      ``CONCURRENCY`` calls in flight (ceiling 2).
 
@@ -25,7 +30,9 @@ The spend ledger (SQLite) reserves each call's worst case before it is sent. The
 every prompt byte as one input token plus ``max_tokens`` out, at the configured price. When the
 response comes back, the call settles at the price applied to the response's ``usage``. A
 timeout, a transport error, a 5xx or a missing ``usage`` settles at the reservation, because the
-call may have been billed. The caps therefore hold with calls in flight and across restarts.
+call may have been billed. The caps therefore hold with calls in flight and across restarts, within two
+bounds: usage a gateway bills but does not report in the fields checked is not seen, and a call counts on the
+day it was confirmed (see docs/kg-gateway-runner.md). The gateway key's own budget stays the outer cap.
 
 A reply that does not parse as a JSON array is retried once. A second failure marks the row done
 with ``error='gw:parse_failed'`` and writes no triples. Excluded drawers are never sent; they are
@@ -80,13 +87,16 @@ MAX_RATE_PER_MIN = 50  # hard ceiling; config above it is refused
 MAX_CONCURRENCY = 2  # hard ceiling; config above it is refused
 MAX_TOKENS = 1024
 PACER_WINDOW_S = 60.0
-BACKOFF_429_S = 60.0  # a 429 with no readable Retry-After
-BACKOFF_429_MIN_S, BACKOFF_429_MAX_S = 1.0, 600.0  # a Retry-After is honoured within these bounds
+BACKOFF_429_S = 60.0
 BACKOFF_TRANSIENT_S = 30.0
 MAX_CONSECUTIVE_TRANSIENT = 5
 MAX_CONSECUTIVE_REJECTED = 3
 TOKEN_OVERHEAD = 64  # chat framing tokens on top of the prompt bytes, for the worst case
 ERROR_PREFIX = "gw:"
+# Attempts at one drawer whose triple writes fail (a transient database error). Each failed attempt
+# takes back the edges it wrote and holds the row for the claim lease; the last completes it as
+# ``gw:write_failed`` (not remembered, so a re-queue extracts again).
+MAX_WRITE_ATTEMPTS = 3
 
 EXIT_STOP, EXIT_TRANSIENT, EXIT_CONFIG, EXIT_FATAL = 0, 1, 2, 3
 
@@ -249,6 +259,13 @@ class Config:
             except ValueError as e:
                 raise ConfigError(f"{ENV_PREFIX}{name} is not a number") from e
 
+        def whole(name: str) -> int:
+            # int() of inf or nan raises outside num() (CodeRabbit on #722): a config error like any other
+            v = num(name)
+            if not math.isfinite(v):
+                raise ConfigError(f"{ENV_PREFIX}{name} must be a finite number")
+            return int(v)
+
         state_dir, stop_file = state_paths(env)
         # Private wings are deployment config, never built in. At least one source is required, and a
         # named file must exist: exclusions fail closed.
@@ -280,10 +297,8 @@ class Config:
             state_dir=state_dir,
             stop_file=stop_file,
             day_tz=get("DAY_TZ", False, "UTC"),  # type: ignore[arg-type]
-            rate_per_min=int(num("RATE_PER_MIN"))
-            if get("RATE_PER_MIN", False)
-            else MAX_RATE_PER_MIN,
-            concurrency=int(num("CONCURRENCY")) if get("CONCURRENCY", False) else MAX_CONCURRENCY,
+            rate_per_min=whole("RATE_PER_MIN") if get("RATE_PER_MIN", False) else MAX_RATE_PER_MIN,
+            concurrency=whole("CONCURRENCY") if get("CONCURRENCY", False) else MAX_CONCURRENCY,
             skip_wings=frozenset(skip),
             private_path_prefixes=prefixes,
             disable_thinking=(get("DISABLE_THINKING", False, "1") not in ("0", "false", "no")),
@@ -293,13 +308,15 @@ class Config:
 
 def _private_prefixes(spec: str) -> Tuple[str, ...]:
     """Each prefix as given (``~`` expanded, normalised) and resolved through symlinks: the miner
-    stores resolved paths, so a symlinked or ``..`` prefix must still match them."""
+    stores resolved paths, so a symlinked or ``..`` prefix must still match them. The link is resolved
+    before ``..`` is applied, as the kernel does: normalising first would drop ``link/..`` and name a
+    directory the link does not lead to (CodeRabbit on #722)."""
     out: List[str] = []
     for p in spec.split(":"):
         if not p.strip():
             continue
-        given = os.path.normpath(os.path.expanduser(p.strip()))
-        for form in (given, os.path.realpath(given)):
+        given = os.path.expanduser(p.strip())
+        for form in (os.path.normpath(given), os.path.realpath(given)):
             if form not in out:
                 out.append(form)
     return tuple(out)
@@ -413,7 +430,8 @@ CREATE TABLE IF NOT EXISTS calls (
     outcome TEXT,
     prompt_tokens INTEGER,
     completion_tokens INTEGER,
-    drawer_fp TEXT
+    drawer_fp TEXT,
+    sent INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS calls_day ON calls(day);
 CREATE INDEX IF NOT EXISTS calls_started ON calls(started_at);
@@ -451,6 +469,16 @@ class Ledger:
         self.db = sqlite3.connect(str(path), isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(_LEDGER_SCHEMA)
+        # a ledger from before ``sent`` (r3 #1): its rows count as sends. A row the earlier runner left
+        # neither sent nor settled (killed mid-call) counts too, the safe direction: it only slows the pacer
+        # for one window. Stop every earlier runner on this ledger before upgrading (r4): a running one
+        # keeps its own code. Two first opens may race to add the column (r4); the loser finds it there.
+        if "sent" not in {r[1] for r in self.db.execute("PRAGMA table_info(calls)")}:
+            try:
+                self.db.execute("ALTER TABLE calls ADD COLUMN sent INTEGER NOT NULL DEFAULT 1")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
 
     def day_of(self, ts: float) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime("%Y-%m-%d")
@@ -474,15 +502,31 @@ class Ledger:
             ).fetchone()[0]
         )
 
-    def starts_since(self, ts: float) -> List[float]:
-        return [
-            r[0]
-            for r in self.db.execute("SELECT started_at FROM calls WHERE started_at > ?", (ts,))
-        ]
+    def starts_since(self, ts: float, sent_only: bool = False) -> List[float]:
+        """Starts in the window: every reservation (admission, conservative), or only confirmed sends."""
+        q = "SELECT started_at FROM calls WHERE started_at > ?" + (
+            " AND sent = 1" if sent_only else ""
+        )
+        return [r[0] for r in self.db.execute(q, (ts,))]
+
+    def mark_sent(self, call_id: int, ts: float) -> None:
+        """The call's start is when it is sent, not when it was admitted (r2 #3), and it now counts as a
+        send at other calls' confirmation (r3 #1)."""
+        self.db.execute("UPDATE calls SET started_at = ?, sent = 1 WHERE id = ?", (ts, call_id))
+
+    def call_day(self, call_id: int) -> Optional[str]:
+        """The day a call's reservation is booked on (None when the row is gone)."""
+        row = self.db.execute("SELECT day FROM calls WHERE id = ?", (call_id,)).fetchone()
+        return row[0] if row else None
+
+    def drop_unsent(self, call_id: int) -> None:
+        """A call that lost its pacer slot before the send: nothing went out, so no row (and no start) stays.
+        Only a reservation never marked sent and never settled is removed (r3 #2)."""
+        self.db.execute("DELETE FROM calls WHERE id = ? AND cost IS NULL AND sent = 0", (call_id,))
 
     def reserve(self, ts: float, amount: float, drawer_fp: str) -> int:
         cur = self.db.execute(
-            "INSERT INTO calls (started_at, day, reserved, drawer_fp) VALUES (?, ?, ?, ?)",
+            "INSERT INTO calls (started_at, day, reserved, drawer_fp, sent) VALUES (?, ?, ?, ?, 0)",
             (ts, self.day_of(ts), amount, drawer_fp),
         )
         return int(cur.lastrowid)
@@ -579,13 +623,26 @@ class Gate:
 
     def __init__(self, cfg: Config, ledger: Ledger, clock: Clock):
         self.cfg, self.ledger, self.clock = cfg, ledger, clock
+        # One latch for every worker (xreview r2 on #813): the first Fatal any worker raises. Checked
+        # before every admission and every confirmation, so once it is set no call is admitted or sent.
+        self.fatal: Optional["Fatal"] = None
+
+    def latch(self, e: "Fatal") -> "Fatal":
+        """Set the latch and return ``e`` for raising. The first Fatal wins, except that one the unit
+        must not restart after (any code but EXIT_TRANSIENT) replaces a restartable one (CR 5055280018
+        on #813): a stop that stays down is never masked by one that restarts."""
+        if self.fatal is None or (self.fatal.code == EXIT_TRANSIENT and e.code != EXIT_TRANSIENT):
+            self.fatal = e
+        return e
 
     def worst_case(self, prompt: str) -> float:
         pin = len(prompt.encode("utf-8")) + TOKEN_OVERHEAD
         return (pin * self.cfg.price_in_per_mtok + MAX_TOKENS * self.cfg.price_out_per_mtok) / 1e6
 
     def check_stop(self) -> None:
-        """Guards 1 and 2. Also used between drawers and while sleeping."""
+        """The latch, then guards 1 and 2. Also used between drawers and while sleeping."""
+        if self.fatal is not None:
+            raise Fatal(self.fatal.reason, self.fatal.code)
         if self.cfg.stop_file.exists():
             raise StopRun("kill_switch")
         if self.clock.now() >= self.cfg.deadline.timestamp():
@@ -612,6 +669,25 @@ class Gate:
             if call_id is not None:
                 return call_id, worst
             await self.clock.sleep(wait_s)
+
+    def confirm_start(self, call_id: int) -> bool:
+        """Right before the send, with no await between this and the request's start (r2 #3; the
+        request's own connection setup may still cross a local midnight, see guard 4): the kill switch and the
+        deadline again, and the pacer counted on confirmed sends only (r3 #1: counting other calls'
+        unsent reservations let two slow rechecks drop each other forever), and the day: a call admitted
+        before local midnight and confirmed after it is booked on the old day, which today's cap would
+        never count (r4 #1). True marks the call sent at now; False removes the unsent call so it is
+        admitted again (against today's cap)."""
+        self.check_stop()
+        now = self.clock.now()
+        if self.ledger.call_day(call_id) != self.ledger.day_of(now) or (
+            len(self.ledger.starts_since(now - PACER_WINDOW_S, sent_only=True))
+            >= self.cfg.rate_per_min
+        ):
+            self.ledger.drop_unsent(call_id)
+            return False
+        self.ledger.mark_sent(call_id, now)
+        return True
 
 
 # ── gateway client ────────────────────────────────────────────────────
@@ -680,8 +756,7 @@ class GatewayClient:
         if close:
             await close()
 
-    async def chat(self, messages: List[dict]) -> Tuple[int, Any, Optional[str]]:
-        """(status, parsed body, the Retry-After header or None). The header is the only one read."""
+    async def chat(self, messages: List[dict]) -> Tuple[int, Any]:
         body: dict = {"model": self.cfg.model, "max_tokens": MAX_TOKENS, "messages": messages}
         if self.cfg.disable_thinking:
             body["thinking"] = {"type": "disabled"}
@@ -694,45 +769,12 @@ class GatewayClient:
                 timeout=self.cfg.timeout_s,
             )
         except Exception as e:  # noqa: BLE001  — transport error or timeout; class name only
-            return -1, {"error": {"type": type(e).__name__}}, None
+            return -1, {"error": {"type": type(e).__name__}}
         try:
             payload = resp.json()
         except Exception:  # noqa: BLE001
             payload = {}
-        retry_after = None
-        headers = getattr(resp, "headers", None)
-        if headers is not None:
-            try:
-                retry_after = headers.get("retry-after")
-            except Exception:  # noqa: BLE001  — an odd headers object is read as "no header"
-                retry_after = None
-        return int(getattr(resp, "status_code", 0)), payload, retry_after
-
-
-def retry_after_s(value: Optional[str], now: float) -> float:
-    """Seconds to wait after a 429: the Retry-After header (delta seconds or an HTTP date, RFC 9110
-    10.2.3) bounded to [BACKOFF_429_MIN_S, BACKOFF_429_MAX_S], else BACKOFF_429_S when the header is
-    absent or unreadable. The bound keeps a huge value from parking the runner; it asks again after."""
-    if not value or not value.strip():
-        return BACKOFF_429_S
-    text = value.strip()
-    try:
-        secs = float(text)
-    except ValueError:
-        from email.utils import parsedate_to_datetime
-
-        try:
-            when = parsedate_to_datetime(text)
-        except (TypeError, ValueError, IndexError):
-            return BACKOFF_429_S
-        if when is None:
-            return BACKOFF_429_S
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        secs = when.timestamp() - now
-    if secs != secs or secs < 0 or secs in (float("inf"), float("-inf")):
-        return BACKOFF_429_S
-    return min(max(secs, BACKOFF_429_MIN_S), BACKOFF_429_MAX_S)
+        return int(getattr(resp, "status_code", 0)), payload
 
 
 # ── write planning (canonical predicates only) ─────────────────────────
@@ -754,7 +796,7 @@ def plan_write(
     if rel not in {c.name for c in CANONICAL_RELATIONS}:
         return "noncanonical", None
     ctx = f"drawer:{drawer_id}"
-    return "write", {
+    planned = {
         "subject": t.subject,
         "predicate": rel,
         "object_": t.object,
@@ -766,6 +808,7 @@ def plan_write(
         "context": ctx,
         "extractor": tag,
     }
+    return "write", planned
 
 
 # ── queue store (postgres) ────────────────────────────────────────────
@@ -775,6 +818,47 @@ def plan_write(
 class Claimed:
     drawer_id: str
     wing: Optional[str]
+    # the queue row's error as claimed: a held row carries its write-retry count here, and a
+    # re-queue (a re-mine) clears it, so the count is this queue generation's
+    error: Optional[str] = None
+
+
+@dataclass
+class Unsettled:
+    """An attempt whose commit raised and whose row could not be read back, so whether it landed is
+    unknown. Either way nothing needs undoing (the edges and the completion commit together, or
+    neither does); the runner claims nothing until the row reads again and the attempt is settled,
+    and a restart needs no record of it."""
+
+    row: Claimed
+    fp: str
+    id_sha: str
+    text_sha: str
+    written: int
+    # the key in Runner.unsettled: one per attempt, never the drawer
+    attempt: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+
+class WriteFailed(Exception):
+    """An attempt's transaction failed before its commit and was rolled back: nothing was written.
+    Carries the exception class name only (a message can carry triple text)."""
+
+
+def retry_count(error: Optional[str]) -> int:
+    """Write attempts so far, from a held queue row's error ``gw:write_retry:<n>``. A row without
+    that error is a new queue generation: 0. A bare ``gw:write_retry`` counts as one, and the
+    ``:<n>:<standing>`` form an earlier build wrote counts its ``n``."""
+    prefix = ERROR_PREFIX + "write_retry"
+    if not error or not error.startswith(prefix):
+        return 0
+    m = re.fullmatch(r":(\d+)(?::\d+)?", error[len(prefix) :])
+    return int(m.group(1)) if m else 1
+
+
+_COMPLETE_SQL = (
+    "UPDATE mempalace_kg_extraction_queue SET completed_at = NOW(), triples_extracted = %s, error = %s "
+    "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL RETURNING drawer_id"
+)
 
 
 _CLAIM_SQL = """
@@ -786,18 +870,48 @@ _CLAIM_SQL = """
           AND (started_at IS NULL OR started_at < NOW() - make_interval(secs => %s))
           AND queued_at >= %s
           AND (wing IS NULL OR NOT (wing = ANY(%s)))
+          AND (error IS NULL OR error LIKE 'gw:%%')
         ORDER BY queued_at DESC
         LIMIT %s
         FOR UPDATE SKIP LOCKED
     ) sub
     WHERE q.drawer_id = sub.drawer_id
-    RETURNING q.drawer_id, q.wing
+    RETURNING q.drawer_id, q.wing, q.error
 """
 
 _PENDING_SQL = """
     SELECT COUNT(*) FROM mempalace_kg_extraction_queue
     WHERE completed_at IS NULL AND queued_at >= %s AND (wing IS NULL OR NOT (wing = ANY(%s)))
+      AND (error IS NULL OR error LIKE 'gw:%%')
 """
+# A row with another worker's error is not this runner's: the local worker's retry
+# (kg_triple_worker._mark_error) sets its error and queued_at = NOW() on a row it failed, which would
+# make an old backlog row look newer than the cutoff (CodeRabbit review 6508056446 on #813). A
+# re-mine clears the error, so a re-mined row is claimed again.
+
+
+class RolledBackDuringRun(Exception):
+    """The completing transaction's fence refused it: a rollback of the tag committed since this run read
+    its stamp, or holds the tag's lock now, or no stamp was read. The transaction was rolled back:
+    nothing of it was written (xreview r2 on #813)."""
+
+
+_SKIP_SQL = (
+    "UPDATE mempalace_kg_extraction_queue SET completed_at = NOW(), triples_extracted = %s, error = %s "
+    "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL AND error IS DISTINCT FROM %s "
+    "RETURNING drawer_id"
+)
+
+
+class _CommitUnknown(Exception):
+    """The commit itself raised: the transaction may or may not have landed."""
+
+
+async def _quiet_rollback(conn: Any) -> None:
+    try:
+        await conn.rollback()
+    except Exception:  # noqa: BLE001 — a broken connection's transaction is gone anyway
+        pass
 
 
 class PgStore:
@@ -807,8 +921,13 @@ class PgStore:
         from . import kg_triple_worker as kw
 
         self.kw = kw
+        self.dsn = dsn
         self.cfg = cfg
         self.worker_id = worker_id
+        self._tag_conn: Any = None
+        # (tag, stamp): the tag's rollback stamp as this run read it at its start (None: no rollback had
+        # run); every completion that relies on earlier edges or writes new ones is fenced on it
+        self._fence: Optional[Tuple[str, Optional[str]]] = None
         self.pool = pool or kw._SyncConnPool(dsn, min_size=1, max_size=cfg.concurrency + 2)
         self.kg = kg or kw._KGHandle(pool=self.pool, log_safe=True)
 
@@ -820,9 +939,115 @@ class PgStore:
                 await r
 
     async def close(self) -> None:
+        if self._tag_conn is not None:
+            conn, self._tag_conn = self._tag_conn, None
+            await asyncio.to_thread(conn.close)  # a session lock goes with its session
         closer = getattr(self.pool, "aclose", None)
         if closer:
             await closer()
+
+    async def hold_tag(self, tag: str) -> bool:
+        """Take the extractor tag's advisory lock, shared, on a connection of its own, held while that
+        connection lives (xreview r1 on #813). Every runner on the tag takes it at its start, whatever its
+        host or state dir; a rollback commit takes it exclusive, so it is refused while the lock is
+        held. If this connection alone is lost, the lock goes with it: each completing transaction is
+        fenced on its own (``_check_fence``, xreview r2). False: a rollback holds it now."""
+        import psycopg
+
+        def take():
+            conn = psycopg.connect(self.dsn, autocommit=True)
+            try:
+                got = conn.execute(
+                    "SELECT pg_try_advisory_lock_shared(%s)", (tag_lock_key(tag),)
+                ).fetchone()[0]
+            except BaseException:
+                conn.close()
+                raise
+            if not got:
+                conn.close()
+                return None
+            return conn
+
+        conn = await asyncio.to_thread(take)
+        if conn is None:
+            return False
+        self._tag_conn = conn
+        return True
+
+    async def rollback_stamp(self, tag: str) -> Optional[str]:
+        """The database's time of the last committed rollback of ``tag`` (as text), or None: none ran, or
+        the table a rollback creates is absent."""
+        row = await self._exec("SELECT to_regclass(%s) IS NOT NULL", (ROLLBACKS_TABLE,), "one")
+        if not row or not row[0]:
+            return None
+        row = await self._exec(
+            f"SELECT rolled_back_at::text FROM {ROLLBACKS_TABLE} WHERE tag = %s", (tag,), "one"
+        )
+        return row[0] if row else None
+
+    def set_fence(self, tag: str, stamp: Optional[str]) -> None:
+        """The stamp this run read for ``tag`` at its start, after its tag lock was held."""
+        self._fence = (tag, stamp)
+
+    async def _check_fence(self, cur: Any) -> None:
+        """Inside the completing transaction, before any of its writes (xreview r2 on #813): the tag's
+        lock, shared, for this transaction (a rollback holds it exclusive for its own), then the tag's
+        stamp, which must still be the one this run read. Held to the commit, the lock orders the two:
+        a rollback either committed before this check (its stamp is seen and the transaction refused)
+        or cannot start until this one ends. It does not rely on the run's own lock connection, which
+        may have been lost. Raises RolledBackDuringRun; the caller rolls the transaction back."""
+        if self._fence is None:
+            raise RolledBackDuringRun("no rollback stamp read for this run")
+        tag, seen = self._fence
+        await cur.execute("SELECT pg_try_advisory_xact_lock_shared(%s)", (tag_lock_key(tag),))
+        got = await cur.fetchone()
+        if not got or got[0] is not True:
+            raise RolledBackDuringRun("a rollback of the tag holds its lock")
+        await cur.execute("SELECT to_regclass(%s) IS NOT NULL", (ROLLBACKS_TABLE,))
+        exists = await cur.fetchone()
+        if not exists or exists[0] is not True:
+            if seen is not None:
+                raise RolledBackDuringRun("the rollback stamps this run read are gone")
+            return
+        await cur.execute(
+            f"SELECT rolled_back_at = %s::timestamptz FROM {ROLLBACKS_TABLE} WHERE tag = %s",
+            (seen, tag),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            if seen is not None:
+                raise RolledBackDuringRun("the rollback stamp this run read is gone")
+            return
+        if row[0] is not True:  # a later stamp, or one where this run read none (NULL)
+            raise RolledBackDuringRun("a rollback of the tag committed during this run")
+
+    async def skip_unchanged(self, drawer_id: str, triples: int) -> bool:
+        """Complete a re-queued row whose text this ledger extracted before, without a call, in one
+        fenced transaction: refused (RolledBackDuringRun) after a rollback this run did not see, and
+        not completed when the row is not this worker's claim or is marked rolled back. True: done."""
+        async with self.pool.conn() as conn:
+            try:
+                async with conn.cursor() as cur:
+                    await self._check_fence(cur)
+                    await cur.execute(
+                        _SKIP_SQL,
+                        (
+                            triples,
+                            ERROR_PREFIX + "skipped_unchanged",
+                            drawer_id,
+                            self.worker_id,
+                            ERROR_PREFIX + ROLLED_BACK,
+                        ),
+                    )
+                    row = await cur.fetchone()
+            except BaseException:
+                await _quiet_rollback(conn)
+                raise
+            if row is None:
+                await conn.rollback()
+                return False
+            await conn.commit()
+            return True
 
     async def _exec(self, sql: str, params: tuple, fetch: str = "") -> Any:
         async with self.pool.conn() as conn:
@@ -848,7 +1073,7 @@ class PgStore:
             ),
             "all",
         )
-        return [Claimed(r[0], r[1]) for r in rows]
+        return [Claimed(r[0], r[1], r[2] if len(r) > 2 else None) for r in rows]
 
     async def fetch(self, drawer_id: str) -> Tuple[Optional[str], dict, Optional[str]]:
         row = await self._exec(
@@ -869,12 +1094,7 @@ class PgStore:
     async def mark_done(self, drawer_id: str, triples: int, error: Optional[str]) -> bool:
         """True when this claim was still ours and is now complete; False when a re-mine re-queued
         the row (the upsert clears ``worker_id``) or another worker owns it."""
-        row = await self._exec(
-            "UPDATE mempalace_kg_extraction_queue SET completed_at = NOW(), triples_extracted = %s, error = %s "
-            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL RETURNING drawer_id",
-            (triples, error, drawer_id, self.worker_id),
-            "one",
-        )
+        row = await self._exec(_COMPLETE_SQL, (triples, error, drawer_id, self.worker_id), "one")
         return row is not None
 
     async def still_claimed(self, drawer_id: str) -> bool:
@@ -886,6 +1106,20 @@ class PgStore:
         )
         return row is not None
 
+    async def claim_state(self, drawer_id: str) -> str:
+        """The row as it is now, for a completion whose outcome is unknown: ``done`` (completed under
+        this claim: mark_done keeps worker_id), ``ours`` (still claimed and unfinished) or ``lost``
+        (re-queued, another worker's, or gone). Raises when the row cannot be read."""
+        row = await self._exec(
+            "SELECT completed_at IS NOT NULL, worker_id FROM mempalace_kg_extraction_queue "
+            "WHERE drawer_id = %s",
+            (drawer_id,),
+            "one",
+        )
+        if row is None or row[1] != self.worker_id:
+            return "lost"
+        return "done" if row[0] else "ours"
+
     async def release(self, drawer_id: str) -> None:
         await self._exec(
             "UPDATE mempalace_kg_extraction_queue SET started_at = NULL, worker_id = NULL "
@@ -893,15 +1127,73 @@ class PgStore:
             (drawer_id, self.worker_id),
         )
 
-    async def write_triple(
+    def plan(
         self, t: Triple, drawer_id: str, valid_from: Optional[str], tag: str
-    ) -> str:
-        """The ``plan_write`` outcome; the triple is written only for ``write``. Raises on a write failure."""
+    ) -> Tuple[str, Optional[str]]:
+        """The ``plan_write`` outcome, and for ``write`` the statement that writes the edge (the
+        worker's own, unsent). Raises ValueError on a value the literal check refuses."""
         outcome, kwargs = plan_write(t, drawer_id, valid_from, tag)
-        if kwargs is not None:
-            k = dict(kwargs)
-            await self.kg.add_triple(k.pop("subject"), k.pop("predicate"), k.pop("object_"), **k)
-        return outcome
+        if kwargs is None:
+            return outcome, None
+        k = dict(kwargs)
+        return outcome, self.kg.add_triple_sql(
+            k.pop("subject"), k.pop("predicate"), k.pop("object_"), **k
+        )
+
+    async def commit_attempt(self, drawer_id: str, items: Sequence[str], triples: int) -> bool:
+        """One transaction: the rollback fence, every write, then the completion, conditional on this
+        worker's claim. True: committed (the edges and the completion). False: the claim was not ours;
+        rolled back, nothing written. RolledBackDuringRun: the fence refused it; rolled back, nothing
+        written. WriteFailed: a statement failed; rolled back, nothing written (a transient failure
+        retries the whole transaction first). Any other exception comes from the commit itself:
+        whether it landed is unknown, and the row must be read."""
+        psycopg = self.kw._load_psycopg2()
+        transient = (psycopg.OperationalError, psycopg.InterfaceError)
+        tries = max(1, self.kw._ADD_TRIPLE_MAX_ATTEMPTS)
+        backoffs = self.kw._ADD_TRIPLE_RETRY_BACKOFFS_S
+        for i in range(tries):
+            try:
+                async with self.pool.conn() as conn:
+                    try:
+                        async with conn.cursor() as cur:
+                            await self._check_fence(cur)
+                            for sql in items:
+                                await cur.execute(sql)
+                            await cur.execute(
+                                _COMPLETE_SQL, (triples, None, drawer_id, self.worker_id)
+                            )
+                            row = await cur.fetchone()
+                    except BaseException:
+                        await _quiet_rollback(conn)
+                        raise
+                    if row is None:
+                        await conn.rollback()
+                        return False
+                    try:
+                        await conn.commit()
+                    except Exception as e:  # noqa: BLE001 — the outcome is unknown
+                        raise _CommitUnknown(type(e).__name__) from None
+                    return True
+            except (_CommitUnknown, RolledBackDuringRun):
+                raise
+            except transient as e:
+                if i == tries - 1:
+                    raise WriteFailed(type(e).__name__) from None
+                await asyncio.sleep(backoffs[min(i, len(backoffs) - 1)])
+            except Exception as e:  # noqa: BLE001 — class name only
+                raise WriteFailed(type(e).__name__) from None
+        raise WriteFailed("no attempt ran")  # pragma: no cover — tries is at least 1
+
+    async def hold_for_retry(self, drawer_id: str, error: str) -> bool:
+        """Keep the claim and leave the row unfinished, with a reason; the claim lease (not this call)
+        sets when it is claimed again. False when the claim was no longer ours."""
+        row = await self._exec(
+            "UPDATE mempalace_kg_extraction_queue SET error = %s "
+            "WHERE drawer_id = %s AND worker_id = %s AND completed_at IS NULL RETURNING drawer_id",
+            (error, drawer_id, self.worker_id),
+            "one",
+        )
+        return row is not None
 
     async def pending(self) -> int:
         row = await self._exec(
@@ -939,8 +1231,8 @@ def exclusion(doc: str, meta: dict, wing: Optional[str], cfg: Config) -> Optiona
         return "judged_secret"
     src = str(meta.get("source_file") or "")
     if src:
-        expanded = os.path.normpath(os.path.expanduser(src))
-        forms = {expanded, os.path.realpath(expanded)}
+        expanded = os.path.expanduser(src)  # resolved before ".." is applied, as for the prefixes
+        forms = {os.path.normpath(expanded), os.path.realpath(expanded)}
         for prefix in cfg.private_path_prefixes:
             root = prefix.rstrip("/") or "/"
             for form in forms:
@@ -970,14 +1262,45 @@ class RunStats:
         self.drawers[outcome] = self.drawers.get(outcome, 0) + n
 
 
+def _count(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
 def _usage_tokens(usage: Any) -> Optional[Tuple[int, int]]:
-    """``(prompt, completion)`` when both are non-negative integers, else None (keep the reservation)."""
+    """``(prompt, completion)`` when both are non-negative integers and the rest of the usage
+    agrees with them, else None (keep the reservation).
+
+    The two counts are priced as the whole bill, so anything showing billed tokens outside them
+    keeps the hold (xreview r1 #1): a ``total_tokens`` other than their sum, reasoning tokens over
+    the completion count that includes them, cached tokens over the prompt count that includes
+    them, any of those present but not a count (null included), or any cache write."""
     if not isinstance(usage, dict):
         return None
     pin, pout = usage.get("prompt_tokens"), usage.get("completion_tokens")
-    for v in (pin, pout):
-        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+    if not (_count(pin) and _count(pout)):
+        return None
+    if "total_tokens" in usage:
+        total = usage["total_tokens"]
+        if not _count(total) or total != pin + pout:
             return None
+    for key, part, bound in (
+        ("completion_tokens_details", "reasoning_tokens", pout),
+        ("prompt_tokens_details", "cached_tokens", pin),
+    ):
+        details = usage.get(key)
+        if details is None:
+            continue
+        if not isinstance(details, dict):
+            return None
+        if part in details and (not _count(details[part]) or details[part] > bound):
+            return None
+    # Cache writes are billed above the input price (r2 #2): any shown, or shown but not a count, keeps
+    # the hold. Palace requests carry no cache_control, so a live call shows none.
+    writes = [usage.get("cache_creation_input_tokens", 0)]
+    if isinstance(usage.get("prompt_tokens_details"), dict):
+        writes.append(usage["prompt_tokens_details"].get("cache_creation_tokens", 0))
+    if any(not _count(w) or w > 0 for w in writes):
+        return None
     return pin, pout
 
 
@@ -1026,6 +1349,8 @@ class Runner:
         self.stats = RunStats()
         self.consecutive_transient = 0
         self.consecutive_rejected = 0
+        # attempts whose commit is unknown, by attempt (never by drawer); none: claims go on
+        self.unsettled: Dict[str, Unsettled] = {}
 
     async def call(
         self,
@@ -1033,24 +1358,33 @@ class Runner:
         fp: str,
         recheck: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
     ) -> Reply:
-        """One guarded call: admit (guards + reservation), check the drawer again, send, settle.
+        """One guarded call: admit (guards + reservation), check the drawer again when the caller passes
+        ``recheck`` (``process`` always does; without it the call sends the text it was given), send, settle.
 
         ``recheck`` runs after the admission (the pacer wait included) and right before the send, so a
         drawer judged secret, moved to a skip wing or private path, or edited while it waited is not sent
         from the text fetched earlier. It returns a reason or None; a reason, or a failure, releases the
         reservation (nothing went out)."""
         prompt = messages[0]["content"]
-        call_id, _worst = await self.gate.admit(prompt, fp)
-        if recheck is not None:
+        while True:
+            call_id, worst = await self.gate.admit(prompt, fp)
+            if recheck is not None:
+                try:
+                    why = await recheck()
+                except BaseException:
+                    self.ledger.settle(call_id, 0.0, "not_sent")
+                    raise
+                if why:
+                    self.ledger.settle(call_id, 0.0, "excluded_before_send")
+                    raise ExcludedBeforeSend(why)
+            # no await from here to the send: the stop, the deadline and the pacer hold for the send itself
             try:
-                why = await recheck()
-            except BaseException:
+                if self.gate.confirm_start(call_id):
+                    break
+            except (StopRun, Fatal):  # Fatal: another worker's, from the latch
                 self.ledger.settle(call_id, 0.0, "not_sent")
                 raise
-            if why:
-                self.ledger.settle(call_id, 0.0, "excluded_before_send")
-                raise ExcludedBeforeSend(why)
-        status, payload, retry_after = await self.client.chat(messages)
+        status, payload = await self.client.chat(messages)
         if status == 200:
             usage = payload.get("usage") if isinstance(payload, dict) else None
             choices = payload.get("choices") if isinstance(payload, dict) else None
@@ -1065,31 +1399,55 @@ class Runner:
             if tokens is not None:  # else keep the reservation: the call may have been billed
                 pin, pout = tokens
                 cost = (pin * self.cfg.price_in_per_mtok + pout * self.cfg.price_out_per_mtok) / 1e6
+            if cost is not None and cost > worst * (1 + 1e-9):
+                # The caps hold only while a call costs at most its reservation. A gateway that bills more
+                # (its own prompt, max_tokens ignored) is recorded at the real cost and stops the runner:
+                # the caps can be passed by at most what the calls then in flight cost (xreview r1 on #813).
+                # Latched before the settle, so a settle that fails cannot lose the stop (CR 5055280023).
+                fatal = self.gate.latch(
+                    Fatal(
+                        f"usage above the reservation (${cost:.6f} > ${worst:.6f}): the gateway billed "
+                        "more than the request allows"
+                    )
+                )
+                self.ledger.settle(call_id, cost, "over_reservation", pin, pout)
+                raise fatal
             parsed, triples = parse_reply(content)
             self.ledger.settle(call_id, cost, "ok" if parsed else "parse_failed", pin, pout)
             self.consecutive_transient = self.consecutive_rejected = 0
             return Reply(parsed, triples, pin, pout)
         if status == 429:
             self.ledger.settle(call_id, 0.0, "http_429")
-            raise Transient("http_429", retry_after_s(retry_after, self.clock.now()))
+            raise Transient("http_429", BACKOFF_429_S)
         if 400 <= status < 500:
-            self.ledger.settle(call_id, 0.0, f"http_{status}")
+            stop: Optional[Fatal] = None
             if _is_budget_error(payload):
-                raise Fatal(f"http_{status} budget")
-            if status in (401, 403):
-                raise Fatal(f"http_{status}")
-            self.consecutive_rejected += 1
-            if self.consecutive_rejected >= MAX_CONSECUTIVE_REJECTED:
-                raise Fatal(
-                    f"{self.consecutive_rejected} rejected requests in a row (http_{status})"
-                )
+                stop = Fatal(f"http_{status} budget")
+            elif status in (401, 403):
+                stop = Fatal(f"http_{status}")
+            else:
+                self.consecutive_rejected += 1
+                if self.consecutive_rejected >= MAX_CONSECUTIVE_REJECTED:
+                    stop = Fatal(
+                        f"{self.consecutive_rejected} rejected requests in a row (http_{status})"
+                    )
+            if stop is not None:
+                self.gate.latch(stop)  # before the settle (CR 5055280023)
+            self.ledger.settle(call_id, 0.0, f"http_{status}")
+            if stop is not None:
+                raise stop
             raise Rejected(f"http_{status}")
         # 5xx, transport errors and timeouts: the call may have been billed, keep the reservation.
         label = f"http_{status}" if status > 0 else f"transport_{_transport_label(payload)}"
-        self.ledger.settle(call_id, None, label)
         self.consecutive_transient += 1
+        stop = None
         if self.consecutive_transient >= MAX_CONSECUTIVE_TRANSIENT:
-            raise Fatal(f"{self.consecutive_transient} transient failures in a row", EXIT_TRANSIENT)
+            stop = self.gate.latch(
+                Fatal(f"{self.consecutive_transient} transient failures in a row", EXIT_TRANSIENT)
+            )
+        self.ledger.settle(call_id, None, label)
+        if stop is not None:
+            raise stop
         raise Transient(f"http_{status}" if status > 0 else "transport", BACKOFF_TRANSIENT_S)
 
     def _done(self, fp: str, outcome: str, triples: int = 0) -> None:
@@ -1116,10 +1474,15 @@ class Runner:
         id_sha = hashlib.sha256(row.drawer_id.encode()).hexdigest()
         text_sha = hashlib.sha256(doc.encode("utf-8", "surrogatepass")).hexdigest()
         prior = self.ledger.seen_unchanged(id_sha, text_sha, self.tag)
-        if prior is not None:
-            # re-queued (a re-mine) with the same text: its triples are already in the graph
-            await self.store.mark_done(row.drawer_id, prior, ERROR_PREFIX + "skipped_unchanged")
-            self._done(fp, "skipped_unchanged")
+        # a row a rollback emptied is extracted again, whatever this ledger remembers (xreview r1 on #813)
+        if prior is not None and row.error != ERROR_PREFIX + ROLLED_BACK:
+            # re-queued (a re-mine) with the same text: its triples are already in the graph, unless a
+            # rollback this run did not see removed them: the store's fence refuses that (r2 on #813)
+            try:
+                skipped = await self.store.skip_unchanged(row.drawer_id, prior)
+            except RolledBackDuringRun as e:
+                raise self._rolled_back(fp, e) from None
+            self._done(fp, "skipped_unchanged" if skipped else "claim_lost")
             return
         messages = build_messages(self.template, doc)
 
@@ -1165,38 +1528,147 @@ class Runner:
             self._done(fp, "claim_lost")
             logger.info("drawer %s re-queued during the call; nothing written", fp)
             return
-        written = failed = noncanon = dropped = 0
+        noncanon = dropped = invalid = 0
+        items: List[Any] = []
         for t in reply.triples:
             try:
-                outcome = await self.store.write_triple(t, row.drawer_id, valid_from, self.tag)
-            except Exception as e:  # noqa: BLE001 — class name only; the message can carry triple text
-                failed += 1
-                logger.warning("drawer %s triple write failed (%s)", fp, type(e).__name__)
+                outcome, item = self.store.plan(t, row.drawer_id, valid_from, self.tag)
+            except ValueError:
+                # the literal check refused a value before anything was sent: a retry cannot help
+                invalid += 1
                 continue
             if outcome == "write":
-                written += 1
+                items.append(item)
             elif outcome == "noncanonical":
                 noncanon += 1
             else:
                 dropped += 1
-        self.stats.dropped += dropped
+        written = len(items)
+        self.stats.dropped += dropped + invalid
         self.stats.dropped_noncanonical += noncanon
         if noncanon:
             self.ledger.bump_meta("dropped_noncanonical", noncanon)
         if dropped:
             self.ledger.bump_meta("dropped_by_mapper", dropped)
-        marked = await self.store.mark_done(
-            row.drawer_id, written, ERROR_PREFIX + "partial_write" if failed else None
-        )
-        if not marked:
-            # Re-queued between the check and the writes. The edges stand (they are tagged, so
-            # --rollback-edges reaches them); nothing is remembered, so the new row extracts again.
-            self._done(fp, "claim_lost", written)
-            logger.info("drawer %s re-queued during the writes; %d edges stand", fp, written)
+        if invalid:
+            self.ledger.bump_meta("dropped_invalid", invalid)
+        u = Unsettled(row, fp, id_sha, text_sha, written)
+        try:
+            # every edge and the completion in one transaction, the completion only while the claim
+            # is ours: a failed write or a lost claim leaves no edge of this attempt
+            committed = await self.store.commit_attempt(row.drawer_id, items, written)
+        except WriteFailed as e:
+            logger.warning("drawer %s writes failed (%s); nothing written", fp, e)
+            await self._write_failed(row, fp)
             return
-        if not failed:
-            self.ledger.remember(id_sha, text_sha, written, self.clock.now(), self.tag)
-        self._done(fp, "partial_write" if failed else "ok", written)
+        except RolledBackDuringRun as e:
+            raise self._rolled_back(fp, e) from None
+        except Exception as e:  # noqa: BLE001 — class name only
+            logger.warning("drawer %s commit unknown (%s); reading the row", fp, type(e).__name__)
+            await self._settle_or_keep(u)
+            return
+        await self._settle(u, "done" if committed else "lost")
+
+    def _rolled_back(self, fp: str, e: RolledBackDuringRun) -> "Fatal":
+        """The fence refused a completion: this run's ledger may trust edges a rollback removed. Nothing
+        of the attempt was written; the run stops (exit 3, the unit stays down) and the row is released.
+        The next start reads the new stamp and forgets this ledger's records under the tag."""
+        logger.warning("drawer %s not completed: %s; stopping", fp, e)
+        return self.gate.latch(Fatal(f"rollback fence: {e}"))
+
+    async def _release_batch(
+        self, rows: Sequence[Claimed], results: Sequence[Any]
+    ) -> Optional[BaseException]:
+        """Release every row whose ``process`` raised (the guards fire before the row is marked), each
+        tried even when one fails (xreview r4 on #813). Then the first release error is raised (a row
+        may stay claimed until its lease lapses: the run stops); else the batch's pause, a StopRun or
+        Fatal before any other, is returned (None: none). Whatever ends the run, a latched Fatal
+        decides its exit and reason (``run``'s finally; xreview r3 and r5)."""
+        pause: Optional[BaseException] = None
+        release_error: Optional[Exception] = None
+        for row, res in zip(rows, results):
+            if isinstance(res, BaseException):
+                try:
+                    await self.store.release(row.drawer_id)
+                except Exception as e:  # noqa: BLE001 — class name only
+                    release_error = release_error or e
+                    logger.warning(
+                        "drawer %s release failed (%s)",
+                        fingerprint(row.drawer_id),
+                        type(e).__name__,
+                    )
+                if pause is None or isinstance(res, (StopRun, Fatal)):
+                    pause = res
+        if release_error is not None:
+            raise release_error
+        return pause
+
+    async def _settle_or_keep(self, u: Unsettled) -> None:
+        try:
+            state = await self.store.claim_state(u.row.drawer_id)
+        except Exception as e:  # noqa: BLE001 — class name only
+            # Unreadable: keep the claim and claim nothing until the row reads again.
+            self.unsettled[u.attempt] = u
+            logger.warning(
+                "drawer %s commit unknown (%s); claim kept until it reads again",
+                u.fp,
+                type(e).__name__,
+            )
+            return
+        await self._settle(u, state, read_back=True)
+
+    async def _settle(self, u: Unsettled, state: str, read_back: bool = False) -> None:
+        """``done``: committed; the edges stand and the text is remembered. ``ours``: the commit did
+        not land (nothing was written); the row is released, to be extracted again. ``lost``:
+        re-queued or another worker's, and nothing is remembered: the new row extracts again. Lost when
+        the commit answered, nothing of this attempt was written (the completion was conditional on the
+        claim). Lost on a read-back after a commit that raised, the attempt is superseded and whether it
+        committed is unknown: a re-mine may have cleared a completion that landed, so the queue's later
+        state is no receipt for this attempt (xreview r1 on #813)."""
+        self.unsettled.pop(u.attempt, None)
+        if state == "done":
+            self.ledger.remember(u.id_sha, u.text_sha, u.written, self.clock.now(), self.tag)
+            self._done(u.fp, "ok", u.written)
+            return
+        if state == "ours":
+            await self.store.release(u.row.drawer_id)
+            self._done(u.fp, "completion_failed")
+            logger.info("drawer %s commit did not land; released, nothing written", u.fp)
+            return
+        self._done(u.fp, "claim_lost")
+        if read_back:
+            logger.info(
+                "drawer %s superseded (re-queued) after a commit that raised; whether it committed is unknown",
+                u.fp,
+            )
+            return
+        logger.info("drawer %s claim lost before the commit; nothing written", u.fp)
+
+    async def _settle_pending(self) -> None:
+        """Settle each kept attempt whose row reads again; the others stay kept."""
+        for u in list(self.unsettled.values()):
+            try:
+                state = await self.store.claim_state(u.row.drawer_id)
+            except Exception:  # noqa: BLE001 — still unreadable; kept
+                continue
+            await self._settle(u, state, read_back=True)
+
+    async def _write_failed(self, row: Claimed, fp: str) -> None:
+        """The attempt's transaction failed and was rolled back (nothing stands). Hold the row for
+        the claim lease, or on the last attempt complete it as ``write_failed``. Never remembered, so
+        a re-queue extracts again. The attempt count rides on the queue row (``retry_count``), so a
+        re-queue, which clears the row's error, starts the count again."""
+        attempt = retry_count(row.error) + 1
+        if attempt < MAX_WRITE_ATTEMPTS:
+            held = await self.store.hold_for_retry(
+                row.drawer_id, f"{ERROR_PREFIX}write_retry:{attempt}"
+            )
+            self._done(fp, "write_retry" if held else "claim_lost")
+            logger.info("drawer %s writes failed (attempt %d); held for a retry", fp, attempt)
+            return
+        marked = await self.store.mark_done(row.drawer_id, 0, ERROR_PREFIX + "write_failed")
+        self._done(fp, "write_failed" if marked else "claim_lost")
+        logger.warning("drawer %s writes failed %d times; completed as write_failed", fp, attempt)
 
     async def _sleep_guarded(self, seconds: float, until_ts: Optional[float] = None) -> None:
         """Sleep in short steps so the kill switch and the deadline still stop the run."""
@@ -1208,7 +1680,26 @@ class Runner:
                 return
             await self.clock.sleep(min(30.0, left))
 
+    async def _forget_rolled_back(self) -> None:
+        """A rollback of this tag committed anywhere since this ledger last looked (its time is in the
+        database): forget this ledger's records under the tag, once per rollback. Runs after the tag's
+        lock is held, so no rollback runs beside this one (xreview r1 on #813)."""
+        reader = getattr(self.store, "rollback_stamp", None)
+        stamp = await reader(self.tag) if reader else None
+        # the stamp this run's completions are fenced on, in the database (xreview r2 on #813)
+        self.store.set_fence(self.tag, stamp)
+        key = f"rollback_seen:{self.tag}"
+        if stamp and stamp != self.ledger.get_meta(key):
+            n = self.ledger.forget_written(self.tag)
+            self.ledger.set_meta(key, stamp)
+            logger.info(
+                "a rollback of tag %s ran since this ledger's last run: %d records forgotten",
+                self.tag,
+                n,
+            )
+
     async def run(self) -> int:
+        self.gate.fatal = None  # the latch is per run
         # The previous stop is history now; --check reads this run's state.
         prev = self.ledger.get_meta("stop_reason")
         if prev and prev != "running":
@@ -1239,6 +1730,14 @@ class Runner:
 
             if not mapping_enabled():
                 raise Fatal("PALACE_KG_CANONICAL_MAPPING must be on", EXIT_CONFIG)
+            # A non-positive attempt limit makes the shared retry helper (the local worker's write
+            # path, on the same setting) return without running its SQL: a write would count as done
+            # with nothing sent. The runner's own transaction runs at least once, but refuses alike.
+            from . import kg_triple_worker as kw
+
+            if kw._ADD_TRIPLE_MAX_ATTEMPTS < 1:
+                raise Fatal("PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS must be at least 1", EXIT_CONFIG)
+            await self._forget_rolled_back()
             # Fail fast, before any claim, if the secret patterns cannot load here (fail closed).
             from . import redact as R
 
@@ -1250,6 +1749,13 @@ class Runner:
                 ) from None
             while True:
                 self.gate.check_stop()
+                if self.unsettled:
+                    await self._settle_pending()
+                    if self.unsettled:
+                        # Still unknown: claim nothing, so no second attempt at the drawer starts
+                        # (a re-queue makes it claimable) before this one is settled.
+                        await self._sleep_guarded(self.cfg.poll_interval_s)
+                        continue
                 if self.ledger.spent_total() >= self.cfg.total_cap_usd:
                     raise StopRun("total_cap")
                 rows = await self.store.claim(self.cfg.concurrency)
@@ -1259,13 +1765,7 @@ class Runner:
                 results = await asyncio.gather(
                     *(self.process(r) for r in rows), return_exceptions=True
                 )
-                # Anything not marked done is released (the guards fire before the row is marked).
-                pause: Optional[BaseException] = None
-                for row, res in zip(rows, results):
-                    if isinstance(res, BaseException):
-                        await self.store.release(row.drawer_id)
-                        if pause is None or isinstance(res, (StopRun, Fatal)):
-                            pause = res
+                pause = await self._release_batch(rows, results)
                 if pause is None:
                     continue
                 if isinstance(pause, (StopRun, Fatal)):
@@ -1290,10 +1790,17 @@ class Runner:
         except Exception as e:  # noqa: BLE001 — e.g. the database is down; class name only
             reason, code = f"error:{type(e).__name__}", EXIT_TRANSIENT
         finally:
-            self.ledger.set_meta("stop_reason", reason)
-            self.ledger.set_meta(
-                "stop_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
-            )
+            if self.gate.fatal is not None:
+                # the latched Fatal decides the stop on every path, a cancellation's included
+                # (xreview r5 on #813)
+                reason, code = self.gate.fatal.reason, self.gate.fatal.code
+            try:
+                self.ledger.set_meta("stop_reason", reason)
+                self.ledger.set_meta(
+                    "stop_at", datetime.now(timezone.utc).isoformat(timespec="seconds")
+                )
+            except Exception as e:  # noqa: BLE001 — best effort: the exit code stands (r5 on #813)
+                logger.warning("stop reason not recorded (%s)", type(e).__name__)
             logger.info(
                 "stop: %s (exit %d) drawers=%s triples=%d dropped_noncanonical=%d dropped=%d",
                 reason,
@@ -1309,38 +1816,129 @@ class Runner:
 # ── rollback ──────────────────────────────────────────────────────────
 
 
+ROLLED_BACK = "rolled_back"
+# One row per extractor tag: the time of its last committed rollback, in the queue table's schema
+ROLLBACKS_TABLE = "mempalace_kg_gateway_rollbacks"
+
+
+class TagBusy(Exception):
+    """A runner on this extractor tag holds its advisory lock (any host, any state dir)."""
+
+
+def tag_lock_key(tag: str) -> int:
+    """The advisory lock key for an extractor tag: a signed 64-bit integer from its hash."""
+    digest = hashlib.sha256(f"mempalace-kg-gateway:{tag}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
 def rollback_cypher(tag: str, commit: bool) -> str:
-    """Count (or delete) exactly the edges this runner wrote under ``tag``."""
+    """Count (or delete) exactly the edges written under ``tag``, and the drawers they came from: a
+    committed one returns one row per deleted edge (its source), so the rows count the edges and their
+    distinct sources the drawers (xreview r2 on #813)."""
     from .knowledge_graph_age import _cypher_literal
 
     lit = _cypher_literal(tag)
     if commit:
-        return f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} DELETE r RETURN count(*)"
-    return f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} RETURN count(r)"
+        return (
+            f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} "
+            "WITH r, r.source AS src DELETE r RETURN src"
+        )
+    return f"MATCH ()-[r:RELATION]->() WHERE r.extractor = {lit} RETURN count(r), count(DISTINCT r.source)"
+
+
+def _drawer_of(source: Any) -> Optional[str]:
+    """``drawer:<id>`` (an edge's source, as agtype text) to ``<id>``."""
+    try:
+        value = json.loads(str(source))
+    except ValueError:
+        return None
+    if isinstance(value, str) and value.startswith("drawer:") and len(value) > len("drawer:"):
+        return value[len("drawer:") :]
+    return None
 
 
 def rollback(dsn: str, tag: str, commit: bool) -> dict:
     """Edges tagged ``tag``: counted (default), or deleted with ``commit``. Entities stay, since
-    other edges may share them. Queue rows are left as they are."""
+    other edges may share them.
+
+    A commit is database-wide (xreview r1 on #813): it takes the tag's advisory lock exclusive, so it is
+    refused (``TagBusy``) while any runner on the tag holds it, on any host and with any state dir, or
+    while a runner's completing transaction holds it. A runner that lost its lock connection is not
+    seen here; its next completion is refused by its fence (xreview r2). In one
+    transaction it deletes the edges, re-queues the drawers they came from with error
+    ``gw:rolled_back`` (which no ledger skips as unchanged), and records the time per tag in
+    ``mempalace_kg_gateway_rollbacks`` (strictly increasing per tag: never at or before the last), so a runner whose ledger this command never touched forgets its
+    records under the tag when it starts."""
     import psycopg
+    from psycopg import sql as psql
 
     from .kg_triple_worker import _AGE_DQ_CLOSE, _AGE_DQ_OPEN, AGE_GRAPH_NAME
 
-    sql = (
+    query = (
         f"SELECT * FROM cypher('{AGE_GRAPH_NAME}', {_AGE_DQ_OPEN}{rollback_cypher(tag, commit)}{_AGE_DQ_CLOSE}) "
-        "AS (n agtype)"
+        + ("AS (src agtype)" if commit else "AS (n agtype, d agtype)")
     )
     with psycopg.connect(dsn, autocommit=True) as conn:
         cur = conn.cursor()
+        if commit:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (tag_lock_key(tag),))
+            if not cur.fetchone()[0]:
+                raise TagBusy(
+                    f"a runner on extractor tag {tag} is running (it holds the tag's lock)"
+                )
+        # the queue table's schema, under the session's own search_path (before AGE's goes first)
+        cur.execute(
+            "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.oid = to_regclass('mempalace_kg_extraction_queue')"
+        )
+        found = cur.fetchone()
+        schema = found[0] if found else "public"
         cur.execute("LOAD 'age'")
         cur.execute('SET search_path = ag_catalog, "$user", public')
         with conn.transaction(force_rollback=not commit):
             if not commit:
                 cur.execute("SET TRANSACTION READ ONLY")
-            cur.execute(sql)
-            row = cur.fetchone()
-            n = int(str(row[0])) if row else 0
-    return {"tag": tag, "edges": n, "deleted": commit}
+                cur.execute(query)
+                row = cur.fetchone()
+                n, d = (int(str(row[0])), int(str(row[1]))) if row else (0, 0)
+                return {"tag": tag, "edges": n, "drawers": d, "deleted": False}
+            cur.execute(query)
+            sources = [r[0] for r in cur.fetchall()]  # one per deleted edge
+            drawers = sorted({x for x in map(_drawer_of, sources) if x})
+            queue = psql.Identifier(schema, "mempalace_kg_extraction_queue")
+            stamps = psql.Identifier(schema, ROLLBACKS_TABLE)
+            requeued = 0
+            if found and drawers:
+                cur.execute(
+                    psql.SQL(
+                        "UPDATE {} SET completed_at = NULL, started_at = NULL, worker_id = NULL, "
+                        "error = %s WHERE drawer_id = ANY(%s)"
+                    ).format(queue),
+                    (ERROR_PREFIX + ROLLED_BACK, drawers),
+                )
+                requeued = cur.rowcount
+            cur.execute(
+                psql.SQL(
+                    "CREATE TABLE IF NOT EXISTS {} (tag TEXT PRIMARY KEY, rolled_back_at TIMESTAMPTZ NOT NULL)"
+                ).format(stamps)
+            )
+            cur.execute(
+                # strictly increasing per tag, so a run's fence never mistakes a later rollback for
+                # the one it read, even if the clock reads earlier (xreview r3 on #813)
+                psql.SQL(
+                    "INSERT INTO {} AS s (tag, rolled_back_at) VALUES (%s, clock_timestamp()) "
+                    "ON CONFLICT (tag) DO UPDATE SET rolled_back_at = GREATEST("
+                    "EXCLUDED.rolled_back_at, s.rolled_back_at + interval '1 microsecond')"
+                ).format(stamps),
+                (tag,),
+            )
+    return {
+        "tag": tag,
+        "edges": len(sources),
+        "drawers": len(drawers),
+        "requeued": requeued,
+        "deleted": True,
+    }
 
 
 # ── one writer per ledger ─────────────────────────────────────────────
@@ -1496,8 +2094,31 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
             )
             return EXIT_CONFIG
         try:
-            result = rollback(dsn, tag, True)
+            pending = ledger.get_meta("rollback_pending")
+            if pending and pending != tag:
+                # Replacing it would clear only this tag's records and drop the mark, leaving the
+                # other tag's skip records for edges that are gone.
+                print(
+                    f"rollback: an interrupted rollback for {pending} is unfinished: run it with "
+                    "that model and prompt first",
+                    file=sys.stderr,
+                )
+                return EXIT_CONFIG
+            # Marked first: the graph delete and the ledger clear are two commits, and a stop
+            # between them leaves skip records for edges that are gone. A runner refuses to start
+            # while the mark stands; running this again finishes the job (it is idempotent).
+            ledger.set_meta("rollback_pending", tag)
+            try:
+                result = rollback(dsn, tag, True)
+            except TagBusy as e:
+                ledger.set_meta("rollback_pending", "")  # nothing was deleted
+                print(
+                    f"rollback: {e}; stop it (on every host) and wait for it to exit",
+                    file=sys.stderr,
+                )
+                return EXIT_CONFIG
             result["seen_cleared"] = ledger.forget_written(tag)
+            ledger.set_meta("rollback_pending", "")
         finally:
             lock.release()
         print(json.dumps(result))
@@ -1515,21 +2136,47 @@ def cli_main(argv: Optional[List[str]] = None) -> int:
         print(f"config: {e}", file=sys.stderr)
         return EXIT_CONFIG
 
+    # Read under the lock: a rollback sets the mark only while it holds this lock, so a mark it left
+    # when it stopped is visible here, and none can appear while the runner holds it.
+    if ledger.get_meta("rollback_pending"):
+        lock.release()
+        print(
+            "config: an interrupted rollback (--rollback-edges --commit) for "
+            f"{ledger.get_meta('rollback_pending')}: run it again before starting the runner",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+
+    runners: List[Runner] = []
+
     async def go() -> int:
         worker_id = f"gw:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         store = PgStore(dsn, cfg, worker_id)
         client = GatewayClient(cfg, key)
         await store.open()
         try:
-            return await Runner(cfg, store, client, ledger).run()
+            if not await store.hold_tag(tag):
+                print(
+                    f"config: a rollback of extractor tag {tag} is running; start the runner after it",
+                    file=sys.stderr,
+                )
+                return EXIT_CONFIG
+            runners.append(Runner(cfg, store, client, ledger))
+            return await runners[0].run()
         finally:
-            await client.aclose()
-            await store.close()
+            # each closed on its own; a close that fails never replaces the run's exit (r5 on #813)
+            for close in (client.aclose, store.close):
+                try:
+                    await close()
+                except Exception as e:  # noqa: BLE001 — class name only
+                    logger.warning("close failed (%s)", type(e).__name__)
 
     try:
         return asyncio.run(go())
     except KeyboardInterrupt:
-        return 130
+        # a Fatal latched before the interrupt keeps its code, so the unit stays down (r5 on #813)
+        fatal = runners[0].gate.fatal if runners else None
+        return fatal.code if fatal is not None else 130
     finally:
         lock.release()
 

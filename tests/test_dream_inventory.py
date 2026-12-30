@@ -212,3 +212,45 @@ def test_two_real_folders_are_both_read(tmp_path):
     _memory(root / "p" / "memory", "a", "feedback", "x")
     _memory(root / "q" / "memory", "a", "feedback", "x")
     assert len(inventory.read_memories(root)) == 2
+
+
+def test_a_symlinked_memory_file_is_read_once_by_realpath(tmp_path):
+    # Flow b811d413: one memory kept in several projects as symlinks to one file is one memory. Read
+    # through each link, it paired with itself at 1.0 and read "detected" every night.
+    root = tmp_path / "projects"
+    real = _memory(root / "z-real" / "memory", "rule", "feedback", "same text")
+    (root / "a-link" / "memory").mkdir(parents=True)
+    # a-link sorts before z-real: the real file still wins
+    (root / "a-link" / "memory" / "rule.md").symlink_to(real)
+    (root / "b-link" / "memory").mkdir(parents=True)
+    (root / "b-link" / "memory" / "rule-copy.md").symlink_to(real)  # another name, the same file
+    (root / "a-link" / "memory" / "gone.md").symlink_to(root / "nowhere.md")  # dangling: skipped
+    mems = inventory.read_memories(root)
+    assert [m.path for m in mems] == [real]
+    embed, calls = _fake_embed({"rule": [1.0, 0.0]})
+    assert inventory.near_duplicates(mems, embed) == []
+    # A real second copy is still a copy, and still proposed once against the file the links share.
+    copy = _memory(root / "c-copy" / "memory", "rule", "feedback", "same text")
+    props = inventory.near_duplicates(inventory.read_memories(root), embed)
+    assert [sorted(p.sources) for p in props] == [sorted([str(real), str(copy)])]
+
+
+def test_a_memory_reached_only_through_links_is_read_once_as_its_first_link(tmp_path):
+    # The shared file sits outside every memory folder: no real file is read, so the first link in
+    # folder order stands for it (a regression that dropped every link would lose this memory).
+    root = tmp_path / "projects"
+    shared = _memory(tmp_path / "shared", "rule", "feedback", "same text")
+    for project in ("b-proj", "a-proj"):
+        (root / project / "memory").mkdir(parents=True)
+        (root / project / "memory" / "rule.md").symlink_to(shared)
+    mems = inventory.read_memories(root)
+    assert [m.path for m in mems] == [root / "a-proj" / "memory" / "rule.md"]
+
+
+def test_a_symlink_cycle_is_skipped_and_the_rest_is_read(tmp_path):
+    # Before Python 3.13 resolving a cycle raises RuntimeError, not OSError: it aborted the night.
+    folder = tmp_path / "projects" / "p" / "memory"
+    real = _memory(folder, "a", "feedback", "x")
+    (folder / "loop.md").symlink_to(folder / "loop2.md")
+    (folder / "loop2.md").symlink_to(folder / "loop.md")
+    assert [m.path for m in inventory.read_memories(tmp_path / "projects")] == [real]

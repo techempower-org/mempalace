@@ -1,0 +1,32 @@
+seq: 255
+id: mine-stack-on-sigusr1
+date: '2026-12-20'
+bucket: Added
+commit: fbc8d22
+area: Mining
+summary: a phase-reporting mine dumps every thread's stack to `<phase file>.stack` on SIGUSR1
+body: |
+  The 11 h 26 m wait in #548 left no stack: `strace` lost the race and
+  `py-spy` was not in the daemon venv. The phase file (#564) says which
+  phase a mine is in, not what it is blocked on.
+
+  With `MEMPALACE_MINE_PHASE_FILE` set, the first phase report now arms
+  `faulthandler` on SIGUSR1, writing all thread stacks to
+  `<phase file>.stack`, and the phase record names it (`stack_file`,
+  `stack_signal`). `kill -USR1 <pid>` then dumps the stack; the handler runs
+  from C, so it works while the main thread is blocked in a socket read and
+  needs no ptrace permission. The stack file is created fresh for each mine,
+  and only in a directory that belongs to the miner's user and that nobody
+  else can write to. Where it cannot be armed (no SIGUSR1, another kind of
+  directory, open failed) the phase report still lands without the two
+  fields, and SIGUSR1 keeps its default action, which ends the mine: signal
+  only a mine whose record names `stack_file`. A forked child shares the
+  stack file, so signal the `pid` in the record, and only while that pid is
+  still this mine. `stack_file` is an absolute path, and a count passed to
+  `report` never replaces a field of the record. Unset, nothing changes.
+  The daemon side that sends the signal is palace-daemon's.
+tests: 15 new cases in test_mine_phase (the record is complete with and without a stack file; SIGUSR1 writes a stack naming the running test into the named file, and later reports neither truncate it nor stop naming it by path; the dump holds every thread; an existing entry at the stack name, a pipe too, gives way to a fresh private file; a directory that is not the miner's own is not armed; a bare file name works)
+fork_pr: 761
+files:
+- mempalace/mine_phase.py
+- tests/test_mine_phase.py

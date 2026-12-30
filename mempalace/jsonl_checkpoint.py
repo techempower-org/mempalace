@@ -11,15 +11,19 @@ What is stored is a function of the file's bytes, at a byte offset that
 ends on a line feed: the transcript of the blocks that can no longer change
 (every block but the last; see ``normalize._final_block_start``) as pieces,
 the :class:`~mempalace.normalize._ClaudeCodeFold` state of the last block
-(its one or two messages, and tool_use_map), and the newest ``timestamp``.
+(its one or two messages, which of them the harness wrote, and
+tool_use_map), and the newest ``timestamp``.
 Nothing about the palace is in it, so a mine that fails after the read leaves
 a checkpoint that is still true, and the drawer reconcile in
 ``convo_miner._file_chunks_locked`` is unchanged.
 
-A resume's peak is the transcript it returns, the stored closed text, and for
-user turns that text spellchecked once more, plus O(tail): about 2x the
-transcript when the text is mostly assistant and tool output, about 3x when it
-is mostly user turns (measured with tracemalloc, tests/test_mine_resume_memory.py).
+A resume's peak is about 2x the transcript it returns, plus O(tail), whether
+the text is mostly assistant and tool output or mostly user turns (measured
+with tracemalloc, tests/test_mine_resume_memory.py): each stored piece is
+dropped once it is rendered into the transcript, and a save reads the stored
+pieces again from the checkpoint, a second pass under the same lock. Keeping
+them through the join held the stored text, the rendered user text and the
+transcript at once, about 3x for user-heavy text.
 Format 2 stored every message and rebuilt the whole fold: the decompressed
 record and the parsed one at once, the message list, a re-join of all of it,
 and on save a second serialisation, about 7x the transcript at its peak. Now
@@ -155,7 +159,7 @@ SCRUB_LOCK_TIMEOUT_S = 5.0
 _WINDOW = 4096
 _INNER_WINDOWS = 7
 _MAGIC = b"MPCK3\n"
-_KINDS = ("u", "l")
+_KINDS = ("u", "h", "l")
 _MAC_HEX = 64
 _KEY_NAME = "checkpoint.key"
 _KEY_BYTES = 32
@@ -632,6 +636,8 @@ def _valid_header(rec) -> bool:
             and (rec["latest"] is None or isinstance(rec["latest"], str))
             and isinstance(rec["open"], list)
             and len(rec["open"]) <= 2
+            and isinstance(rec["open_harness"], list)
+            and all(_is_int(i) and 0 <= i < len(rec["open"]) for i in rec["open_harness"])
             and isinstance(rec["tool_use_map"], list)
             and isinstance(rec["pieces"], list)
         ):
@@ -655,13 +661,13 @@ def _valid_header(rec) -> bool:
             ):
                 return False
         for item in rec["pieces"]:
-            # a user piece is a message's text, never empty
+            # a user or harness piece is a message's text, never empty
             if not (
                 isinstance(item, list)
                 and len(item) == 2
                 and item[0] in _KINDS
                 and _is_int(item[1])
-                and item[1] >= (1 if item[0] == "u" else 0)
+                and item[1] >= (0 if item[0] == "l" else 1)
             ):
                 return False
     except (KeyError, TypeError):
@@ -687,17 +693,26 @@ def _decompressed_cap(source_size: int) -> int:
     return 4 * source_size + (1 << 20)
 
 
-def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
+def _load(
+    dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float, *, keep: bool = False
+):
     """The stored (fold, pieces, tsfold, offset) if it is authentic and still
     describes this file; otherwise None, and a stale or bad checkpoint is
-    deleted."""
+    deleted. With keep=True (a save's second pass, which re-reads a checkpoint
+    the first pass already accepted) nothing is deleted: an I/O error there
+    leaves the old checkpoint for the next read (CodeRabbit on #779)."""
     name = _ckpt_name(source_file, verbatim)
+
+    def drop() -> None:
+        if not keep:
+            _unlink(dfd, name)
+
     try:
         cfd = _open_private_file(dfd, name)
     except FileNotFoundError:
         return None
     except OSError:
-        _unlink(dfd, name)
+        drop()
         return None
     cap = _decompressed_cap(st.st_size)
     try:
@@ -706,7 +721,7 @@ def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
     except Exception:  # BadGzipFile, EOFError, zlib.error, OSError
         got = None
     if got is None:
-        _unlink(dfd, name)
+        drop()
         return None
     rec, pieces = got
     offset = rec["offset"]
@@ -725,12 +740,13 @@ def _load(dfd: int, source_file: str, verbatim: bool, st, fd: int, now: float):
     except OSError:
         ok = False
     if not ok:
-        _unlink(dfd, name)
+        drop()
         return None
     fold = _normalize._ClaudeCodeFold(
         verbatim=verbatim,
         messages=[(role, text) for role, text in rec["open"]],
         tool_use_map={k: v for k, v in rec["tool_use_map"]},
+        harness=rec["open_harness"],
     )
     return fold, pieces, _TimestampFold(rec["latest"]), offset
 
@@ -787,10 +803,22 @@ def _utf8_len(text: str) -> int:
 
 
 def _save(
-    dfd, source_file, verbatim, st, fd, offset, pieces, open_messages, tool_use_map, latest, now
+    dfd,
+    source_file,
+    verbatim,
+    st,
+    fd,
+    offset,
+    pieces,
+    open_messages,
+    open_harness,
+    tool_use_map,
+    latest,
+    now,
 ) -> bool:
     """Publish the state at ``offset``: the closed blocks' ``pieces`` and the
-    last block's ``open_messages``. Called under the transcript's lock;
+    last block's ``open_messages`` (``open_harness``: the indexes of those the
+    harness wrote). Called under the transcript's lock;
     returns False (nothing written) when the path no longer names the inode
     that was read. Written as a stream, a piece at a time."""
     try:
@@ -815,6 +843,7 @@ def _save(
         "saved_at": now,
         "latest": latest,
         "open": [[role, text] for role, text in open_messages],
+        "open_harness": open_harness,
         "tool_use_map": [[k, v] for k, v in tool_use_map.items()],
         "pieces": [[kind, _utf8_len(text)] for kind, text in pieces],
     }
@@ -899,22 +928,65 @@ def read_claude_code_jsonl(
     stored. With ``save=False`` (a preview) the store is not touched at all: no
     directory, no lock file, no prune; the file is read in full.
     """
+    return _read(source_file, verbatim, save, 0)[0]
+
+
+def read_bounded(
+    source_file: str,
+    max_new_bytes: int,
+    verbatim: bool = False,
+    save: bool = True,
+    stat_out: Optional[dict] = None,
+) -> Tuple[Optional[Tuple[str, Optional[str]]], bool]:
+    """``(result, partial)``: :func:`read_claude_code_jsonl`, parsing at most
+    about ``max_new_bytes`` new bytes.
+
+    The read stops at the first line boundary at least ``max_new_bytes`` past
+    the checkpoint and saves the checkpoint there; ``result`` is then the read
+    of the transcript up to that boundary and ``partial`` is True. The next
+    read resumes at the boundary, so repeated bounded reads of an unchanged
+    file end with the result one full read gives.
+
+    The bound applies only when the checkpoint is saved: a read that cannot
+    save (a preview, a file under ``CHECKPOINT_MIN_BYTES``, a store it cannot
+    use, a failed write) has nowhere to resume, so it reads the whole file and
+    ``partial`` is False. ``max_new_bytes`` 0 means no bound.
+
+    ``stat_out``: when given, the read sets ``stat_out["mtime"]`` to the
+    ``st_mtime`` of the open file it read, from the same ``fstat`` that bounds
+    the read at ``st_size``. The read stops at that size, so an append after
+    the stat is not read and leaves the file newer than the stamp: the next
+    mine reads it. It is not a snapshot: an overwrite or truncation in place
+    during the read is not covered, nor an mtime that does not advance. A read
+    again after a failed checkpoint save sets it again from its own stat. Not
+    set when the file was not opened.
+    """
+    result, partial, saved = _read(source_file, verbatim, save, max_new_bytes, stat_out)
+    if partial and not saved:
+        # Read again without the bound: a piece that left no checkpoint would
+        # be read again forever.
+        result, partial, saved = _read(source_file, verbatim, save, 0, stat_out)
+    return result, partial
+
+
+def _read(source_file, verbatim, save, max_new_bytes, stat_out=None):
+    """``(result, partial, saved)``; see :func:`read_bounded`."""
     if Path(source_file).suffix != ".jsonl":
-        return None
+        return None, False, False
     now = time.time()
     try:
         fh = _normalize._open_transcript_file(
             source_file, _normalize.JSONL_STREAM_MAX_BYTES, binary=True
         )
     except (IOError, OSError):
-        return None
+        return None, False, False
     with fh, contextlib.ExitStack() as held:
         dfd = None
         if not save:
             # A preview (mine --dry-run) writes nothing: no store directory, no
             # lock file, no prune. It reads the file in full, as when the store
             # cannot be used.
-            return _read_locked(fh, None, source_file, verbatim, save, now)
+            return _read_locked(fh, None, source_file, verbatim, save, now, 0, stat_out)
         try:
             # Lock order, as in checkpoint_dropped: the transcript's inode,
             # then the checkpoint lock.
@@ -927,16 +999,20 @@ def read_claude_code_jsonl(
             dfd = None
         if dfd is not None:
             _prune_in(dfd, now)
-        return _read_locked(fh, dfd, source_file, verbatim, save, now)
+        return _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_out)
 
 
-def _read_locked(fh, dfd, source_file, verbatim, save, now):
+def _read_locked(fh, dfd, source_file, verbatim, save, now, max_new_bytes, stat_out=None):
     fd = fh.fileno()
     st = os.fstat(fd)
+    if stat_out is not None:
+        stat_out["mtime"] = st.st_mtime  # the stat that bounds this read at st_size
     size = st.st_size
+    can_save = dfd is not None and save and size >= CHECKPOINT_MIN_BYTES
     loaded = _load(dfd, source_file, verbatim, st, fd, now) if dfd is not None else None
     if loaded is not None:
         fold, prefix, tsfold, offset = loaded
+        loaded = None
     else:
         fold = _normalize._ClaudeCodeFold(verbatim=verbatim)
         prefix, tsfold, offset = [], _TimestampFold(), 0
@@ -944,7 +1020,14 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
     pos = offset
     complete_end = offset
     partial = b""
+    # A bounded read stops at the first line boundary this far in; only a read
+    # that saves its checkpoint there may stop early (read_bounded).
+    stop = offset + max_new_bytes if (max_new_bytes > 0 and can_save) else size
+    cut_early = False
     while pos < size:
+        if pos >= stop:
+            cut_early = True
+            break
         raw = fh.readline(size - pos)
         if not raw:
             break
@@ -957,18 +1040,39 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
 
     # the state at complete_end (the messages are immutable tuples)
     messages, tool_use_map, latest = list(fold.messages), dict(fold.tool_use_map), tsfold.latest
+    harness = set(fold.harness)
     if partial:
         _feed_line(fold, tsfold, partial, at_start=complete_end == 0)
     if not prefix and len(fold.messages) < 2:
         # Not a Claude Code session (or not yet two messages): the full
         # readers decide, exactly as before.
-        return None
-    transcript = _normalize._render_pieces(prefix + _normalize._transcript_pieces(fold.messages))
-    if dfd is not None and save and complete_end > offset and size >= CHECKPOINT_MIN_BYTES:
+        return None, False, False
+    # The stored pieces are dropped as they are rendered (user text is stored raw, so a read that kept
+    # them held three transcripts at once: the stored text, the rendered text and the join; #759 r1).
+    # A save takes them in a second pass from the checkpoint, unchanged under the lock held here.
+    stored = len(prefix)
+    pieces = prefix + _normalize._transcript_pieces(fold.messages, harness=fold.harness)
+    prefix = None
+    transcript = _normalize._render_pieces_draining(pieces)
+    saved = False
+    if can_save and complete_end > offset:
         cut = _normalize._final_block_start(messages)
-        closed = prefix + _normalize._transcript_pieces(messages[:cut], last=False)
+        if stored:
+            again = _load(dfd, source_file, verbatim, st, fd, now, keep=True)
+            prefix = again[1] if again is not None and again[3] == offset else None
+            again = None
+        else:
+            prefix = []
+        if prefix is None or len(prefix) != stored:
+            # Not expected under the lock; a read in full next time costs time, not data.
+            logger.warning("mine checkpoint: the stored pieces could not be read again; not saved")
+            return (transcript, tsfold.latest), cut_early, False
+        closed = prefix + _normalize._transcript_pieces(messages[:cut], False, harness)
+        prefix = None
         try:
-            _save(
+            # _save says False, without raising, when it published nothing (the path no longer names the
+            # inode read, or the store moved): a bounded piece is then read again without the bound.
+            saved = _save(
                 dfd,
                 source_file,
                 verbatim,
@@ -977,10 +1081,11 @@ def _read_locked(fh, dfd, source_file, verbatim, save, now):
                 complete_end,
                 closed,
                 messages[cut:],
+                sorted(i - cut for i in harness if i >= cut),
                 tool_use_map,
                 latest,
                 now,
             )
         except OSError:
             logger.warning("mine checkpoint: write failed", exc_info=True)
-    return transcript, tsfold.latest
+    return (transcript, tsfold.latest), cut_early, saved

@@ -53,7 +53,7 @@ _WARNED_NO_SOURCE_FILE_INDEX: set = set()
 # lookup (searcher/query.py _PARENT_ID_KEYS), which asks for ids that are missing by construction, so without an
 # index it walked the primary key over every row until the statement timeout (2026-11-21: 104 cancellations in 24 h,
 # a 64.7 s search).
-LOOKUP_INDEX_KEYS = ("source_file", "parent_drawer_id", "parent_entry_id")
+LOOKUP_INDEX_KEYS = ("source_file", "parent_drawer_id", "parent_entry_id", "source_key")
 # Lookup keys whose index is ((metadata->>'<key>'), id) instead of the expression alone. get() orders every limited
 # read by id (`= %s ORDER BY id LIMIT n`), and a source_file value can hold tens of thousands of rows; with the
 # expression alone the planner priced a primary-key walk with a filter for the most common values, as if their
@@ -422,6 +422,17 @@ def _scrub_unstorable(
             meta.update(scrubbed_meta)
 
 
+# SQLSTATEs of a statement the server stopped on a live connection: query_canceled (a statement_timeout, a cancel)
+# and lock_not_available (a lock_timeout). Their classes subclass OperationalError in psycopg 3 and psycopg2, the
+# class a dead socket raises too, so they are told apart by SQLSTATE before the class test.
+STATEMENT_CANCEL_SQLSTATES = frozenset({"57014", "55P03"})
+
+
+def is_statement_cancel(exc: BaseException) -> bool:
+    """True for a statement the server cancelled (statement or lock timeout): the connection is fine."""
+    return getattr(exc, "sqlstate", None) in STATEMENT_CANCEL_SQLSTATES
+
+
 def _is_connection_error(exc: BaseException) -> bool:
     """True when the socket is gone, false when the statement was merely bad.
 
@@ -438,8 +449,12 @@ def _is_connection_error(exc: BaseException) -> bool:
     ``OperationalError``/``InterfaceError`` class, with a message fallback for
     the wrappers that do not inherit from either. ``AdminShutdown``, which is
     what a ``pg_terminate_backend`` or a smart shutdown actually raises,
-    subclasses ``OperationalError``.
+    subclasses ``OperationalError``. So do ``QueryCanceled`` and ``LockNotAvailable``, which are statement errors:
+    a statement or lock timeout stops the statement and leaves the connection healthy, and re-running a statement
+    that just ran into the timeout on a fresh connection costs a second timeout. They are ruled out first.
     """
+    if is_statement_cancel(exc):
+        return False
     try:
         psycopg2, _sql = _load_psycopg2()
     except Exception:  # pragma: no cover - the driver is a hard dependency here
@@ -1172,25 +1187,19 @@ class PostgresCollection(BaseCollection):
         if not clauses:
             return
         cur = self._cursor()
-        # Resolve the doomed ids BEFORE the DELETE so the delete-through
-        # hook can propagate them to AGE. For id-only deletes this is just
-        # ``ids``; for where-based deletes we have to query first because
-        # the predicate refers to rows that won't exist post-DELETE.
-        deleted_ids = list(ids) if ids else None
-        if deleted_ids is None:
-            cur.execute(
-                self._sql.SQL("SELECT id FROM {} WHERE {}").format(
-                    self._table_id, self._sql.SQL(" AND ").join(clauses)
-                ),
-                params,
-            )
-            deleted_ids = [row[0] for row in cur.fetchall()]
+        # The delete-through hook gets the ids that went. An id-only delete passes
+        # its ids as given: a row already gone can still have a graph node. With a
+        # condition the DELETE itself says which rows it took, so a row the
+        # condition spared keeps its node.
         cur.execute(
-            self._sql.SQL("DELETE FROM {} WHERE {}").format(
-                self._table_id, self._sql.SQL(" AND ").join(clauses)
+            self._sql.SQL("DELETE FROM {} WHERE {}{}").format(
+                self._table_id,
+                self._sql.SQL(" AND ").join(clauses),
+                self._sql.SQL(" RETURNING id" if where else ""),
             ),
             params,
         )
+        deleted_ids = [row[0] for row in cur.fetchall()] if where else list(ids)
 
         # ── KG delete-through (AGE-integration drift prevention) ──
         # Symmetric to the write-through path: if a delete hook is
@@ -1404,6 +1413,20 @@ class PostgresCollection(BaseCollection):
         convo_chunker_version: Optional[int] = None,
     ) -> None:
         self._ensure_manifest()
+        from ..redact import stored_identity
+
+        if stored_identity("source_file", source_file) != source_file:
+            # The write boundary rewrites this path in a drawer's metadata, and this side table takes no write
+            # through it: record no row, and clear one an earlier write left. Stored under the rewritten form
+            # instead, two paths that rewrite alike would share one row and one could be taken as mined. With
+            # no row the next mine checks the file's drawers, as a mine without a manifest does.
+            self._cursor().execute(
+                self._sql.SQL("DELETE FROM {} WHERE source_file = %s AND extract_mode = %s").format(
+                    self._manifest_id
+                ),
+                [source_file, extract_mode],
+            )
+            return
         self._cursor().execute(
             self._sql.SQL(
                 "INSERT INTO {} (source_file, extract_mode, source_mtime, chunk_total,"

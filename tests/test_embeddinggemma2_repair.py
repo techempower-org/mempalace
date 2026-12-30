@@ -9,6 +9,7 @@ from mempalace.backends.base import EmbedderIdentity, EmbedderIdentityMismatchEr
 from mempalace.backends.chroma import ChromaBackend
 from mempalace.backends._sidecar import write_embedder_sidecar
 from mempalace import embedding, palace, repair
+from mempalace.ids import source_key
 
 
 class _FakeEmbeddingGemma2:
@@ -148,8 +149,10 @@ def test_rebuild_index_migrates_old_identity_and_preserves_drawers(
         assert got_doc == doc
         assert {key: got_meta[key] for key in meta} == meta
     assert wrapped_for_eg2 == [True, True]
+    # the rebuild writes each row through the boundary, which keys it by its source_file (#815)
     metadata_with_last_modified = [
-        {**meta, "last_modified": meta["filed_at"]} for meta in original_metas
+        {**meta, "last_modified": meta["filed_at"], "source_key": source_key(meta["source_file"])}
+        for meta in original_metas
     ]
     assert embedded_documents == [
         (original_docs, metadata_with_last_modified),

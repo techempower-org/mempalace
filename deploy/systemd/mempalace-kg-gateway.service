@@ -3,6 +3,7 @@
 #   mkdir -p ~/.config/systemd/user ~/.config/mempalace
 #   install -m 0644 mempalace-kg-gateway.service ~/.config/systemd/user/
 #   install -m 0600 kg-gateway.env.example ~/.config/mempalace/kg-gateway.env   # then edit
+#   ln -sf <the env mempalace is installed in>/bin/mempalace-kg-gateway ~/.local/bin/   # both commands below run it
 #   systemctl --user daemon-reload          # do NOT enable until the operator has signed off
 # Stop at once, without systemctl: touch the STOP file (STOP_FILE, else STATE_DIR/STOP, else
 # ~/.local/state/mempalace/kg-gateway/STOP).
@@ -36,6 +37,10 @@ MemoryMax=1G
 TasksMax=64
 NoNewPrivileges=yes
 PrivateTmp=yes
+# No filesystem sandbox is claimed. ProtectSystem/ProtectHome/PrivateDevices in a user unit need an
+# unprivileged user namespace, which kernel.apparmor_restrict_unprivileged_userns=1 refuses, and
+# `systemd-analyze --user security` still scores the unit as if they held. A sandboxed form is a
+# system template unit with User= (docs/kg-gateway-runner.md, "No filesystem sandbox").
 
 SyslogIdentifier=mempalace-kg-gateway
 

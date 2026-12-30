@@ -958,6 +958,18 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
     )
     p_mine.add_argument("--limit", type=int, default=0, help="Max files to process (0 = all)")
     p_mine.add_argument(
+        "--max-new-bytes",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "convos mode: parse at most about N new bytes of each Claude Code "
+            ".jsonl, stopping at a line boundary and resuming there on the next "
+            "mine; the phase file's partial_files counts files cut short "
+            "(0 = no bound)"
+        ),
+    )
+    p_mine.add_argument(
         "--no-tunnels",
         action="store_true",
         help=(
@@ -1138,6 +1150,30 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         help=(
             "Search mode: auto (default — BM25 when possible, MCP fallback), "
             "fast (BM25 only, ~100ms), hybrid (vector + BM25 + AGE graph, ~500ms)"
+        ),
+    )
+
+    def _search_budget_ms(value: str) -> int:
+        # The daemon's HybridSearchBody takes 50..600000 (#284); refuse the rest
+        # here with exit 2 rather than send a request it answers with a 422.
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(f"expected whole milliseconds, got {value!r}")
+        if not 50 <= n <= 600_000:
+            raise argparse.ArgumentTypeError(f"{n} is outside 50..600000 ms")
+        return n
+
+    p_search.add_argument(
+        "--budget-ms",
+        type=_search_budget_ms,
+        default=None,
+        metavar="N",
+        help=(
+            "Latency budget in ms (50..600000) for the daemon's hybrid search "
+            "(--mode hybrid, and the hybrid fallback of --mode auto), sent as budget_ms. "
+            "Past it, or when the daemon is busy, the daemon answers from BM25 and "
+            "marks the result degraded. The other routes do not take a budget."
         ),
     )
     p_search.add_argument(
@@ -1413,22 +1449,23 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         "rules",
         help=(
             "Output the canonical shared-brain agent rules block for a system "
-            "prompt (CLAUDE.md, GEMINI.md, AGENTS.md, ...)"
+            "prompt (CLAUDE.md, GEMINI.md, AGENTS.md, ...), or with --since list "
+            "the user lines flagged as rule candidates at mining time"
         ),
     )
     p_rules.add_argument(
         "--host",
-        required=True,
-        help="Stable machine label (lowercase), e.g. windows, mac, blade",
+        help=(
+            "Stable machine label (lowercase), e.g. windows, mac, blade. "
+            "--host, --harness and --project are required unless --since is given"
+        ),
     )
     p_rules.add_argument(
         "--harness",
-        required=True,
         help="Runtime family (lowercase), e.g. claude, codex, grok, antigravity",
     )
     p_rules.add_argument(
         "--project",
-        required=True,
         help=(
             "Example workspace/repo name (lowercase). The rendered block tells "
             "the agent to compose host:harness:<project> from the current workspace"
@@ -1441,6 +1478,14 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         help=(
             "Tool names in the block: 'full' (default, the 52-tool mempalace-mcp) or "
             "'light' (palace_query / palace_exec / palace_coordinate)"
+        ),
+    )
+    p_rules.add_argument(
+        "--since",
+        metavar="YYYY-MM-DD",
+        help=(
+            "List the per-day rule-candidate review lists dated on or after this day "
+            "(user lines that read as standing rules, flagged at mining time; #584)"
         ),
     )
 
@@ -2249,7 +2294,50 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         "--limit",
         type=_nonneg_int,
         default=50,
-        help="Show at most this many sources per wing (default 50; 0 means show all)",
+        help="Show at most this many sources per wing (default 50); 0 shows all on the local route "
+        "(with --palace, or when no daemon is configured or daemon-strict is off); "
+        "the daemon route needs 1 or more (#620)",
+    )
+
+    # mined-status — per session transcript, is the palace's mine of it complete and current?
+    p_mined_status = sub.add_parser(
+        "mined-status",
+        help=(
+            "Per session .jsonl: current, stale, never mined, or unverified against the mined "
+            "ledger (exit 0 all current, 1 any stale or never, 2 any unverified, the palace "
+            "could not be read, or a usage error)"
+        ),
+        description=(
+            "Say per session transcript whether the palace holds a complete, current mine of it. "
+            "With --share-root, each path is a copy on a transcript share laid out as "
+            "SHARE_ROOT/HOST/PROJECT/SESSION.jsonl (or .jsonl.zst); it is checked against the "
+            "palace's own copy, PROJECTS_ROOT/PROJECT/SESSION.jsonl, and reads current only when "
+            "that copy is current and the share file's bytes are a prefix of it. On a client that "
+            "routes to a daemon, pass --palace: the daemon reports mtimes only, so without it no "
+            "file can read current. Exit 0 all current, 1 any stale or never, 2 any unverified, "
+            "the palace could not be read, or a usage error."
+        ),
+    )
+    p_mined_status.add_argument(
+        "paths", nargs="+", help="Session .jsonl files, or directories to walk for them"
+    )
+    p_mined_status.add_argument(
+        "--extract-mode",
+        choices=["exchange", "general"],
+        default="exchange",
+        help="The convo miner's extraction mode to check against (default: exchange, as mine uses)",
+    )
+    p_mined_status.add_argument(
+        "--share-root",
+        default=None,
+        help="Root of a transcript share laid out HOST/PROJECT/SESSION.jsonl[.zst]: the paths are "
+        "share copies, checked against the palace's copies under --projects-root",
+    )
+    p_mined_status.add_argument(
+        "--projects-root",
+        default=None,
+        help="Where the palace's own session copies live, as PROJECT/SESSION.jsonl "
+        "(default: ~/.claude/projects; used with --share-root)",
     )
 
     # stats — palace analytics dashboard (#191)
@@ -3325,6 +3413,7 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         "why": cmd_why,
         "tunnels": cmd_tunnels,
         "mined": cmd_mined,
+        "mined-status": cmd_mined_status,
         "reconcile-docs": cmd_reconcile_docs,
         "pending": cmd_pending,
         "replay": cmd_replay,

@@ -13,6 +13,7 @@ Usage:
 
 import logging
 import os
+import re
 import stat as stat_module
 from collections import defaultdict
 from pathlib import Path
@@ -25,6 +26,7 @@ from .palace import (
     get_collection,
     mine_palace_lock,
 )
+from .compressed_source import physical_source
 from .source_identity import directory_identity
 
 
@@ -189,9 +191,13 @@ def _source_state(src: Path) -> Literal["present", "not_there", "unknown"]:
 
     ``unknown`` is every other failure: a path that could not be walked at
     all, which says nothing whatever about the leaf.
+
+    A ``<session>.jsonl`` whose bytes now live in ``<session>.jsonl.zst``
+    (a transcript retention job compressed it) is the ``.zst``'s to answer
+    for: its drawers stay while the compressed copy is there.
     """
     try:
-        os.stat(src)
+        os.stat(physical_source(src))
     except FileNotFoundError:
         return _STATE_NOT_THERE
     except (OSError, ValueError):
@@ -201,6 +207,12 @@ def _source_state(src: Path) -> Literal["present", "not_there", "unknown"]:
         # costs nothing next to letting one drawer end the run.
         return _STATE_UNKNOWN
     return _STATE_PRESENT
+
+
+# A placeholder the redactor wrote ("[redacted code]", "[redacted vault x]", "[redacted kind sha256:...]"). The
+# write boundary redacts source_file, so a stored path holding one names a file that was never on disk under that
+# name: its absence proves nothing, and a neighbour that answers cannot corroborate it (CodeRabbit on mempalace#812).
+_REDACTED_PLACEHOLDER: Final = re.compile(r"\[(?i:redacted)[ \]]")
 
 
 def _is_a_present_file(src: Path) -> bool:
@@ -214,12 +226,15 @@ def _is_a_present_file(src: Path) -> bool:
     stores whatever string its caller passed, so those spellings reach a
     real palace without anything being corrupt.
 
+    A ``<session>.jsonl`` compressed to ``<session>.jsonl.zst`` answers
+    through the ``.zst``, as it does in :func:`_source_state`.
+
     Three answers collapse to ``False`` here on purpose: not a file, not
     there, and could not be read. Only the first of them corroborates a
     removal, so anything else has to keep the drawer.
     """
     try:
-        return stat_module.S_ISREG(os.stat(src).st_mode)
+        return stat_module.S_ISREG(os.stat(physical_source(src)).st_mode)
     except (OSError, ValueError):
         return False
 
@@ -942,7 +957,8 @@ def sync_palace(
                 # two ``stat`` calls do not.
                 identity_before = directory_identity(directory)
                 settled[source_file] = (
-                    any(_is_a_present_file(Path(w)) for w in witnesses)
+                    _REDACTED_PLACEHOLDER.search(source_file) is None
+                    and any(_is_a_present_file(Path(w)) for w in witnesses)
                     and _source_state(Path(source_file)) == _STATE_NOT_THERE
                 )
                 identity_now[source_file] = directory_identity(directory)

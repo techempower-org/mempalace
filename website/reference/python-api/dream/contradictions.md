@@ -34,7 +34,8 @@ def applies(memory: Memory, rule: Rule, global_dirs: Sequence[Path] = ()) -> boo
 Whether a rule governs a memory's project. A rule in a global CLAUDE.md (in one of
 ``global_dirs``, by default ``~/.claude``) governs every project; one in a project's CLAUDE.md
 governs only the memories saved in that project (its memory folder's project key), so a
-lesson saved in one repo is never weighed against another repo's rules.
+lesson saved in one repo is never weighed against another repo's rules. A memory file shared
+by symlink (:attr:`Memory.links`) is saved in every project that links to it.
 
 ### `read_rules`
 
