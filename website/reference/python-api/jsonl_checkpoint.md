@@ -15,7 +15,8 @@ What is stored is a function of the file's bytes, at a byte offset that
 ends on a line feed: the transcript of the blocks that can no longer change
 (every block but the last; see ``normalize._final_block_start``) as pieces,
 the :class:`~mempalace.normalize._ClaudeCodeFold` state of the last block
-(its one or two messages, and tool_use_map), and the newest ``timestamp``.
+(its one or two messages, which of them the harness wrote, and
+tool_use_map), and the newest ``timestamp``.
 Nothing about the palace is in it, so a mine that fails after the read leaves
 a checkpoint that is still true, and the drawer reconcile in
 ``convo_miner._file_chunks_locked`` is unchanged.

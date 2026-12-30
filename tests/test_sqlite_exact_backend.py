@@ -332,6 +332,27 @@ def test_sqlite_exact_get_ids_looks_up_by_primary_key(tmp_path):
     assert all("ORDER BY rowid" not in s for s in in_selects)
 
 
+@pytest.mark.parametrize("where", [{"v": 1}, {"v": {"$in": [1]}}], ids=["equal", "operator"])
+def test_sqlite_exact_delete_takes_ids_and_condition_together(tmp_path, where):
+    """add_drawer deletes the rows it read, if they are still as it read them (#834)."""
+    backend, col = _collection(tmp_path)
+    try:
+        col.add(
+            ids=["a", "b", "c"],
+            documents=["alpha", "beta", "gamma"],
+            metadatas=[{"v": 1}, {"v": 2}, {"v": 1}],
+            embeddings=[[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        )
+        col.delete(ids=["a", "b", "absent"], where=where)
+        assert sorted(col.get().ids) == ["b", "c"]
+        col.delete(ids=[], where=where)
+        assert sorted(col.get().ids) == ["b", "c"]
+        col.delete(ids=["b"])
+        assert col.get().ids == ["c"]
+    finally:
+        backend.close()
+
+
 def test_sqlite_exact_upsert_delete_and_multi_collection_isolation(tmp_path):
     backend, drawers = _collection(tmp_path, "drawers")
     palace = PalaceRef(id=str(tmp_path), local_path=str(tmp_path))

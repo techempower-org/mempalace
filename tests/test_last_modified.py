@@ -169,7 +169,9 @@ def test_add_drawer_stores_matching_creation_and_modification_time(
     # Stateful rather than a fixed two-call script: the fork's tool_add_drawer probes the store more than once
     # before writing, so answer like a real store does (empty until the upsert, the stored row after it).
     collection.get.side_effect = lambda *a, **kw: (
-        {"ids": ["stored-drawer"]} if collection.upsert.called else {"ids": []}
+        {"ids": ["stored-drawer"], "documents": collection.upsert.call_args.kwargs["documents"]}
+        if collection.upsert.called
+        else {"ids": []}
     )
 
     monkeypatch.setattr(

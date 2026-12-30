@@ -1,0 +1,52 @@
+seq: 262
+id: add-drawer-stale-tail
+date: '2026-12-27'
+bucket: Fixed
+commit: 543a52b
+area: Reliability
+summary: adding the same text again in fewer rows no longer leaves the old layout's last rows behind
+body: |
+  A drawer's id comes from its text, not from how the text was split. The
+  same text added again after `chunk_size` grew, or after a new redaction
+  rule shortened it, was written in fewer rows over the first old ones.
+  The rest stayed: `get_drawer` returned the text with an old tail after
+  it, a new rule's secret stayed readable in that tail, and the next
+  replay answered `already_exists`.
+
+  `add_drawer` now deletes those rows once the new ones have been read
+  back, as `update_drawer` already did, and a replay is `already_exists`
+  only when no row lies past the layout. A tail left by an earlier
+  version goes the next time that text is added.
+
+  A drawer that `update_drawer` changed keeps the id of its first text.
+  Adding that text again used to overwrite part of an edit; it now leaves
+  the drawer alone and answers `already_exists`, as it already did for a
+  one-row drawer. An edit is told by the `last_modified` it sets, or by its
+  text when a writer set none.
+
+  A delete that failed left the old rows beside the drawer's one new row, and
+  the next add answered `already_exists` when the first of them was gone or
+  when the text was split at the size in force. That add now deletes them and
+  keeps the one row, unless a row was edited since.
+
+  The delete takes only rows that still carry the time the add read, so rows
+  a second writer stored in between are kept on Postgres, Chroma and
+  sqlite_exact. `delete(ids=, where=)` on sqlite_exact used to ignore `where`;
+  now both must hold. On Postgres the graph hook is told only of the rows that
+  delete took.
+
+  Limits:
+
+  - An update that lands between the add's first read and its write is
+    overwritten: the write has no such condition.
+  - pgvector, Qdrant and Milvus read the matching ids and then delete by id, so
+    a row stored between those two calls is still deleted.
+  - A new redaction rule that keeps the row count leaves the old unredacted
+    rows in place, since the add still answers `already_exists`.
+  - An old layout also stays when the drawer was changed since (new tags are
+    enough), or when a secret redacted in it held a blank.
+tests: tests/mcp/test_add_drawer_stale_tail.py, tests/test_backends_postgres.py, tests/test_sqlite_exact_backend.py
+files:
+- mempalace/backends/postgres.py
+- mempalace/backends/sqlite_exact.py
+- mempalace/mcp_server/tools_write.py

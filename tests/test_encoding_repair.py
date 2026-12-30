@@ -2,6 +2,7 @@ import json
 import os
 import stat
 import unicodedata
+from datetime import datetime, timezone
 
 import pytest
 
@@ -296,6 +297,7 @@ class FakeCollection:
     ):
         self.ids = [f"drawer-{index}" for index in range(len(documents))]
         self.documents = list(documents)
+        self.metadatas = [{} for _ in documents]
         self.updates = []
 
     def get(
@@ -312,6 +314,7 @@ class FakeCollection:
         return {
             "ids": self.ids[offset:end],
             "documents": self.documents[offset:end],
+            "metadatas": [dict(meta) for meta in self.metadatas[offset:end]],
         }
 
     def update(
@@ -319,6 +322,7 @@ class FakeCollection:
         *,
         ids,
         documents,
+        metadatas=None,
     ):
         self.updates.append(
             {
@@ -334,6 +338,9 @@ class FakeCollection:
             documents,
         ):
             self.documents[positions[drawer_id]] = document
+
+        for drawer_id, metadata in zip(ids, metadatas or []):
+            self.metadatas[positions[drawer_id]].update(metadata)
 
 
 def test_dry_run_flags_only_damaged_documents():
@@ -397,6 +404,7 @@ def test_apply_writes_backup_before_update(
             *,
             ids,
             documents,
+            metadatas=None,
         ):
             lines = backup.read_text(encoding="utf-8").splitlines()
 
@@ -404,11 +412,13 @@ def test_apply_writes_backup_before_update(
             assert json.loads(lines[1]) == {
                 "id": "drawer-0",
                 "original_document": ("cafÃ©"),
+                "original_last_modified": None,
             }
 
             super().update(
                 ids=ids,
                 documents=documents,
+                metadatas=metadatas,
             )
 
     collection = BackupCheckingCollection(["cafÃ©"])
@@ -426,6 +436,36 @@ def test_apply_writes_backup_before_update(
     if os.name != "nt":
         mode = stat.S_IMODE(backup.stat().st_mode)
         assert mode & 0o077 == 0
+
+
+def test_apply_stamps_the_rows_it_changes_and_keeps_their_other_metadata(tmp_path):
+    from mempalace.palace import get_collection
+
+    filed = "2026-01-01T00:00:00"
+    meta = {"wing": "w", "room": "r", "filed_at": filed, "last_modified": filed}
+    collection = get_collection(str(tmp_path / "palace"))
+    collection.upsert(
+        ids=["damaged", "clean"],
+        documents=["cafÃ©", "café"],
+        metadatas=[dict(meta), dict(meta)],
+    )
+
+    repair_collection(collection, page_size=1, backup_path=tmp_path / "dry.jsonl")
+    got = collection.get(ids=["damaged"], include=["metadatas"])
+    assert got["metadatas"][0]["last_modified"] == filed, "a dry run writes nothing"
+
+    repair_collection(collection, apply=True, page_size=1, backup_path=tmp_path / "b.jsonl")
+    got = collection.get(ids=["damaged", "clean"], include=["metadatas"])
+    after = dict(zip(got["ids"], got["metadatas"]))
+    assert after["damaged"]["last_modified"] != filed
+    stamp = datetime.fromisoformat(after["damaged"]["last_modified"])
+    assert abs((datetime.now(timezone.utc) - stamp).total_seconds()) < 600
+    assert {k: after["damaged"][k] for k in ("wing", "room", "filed_at")} == {
+        "wing": "w",
+        "room": "r",
+        "filed_at": filed,
+    }
+    assert after["clean"]["last_modified"] == filed, "a row it did not change keeps its time"
 
 
 def test_apply_refuses_to_overwrite_existing_backup(
@@ -508,6 +548,119 @@ def test_backup_restores_original_documents(
     ]
 
 
+def _restorable(tmp_path):
+    """A real palace with a row filed and later edited, one filed with no last_modified, and one with no metadata."""
+    from mempalace.palace import get_collection
+
+    collection = get_collection(str(tmp_path / "palace"))
+    collection.upsert(
+        ids=["edited", "untimed", "bare"],
+        documents=["cafÃ© 1", "cafÃ© 2", "cafÃ© 3"],
+        metadatas=[
+            {
+                "wing": "w",
+                "filed_at": "2026-01-01T00:00:00",
+                "last_modified": "2026-02-02T00:00:00",
+            },
+            {"wing": "w"},
+            None,
+        ],
+    )
+
+    def rows():
+        got = collection.get(ids=["edited", "untimed", "bare"], include=["documents", "metadatas"])
+        return {i: (d, m or {}) for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])}
+
+    return collection, rows
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 500])
+def test_restore_puts_each_rows_own_last_modified_back(tmp_path, batch_size):
+    collection, rows = _restorable(tmp_path)
+    before = rows()
+    backup = tmp_path / "b.jsonl"
+    repair_collection(collection, apply=True, page_size=2, backup_path=backup)
+    assert all(meta["last_modified"] for _doc, meta in rows().values())
+    assert restore_collection(collection, backup, batch_size=batch_size)["restored"] == 3
+    assert rows() == before
+
+
+@pytest.mark.parametrize("old", [("edited", "untimed", "bare"), ("edited",), ("untimed",)])
+def test_a_backup_record_without_the_time_restores_the_text_alone(tmp_path, old):
+    """A backup written before the field, or a file holding both kinds: such a row keeps the time it has."""
+    collection, rows = _restorable(tmp_path)
+    before = rows()
+    backup = tmp_path / "b.jsonl"
+    repair_collection(collection, apply=True, backup_path=backup)
+    stamped = rows()
+    header, *records = backup.read_text(encoding="utf-8").splitlines()
+    lines = [json.loads(line) for line in records]
+    for record in lines:
+        if record["id"] in old:
+            record.pop("original_last_modified", None)
+    backup.write_text("\n".join([header, *(json.dumps(r) for r in lines)]) + "\n", encoding="utf-8")
+    assert restore_collection(collection, backup) == {"validated": 3, "restored": 3}
+    for rid, (doc, meta) in rows().items():
+        assert doc == before[rid][0]
+        assert meta == (stamped if rid in old else before)[rid][1]
+
+
+def test_a_mixed_backup_never_sends_an_empty_metadata_entry(tmp_path):
+    """Postgres's update fails on a None entry (Chroma's takes it), so old records go in an update of their own."""
+
+    class Strict(FakeCollection):
+        def update(self, *, ids, documents, metadatas=None):
+            assert metadatas is None or None not in metadatas
+            super().update(
+                ids=ids,
+                documents=documents,
+                **({} if metadatas is None else {"metadatas": metadatas}),
+            )
+
+    backup = tmp_path / "b.jsonl"
+    record = {"original_document": "cafÃ©"}
+    backup.write_text(
+        "\n".join(
+            [
+                '{"format":"mempalace-encoding-repair","version":1}',
+                json.dumps({"id": "drawer-0", "original_last_modified": "t0", **record}),
+                json.dumps({"id": "drawer-1", **record}),
+                json.dumps({"id": "drawer-2", "original_last_modified": "t2", **record}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    collection = Strict(["café"] * 3)
+    assert restore_collection(collection, backup)["restored"] == 3
+    assert collection.documents == ["cafÃ©"] * 3
+
+
+def test_a_time_that_is_a_number_is_restored_too(tmp_path):
+    """The backup must restore whatever the repair wrote into it."""
+    collection = FakeCollection(["cafÃ©"])
+    collection.metadatas = [{"last_modified": 1767225600}]
+    backup = tmp_path / "b.jsonl"
+    repair_collection(collection, apply=True, backup_path=backup)
+    assert collection.metadatas[0]["last_modified"] != 1767225600
+    restore_collection(collection, backup)
+    assert collection.documents == ["cafÃ©"]
+    assert collection.metadatas == [{"last_modified": 1767225600}]
+
+
+def test_restore_refuses_a_time_that_is_no_plain_value(tmp_path):
+    backup = tmp_path / "backup.jsonl"
+    backup.write_text(
+        '{"format":"mempalace-encoding-repair","version":1}\n'
+        '{"id":"drawer-0","original_document":"cafÃ©","original_last_modified":{"a":1}}\n',
+        encoding="utf-8",
+    )
+    collection = FakeCollection(["café"])
+    with pytest.raises(ValueError, match="line 2"):
+        restore_collection(collection, backup)
+    assert collection.updates == []
+
+
 def test_restore_validates_whole_backup_before_writing(
     tmp_path,
 ):
@@ -562,6 +715,20 @@ def test_collection_rejects_misaligned_results():
         match="misaligned",
     ):
         repair_collection(MisalignedCollection([]))
+
+
+def test_collection_rejects_rows_with_no_metadata_entry(tmp_path):
+    """Paired row by row, a short list would drop the rows past its end from the scan."""
+
+    class ShortMetadata(FakeCollection):
+        def get(self, **kwargs):
+            page = super().get(**kwargs)
+            return {**page, "metadatas": page["metadatas"][:-1]}
+
+    collection = ShortMetadata(["cafÃ©", "cafÃ©"])
+    with pytest.raises(RuntimeError, match="misaligned"):
+        repair_collection(collection, apply=True, backup_path=tmp_path / "b.jsonl")
+    assert collection.updates == []
 
 
 def test_real_chromadb_repair_path_preserves_review_cases(
@@ -688,6 +855,7 @@ def test_backup_header_resolves_wrapped_chroma_collection_name(
     assert lines[1] == {
         "id": "drawer-0",
         "original_document": "cafÃ©",
+        "original_last_modified": None,
     }
 
 

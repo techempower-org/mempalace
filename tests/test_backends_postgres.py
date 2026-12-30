@@ -451,27 +451,36 @@ def test_an_existing_palace_builds_the_missing_ones_analyzes_and_its_plans_use_t
     """The 2026-11-21 production gap: a palace created before the parent-id indexes. ensure_lookup_indexes builds
     them CONCURRENTLY, ANALYZEs (an expression index has no statistics until then, and the planner keeps its
     default guess), and the judged-parent lookup's plan uses each index. A rerun builds nothing."""
+    from mempalace.backends import postgres as pg
+
     col, conn = _lookup_table(tmp_path)
     try:
         with conn.cursor() as cur:
             for key in ("parent_drawer_id", "parent_entry_id"):
                 cur.execute(f'DROP INDEX "{col.table_name}_meta_{key}_idx"')
+        # the parent keys are dropped; source_file and source_key (#815) are built at CREATE TABLE
+        rebuilt = {"parent_drawer_id", "parent_entry_id"}
         dry = col.ensure_lookup_indexes(dry_run=True)
-        assert [r["state"] for r in dry] == ["present", "missing", "missing"]
+        assert [r["state"] for r in dry] == [
+            "missing" if k in rebuilt else "present" for k in pg.LOOKUP_INDEX_KEYS
+        ]
 
         report = col.ensure_lookup_indexes(plan_check_min_pages=0)
-        assert [r["state"] for r in report] == ["present", "built", "built"]
-        assert all(r["marked"] for r in report[1:]), report
-        assert all(r["plan_uses_index"] for r in report[1:]), report
-        assert all(r["generic_plan_uses_index"] for r in report[1:]), report
+        assert [r["state"] for r in report] == [
+            "built" if k in rebuilt else "present" for k in pg.LOOKUP_INDEX_KEYS
+        ]
+        built = [r for r in report if r["key"] in rebuilt]
+        assert all(r["marked"] for r in built), report
+        assert all(r["plan_uses_index"] for r in built), report
+        assert all(r["generic_plan_uses_index"] for r in built), report
         assert report[0]["plan_note"] == "no judged-parent lookup on this key"
         with conn.cursor() as cur:
-            for r in report[1:]:
+            for r in built:
                 cur.execute("SELECT count(*) FROM pg_stats WHERE tablename = %s", (r["index"],))
                 assert cur.fetchone()[0] > 0, f"{r['index']} has no statistics: ANALYZE did not run"
 
         again = col.ensure_lookup_indexes(plan_check_min_pages=0)
-        assert [r["state"] for r in again] == ["present"] * 3
+        assert [r["state"] for r in again] == ["present"] * len(pg.LOOKUP_INDEX_KEYS)
     finally:
         with conn.cursor() as cur:
             cur.execute(f'DROP TABLE IF EXISTS "{col.table_name}"')
@@ -891,13 +900,17 @@ def test_a_rerun_analyzes_a_palace_whose_indexes_exist_without_statistics(tmp_pa
             assert cur.fetchone()[0] == 0, (
                 "precondition: the expression indexes have no statistics yet"
             )
+        from mempalace.backends import postgres as pg
+
         report = col.ensure_lookup_indexes(plan_check_min_pages=0)
-        assert [r["state"] for r in report] == ["present"] * 3
+        assert [r["state"] for r in report] == ["present"] * len(pg.LOOKUP_INDEX_KEYS)
+        # the judged-parent keys: the ones whose plans the run checks
+        parents = [r for r in report if r["key"] in ("parent_drawer_id", "parent_entry_id")]
         with conn.cursor() as cur:
-            for r in report[1:]:
+            for r in parents:
                 cur.execute("SELECT count(*) FROM pg_stats WHERE tablename = %s", (r["index"],))
                 assert cur.fetchone()[0] > 0, f"{r['index']} still has no statistics"
-        assert all(r["plan_uses_index"] for r in report[1:]), report
+        assert all(r["plan_uses_index"] for r in parents), report
     finally:
         _drop_lookup_table(col, conn)
 
@@ -955,7 +968,7 @@ def test_long_table_names_get_distinct_lookup_index_names_that_fit():
     assert lookup_index_name("t", "source_file") == "t_source_file_id_idx"
     for table in ("x" * 50, "x" * 63, "é" * 31):
         names = [lookup_index_name(table, key) for key in LOOKUP_INDEX_KEYS]
-        assert len(set(names)) == 3, names
+        assert len(set(names)) == len(LOOKUP_INDEX_KEYS), names
         assert all(len(n.encode()) <= 63 for n in names), names
 
 
@@ -1007,13 +1020,17 @@ def test_a_palace_with_only_the_single_column_source_file_index_builds_the_order
                 f'CREATE INDEX "{old}" ON "{col.table_name}" ((metadata->>\'source_file\'))'
             )
         dry = col.ensure_lookup_indexes(dry_run=True)
-        assert [r["state"] for r in dry] == ["missing", "present", "present"], dry
+        assert [r["state"] for r in dry] == ["missing"] + ["present"] * (
+            len(pg.LOOKUP_INDEX_KEYS) - 1
+        ), dry
         report = col.ensure_lookup_indexes(plan_check_min_pages=0)
         assert report[0]["state"] == "built" and report[0]["index"] == name, report[0]
         assert report[0]["marked"], report[0]
         assert _index_columns(conn, name) == ["metadata ->> 'source_file'::text", "id"]
         assert _index_columns(conn, old) == ["metadata ->> 'source_file'::text"]
-        assert [r["state"] for r in col.ensure_lookup_indexes()] == ["present"] * 3
+        assert [r["state"] for r in col.ensure_lookup_indexes()] == ["present"] * len(
+            pg.LOOKUP_INDEX_KEYS
+        )
         for key in ("parent_drawer_id", "parent_entry_id"):
             assert len(_index_columns(conn, pg.lookup_index_name(col.table_name, key))) == 1
     finally:
@@ -1081,7 +1098,7 @@ def test_a_common_source_file_does_not_walk_the_primary_key_for_a_limited_read(t
         conn.close()
 
 
-def test_a_collection_with_a_long_name_gets_all_three_lookup_indexes(tmp_path):
+def test_a_collection_with_a_long_name_gets_every_lookup_index(tmp_path):
     """Before the hashed names, a 50-character table gave both parent indexes the same truncated name, and creating
     the second one stopped collection setup."""
     import uuid
@@ -1101,8 +1118,8 @@ def test_a_collection_with_a_long_name_gets_all_three_lookup_indexes(tmp_path):
     try:
         col.add(ids=["seed"], documents=["d"], metadatas=[{"wing": "w"}], embeddings=[[0.0] * 384])
         report = col.ensure_lookup_indexes(dry_run=True)
-        assert [r["state"] for r in report] == ["present"] * 3, report
-        assert len({r["index"] for r in report}) == 3
+        assert [r["state"] for r in report] == ["present"] * len(pg.LOOKUP_INDEX_KEYS), report
+        assert len({r["index"] for r in report}) == len(pg.LOOKUP_INDEX_KEYS)
         assert [r["index"] for r in report] == [
             pg.lookup_index_name(col.table_name, k) for k in pg.LOOKUP_INDEX_KEYS
         ]
@@ -1130,10 +1147,11 @@ def test_the_table_is_found_where_the_collections_own_statements_find_it(tmp_pat
         parts["options"] = f"{parts.get('options', '')} -csearch_path={other},public".strip()
         dsn = make_conninfo(**parts)
         elsewhere = pg.PostgresCollection(dsn, table_name=col.table_name)
+        n = len(pg.LOOKUP_INDEX_KEYS)
         assert [r["state"] for r in elsewhere.ensure_lookup_indexes(dry_run=True)] == [
             "present"
-        ] * 3
-        assert [r["state"] for r in elsewhere.ensure_lookup_indexes()] == ["present"] * 3
+        ] * n
+        assert [r["state"] for r in elsewhere.ensure_lookup_indexes()] == ["present"] * n
     finally:
         with conn.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{other}" CASCADE')
@@ -1293,3 +1311,271 @@ def test_a_document_update_never_rolls_back_a_newer_verdict_on_postgres(monkeypa
         assert needs_rejudge(meta)
     finally:
         col.delete(ids=[rid])
+
+
+@pytest.fixture
+def stale_tail_palace(monkeypatch, config, kg):
+    """The MCP write tools on a Postgres table of the test's own, dropped afterwards."""
+    import uuid
+
+    import psycopg
+    from _mcp_server_helpers import _patch_mcp_server
+    from _stale_tail_palace import Palace
+
+    from mempalace import mcp_server
+
+    table = f"stale_tail_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setenv("MEMPALACE_BACKEND", "postgres")
+    monkeypatch.setenv("MEMPALACE_POSTGRES_DSN", POSTGRES_DSN)
+    monkeypatch.setenv("MEMPALACE_COLLECTION_NAME", table)
+    monkeypatch.delenv("MEMPALACE_KG_WRITETHROUGH", raising=False)
+    _patch_mcp_server(monkeypatch, config, kg)
+    col = mcp_server._get_collection(create=True)
+    assert isinstance(col, PostgresCollection) and col.table_name == table
+    try:
+        yield Palace(monkeypatch, config, col)
+    finally:
+        col.close()
+        with psycopg.connect(POSTGRES_DSN, autocommit=True) as conn:
+            conn.execute(f'DROP TABLE IF EXISTS "{table}"')
+
+
+def _new_layouts():
+    from _stale_tail_palace import chunks
+
+    return [
+        pytest.param(1600, chunks(4), id="fewer-chunks"),
+        pytest.param(10_000, {"": None}, id="one-row"),
+    ]
+
+
+def _stored(palace, drawer_id):
+    """{id suffix: text} of every row of the drawer, read from the table itself."""
+    got = palace.col.get(include=["documents"])
+    n = len(drawer_id)
+    return {i[n:]: d for i, d in zip(got.ids, got.documents) if i.startswith(drawer_id)}
+
+
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_add_drawer_removes_the_stale_tail_on_postgres(stale_tail_palace, size, rows):
+    from _stale_tail_palace import WORDS, chunks
+
+    palace = stale_tail_palace
+    other = palace.add("other " * 400, size=800)["drawer_id"]
+    others = _stored(palace, other)
+    did = palace.add(size=800)["drawer_id"]
+    assert palace.rows(did) == chunks(7)
+    again = palace.add(size=size)
+    assert again["success"] is True and again["drawer_id"] == did
+    assert palace.rows(did) == rows
+    assert palace.text(did) == WORDS
+    assert _stored(palace, other) == others, "another drawer's rows are not this one's to delete"
+    assert palace.add(size=size).get("reason") == "already_exists"
+
+
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_add_drawer_leaves_a_split_edit_alone_on_postgres(stale_tail_palace, size, rows):
+    from mempalace.mcp_server import tool_update_drawer
+
+    palace = stale_tail_palace
+    edit = " ".join(f"edited{i}" for i in range(900))
+    did = palace.add(size=800)["drawer_id"]
+    assert tool_update_drawer(did, content=edit)["success"] is True
+    before = _stored(palace, did)
+    assert len(before) > 1 and set(before) != set(rows), (
+        "precondition: a split edit, another layout"
+    )
+    assert palace.add(size=size).get("reason") == "already_exists"
+    assert _stored(palace, did) == before
+    assert palace.text(did) == edit
+
+
+@pytest.mark.parametrize("fault", ["last-row-not-written", "last-row-not-read"])
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_a_partial_read_back_leaves_the_old_rows_on_postgres(stale_tail_palace, size, rows, fault):
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    did = palace.add(size=800)["drawer_id"]
+    before = _stored(palace, did)
+    written, deleted = [], []
+
+    def upsert(real, *, ids, documents, metadatas):
+        n = len(ids) - (fault == "last-row-not-written")
+        written.append(ids)
+        if n:
+            real(ids=ids[:n], documents=documents[:n], metadatas=metadatas[:n])
+
+    def get(real, **kw):
+        got = real(**kw)
+        if fault == "last-row-not-read" and written and kw.get("ids"):
+            keep = [i for i, rid in enumerate(got.ids) if rid != written[-1][-1]]
+            for field in ("ids", "documents", "metadatas"):
+                values = getattr(got, field)
+                if values:
+                    setattr(got, field, [values[i] for i in keep])
+        return got
+
+    def delete(real, **kw):
+        deleted.append(kw)
+        real(**kw)
+
+    restore = palace.wrap(upsert=upsert, get=get, delete=delete)
+    assert palace.add(size=size)["success"] is False
+    restore()
+    assert written and deleted == []
+    after = _stored(palace, did)
+    replaced = {rid[len(did) :] for rid in written[-1]}
+    assert {k: after.get(k) for k in before if k not in replaced} == {
+        k: v for k, v in before.items() if k not in replaced
+    }
+    assert set(before) <= set(after)
+
+    assert palace.add(size=size)["success"] is True
+    assert palace.rows(did) == rows and palace.text(did) == WORDS
+
+
+@pytest.mark.parametrize("at", ["read-back", "delete"])
+@pytest.mark.parametrize("size,rows", _new_layouts())
+def test_an_exception_before_the_delete_leaves_the_old_rows_on_postgres(
+    stale_tail_palace, size, rows, at
+):
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    did = palace.add(size=800)["drawer_id"]
+    before = _stored(palace, did)
+    written, deleted = [], []
+
+    def upsert(real, *, ids, **kw):
+        real(ids=ids, **kw)
+        written.append(ids)
+
+    def get(real, **kw):
+        if at == "read-back" and written:
+            raise RuntimeError("connection lost")
+        return real(**kw)
+
+    def delete(real, **kw):
+        deleted.append(kw)
+        if at == "delete":
+            raise RuntimeError("connection lost")
+        real(**kw)
+
+    restore = palace.wrap(upsert=upsert, get=get, delete=delete)
+    got = palace.add(size=size)
+    restore()
+    assert got["success"] is False and written, got
+    assert len(deleted) == (at == "delete")
+    after = _stored(palace, did)
+    replaced = {rid[len(did) :] for rid in written[-1]}
+    assert {k: v for k, v in after.items() if k not in replaced} == {
+        k: v for k, v in before.items() if k not in replaced
+    }
+
+    again = palace.add(size=size)
+    assert again["success"] is True and again.get("reason") != "already_exists"
+    assert palace.rows(did) == rows and palace.text(did) == WORDS
+
+
+@pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "unstamped"])
+def test_an_edit_beside_a_placeholder_is_left_alone_on_postgres(stale_tail_palace, stamped):
+    """Oracle r1 M1 on #834: words cut right after a placeholder read as text the redaction took."""
+    from _stale_tail_palace import with_token
+
+    palace = stale_tail_palace
+    did = palace.add(with_token(), size=800)["drawer_id"]
+    gone = {f"word{i}" for i in range(51, 300)}
+    cut = " ".join(w for w in palace.text(did).split(" ") if w not in gone)
+    palace.update(did, stamped, content=cut)
+    before = _stored(palace, did)
+    assert "[redacted github" in palace.text(did) and len(before) != 4
+    assert palace.add(with_token(), size=1600).get("reason") == "already_exists"
+    assert _stored(palace, did) == before and palace.text(did) == cut
+
+
+@pytest.mark.parametrize("second", ["add", "update"])
+@pytest.mark.parametrize("size", [1600, 10_000])
+def test_the_delete_is_a_compare_and_set_on_postgres(stale_tail_palace, size, second):
+    """Oracle r1 L1 on #834: rows a second writer stored after the read-back are not the old ones."""
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    edit = " ".join(f"edited{i}" for i in range(900))
+    did = palace.add(size=800)["drawer_id"]
+    landed = []
+
+    def write():
+        if second == "add":
+            palace.rewrite(did, 800)
+        else:
+            palace.rewrite(did, 800)
+            palace.col.delete(ids=[did])
+            palace.update(did, content=edit)
+        landed.append({k: v for k, v in _stored(palace, did).items() if k})
+
+    ran = palace.just_before_the_delete(write)
+    assert palace.add(size=size)["success"] is True and ran and landed
+    assert {k: v for k, v in _stored(palace, did).items() if k} == landed[0]
+    assert palace.text(did) == (WORDS if second == "add" else edit)
+
+
+@pytest.mark.parametrize("size", [10_000, 1600], ids=["one-row", "split"])
+@pytest.mark.parametrize("first_chunk", ["there", "gone"])
+def test_chunks_beside_the_one_row_go_with_the_next_add_on_postgres(
+    stale_tail_palace, size, first_chunk
+):
+    """Oracle's A4 on #834: what a failed delete left, whichever chunks are left and whatever the size."""
+    from _stale_tail_palace import WORDS
+
+    palace = stale_tail_palace
+    did = palace.unfinished()
+    if first_chunk == "gone":
+        palace.col.delete(ids=[f"{did}_chunk_000000"])
+    again = palace.add(size=size)
+    assert again["success"] is True and again.get("reason") != "already_exists", again
+    assert _stored(palace, did) == {"": WORDS}
+    assert palace.add(size=size).get("reason") == "already_exists"
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["copy", "edit"])
+def test_rows_with_no_last_modified_are_told_by_their_text_on_postgres(stale_tail_palace, edit):
+    import psycopg
+    from _stale_tail_palace import WORDS, chunks, words
+
+    palace = stale_tail_palace
+    did = palace.add(size=800)["drawer_id"]
+    if edit:
+        palace.update(did, content=words(200, 700))
+    with psycopg.connect(POSTGRES_DSN, autocommit=True) as conn:
+        conn.execute(
+            f"UPDATE \"{palace.col.table_name}\" SET metadata = metadata - 'last_modified'"
+        )
+    metas = palace.col.get(include=["metadatas"]).metadatas
+    assert metas and not any("last_modified" in m for m in metas)
+    before = _stored(palace, did)
+    again = palace.add(size=1600)
+    if edit:
+        assert again.get("reason") == "already_exists" and _stored(palace, did) == before
+    else:
+        assert again["success"] is True and again.get("reason") != "already_exists"
+        assert palace.rows(did) == chunks(4) and palace.text(did) == WORDS
+
+
+def test_the_kg_delete_hook_hears_only_of_rows_that_went_on_postgres(stale_tail_palace):
+    """A row the condition spared keeps its graph node; ids alone still go to the hook as given."""
+    col = stale_tail_palace.col
+    did = stale_tail_palace.add(size=800)["drawer_id"]
+    ids = [f"{did}_chunk_{i:06d}" for i in range(3)]
+    col.update(ids=ids[:1], metadatas=[{"last_modified": "2030-01-01T00:00:00"}])
+    then = col.get(ids=ids[1:2], include=["metadatas"]).metadatas[0]["last_modified"]
+    told = []
+    col.set_kg_deletethrough(lambda drawer_ids: told.append(sorted(drawer_ids)))
+    try:
+        col.delete(ids=ids, where={"last_modified": then})
+        col.delete(where={"last_modified": "2030-01-01T00:00:00"})
+        col.delete(ids=["never_stored"])
+        col.delete(ids=["never_stored"], where={"last_modified": then})
+    finally:
+        col.set_kg_deletethrough(None)
+    assert told == [ids[1:], ids[:1], ["never_stored"]]
