@@ -1,4 +1,4 @@
-"""CI's test-postgres job really runs tests/test_kg_gateway_runner_live.py (Flow 2657190f; Oracle Low 1 on #813).
+"""CI's test-postgres job really runs tests/test_kg_gateway_runner_live.py (Flow 2657190f; review finding Low 1 on #813).
 
 Those tests want a database with no palace tables and no graph, and skip on any other. The job's other files make
 both, in the same database, so the live file must come first there, and a skip in that job must be a failure.
@@ -37,7 +37,7 @@ def test_the_job_requires_the_live_tests_to_run():
 
 def test_a_used_database_fails_when_required_and_skips_otherwise(monkeypatch):
     # Catch both outcomes and then name the one expected: a skip escaping a raises(fail) block would
-    # report this whole row as skipped, not failed (nebula, mp#861 r1).
+    # report this whole row as skipped, not failed (mp#861 r1).
     outcomes = (pytest.fail.Exception, pytest.skip.Exception)
     monkeypatch.setenv(live.REQUIRE_ENV, "1")
     with pytest.raises(outcomes, match="graph=True") as required:
