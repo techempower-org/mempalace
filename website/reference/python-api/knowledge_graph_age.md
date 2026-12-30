@@ -43,7 +43,12 @@ Args:
         extension is installed (CREATE EXTENSION succeeds). The
         ``apache/age:release_PG16_1.6.0`` image we deploy on the
         homelab already has the .so files baked in; bare-metal
-        Postgres requires source-build of AGE first.
+        Postgres requires source-build of AGE first. On AGE 1.6 every
+        edge write scans both endpoint label tables, so the KG
+        write-through slows with the graph; AGE 1.8
+        (``apache/age:release_PG18_1.8.0``) is the first release that
+        looks the endpoints up by index, given the ``id`` btrees
+        :meth:`_ensure_vertex_id_indexes` installs (mempalace#607).
 
 #### `close`
 

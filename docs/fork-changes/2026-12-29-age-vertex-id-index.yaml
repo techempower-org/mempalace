@@ -1,0 +1,30 @@
+seq: 274
+id: age-vertex-id-index
+date: '2026-12-29'
+bucket: Fixed
+commit: HEAD
+area: PostgreSQL
+summary: KG setup adds a btree on id to each AGE vertex label, the index AGE 1.8 finds edge endpoints by
+body: |
+  For each edge it writes, AGE checks that both endpoint vertices exist. AGE
+  1.6 and 1.7 scan the whole Drawer and Entity tables to do it, about 130 ms
+  an edge on a 1.5M-drawer graph. AGE 1.8 (apache/age#2351) looks the
+  endpoints up by a plain btree on the label table's id column, but only
+  when the table has one. A label created on AGE 1.7 or older has none,
+  including a graph carried to 1.8 by dump and restore. KnowledgeGraphAGE
+  setup and the end of backfill_age now install idx_<label>_id on Drawer,
+  Entity, Wing and Room:
+  - a label whose table does not exist yet is skipped;
+  - a table that already has a valid plain btree on id, such as AGE 1.8's
+    own "<Label>_pkey", gets nothing;
+  - a table a writer holds is skipped after the 2 s lock timeout.
+  AGE 1.8 is still the real fix, because AGE 1.6 never uses the index.
+  docs/operators/2026-12-29-age-vertex-id-indexes.md has the numbers. It
+  also says to build the indexes CONCURRENTLY before deploying on a large
+  graph.
+tests: tests/test_knowledge_graph_age.py
+files:
+- mempalace/knowledge_graph_age.py
+- mempalace/backfill_age.py
+- docs/operators/2026-12-29-age-vertex-id-indexes.md
+- docs/BACKENDS.md

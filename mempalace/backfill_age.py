@@ -423,6 +423,12 @@ def backfill(
         # Index creation is best-effort hardening, never a reason to fail a
         # completed backfill — the rows are already written and correct.
         logger.warning("backfill: edge-endpoint index creation failed", exc_info=True)
+    # The vertex labels a fresh graph first gets during this run have no id
+    # btree yet: the setup that opened kg ran before they existed (mempalace#607).
+    try:
+        kg._ensure_vertex_id_indexes()
+    except Exception:
+        logger.warning("backfill: vertex id index creation failed", exc_info=True)
 
     counters["finished_at"] = time.time()
     counters["wall_clock_s"] = round(counters["finished_at"] - counters["started_at"], 1)

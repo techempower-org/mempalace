@@ -237,7 +237,12 @@ class KnowledgeGraphAGE:
                 extension is installed (CREATE EXTENSION succeeds). The
                 ``apache/age:release_PG16_1.6.0`` image we deploy on the
                 homelab already has the .so files baked in; bare-metal
-                Postgres requires source-build of AGE first.
+                Postgres requires source-build of AGE first. On AGE 1.6 every
+                edge write scans both endpoint label tables, so the KG
+                write-through slows with the graph; AGE 1.8
+                (``apache/age:release_PG18_1.8.0``) is the first release that
+                looks the endpoints up by index, given the ``id`` btrees
+                :meth:`_ensure_vertex_id_indexes` installs (mempalace#607).
         """
         self._dsn = dsn
         self._conn = None
@@ -400,6 +405,81 @@ class KnowledgeGraphAGE:
                 cur.execute("SELECT create_graph(%s)", (self.GRAPH_NAME,))
         self._conn.commit()
         self._ensure_drawer_unique_index()
+        self._ensure_vertex_id_indexes()
+
+    # Vertex labels whose ``id`` AGE looks up for both ends of every edge it creates (``entity_exists()``). Since
+    # AGE 1.8 (apache/age#2351) that lookup uses a plain btree on the label table's ``id`` column when the table
+    # has one, and scans the whole table when it has none. AGE 1.8 makes ``"<Label>_pkey"`` for a label it
+    # creates; a label created on AGE 1.7 or older (and carried to 1.8 by dump and restore) has no index on
+    # ``id`` at all: Postgres does not copy the parent ``_ag_label_vertex_pkey`` to the label's table
+    # (mempalace#607). AGE 1.6 scans either way, so the index pays off only from 1.8.
+    _VERTEX_ID_LABELS: tuple[str, ...] = ("Drawer", "Entity", "Wing", "Room")
+
+    # Any valid plain btree whose one key column is ``id``: AGE's own ``"<Label>_pkey"`` counts, so a graph made
+    # on AGE 1.8 gets no second index. An expression index (``drawer_id_unique`` is on ``properties->>'id'``) or a
+    # partial one does not: the lookup is on the graphid column itself.
+    _PLAIN_ID_BTREE_SQL = (
+        "SELECT 1 FROM pg_index i"
+        " JOIN pg_class ic ON ic.oid = i.indexrelid"
+        " JOIN pg_am am ON am.oid = ic.relam"
+        " JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]"
+        " WHERE i.indrelid = %s::regclass AND am.amname = 'btree' AND i.indnatts = 1"
+        " AND a.attname = 'id' AND i.indexprs IS NULL AND i.indpred IS NULL AND i.indisvalid"
+    )
+
+    def _ensure_vertex_id_indexes(self) -> None:
+        """Install a plain btree on ``id`` on each vertex label's table that has none (mempalace#607).
+
+        Idempotent and cheap once installed: a label whose table does not exist yet (no vertex of it written) is
+        skipped, and a table that already has such an index, AGE 1.8's ``"<Label>_pkey"`` included, gets nothing.
+        Each label commits on its own. Like :meth:`_ensure_drawer_unique_index` it never queues behind a writer:
+        a table held past the lock timeout is skipped, logged at info, and the next setup tries again.
+
+        The build itself takes a SHARE lock for as long as it runs, which blocks writes to that label meanwhile.
+        On a large graph, build the index first with ``CREATE INDEX CONCURRENTLY`` under the same name
+        (``idx_<label>_id``); the setup then finds it and does nothing.
+        """
+        graph = self.GRAPH_NAME
+        for label in self._VERTEX_ID_LABELS:
+            try:
+                with self._conn.cursor() as cur:
+                    self._vertex_id_index_step(cur, graph, label)
+            except Exception as exc:  # noqa: BLE001 - only a lock timeout is swallowed
+                if getattr(exc, "sqlstate", None) != _LOCK_NOT_AVAILABLE:
+                    raise
+                self._conn.rollback()
+                logger.info(
+                    "%s id index not installed: the %s table is busy (%s); the next KG setup retries",
+                    label,
+                    label,
+                    exc,
+                )
+                continue
+            self._conn.commit()
+
+    @classmethod
+    def _vertex_id_index_step(cls, cur, graph: str, label: str) -> None:
+        table = f'"{graph}"."{label}"'
+        cur.execute("SELECT to_regclass(%s)", (table,))
+        if cur.fetchone()[0] is None:
+            return
+        cur.execute(cls._PLAIN_ID_BTREE_SQL, (table,))
+        if cur.fetchone() is not None:
+            return
+        index = f"idx_{label.lower()}_id"
+        cur.execute(f"SET LOCAL lock_timeout = '{_INDEX_LOCK_TIMEOUT}'")
+        cur.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table} USING btree (id)")
+        cur.execute(cls._PLAIN_ID_BTREE_SQL, (table,))
+        if cur.fetchone() is None:
+            # IF NOT EXISTS kept an index of that name that is not a valid plain btree on id (an interrupted
+            # CREATE INDEX CONCURRENTLY leaves one invalid). Say so; dropping it is the operator's call.
+            logger.warning(
+                "%s.%s still has no usable btree on id: an index named %s exists but is not one; "
+                "drop it and rerun KG setup",
+                graph,
+                label,
+                index,
+            )
 
     def _ensure_drawer_unique_index(self) -> None:
         """Install the Drawer.id unique index if the table exists and is dedup'd.
