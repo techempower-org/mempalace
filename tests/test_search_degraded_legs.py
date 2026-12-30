@@ -265,3 +265,30 @@ def test_memory_error_opening_the_closets_propagates(palace_path, seeded_collect
     monkeypatch.setattr(searcher, "get_closets_collection", _oom)
     with pytest.raises(MemoryError):
         search_memories("JWT authentication", palace_path)
+
+
+def test_memory_error_in_the_enrichments_neighbor_fetch_propagates():
+    """The leg's own handler for a failed fetch must not hide it from the leg runner (CodeRabbit on #870)."""
+
+    class _Oom:
+        def get(self, **_k):
+            raise MemoryError
+
+    hits = [{"matched_via": "drawer+closet", "_source_file_full": "auth.py", "text": "t"}]
+    with pytest.raises(MemoryError):
+        searcher._enrich_closet_hits(hits, _Oom(), "JWT")
+
+
+def test_memory_error_in_the_rerank_scorer_propagates(palace_path, seeded_collection, monkeypatch):
+    """The same for the reranker, whose handler returns the fused order for any other scorer failure."""
+    import mempalace.cross_encoder_rerank as cer
+
+    def _oom(_pairs):
+        raise MemoryError
+
+    monkeypatch.setattr(
+        searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 5}
+    )
+    monkeypatch.setattr(cer, "get_scorer", lambda _model: _oom)
+    with pytest.raises(MemoryError):
+        search_memories("JWT authentication", palace_path)
