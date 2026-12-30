@@ -1,7 +1,8 @@
 """What redact() must leave readable: shapes from a sample of drawers a refile would have changed (row d703f066).
 
 Each negative is a synthetic copy of one false positive: the identifier, measure or name it held, with a PIN word
-in reach where the original had one. The positive control is the one real secret of that sample. The PIN rule's own
+in reach where the original had one. The positive control is a synthetic password in the shape of that
+sample's one real secret. The PIN rule's own
 positives stay in tests/test_redact.py.
 """
 
@@ -82,7 +83,7 @@ def test_a_digest_path_name_or_quote_that_is_no_credential_stays(text, keep):
     assert keep in redact(text)
 
 
-def test_the_real_password_in_the_same_sample_is_still_redacted():
+def test_a_password_shaped_like_the_samples_secret_is_still_redacted():
     out = redact("portal needs its own fax line. OBi admin password: hUntErGrEeN\n")
     assert "hUntErGrEeN" not in out
     assert "[redacted" in out
@@ -148,6 +149,7 @@ def test_a_key_shape_beside_the_kept_names_is_still_taken(text, gone):
         ("password Crane-Sudden-Velvet7-Orbit", "Crane-Sudden-Velvet7-Orbit"),
         # a camelCase stem right after a credential word is a value, not a name
         ("password: LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3"),
+        ("login saved LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3"),
     ],
 )
 def test_a_passphrase_joined_like_a_name_is_still_taken(text, gone):
@@ -170,6 +172,15 @@ def test_a_passphrase_joined_like_a_name_is_still_taken(text, gone):
         ("PIN 4821 s", "4821"),
         ("voicemail PIN 4821 h", "4821"),
         ("PIN 48:21", "48"),
+        ("the PIN, 4821 s later", "4821"),
+        # a time unit glued to digits is no measure
+        ("PIN reset; code 4821s sent", "4821"),
+        # "PIN" in capitals is a PIN word before any word, the PIN on the next line
+        ("PIN the door code\n4821", "4821"),
+        # "Pin" before a word that is no verb object, the PIN on the next line
+        ("Enter your Pin to access voicemail.\n4821", "4821"),
+        # an 8-digit part that is no date
+        ("PIN for acct-48214821-box", "48214821"),
     ],
 )
 def test_a_pin_in_a_kept_shape_after_a_pin_word_is_still_taken(text, gone):
@@ -180,11 +191,36 @@ RANDHEX = "3b9e71c4a08f52d6e1b7c39a4f06d82e5c1a97b3d40e6f28a5c7b19e3d02f64a"
 
 
 @pytest.mark.parametrize(
-    "key", ["pin_sha256", "vm_pin_md5", "acct_sha256", "card.sha1", "routing-digest"]
+    "key",
+    [
+        "pin_sha256",
+        "vm_pin_md5",
+        "acct_sha256",
+        "card.sha1",
+        "routing-digest",
+        "voicemailPin_md5",
+        "cardCvv_sha1",
+        "passcode_sha1",
+    ],
 )
 def test_a_digest_of_a_guessable_secret_is_the_secret(key):
     assert RANDHEX not in redact(f'"{key}": "{RANDHEX}"')
 
 
-def test_a_digest_key_that_only_contains_such_a_word_keeps_its_hex():
-    assert RANDHEX in redact(f'"spinner_sha256": "{RANDHEX}"')
+@pytest.mark.parametrize("key", ["spinner_sha256", "spinnerPinned_md5"])
+def test_a_digest_key_that_only_contains_such_a_word_keeps_its_hex(key):
+    assert RANDHEX in redact(f'"{key}": "{RANDHEX}"')
+
+
+# Known limits, kept on purpose: a change here is a visible choice.
+@pytest.mark.parametrize(
+    "text, keep",
+    [
+        # "Pin" as a verb before "the", the digits on the next line
+        ("Pin the code below to the fridge:\n4821", "4821"),
+        # an 8-digit date inside a dashed id
+        ("PIN for acct-20261230-box", "20261230"),
+    ],
+)
+def test_known_limits_stay_kept(text, keep):
+    assert keep in redact(text)
