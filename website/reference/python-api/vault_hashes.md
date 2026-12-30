@@ -42,7 +42,9 @@ The list's mtime is when the build that wrote it began to fetch, so an item revi
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
 seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
-token-shaped string) of 6+ characters, trimmed and as is, is written
+token-shaped string; less a hidden field, a labelled note value or a note token that the vault also holds as an
+identifier: a login's username or URI, an identity's username, e-mail, phone or company, a text field labelled as
+an id) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``&lt;config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word, or all digits and shorter than 9 (``context_only``), is
 written ``c &lt;hex>``, matched only after a credential cue. The same build first writes ``&lt;config dir>/vault-hash-prefixes`` (0600): a keyed hash of each

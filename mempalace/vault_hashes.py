@@ -38,7 +38,9 @@ The list's mtime is when the build that wrote it began to fetch, so an item revi
 Every secret field of every vault item (a login's password, its earlier passwords in ``passwordHistory`` and its TOTP
 seed, every hidden custom field (less one the item declares "palace-public"; the same for a login item's UUID password) and every text field under a secret label, a card's number and code, an identity's
 SSN, passport and licence numbers, and in an item's notes each "label: value" line under a secret label and each
-token-shaped string) of 6+ characters, trimmed and as is, is written
+token-shaped string; less a hidden field, a labelled note value or a note token that the vault also holds as an
+identifier: a login's username or URI, an identity's username, e-mail, phone or company, a text field labelled as
+an id) of 6+ characters, trimmed and as is, is written
 as ``vault_hash(key, value)`` (HMAC-SHA256, 16 bytes) to ``<config dir>/vault-hashes`` (0600) under a v2 header; a
 login password or hidden field that is an ordinary word, or all digits and shorter than 9 (``context_only``), is
 written ``c <hex>``, matched only after a credential cue. The same build first writes ``<config dir>/vault-hash-prefixes`` (0600): a keyed hash of each
@@ -245,6 +247,64 @@ def _dead_item(name: Any) -> bool:
 _LOGIN_ITEM_TYPE = 1  # Bitwarden item type 1 = login
 
 
+# Values the vault holds as identifiers (Sen 2026-12-30, Flow 09f9f934): a trace of the list's transcript matches
+# found no password or token shape. Beyond fixture echoes, it found an app's client id that one item stores as its
+# login username, and the organisation's employer identification number, a public identifier. Each was listed because
+# the same string also sat in a hidden field or a note. The list holds secret fields only, so a hidden custom field, a
+# note's labelled value or a note token equal (trimmed) to a value any item, retired ones included, holds in an
+# identifier place is left out. The identifier places are a login's username and URIs; an identity's username,
+# e-mail, phone and company; and a plain text custom field whose label ends naming an identifier. A login password,
+# its history, a TOTP seed, a card or identity number and a secret-labelled text field are listed whatever they equal.
+# Nothing is promoted: a context-only value stays context-only.
+_IDENTIFIER_LABEL = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:"
+    r"user[^a-z0-9]?(?:name|id)?|login|e[^a-z0-9]?mail|identifier|f?ein|employer[^a-z0-9]?id(?:entification)?(?:[^a-z0-9]?(?:number|no))?"
+    r"|(?:client|app|application|tenant|org|organi[sz]ation|project|customer|merchant|team|workspace|account)?[^a-z0-9]?id"
+    r")[^a-z0-9]*$"
+)
+_IDENTITY_PUBLIC = ("username", "email", "phone", "company")
+
+
+def identifier_label(name: Any) -> bool:
+    """A plain text custom field's label that ends naming an identifier (a username, an e-mail, a client or app id,
+    an EIN), and that names no secret: a secret label always wins."""
+    return (
+        isinstance(name, str)
+        and 0 < len(name) <= _LABEL_MAX
+        and not secret_label(name)
+        and bool(_IDENTIFIER_LABEL.search(name))
+    )
+
+
+def vault_identifiers(items: Iterable[Any]) -> frozenset:
+    """Every value, trimmed, that an item holds in an identifier place (see the block above)."""
+    out = set()
+
+    def take(v: Any) -> None:
+        if isinstance(v, str) and v.strip():
+            out.add(v.strip())
+
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        login = it.get("login")
+        if isinstance(login, dict):
+            take(login.get("username"))
+            uris = login.get("uris")
+            for u in uris if isinstance(uris, list) else []:
+                if isinstance(u, dict):
+                    take(u.get("uri"))
+        ident = it.get("identity")
+        if isinstance(ident, dict):
+            for k in _IDENTITY_PUBLIC:
+                take(ident.get(k))
+        fields = it.get("fields")
+        for f in fields if isinstance(fields, list) else []:
+            if isinstance(f, dict) and f.get("type") == _TEXT_FIELD_TYPE and identifier_label(f.get("name")):
+                take(f.get("value"))
+    return frozenset(out)
+
+
 def _declared_uuid_password(item: dict, password: Any, declared: frozenset) -> bool:
     """A login item's password that is, trimmed, a whole UUID listed in the item's palace-public field."""
     if type(item.get("type")) is not int or item["type"] != _LOGIN_ITEM_TYPE:
@@ -370,12 +430,19 @@ def secret_fields(
     are read once, at the first note. ``any_length``: every value that is not blank, also one too short or too long for
     the list."""
     out: List[Tuple[str, str]] = []
+    items = list(items)
+    identifiers = vault_identifiers(items)
 
     def add(v: Any, kind: str = FREE) -> None:
         if isinstance(v, str):
             for s in {v, v.strip()}:
                 if s.strip() if any_length else _HASH_MIN <= len(s) <= _HASH_MAX:
                     out.append((s, kind))
+
+    def add_free_form(v: Any, kind: str = FREE) -> None:
+        """A hidden field's or a note's value: left out when the vault holds it as an identifier."""
+        if not (isinstance(v, str) and v.strip() in identifiers):
+            add(v, kind)
 
     for it in items:
         if not isinstance(it, dict) or _dead_item(it.get("name")):
@@ -403,7 +470,7 @@ def secret_fields(
                 # A hidden field the owner declares public (an SSID kept next to its PSK) is left out, in both
                 # forms add() would list; nothing else is demoted by a declaration.
                 if not (isinstance(v, str) and v.strip() in declared):
-                    add(v)
+                    add_free_form(v)
             elif f["type"] == _TEXT_FIELD_TYPE and secret_label(f.get("name")):
                 add(f.get("value"))
         notes = it.get("notes")
@@ -412,10 +479,10 @@ def secret_fields(
                 words = dictionary_words()
             labelled, tokens = _note_secrets(notes, words)
             for v in labelled:
-                add(v)
+                add_free_form(v)
             for v in tokens:
                 if v not in declared:
-                    add(v, FIXED)
+                    add_free_form(v, FIXED)
         card = it.get("card") or {}
         if isinstance(card, dict):
             add(card.get("number"), FIXED)

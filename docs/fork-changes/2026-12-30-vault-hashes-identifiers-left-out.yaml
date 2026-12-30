@@ -1,0 +1,26 @@
+seq: 277
+id: vault-hashes-identifiers-left-out
+date: '2026-12-30'
+bucket: Fixed
+commit: HEAD
+area: Security
+summary: vault hash list leaves out a hidden field or note value the vault also holds as an identifier
+body: |
+  Sen 2026-12-30 (Flow 09f9f934): the list holds secret fields only. A trace
+  of its transcript matches found no password or token shape: beyond
+  fixture echoes, an app's client id stored as a login username and the
+  organisation's EIN were listed because the same string also sat in a
+  hidden field or a note. The build now collects every value, trimmed, that
+  any item (retired ones included) holds in an identifier place: a login's
+  username and URIs, an identity's username, e-mail, phone and company, and
+  a plain text custom field whose label ends naming an identifier (a secret
+  label always wins). A hidden custom field, a note's labelled value or a
+  note token equal to one is left out. A login password, its history, a
+  TOTP seed, a card or identity number and a secret-labelled text field are
+  listed whatever they equal; nothing is promoted, so a context-only value
+  stays context-only.
+tests: 'test_vault_hashes_public_values.py'
+files:
+- mempalace/vault_hashes.py
+- tests/test_vault_hashes_public_values.py
+- website/reference/python-api/vault_hashes.md
