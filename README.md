@@ -303,6 +303,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | the project miner opens each file relative to a verified root directory fd | — | [`9d8b3c2`](https://github.com/techempower-org/mempalace/commit/9d8b3c2) |
 | the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run | — | [`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca) |
 | The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity | — | [`e2f4c84`](https://github.com/techempower-org/mempalace/commit/e2f4c84) |
+| `mempalace mined-status`: does the palace hold a complete, current mine of each transcript | — | [`854e64f`](https://github.com/techempower-org/mempalace/commit/854e64f) |
 | `mine --workers N` no longer loses text appended to a file while it is being mined | — | [`183a250`](https://github.com/techempower-org/mempalace/commit/183a250) |
 | The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them | — | [`b0f902e`](https://github.com/techempower-org/mempalace/commit/b0f902e) |
 | adding a drawer's first text again no longer undoes an encoding repair | — | [`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95) |
