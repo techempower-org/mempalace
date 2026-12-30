@@ -36,12 +36,17 @@ def test_the_job_requires_the_live_tests_to_run():
 
 
 def test_a_used_database_fails_when_required_and_skips_otherwise(monkeypatch):
+    # Catch both outcomes and then name the one expected: a skip escaping a raises(fail) block would
+    # report this whole row as skipped, not failed (nebula, mp#861 r1).
+    outcomes = (pytest.fail.Exception, pytest.skip.Exception)
     monkeypatch.setenv(live.REQUIRE_ENV, "1")
-    with pytest.raises(pytest.fail.Exception, match="graph=True"):
+    with pytest.raises(outcomes, match="graph=True") as required:
         live.not_scratch(graph=1, tables=[])
+    assert required.type is pytest.fail.Exception
     monkeypatch.delenv(live.REQUIRE_ENV)
-    with pytest.raises(pytest.skip.Exception, match="graph=True"):
+    with pytest.raises(outcomes, match="graph=True") as optional:
         live.not_scratch(graph=1, tables=[])
+    assert optional.type is pytest.skip.Exception
 
 
 def test_the_job_gives_the_live_tests_a_database():
