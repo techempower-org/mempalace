@@ -18,10 +18,540 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-28]
+
+
+### Added
+
+
+- **A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend** ([`8cba5c5`](https://github.com/techempower-org/mempalace/commit/8cba5c5))
+  tool_diary_write keeps an AAAK-shaped entry verbatim in the aaak_source
+  metadata value, beside the expanded document. That value is the whole entry,
+  so it must be redacted as the document is. The new
+  tests/test_diary_metadata_redaction_postgres.py writes such an entry through
+  tool_diary_write on a postgres collection, with a vault hash list holding a
+  value built at run time, on the one-row path and on the chunked path, and
+  reads every stored row back from the table itself: neither a document nor
+  any metadata value holds the value, and the placeholder is in aaak_source.
+  A control takes the value off the list and sees it stored, so the green
+  comes from the vault-hash pass. Dropping the boundary's metadata redaction,
+  the per-value redaction, or the hash pass each turns it red. It runs in
+  CI's test-postgres job (added to its file list) and wherever
+  TEST_POSTGRES_DSN names a throwaway database; it skips elsewhere.
+
+
+### Fixed
+
+
+- **The postgres source manifest records no row for a path the write boundary rewrites** ([`734771d`](https://github.com/techempower-org/mempalace/commit/734771d))
+  The convos miner's source manifest (`<table>_source_manifest`, postgres
+  only) is a side table that takes no write through the redacting boundary,
+  so it stored a session path exactly as given, where the same path in a
+  drawer's metadata is stored in its rewritten form (a vault-listed value or
+  a PIN cue in a directory name). `PostgresCollection.manifest_put` now
+  records no row for a path the boundary rewrites, and clears one an earlier
+  write left. Keying the row by the rewritten form instead would let two paths
+  that rewrite alike share one row, so one could be taken as mined; with no
+  row the next mine checks the file's drawers, as a mine without a manifest
+  does on every backend.
+
+  Tests: `tests/test_mine_redaction_postgres.py` runs `mempalace mine` as the
+  palace daemon's child does (`--mode convos` on one session file and on its
+  directory, `--mode projects`), with a vault hash list holding a value built
+  at run time in the transcript text and on the source path, then reads every
+  row of every table in a database of its own: none holds the value. A
+  control with the value off the list sees it stored. A plain path keeps its
+  manifest row; a second mine of the same session keeps every drawer as it
+  was. The file joins the test-postgres job's list in ci.yml.
+
+
+- **a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement** ([`52697e4`](https://github.com/techempower-org/mempalace/commit/52697e4))
+  psycopg's QueryCanceled (a statement_timeout or a cancel, SQLSTATE 57014)
+  and LockNotAvailable (a lock_timeout, 55P03) subclass OperationalError,
+  the class a dead socket raises too. Both reconnect paths took them for a
+  dead connection. The drawers backend dropped a healthy connection and
+  ran the statement that had just timed out a second time on a fresh one.
+  The AGE knowledge graph did the same to its cypher, so each KG statement
+  timeout cost two. They are now told apart by SQLSTATE: a cancelled
+  statement raises on the same connection (the KG rolls back first), and
+  a dead socket still reconnects once.
+
+  *Tests:* tests/test_postgres_reconnect.py, tests/test_kg_age_reconnect.py
+  *Files:* `mempalace/backends/postgres.py`, `mempalace/knowledge_graph_age.py`
+
+
+## [2026-12-27]
+
+
+### Changed
+
+
+- **the project miner opens each file relative to a verified root directory fd** ([`9d8b3c2`](https://github.com/techempower-org/mempalace/commit/9d8b3c2))
+  `miner._read_text_no_follow` opens the mine root once as a directory, then
+  each directory below it from its parent's fd with `O_NOFOLLOW |
+  O_DIRECTORY`, then the file from the last one with `O_NOFOLLOW`, as
+  before. Every name on the path must be a plain directory or file under
+  the root when it is opened; otherwise the file is not read, as a file
+  that is itself a link already was not.
+
+  Nothing the scan finds changes: `scan_project` walks without following
+  links and skips a file that is one. A root named through a link still
+  reads its files, and a path given under the root as named or as resolved
+  is found under either. Where `open` takes no `dir_fd` (Windows) the file
+  is opened by its path, as before.
+
+  Tests: `tests/test_read_relative_to_root_fd.py`. Two fakes of `os.open` in
+  `tests/test_non_regular_file_guards.py` now also see the open by name
+  relative to a directory fd, and let the directory opens through.
+
+  The parallel prepare path relies on #839, which reads each file through
+  this same reader; a mine case at one and two workers holds both paths to it.
+
+
+### Fixed
+
+
+- **the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run** ([`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca))
+  The vault hash list was rebuilt on a 3 h timer only, so a secret added or
+  changed between two builds was stored raw until the next one (2026-12-16:
+  7 tokens in 5 drawers). `python -m mempalace.vault_hashes refresh` syncs
+  the vault CLI and compares each item's revisionDate, stored in the clear
+  in the CLI's local copy, with the list's time. It builds when an item is
+  newer, when the dates cannot be read, or when the list is over 3 h old.
+  Otherwise it decrypts and writes nothing.
+
+  A list's mtime is now the time its build began to fetch, so an edit made
+  while a build runs counts as newer. Two drop-ins
+  (`deploy/systemd/mempalace-vault-hashes.{service,timer}.d/zz-refresh.conf`)
+  run `refresh` every 10 min. Existing installs change only once they are
+  copied in.
+
+  Limits:
+
+  - `redact()` itself never asks the vault, so a write made between an edit
+    and the next refresh (about 11 min plus the CLI calls) can still hold the
+    new value raw.
+
+  *Tests:* tests/test_vault_hashes_revision_refresh.py
+  *Files:* `mempalace/vault_hashes.py`, `deploy/systemd/mempalace-vault-hashes.service`, `deploy/systemd/mempalace-vault-hashes.service.d/zz-refresh.conf`, `deploy/systemd/mempalace-vault-hashes.timer.d/zz-refresh.conf`
+
+
+- **`mine --workers N` no longer loses text appended to a file while it is being mined** ([`183a250`](https://github.com/techempower-org/mempalace/commit/183a250))
+  Flow 500f0d7a. The parallel mine read a file and took its mtime only after
+  chunking it. Text appended in between was stored under the newer mtime
+  without being read, so the next mine took the file as unchanged and never
+  filed it. The mtime now comes from the open file itself, before the read, as
+  the serial mine (#22) and the conversation miner (#734, #805) already do.
+
+  Both halves use one reader now, so the parallel mine no longer follows a link
+  put in a file's place after the scan, and it skips a named pipe or a file
+  over the size cap as the serial mine does.
+
+  *Tests:* tests/test_parallel_mine_read_mtime.py (10; 5 fail before the change, all with 2 workers; the serial cases are the control)
+  *Files:* `mempalace/miner.py`, `tests/test_parallel_mine_read_mtime.py`
+
+
+- **adding a drawer's first text again no longer undoes an encoding repair** ([`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95))
+  `scripts/mempalace_repair_encoding.py --apply` rewrote damaged rows but
+  left their `last_modified` alone. `add_drawer` reads that time to tell a
+  changed row from an old copy of the text being added. When a split drawer
+  had a chunk missing, or rows of two layouts, a repaired chunk whose text
+  also stands elsewhere in the drawer passed for an old copy, and adding
+  the first text again wrote the damaged text back over it.
+
+  The repair now sets `last_modified` on every row it changes. The row's
+  other metadata stays, and so do rows it does not change. The backup now
+  holds each row's own `last_modified`, and `--restore-backup` puts it back
+  with the text, so a restored drawer counts as unchanged again.
+
+  Limits:
+
+  - A program outside mempalace that changes a row and sets no
+    `last_modified` is still told by its text alone, so in such a drawer its
+    change can be written over.
+  - Run `--apply` with writers paused, or run it again after: an add that
+    read the rows before the repair writes its own layout over the repaired
+    rows.
+  - Rows repaired by an `--apply` before this change carry no such time, so
+    adding the text again to a drawer with a missing chunk can still
+    overwrite them. A backup from before it restores the text alone.
+
+  *Tests:* tests/mcp/test_add_drawer_stale_tail.py, tests/test_encoding_repair.py
+  *Files:* `mempalace/encoding_repair.py`
+
+
+- **a metadata key that names a credential is told in any casing** ([`975c413`](https://github.com/techempower-org/mempalace/commit/975c413))
+  Flow d183a707, a follow-up to #835. A metadata key that names a credential
+  gets no hex exemption, but `author_id`, `tokenizer_sha256` and
+  `secretary_id` only start like one and keep it. That was told apart in two
+  fixed casings, so a key whose capitals end inside a word went wrong both
+  ways: a 64-hex value under `AUTHORization_id` was stored as written, and a
+  digest under `AUTHOr_id`, `TOKENIzer_sha256` or `SECRETAry_id` was redacted.
+
+  The words are now read in any case. Only a capital after a lower-case letter
+  starts a new word, so `secretArn_id` and `authOrigin_id` still name a
+  credential. The words are also told by more of their letters: `secretarn_id`,
+  `TOKENISSUED_HASH` and `AUTHORIGIN_ID` are no longer taken for "secretary",
+  "tokenise" and "author", and their hex values are redacted. So are those
+  under `AUTHOrIZATION_id`, `TOKENIsActive_id` and `SECRETAriaLabel_id`, and
+  under any key with a new word inside the exempt one, such as `AUTHoR_id`.
+
+  Limits: a compound whose second word has no capital of its own reads as the
+  exempt word it starts like. `TOKENISACTIVE_ID` and `secretarialabel_id` keep
+  a hex value, as before, and so now do odd casings such as `TOKENIsactive_id`.
+  An exempt word cut by a capital, `tokenIZER_id` or `tokenizAtion_id`, is
+  redacted.
+
+  *Tests:* test_redact_credential_id_keys.py (52 test items red first)
+  *Files:* `mempalace/redact.py`, `tests/test_redact_credential_id_keys.py`
+
+
+- **adding the same text again in fewer rows no longer leaves the old layout's last rows behind** ([`543a52b`](https://github.com/techempower-org/mempalace/commit/543a52b))
+  A drawer's id comes from its text, not from how the text was split. The
+  same text added again after `chunk_size` grew, or after a new redaction
+  rule shortened it, was written in fewer rows over the first old ones.
+  The rest stayed: `get_drawer` returned the text with an old tail after
+  it, a new rule's secret stayed readable in that tail, and the next
+  replay answered `already_exists`.
+
+  `add_drawer` now deletes those rows once the new ones have been read
+  back, as `update_drawer` already did, and a replay is `already_exists`
+  only when no row lies past the layout. A tail left by an earlier
+  version goes the next time that text is added.
+
+  A drawer that `update_drawer` changed keeps the id of its first text.
+  Adding that text again used to overwrite part of an edit; it now leaves
+  the drawer alone and answers `already_exists`, as it already did for a
+  one-row drawer. An edit is told by the `last_modified` it sets, or by its
+  text when a writer set none.
+
+  A delete that failed left the old rows beside the drawer's one new row, and
+  the next add answered `already_exists` when the first of them was gone or
+  when the text was split at the size in force. That add now deletes them and
+  keeps the one row, unless a row was edited since.
+
+  The delete takes only rows that still carry the time the add read, so rows
+  a second writer stored in between are kept on Postgres, Chroma and
+  sqlite_exact. `delete(ids=, where=)` on sqlite_exact used to ignore `where`;
+  now both must hold. On Postgres the graph hook is told only of the rows that
+  delete took.
+
+  Limits:
+
+  - An update that lands between the add's first read and its write is
+    overwritten: the write has no such condition.
+  - pgvector, Qdrant and Milvus read the matching ids and then delete by id, so
+    a row stored between those two calls is still deleted.
+  - A new redaction rule that keeps the row count leaves the old unredacted
+    rows in place, since the add still answers `already_exists`.
+  - An old layout also stays when the drawer was changed since (new tags are
+    enough), or when a secret redacted in it held a blank.
+
+  *Tests:* tests/mcp/test_add_drawer_stale_tail.py, tests/test_backends_postgres.py, tests/test_sqlite_exact_backend.py
+  *Files:* `mempalace/backends/postgres.py`, `mempalace/backends/sqlite_exact.py`, `mempalace/mcp_server/tools_write.py`
+
+
+- **a hex credential under a metadata key like webhook_id or api_key_id is redacted** ([`fd2875f`](https://github.com/techempower-org/mempalace/commit/fd2875f))
+  Flow 5a8f7157. A whole-hex metadata value under a key that ends like a
+  digest or an id skips the hex shape, because a content hash is needed for
+  dedup. `webhook_id` and `api_key_id` end that way too, so a 64-hex webhook
+  id, a bearer credential, was stored as written.
+
+  The exemption no longer applies to a key that names a credential (webhook,
+  secret, token, password, passphrase, credential, bearer, api, private or
+  access key, auth), at any depth. Inside such a key an id loses it at any
+  depth too (`{"webhooks": {"living_room": {"id": ...}}}`); a digest loses it
+  only directly inside, so `{"webhook": {"event": {"content_hash": ...}}}` is
+  kept. `author_id`, `tokenizer_sha256` and `secretary_id` only start like a
+  credential and keep it; `authOrigin_id`, `tokenIssued_hash` and
+  `secretArn_id` do not.
+
+  A digest under such a key (`secret_hash`, `token_sha256`) is redacted too:
+  an unkeyed hash of a short secret can be guessed offline.
+
+  Unchanged: a 40-hex value is read as a git sha under any key, a hex value
+  under 32 characters has no shape, and generated ids under a top-level `id`,
+  `ids` or `drawer_id` are kept. `pin_hash`, `session_key_id` and
+  `hmac_key_id` are kept: those words are too broad to count as credentials.
+  Rows already stored are not rewritten.
+
+  *Tests:* test_redact_credential_id_keys.py (156 of 188 fail on main)
+  *Files:* `mempalace/redact.py`, `tests/test_redact_credential_id_keys.py`
+
+
+- **webhook ids inside JSON are redacted at any depth up to the caps; the text beside them is kept** ([`70e4c5f`](https://github.com/techempower-org/mempalace/commit/70e4c5f))
+  The webhook text rules (#692) read a JSON value only as far as its first
+  bracket, quote or escape, so an id in a list, an object or JSON stored in a
+  string stayed. A line, or a whole document, that parses as JSON is now
+  walked, and every key, string and number under a webhook key is replaced:
+
+  - in JSON inside a string, up to 4 levels deep, also when the label is
+    spelled with `\u` escapes that are themselves escaped;
+  - beside a byte array, whose placeholder would break the JSON: the walk runs
+    before the passes that write placeholders.
+
+  Only the id itself is replaced; the text beside it stays byte-identical,
+  whitespace and escapes too. An earlier form of this change wrote the whole
+  line back with its escapes spelled out and then ran every pass a second
+  time. That second round is gone.
+
+  Not caught: a credential pattern, configured or built-in, does not match a
+  secret that a JSON escape splits. `ghp_\u0041b1C2...` (a GitHub key) and,
+  with `acme_[0-9]{8}` configured, `acme_\u00312345678` stay as written,
+  beside a webhook id or not, as on main. The earlier form caught them beside
+  a webhook id. Two rules still apply: a piece of the secret long enough for
+  the token rule is redacted, and the PIN rule reads escaped letters.
+
+  Text that is not valid JSON, is longer than 4,194,304 characters or nests
+  past 64 levels goes through the text rules as before.
+
+  *Tests:* test_redact.py (23 test items red first)
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`, `website/reference/python-api/redact.md`
+
+
+- **a token-shaped run of few distinct characters is redacted unless it reads as a mask; a 64-hex key needs only 3** ([`035f6f1`](https://github.com/techempower-org/mempalace/commit/035f6f1))
+  A shape run with fewer than 8 distinct characters was always left as a
+  mask, so a key a person types as a head and a repeated unit stayed in
+  clear. It is now redacted from 5 distinct characters up, unless one
+  character makes half of it. A short prefix (`ab-`) is judged by the
+  text after it.
+
+  At exactly 64 hex characters, a WPA/WPA2 raw key's form, only a run of
+  1 or 2 distinct characters is left (`f` x 64, `ab` x 32): a repeated
+  short unit is still a key a person may choose. Cost: a zero-heavy
+  64-hex value, such as a padded address, is redacted too.
+
+  *Tests:* test_redact.py (test_784_*, test_619_*)
+  *Files:* `mempalace/redact.py`
+
+
+## [2026-12-26]
+
+
+### Fixed
+
+
+- **vault hash list skips RETIRED-/REVOKED- items and a login's UUID password declared public** ([`dbc4d2d`](https://github.com/techempower-org/mempalace/commit/dbc4d2d))
+  Two rulings of Sen (2026-12-26). (1) An item whose name starts with
+  "RETIRED-" or "REVOKED-" (case-insensitive, after leading whitespace)
+  holds a dead value, not a leak: it contributes no values, whatever field
+  holds them. The prefix must start the name ("Retiredness notes" and
+  "api RETIRED-x" list as before). (2) Flow e22be5bf: "palace-public" also
+  covers a login password, but only on a login item (type 1) whose password,
+  trimmed, is a whole 8-4-4-4-12 hex UUID listed in that item's plain text
+  palace-public field (an id stored as a password). Every other login
+  password stays listed, as do the same UUID in the password history or the
+  TOTP, and a declaration made in a hidden field declares nothing.
+
+  *Tests:* test_vault_hashes_retired.py (red first: 5 of 12) and test_vault_hashes_declared_uuid.py (red first: 4 of 22); 15 of 15 mutants red
+  *Files:* `mempalace/vault_hashes.py`, `tests/test_vault_hashes_retired.py`, `tests/test_vault_hashes_declared_uuid.py`
+
+
+- **The plugin hooks.json declares SessionEnd once; a test refuses any duplicate key** ([`a1e489c`](https://github.com/techempower-org/mempalace/commit/a1e489c))
+  `.claude-plugin/hooks/hooks.json` declared the same `SessionEnd` block three
+  times. JSON keeps only the last duplicate key, so two copies were dead text
+  that an edit could make disagree with the one that loads. A test now parses
+  the file with a duplicate-key check. (The backfill_age DSN half of this PR
+  landed separately in #724.)
+
+  *Tests:* 1 (tests/test_claude_plugin_hook_config.py)
+  *Files:* `.claude-plugin/hooks/hooks.json`, `tests/test_claude_plugin_hook_config.py`
+
+
+- **a listed vault value of 6-9 characters glued to a word by "-" is redacted** ([`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136))
+  Flow da26f153 (c), row 04f8aa07. A city account number (8 digits) sat in
+  135 drawer runs as "license-<value>". The hash pass cut "license-<value>"
+  as one `[A-Za-z0-9_-]` token, and the prefix probe reaches only values of
+  10+ characters, so the listed value never matched. The pass now cuts each
+  write a fourth way, runs of letters, digits and `_` (`_HASH_ALNUM`), so a
+  listed value of 6+ characters between "-" marks is looked up on its own.
+  `_` still joins: an identifier holding a value (`<value>_suffix`,
+  `acct_<value>`) is left, as before. The list builder keeps its three cuts
+  (its note tokens are unchanged). Cost: one more regex pass per view; its
+  tokens are mostly the third cut's and are looked up once per call.
+
+  *Tests:* test_redact_vault_short_glued.py (red first at f1b25e78: 7 of 18); test_redact_vault_hashes.py's min-length equivalence covers the new cut
+  *Files:* `mempalace/redact.py`, `tests/test_redact_vault_short_glued.py`, `tests/test_redact_vault_hashes.py`
+
+
+## [2026-12-25]
+
+
+### Fixed
+
+
+- **escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder** ([`683546e`](https://github.com/techempower-org/mempalace/commit/683546e))
+  Split from #812 (Flow 2b8610af: the gap is on main). In a raw JSONL line the
+  prose PIN pass (redact-pin-every-digit) reads only an escape of a decimal
+  digit as its character; any other "\uXXXX" escape is held whole, so a PIN
+  word or an account label with an escaped letter ("\u0050IN: 4821",
+  "Account \u004Eo. 123456") was not found and its PIN and account stayed.
+  The pass now reads each line twice and takes every span either reading
+  takes. The first reading is #812's, unchanged. The second, only for a line
+  holding a `\u` escape, reads every eligible Unicode escape (`\uXXXX` or a
+  surrogate pair) as the character it spells (one that would change how the
+  line reads, a quote, backslash, control character or lone surrogate, stays
+  held; `\/` and the other JSON escapes are not decoded), so the label is found and its numbers are
+  taken; it reads the line as the plain text it spells, a decoded letter
+  costing a window what a letter does. So the pass takes everything #812's
+  takes, by construction (xreview r1-r3 on #818 found decoded escapes that
+  made an identifier, used up a window and hid a PIN word glued to a decoded
+  letter; each is taken by the first reading). The second reading makes no
+  held span from decoded escapes: a "[" is read as a plain character, at the
+  same position, when the span from it through the first "]" after it holds
+  a decoded character, so no placeholder whose brackets or letters came from
+  escapes holds a PIN ("\u005bredacted code 4821\u005d", "[\u0072edacted
+  code 4821]"), an outer "[" reaching the same "]" changes too
+  ("\u005bredacted x \u005bredacted code 4821]", xreview r6 on #812), and a
+  placeholder written as itself is still held, its digits kept; a token
+  holding a decoded character is no identifier, nor is a drawer reference
+  whose prefix holds one ("drawer_a_b\u005f4821abcdefab"). Bound: a PIN word
+  found only by the second reading (an escaped letter in it) has the window
+  plain text would give it, so decoded letters between it and its PIN count
+  as letters. Every control character stays held as its escape (C0, DEL and
+  C1, "\u0080" through "\u009f"), as in #812's view (xreview r4 on #818).
+  The drawer prefixes and the tokens each walk the decoded positions with
+  one cursor (xreview r4 on #818). Each reading costs what #812's pass
+  costs, n log n at worst: the first reading's bracket scan runs two binary
+  searches over the decoded positions per opening bracket that reaches a
+  closing one, as #812's does (xreview r5 on #818); a line with an escape is
+  read twice.
+
+  *Tests:* test_redact.py (red first at
+  *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
 ## [2026-12-24]
 
 
 ### Fixed
+
+
+- **a PIN word takes every digit group on both sides of it, through the next paragraph** ([`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51))
+  The prose PIN pass (redact-pin-prose) is changed to a single model, after
+  two cross-model reviews kept finding the same secret in new layouts (an
+  account number before a paragraph break, a PIN read out digit by digit
+  before its label, one digit per table cell, line, backtick or bullet,
+  space-padded cells). A PIN word now takes what lies on both sides of it:
+  back to the start of its paragraph, and through its paragraph and the
+  next. Each side reads at most 160 characters of content (whitespace,
+  Unicode spaces and line or paragraph separators included, table punctuation, the characters a separator is
+  made of, digits, placeholders up to a 63-character vault label, and JSON
+  escapes in a raw JSONL line cost nothing, the same on both sides). Inside those windows every digit group is replaced, a single
+  digit included, so no layout between the digits matters. An account
+  number, a run of 5+ digits after an account, customer or client label
+  ("Account number:", "(Customer No.)", "Client ID") or before "is your
+  account number", is replaced only within 200 characters of content of a
+  PIN word, counted as the windows count content (whitespace free); alone
+  it is an order or bill number and stays. A "\uXXXX" escape of anything
+  but a decimal digit is held whole: never replaced, never cut into, and one step between an
+  account label and its number; an escaped backslash before it ("\\u4821")
+  makes it a backslash and text, whose digits are taken (parity decides, in
+  both walks and the account label). A PIN word or an account label starts a
+  word right after a JSON escape ("\u201cPIN: 4821", "\u" and four hex
+  digits), never right after a literal backslash's letters ("\\u201cPIN",
+  "a\\nPIN"); after a hex digit ("\\u2014PIN") it does, which takes more. The
+  reverse form ("4821 is your PIN") is also taken across a blank line, as the
+  explicit matcher before this change took it. Sync never prunes a drawer
+  whose stored source_file holds a redaction placeholder: the write boundary
+  redacts that path, so its absence on disk proves nothing, and the drawer is
+  kept and reported as unresolved. Digits are read as digits however they
+  are written: a fullwidth or other decimal digit, and in a raw JSONL line a
+  digit escape ("\u0034", "\uFF14"), which is replaced whole. In a JSONL
+  line (one that starts with "{" and ends with "}"), a take outside every
+  JSON string is a number: the whole number is replaced by a quoted
+  placeholder, so the line still parses. A digit group inside an identifier
+  (the hex hash of a drawer reference, `drawer_<wing>_<room>_<hex>`; or a hex
+  token of 16+ characters whose digits and letters alternate as a hash's do,
+  3+ groups of each: a commit sha, a content hash) is part of it and stays, so an AAAK closet line's drawer reference and a hash near a PIN
+  word are not cut into pieces; a run that reaches into one is cut back to the
+  part outside it. A drawer reference is protected from "drawer_" through its
+  hash, so a digit in its wing or room ("drawer_diary_v2_<hash>", the diary
+  ids) stays. Tokens are read with every escape the pass holds as a
+  boundary, so its characters never join the token after it (an escaped
+  digit is read as its digit and does: a PIN glued through one into a
+  hash-like token is kept, the bound below), and a PIN glued into a
+  token whose letters are not hex, or into hex text that is no hash
+  ("4821abcdefab2"), is taken. Bound: a PIN glued into a 16+ character hex
+  token that alternates as a hash does ("4821a1b2c3d4e5f6") is kept as an
+  identifier. A PIN word or an account label inside a
+  placeholder is part of it; a placeholder's 80-character label bound is
+  counted as written, so a label of escaped digits the pass reads shorter is
+  no placeholder when it is too long as written, as on main. The pass is its own fixed point: every check
+  reads the same before and after a group becomes a placeholder. Bound in
+  the safe direction: numbers in the paragraph after the PIN's go too
+  ("Rent is 1500."), and a short number beside a PIN word ("solder PIN 13 to
+  the header"); the paragraph after that, and a single digit outside every
+  window, stay. Near-linear: the forward windows are one walk and each
+  backward window stops at the previous PIN word; locating held spans and
+  identifiers adds O(n log n) bisects, and an account pairs through one
+  walk per PIN word, kept for every account after it, so a run of free
+  characters is walked once, not once per account (CI on e36a517c: 4000
+  accounts after 100,000 spaces took 58 s); in a JSONL line each number is
+  widened once, however many takes it holds (xreview r3 on #812).
+
+  *Tests:* test_redact.py (every finding of
+  *Files:* `mempalace/redact.py`, `mempalace/sync.py`, `tests/test_redact.py`, `tests/test_sync.py`
+
+
+- **each drawer keeps the sha256 of its source path; mining reaches only that file's rows** ([`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e))
+  The write boundary redacts metadata, source_file included, so a path whose
+  name holds a PIN cue ("PIN 1234 notes.md") is stored rewritten. Every
+  operation that then selected by the path as the miner knows it missed those
+  rows: a failed mine left its first batches searchable, file_already_mined
+  never saw the file as mined (it was mined again every run), a re-mine kept
+  a shrunk file's obsolete tail, and the collision guard refused a re-mine of
+  the file (row c06dd30a; CodeRabbit on #812). Two paths can share one stored
+  form ("PIN 1234 notes.md" and "PIN 5678 notes.md"), so a stored form is no
+  identity (xreview r1-r2 on #815). One model (Sen 02:41): the write boundary
+  stores source_key = sha256 of the path as the miner knew it on every
+  drawer with a source_file (mempalace.ids.source_key), before redaction, and
+  redaction keeps a 64-hex source_key verbatim. A row's key comes from an
+  enclosing write that sent the row down as it arrives, same key and stored
+  path, when that write is on the same store (a backend's add calling its own
+  upsert) or on the collection wrapping it (EmbeddingCollection names its
+  backend as its write delegate; its write calling the backend's sees the
+  path already redacted); a write to any other store inherits nothing. The
+  store's key comes first: an upsert or update reads it for every row naming
+  a source_file whose owner no enclosing write has read, whatever path the
+  write gives it (a row's id comes from its file's path; an update, upsert or
+  rename_wing of rows read back carries their redacted path). An add reads
+  none, since no backend's add replaces a held row by itself (Chroma ignores
+  the id, postgres does nothing on conflict, sqlite_exact refuses it;
+  pgvector's and qdrant's add call their own upsert, which reads). Then the
+  enclosing write's key, then the row's own source_file. A row naming no
+  source_file gets no key: an update merges into the stored row and keeps
+  its key; an upsert on a replacing backend drops the path and the key
+  together, as main drops the path. The key a caller puts in its metadata is
+  always dropped, and a write whose metadatas do not line up with its ids
+  fails (xreview r3-r5 on #815).
+  The rebuild purge and the failed-mine cleanup of the sequential mine delete
+  where source_key is the file's key, then the rows under the literal path
+  with no key, by id, as main deletes them, every read first, so a failed
+  read deletes nothing; the postgres rebuild deletes the source's ids the
+  fresh chunks do not reuse, found the same two ways. The parallel mine path
+  has no failed-mine cleanup, on main as here (row 4edd1f72).
+  file_already_mined reads by literal source_key, then the literal path for
+  rows with no key; the project miner's prefetch shortcut reads by the stored
+  path and counts a row only when its key is the path's, or it has none,
+  so a file stored under a redacted form falls back to file_already_mined.
+  A row with no key under a path holding a redaction placeholder was written
+  before keys, and any file whose path redacts to it could own it, a file
+  literally named so included, and a legacy row read back and written again
+  under that path gets no key from it: no purge deletes it and no mined check counts
+  it; it is counted and logged by key prefix, never deleted by guess (xreview
+  r5 on #815). A keyless row under a plain path goes with that path, as main. The failed-mine
+  compensation first deletes the ids that run created (those absent before
+  their batch). The collision guard compares source_file in its stored form
+  (the drawer id is a hash of the real path, so two files never meet there).
+  Postgres indexes source_key. The stored-key read before a write finds nothing in a
+  collection not created yet (a new palace's first write on qdrant or pgvector). A
+  source adapter's unchanged-item check compares against the boundary's form, key
+  included, so an unchanged item is still not re-embedded. The 12 quarantined drawers
+  re-mine from #812's output.
+
+  *Tests:* test_redacted_source_path.py (36 tests — the stored path differs; every drawer stores the key of its path, the write boundary keys from the path it is given and a nested write keeps it, redaction keeps a source_key and only that; a failed mine removes the drawers it wrote, keeps a row stored before its batch, deletes by id when the path delete fails; a mined file is seen as mined by its own key; neither a read, a delete nor a rebuild by one path reaches another with the same stored form, nor a file named as another's stored form; a shrunk file, also in a redacted wing, loses its tail; an update, upsert, rename_wing or forged key keeps a row's owner; an unrelated write inside an outer write, the same id written to another store, or another store sent the enclosing write's very key and stored path, is keyed from its own path or keeps its own owner, while a write calling its own upsert passes the key down; an add over a held row (an add calling its own upsert) and an update naming no source keep the row's owner; metadatas that do not line up with ids fail the write; legacy keyless rows under a placeholder path survive a file named as that path and do not make it mined, also after an update or upsert of their read-back metadata; a partial update through a merging self upsert keeps the key; a later write with another plain path keeps a stored row's owner; the prefetch shortcut counts no other file's rows; a failed purge read deletes nothing; a failed re-mine leaves no mixed rows; a row without chunk_index goes with its source; legacy keyless rows under a redacted form are counted, never deleted; keyless rows under the literal path go on a re-mine as main; postgres indexes the key). test_miner.py, test_miner_single_file.py, test_mine_file_errors.py — the fakes that keyed a failing purge on a source_file delete key on the file's source_key. test_wing_split_metadata_merge.py, test_embeddinggemma2_repair.py expect the key on rows naming a source_file.
+  *Files:* `mempalace/backends/base.py`, `mempalace/backends/embedding_wrapper.py`, `mempalace/backends/judged.py`, `mempalace/backends/postgres.py`, `mempalace/collision_scan.py`, `mempalace/ids.py`, `mempalace/miner.py`, `mempalace/palace/mined.py`, `mempalace/redact.py`, `mempalace/sources/context.py`, `tests/test_embeddinggemma2_repair.py`, `tests/test_mine_file_errors.py`, `tests/test_miner.py`, `tests/test_miner_single_file.py`, `tests/test_redacted_source_path.py`, `tests/test_wing_split_metadata_merge.py`
 
 
 - **a PIN written in prose, and an account number beside it, are redacted** ([`cf0a6fb`](https://github.com/techempower-org/mempalace/commit/cf0a6fb))
@@ -64,6 +594,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **Every search path sanitizes the query and says what it changed** ([`c1b09fb`](https://github.com/techempower-org/mempalace/commit/c1b09fb))
+  Only the MCP `mempalace_search` tool ran `sanitize_query`. CLI
+  `mempalace search` (daemon and local routes), the Hermes search tool,
+  Hermes prefetch and Layer 3 (`MemoryStack.search`, `Layer3.search`,
+  `Layer3.search_raw`) searched the raw text, so a system prompt pasted
+  ahead of the question was searched as a whole. They now search the
+  cleaned query.
+
+  A changed query is reported: on stderr by the CLI and by `search_raw`,
+  in the text by Layer 3 `search` and Hermes prefetch, and as
+  `query_sanitized` plus `sanitizer` by the MCP and Hermes tools, errors
+  included. The report adds `truncated` (part of the query's content was
+  dropped) and `replaced_lone_surrogates`. Edge whitespace is trimmed
+  from every query and is not reported. When the daemon's own pass
+  changes the CLI's cleaned query again, the CLI names the query the
+  daemon searched on stderr.
+
+  A cleaned query can now be short enough to forward to a local hub, so
+  a CLI search that asks for JSON output, filters by `--tag` or sets
+  `--limit` apart from `--results` stays on the direct path: the hub
+  hand-off renders text only, sends no tags and sizes the result by
+  `--results`.
+
+  Ports the sanitizer parts of upstream 8dd706ab and 96169415.
+
+  *Tests:* test_layers_sanitized_search.py; new cases in test_query_sanitizer.py, test_cli.py, test_hermes_integration.py, test_hub_forward.py and mcp/test_search.py
+  *Files:* `mempalace/query_sanitizer.py`, `mempalace/cli/cmd_query.py`, `mempalace/cli/_hub.py`, `mempalace/integrations/hermes/__init__.py`, `mempalace/layers.py`, `mempalace/mcp_server/tools_read.py`
 
 
 - **sync refuses a missing or database-less palace with exit 2, like purge, prune and mined** ([`7b8d0c0`](https://github.com/techempower-org/mempalace/commit/7b8d0c0))
@@ -143,6 +702,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
+- **a phase-reporting mine dumps every thread's stack to `<phase file>.stack` on SIGUSR1** ([`fbc8d22`](https://github.com/techempower-org/mempalace/commit/fbc8d22))
+  The 11 h 26 m wait in #548 left no stack: `strace` lost the race and
+  `py-spy` was not in the daemon venv. The phase file (#564) says which
+  phase a mine is in, not what it is blocked on.
+
+  With `MEMPALACE_MINE_PHASE_FILE` set, the first phase report now arms
+  `faulthandler` on SIGUSR1, writing all thread stacks to
+  `<phase file>.stack`, and the phase record names it (`stack_file`,
+  `stack_signal`). `kill -USR1 <pid>` then dumps the stack; the handler runs
+  from C, so it works while the main thread is blocked in a socket read and
+  needs no ptrace permission. The stack file is created fresh for each mine,
+  and only in a directory that belongs to the miner's user and that nobody
+  else can write to. Where it cannot be armed (no SIGUSR1, another kind of
+  directory, open failed) the phase report still lands without the two
+  fields, and SIGUSR1 keeps its default action, which ends the mine: signal
+  only a mine whose record names `stack_file`. A forked child shares the
+  stack file, so signal the `pid` in the record, and only while that pid is
+  still this mine. `stack_file` is an absolute path, and a count passed to
+  `report` never replaces a field of the record. Unset, nothing changes.
+  The daemon side that sends the signal is palace-daemon's.
+
+  *Tests:* 15 new cases in test_mine_phase (the record is complete with and without a stack file; SIGUSR1 writes a stack naming the running test into the named file, and later reports neither truncate it nor stop naming it by path; the dump holds every thread; an existing entry at the stack name, a pipe too, gives way to a fresh private file; a directory that is not the miner's own is not armed; a bare file name works)
+  *Files:* `mempalace/mine_phase.py`, `tests/test_mine_phase.py`
+
+
 - **Verbatim always gets a mechanism, a property test that every mined drawer is a span of its source** ([`e0a49a7`](https://github.com/techempower-org/mempalace/commit/e0a49a7))
   CLAUDE.md's first design principle, Verbatim always, said "Mechanism: none
   yet". tests/test_verbatim_always.py now checks it for the project miner and
@@ -177,6 +761,96 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **The hybrid strategy's graph arms run in production (vector seeds and drawer-prefixed graph sources)** ([`61bfdec`](https://github.com/techempower-org/mempalace/commit/61bfdec))
+  Issue 768. The hybrid merger seeded AGE expansion with h.get("id"),
+  but vector hits carry the parent-resolved drawer_id and no id, so
+  vector-seeded expansion never ran. Vector hits now keep the stored row
+  id (a chunk's own id, the graph's node id) as the internal
+  `_stored_drawer_id`, stripped before results are returned, and the seeds
+  come from it. The triple worker writes a RELATION's source as
+  "drawer:<stored id>": seeds now match that form as well as a plain id,
+  and both expansions (seeded and query NER) return plain drawer ids, so
+  the drawer fetch (WHERE id = ANY) finds the rows. Before, the
+  prefixed ids matched no row and both graph arms added nothing. The
+  live palace was sampled read-only on 2026-12-20: every sampled source
+  was `drawer:drawer_...`. Now that these arms add rows, a graph row also
+  obeys the caller's `source_file` filter, as the keyword arm's rows do,
+  and seed ids, and the entity names read back for the second query, are
+  checked before the graph clause is built.
+
+  *Tests:* 12 cases (test_hybrid_graph_seeds.py), 8 red before their fix, 4 pins
+  *Files:* `mempalace/searcher/query.py`, `mempalace/searcher/candidates.py`, `mempalace/searcher/sqlite_bm25.py`, `tests/test_hybrid_graph_seeds.py`
+
+
+- **`--mode auto` tries hybrid when bm25-fast filled the limit but found nothing curated** ([`50b4370`](https://github.com/techempower-org/mempalace/commit/50b4370))
+  `--mode auto` picked its route on hit count alone: when bm25-fast
+  returned at least `--limit` hits it was served as-is, even when its deep
+  fetch held no curated (`file`/`memory`) hit. Measured on wing `2g`, the
+  query `cmhs inbound parameter handler binary` had no curated hit within
+  depth 30 on bm25-fast and curated hits at ranks 14, 15, 24, 25 and 30
+  on hybrid.
+
+  Now a full fast list with `curated_first_rank: null` also tries hybrid,
+  and hybrid is returned (labelled "hybrid (auto-fallback from
+  bm25-fast)") only when it found a curated hit. Otherwise the fast list
+  stands; a hybrid error keeps it and adds a "hybrid fallback unavailable"
+  warning. Whichever list is returned, on a short fast list too, carries
+  the other call's warnings after its own, each once. A degraded hybrid
+  answer is named that way, since the daemon puts its reason in
+  `warnings`. `--mode fast` never reaches this path.
+
+  Cost: the fast list is already a complete answer there, so the try is
+  one hybrid call at depth 30 under a 0.75 s wall-clock deadline, also
+  sent to the daemon as `budget_ms` (a lower `--budget-ms` wins). When it
+  runs out, the fast list is printed with a warning. So such a search takes
+  up to 0.75 s longer than before, and on a wing where hybrid is slower
+  than that (6.2 s was measured on `2g`, for two calls) the curated
+  document is still not found by default. That is the trade for
+  `palace-pre-mutation-query.sh`, which runs the auto route under a 2 s
+  limit. `PALACE_AUTO_CURATED_TIMEOUT` sets the seconds; 0 turns the try
+  off.
+
+  *Tests:* test_auto_curated_deadline.py; 3 new cases in test_cli_daemon.py (TestCmdSearchAutoFallback)
+  *Files:* `mempalace/cli/cmd_sync.py`, `tests/test_auto_curated_deadline.py`, `tests/test_cli_daemon.py`
+
+
+- **The batched KG write-through commits once its open transaction is 5 s old** ([`5c8a325`](https://github.com/techempower-org/mempalace/commit/5c8a325))
+  The batched MENTIONS write-through committed once per write-through call.
+  On the production graph one KG transaction stayed open 3-4 minutes
+  (familiar, 2026-09-28), and its lock on the Drawer table queued the
+  CREATE UNIQUE INDEX of a new KG connection and timed out the daemon's
+  kg_stats. Slices of at most 100 drawers (#644) and one UNWIND per drawer
+  (#581) shortened that, but the bound was still drawers times per-drawer
+  cost, which a loaded host stretches.
+  The hook now also commits as soon as its open transaction is 5 s old
+  (max_transaction_seconds): a fast slice still costs one commit (the #491
+  win), a slow one a commit every 5 s, and a statement error's rollback loses
+  at most that window's edges instead of the slice's.
+  Not changed: the mine lock is still held while the write-through runs, so
+  total mine time is the same; the setup-time index lock_timeout is #657.
+
+  *Tests:* 3 new cases (test_kg_writethrough_batch.py)
+  *Files:* `mempalace/kg_writethrough.py`, `tests/test_kg_writethrough_batch.py`
+
+
+- **The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source** ([`3262584`](https://github.com/techempower-org/mempalace/commit/3262584))
+  Drawers filed live (file_conversation_exchange, add_drawer, diary
+  writes) share a source_file and are each chunk 0. The union merger keys
+  a candidate on the resolved drawer id, full path and chunk index (fork
+  PR 731, upstream 83cb12ac), but the hybrid merger's graph arm and RRF
+  fusion still keyed on (source_file_full, chunk_index): a second live
+  drawer of one source was dropped from the graph arm and fused into the
+  first by RRF. The three sites now share one key, `_candidate_drawer_key`.
+  The graph arm reads the stored chunk row, so it resolves the parent id
+  the vector arm reports (_result_drawer_id) and its hits carry it as
+  drawer_id, as vector hits do; a chunk the vector arm already surfaced
+  is still not re-added, nor is a chunk a hit surfaced without a drawer
+  id: its path blocks the graph row, as on the union arm.
+
+  *Tests:* 9 cases (test_hybrid_graph_dedup.py), 4 red before the fix and 1 red against the shared key alone
+  *Files:* `mempalace/searcher/ranking.py`, `mempalace/searcher/candidates.py`, `mempalace/searcher/sqlite_bm25.py`, `tests/test_hybrid_graph_dedup.py`
 
 
 - **a key literal under source_file, source_path or an id is redacted unless the value is a path, and a conflicting quote tail never hides the next named byte array** ([`d156de0`](https://github.com/techempower-org/mempalace/commit/d156de0))
@@ -433,6 +1107,64 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 
+- **The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity** ([`e2f4c84`](https://github.com/techempower-org/mempalace/commit/e2f4c84))
+  A transcript retention job may compress a fully mined session file and
+  delete the original. The convo miner and mine_sessions now read
+  <session>.jsonl.zst in its place: source_file is recorded as the .jsonl
+  path and source_mtime as the mtime of the file read, which the zstd tool
+  copies from the original. Moving a mined transcript to .zst is therefore
+  not a re-mine, and a .zst mined from scratch gives the drawers its .jsonl
+  gives (ids, text, metadata). A writer that does not keep the mtime costs
+  one pass that refreshes the recorded mtime; drawer ids are positional, so
+  nothing is duplicated. A .zst beside its live .jsonl is not scanned.
+  Every mtime read of a source (the skip test, the in-lock recheck, the
+  sentinel, filing) and sync's presence check go to the file that holds the
+  transcript now, so sync does not prune a compressed transcript's drawers
+  as missing. A .zst that cannot be read in full (a truncated or corrupt
+  stream, bytes after the last frame, output past the streaming bound, or no
+  zstandard package) raises CompressedSourceError, which is not an OSError:
+  the file is reported, the mine ends with its failed-files error, and the
+  file is never recorded as mined. The python zstandard readers return a
+  truncated frame's bytes without an error, so the reader checks every
+  frame's end itself. zstandard is a new optional extra, mempalace[zstd].
+
+  *Tests:* 13 functions (test_convo_zst.py), 15 perturbations red
+  *Files:* `mempalace/compressed_source.py`, `mempalace/convo_miner.py`, `mempalace/normalize.py`, `mempalace/palace/mined.py`, `mempalace/sync.py`, `pyproject.toml`
+
+
+- **`mempalace mined-status`: does the palace hold a complete, current mine of each transcript** ([`854e64f`](https://github.com/techempower-org/mempalace/commit/854e64f))
+  A read-only verb for a transcript retention job, which may compress or
+  delete a share copy of a session only once the palace has fully mined it.
+  For each session file named (or found under a named directory) it reports
+  the session id, the share path, the palace's copy and one of current,
+  stale, never or unverified. current is the convo miner's own skip test on
+  the palace's copy: a complete pass at the current normalize and chunker
+  versions whose recorded mtime matches the copy's within 1 ms. With
+  --share-root, each path is a copy on a share laid out
+  HOST/PROJECT/SESSION.jsonl (or .jsonl.zst, compared decompressed); it maps
+  to PROJECTS_ROOT/PROJECT/SESSION.jsonl (default ~/.claude/projects), else
+  to a SESSION.jsonl found exactly once under it, and reads current only
+  when the palace's copy is current and the share copy's bytes are a prefix
+  of it, so a line appended on the share after the mine reads stale. stale
+  means the miner would mine the copy again or the share copy differs.
+  never means no ledger row (the reason says when other drawers name the
+  file) or no palace copy. unverified means the answer could not be proven:
+  the ledger or its source manifest could not be read, a file or directory
+  cannot be read, two palace copies share the name, the palace's copy
+  changed during the check, or the daemon route, whose mempalace_mined
+  reports only the newest mtime per source and so can prove never and stale
+  but not current; a malformed answer, or one that lists fewer sources than
+  a wing holds, proves neither, so every file reads unverified then. A file
+  whose path the write boundary stores rewritten is found by its source_key,
+  as the miner finds it. prefetch_mined_set gains three optional arguments
+  for this, all off for the miner: seen, strict and by_key. Exit 0
+  when every file is current, 1 when any is stale or never, 2 when any is
+  unverified, the palace cannot be opened, or on a usage error.
+
+  *Tests:* 52 functions (test_cli_mined_status.py) and a mined-status row in the palace exit-code table
+  *Files:* `mempalace/palace/mined.py`, `mempalace/cli/cmd_query.py`, `mempalace/cli/parser.py`
+
+
 - **A calibrator fit script, an operator guide, and one fitted reference calibrator shipped as opt-in data (no default)** ([`8e2a330`](https://github.com/techempower-org/mempalace/commit/8e2a330))
   The confidence-calibration plumbing (#167) had no way to produce a
   calibrator. `scripts/fit_calibrator.py` runs a probe set against a
@@ -472,6 +1204,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* 8 cases (TestDesign and a whitespace case in test_auto_query_signals.py, TestDesignRouting in test_auto_query_router.py, a design-vs-fast-route case in test_auto_query_quality.py)
   *Files:* `mempalace/auto_query/__init__.py`, `mempalace/auto_query/signals.py`, `mempalace/auto_query/router.py`, `mempalace/auto_query/formatter.py`, `tests/test_auto_query_signals.py`, `tests/test_auto_query_router.py`, `tests/test_auto_query_quality.py`, `mempalace/auto_query/runner.py`
+
+
+### Changed
+
+
+- **CI: the dispatch-only Windows and macOS jobs no longer fail the Tests run** ([`39854ad`](https://github.com/techempower-org/mempalace/commit/39854ad))
+  `test-windows` and `test-macos` run only on a manual dispatch, so the merge
+  gate never reads them, but a dispatch on a PR branch painted the head red
+  for platform failures unrelated to the change: on Windows 13 test
+  failures (POSIX path assumptions, a non-UTF-8 read, a file lock), on macOS
+  psycopg tracebacks because the `[postgres]` extra is not installed there. Both jobs
+  are now `continue-on-error`; their failing steps stay red in the jobs' own
+  logs, and the workflow comment says to drop the flag once a job passes.
+
+  *Tests:* none (workflow change; test_version_consistency.py still reads ci.yml)
+  *Files:* `.github/workflows/ci.yml`
 
 
 ### Fixed
@@ -744,6 +1492,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 
+- **short all-digit vault values are context-only; typed metadata skips the vault-hash pass** ([`41e097a`](https://github.com/techempower-org/mempalace/commit/41e097a))
+  A 6-digit vault value equalled the microsecond fraction of drawer timestamps,
+  so the vault-hash pass turned filed_at and last_modified values into
+  "...T08:15:06.[redacted vault listed]", which is no longer a timestamp.
+  - vault_hashes: a login password or hidden field of 6 to 8 ASCII digits (a
+    shorter value is never listed) is listed context-only ("c <hex>"), taken in
+    document text only right after a credential cue, and in metadata anywhere
+    under a credential-named key.
+    Below 9 digits an exact match with an unrelated digit run (a timestamp's
+    fraction, a date, a count) is too likely over a whole palace. Card numbers,
+    identity numbers, TOTP seeds and note tokens keep their kind at any length.
+  - redact: a top-level metadata value that is wholly an ISO 8601 date-time
+    (every field in range, under any key that does not name a credential, since
+    credential keys are judged before the typed-value rule) or a content_hash
+    list of sha256 digests skips only the vault-hash pass; every other pass
+    still runs on it. A value with anything more than that shape goes through every pass. The
+    content_hash exemption is by key as well as by shape: a listed 64-hex
+    value under content_hash is kept (a system-written digest field). So is
+    one under source_key, which was kept whole before this change. Under any
+    other key it is redacted.
+  - A metadata key that names a credential (password, pin, secret, token and
+    also passcode, pinCode, otp, totp, cvv, pins, passwords, mypin,
+    authorization, bearer) cues its whole
+    value, at any depth. The key is judged in linear time at any length.
+  - A short digit password in document text is taken after the cues main's
+    strong hash took it by: "sshpass -p", "curl -u user:", "login user /", "the
+    pin was:", "the password for X is", a separator after the cue word ("->",
+    "=>", "-", "|", "(") and "unlock/door/access code"; and before one: "echo
+    value | sudo -S", also with options and their arguments before the -S. The
+    labels otp, totp, passcode and passwords cue a value in text too. Not
+    taken, named: a value with no cue at all, and a value glued to its flag
+    ("sshpass -pVALUE").
+  - collision_scan: a file whose path was stored redacted under the earlier list
+    is mined again after a rebuild, not refused as another file. The row's
+    source_key decides; a row without one must fit the path around its
+    placeholders.
+
+  *Tests:* 31 new test functions in test_redact_vault_hashes.py, among them test_a_short_digit_password_is_listed_context_only, test_a_value_that_only_looks_typed_still_goes_through_the_pass, test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted and test_a_credential_key_is_judged_before_the_typed_value_rule; 4 in test_collision_scan.py for rows a collection returns unasked or with no metadata
+  *Files:* `mempalace/collision_scan.py`, `mempalace/redact.py`, `mempalace/vault_hashes.py`, `tests/test_collision_scan.py`, `tests/test_redact_vault_hashes.py`, `website/reference/python-api/redact.md`, `website/reference/python-api/vault_hashes.md`
+
+
 - **backfill-age: an interrupt raised while reading the error still gives the fallback line** ([`3882d06`](https://github.com/techempower-org/mempalace/commit/3882d06))
   Follow-up to backfill-age-failure-line-hardening, with no change in
   behaviour. The failure-line formatter catches BaseException, so a
@@ -785,6 +1574,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Added
+
+
+- **opt-in KG extraction through a gateway, with hard spend caps, pacing, a kill switch and exclusions** ([`404445d`](https://github.com/techempower-org/mempalace/commit/404445d))
+  mempalace-kg-gateway (mempalace/kg_gateway_runner.py) drains the
+  extraction queue through a gateway model instead of a local one. It claims
+  only rows queued at or after a configured cutoff, newest first. Each drawer
+  gets one call with the write-through prompt, its predicate rule closed to
+  the 39 canonical relations. Triples go through the local worker's write
+  path and carry a new optional edge property, extractor, which is omitted by
+  default, so the local worker's Cypher is unchanged. Before every call,
+  retries included, the runner checks a kill-switch file, a deadline, a total
+  cap and a day cap, then a pacer (at most 50 starts in any 60 s, at most 2
+  in flight; both are ceilings). Right before the send the kill switch, the
+  deadline, the pacer (confirmed sends only) and the day are checked again: a
+  call admitted before local midnight and confirmed after it is admitted
+  again, against the new day's cap. A call counts on the day it is
+  confirmed: its request's connection setup may cross midnight, so at most
+  CONCURRENCY calls can land on the gateway's next day booked on the day
+  before (the day cap paces; the total cap and the key budget are the money
+  limits). Each call's worst case (prompt bytes as
+  tokens plus max_tokens out) is reserved in a SQLite ledger before the call
+  is sent and settled from the response's usage. A timeout, a 5xx, or missing or
+  incomplete usage keeps the reservation, so the caps hold with calls in flight and
+  across restarts. A parse failure is retried once, then the drawer is
+  skipped and counted, with nothing written. Each attempt's edges and the
+  queue row's completion (conditional on the claim) commit in one
+  transaction, so an attempt's edges never commit without its completion
+  (a later re-mine can clear the completion while the edges stay). A failed
+  triple write (a database error) rolls the attempt back and never completes
+  the row: it is held for the claim lease, then claimed again; the third
+  failed attempt completes it as gw:write_failed, not remembered, so a
+  re-queue extracts again. A value the literal check refuses is dropped and
+  counted. A claim lost during the writes rolls them back. A committed rollback
+  marks the ledger before its graph delete and a runner refuses to start
+  until the ledger clear has finished.
+  Exclusions:
+  skip wings, a secret judgement, private source paths, secret-pattern hits
+  and text that redaction changes. These drawers are never sent; the
+  exclusions run again on the row right before each send, the parse retry
+  included, and a drawer whose text changed meanwhile is not sent. The key
+  comes only from a private file; logs carry fingerprints and counts. Ships
+  with a disabled user unit, an example env, --check/--status for a daily
+  check, and --rollback-edges (counts only unless --commit) to remove exactly
+  the tagged edges. All limits are required config. Output follows
+  docs/specs/kg-triple-extraction.md, which this change updates (open
+  questions 1, 3 and 4): canonical mapping must be on, only the 39 canonical
+  relations are written (a predicate mapping to other is dropped and
+  counted), and a re-queued drawer whose text is unchanged is skipped without
+  a call.
+  The retry count rides on the queue row. A commit whose outcome is unknown
+  is read back and settled, and the runner claims nothing until it is; a
+  restart needs no record of it (unless a re-mine re-queued it meanwhile,
+  the row is done with its edges or unfinished with none from that
+  attempt).
+  A rollback commit is database-wide: it takes the extractor tag's advisory
+  lock exclusive (every runner holds it shared), re-queues the drawers it
+  emptied as gw:rolled_back (never skipped as unchanged) and records its time
+  per tag, which a runner with another state dir reads at start to forget its
+  records. A runner whose lock connection alone is lost is fenced in the
+  database: each completing transaction (an extraction, or an unchanged-text
+  skip) takes the tag's lock shared for itself and checks the rollback time
+  it read at start, so after a rollback it was not stopped for it writes
+  nothing and exits 3. A committed rollback reports the edges it deleted, not
+  the drawers. A call billed above its reservation stops the runner (exit 3)
+  through one latch shared by the workers, checked before every admission
+  and send, so no call (a parse retry included) goes out after it, and
+  it decides the exit even beside another worker's cap stop or a failed
+  release (every row's release is tried), an interrupt after it, an
+  unwritable stop record or a failing close. A tag's
+  rollback time only moves forward, so the fence never mistakes a new
+  rollback for the one a runner read. A stop the unit must not restart
+  after replaces a restartable one on the latch, and every stop is latched
+  before its ledger settle. The runner claims, and counts as pending, only
+  rows with no error or one of its own (gw:), so the local worker's retry
+  (which moves queued_at to now) never makes a backlog row claimable.
+
+  *Tests:* 215 (test_kg_gateway_runner.py 210, test_kg_gateway_runner_live.py 5)
+  *Files:* `mempalace/kg_gateway_runner.py`, `mempalace/kg_triple_worker.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `deploy/systemd/mempalace-kg-gateway.service`, `deploy/systemd/kg-gateway.env.example`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `pyproject.toml`
 
 
 - **--json on every CLI verb; text-only verbs answer it with one JSON envelope** ([`476dd45`](https://github.com/techempower-org/mempalace/commit/476dd45))
@@ -861,6 +1728,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* 48 cases in 19 functions (test_backfill_age_dsn.py; 5 run a child interpreter end to end, 2 run the real driver against a closed loopback port)
   *Files:* `mempalace/backfill_age.py`, `tests/test_backfill_age_dsn.py`
+
+
+### Performance
+
+
+- **the hallway recompute writes only changed pairs; an unchanged wing writes 0 rows** ([`623f8dc`](https://github.com/techempower-org/mempalace/commit/623f8dc))
+  compute_hallways_for_wing runs after every mine that files a drawer, and
+  PostgresHallwayStore.replace_wing deleted the wing and re-inserted every
+  pair. The largest wing measured holds about 342K pairs, so a mine that
+  changed nothing rewrote 342K rows and their index entries. replace_wing
+  now reads the wing's stored rows, compares each with the new record
+  column by column, and writes only the
+  difference in the same single transaction: new pairs are inserted,
+  changed pairs are updated and keep their stored created_at, vanished
+  pairs are deleted by id, identical pairs are not written. A
+  transaction-scoped advisory lock on the wing serializes two recomputes of
+  one wing. An empty record list still clears the wing. When the store
+  opens the connection, the stored rows stream through a server-side
+  cursor, so the client holds the new records plus the difference, never
+  the stored rows; a caller's connection uses a plain cursor, and its rows
+  may be tuples or dicts (dict_row). Other wings are not written, and
+  that is checked: a record of another wing, or a caller's connection in
+  autocommit (where the lock would not hold and a failure would leave the
+  wing half-written), raises ValueError before any statement; an id
+  already stored in another wing raises instead of moving that row, and
+  the store's transaction rolls back. Two intended differences from a
+  delete and re-insert: a stored pair keeps its created_at, and a stored
+  NULL in rooms, dynamics or extra stays NULL where the new value is
+  empty. replace_wing
+  returns inserted/updated/deleted/unchanged counts. A stopgap: the
+  recompute itself still reads every drawer of the wing; an incremental
+  update is a separate design.
+
+  *Tests:* 31 (test_hallway_replace_wing_diff.py 31, one for each compared column, four for JSON keys that are not strings, 3 of them live postgres, one checked by xmin, one on a dict_row connection and one for the autocommit refusal and a cross-wing id); test_hallway_store.py 6 updated to the new statement shape and to records of the replaced wing
+  *Files:* `mempalace/hallway_store.py`, `tests/test_hallway_replace_wing_diff.py`, `tests/test_hallway_store.py`, `.github/workflows/ci.yml`
 
 
 ## [2026-12-13]
@@ -1135,6 +2037,105 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waits on the vault. palace-daemon starts it at startup.
   `refresh_vault_needles()` reports each label as ok, kept, expired or
   none; `vault_status()` gives each label's age.
+
+
+## [2026-11-23]
+
+
+### Added
+
+
+- **The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them** ([`b0f902e`](https://github.com/techempower-org/mempalace/commit/b0f902e))
+  A rule said once in a session ("we should use the good dragon voices") sat
+  in the palace verbatim with no memory, no CLAUDE.md line and no hook, and a
+  lane in another project broke it (#584). Now every line of the user's
+  messages that reads as a standing rule (always / never / every / "we should
+  use" / "standing rule" / "from now on" / "I thought we") is appended,
+  with the id of the newly filed drawer holding it, to
+  `~/.mempalace/rule_candidates/rule-candidates-YYYY-MM-DD.md`
+  (`MEMPALACE_RULE_CANDIDATES_DIR`; `MEMPALACE_RULE_CANDIDATES=0` turns it off).
+  A line whose words cover an existing memory's `name:` slug
+  (`MEMPALACE_RULE_MEMORY_GLOB`, default `~/.claude/projects/*/memory/*.md`) is
+  dropped, and a line already listed on an earlier day is not listed again.
+  Subagent transcripts and harness-injected turns are skipped, compaction
+  summaries and skill or command bodies too: the palace keeps those as before,
+  but their record says the harness wrote them. The check runs on
+  the user's messages as `normalize.collect_user_messages` gathers them, not on
+  the rendered chunk text: the transcript marks only a message's first line with
+  `>`, so a rule on its third line would otherwise be missed and an assistant
+  blockquote taken for the user's. The flagging never fails a mine.
+  The list holds no more than the shared palace does: a line is written as its
+  drawer stores it, with secrets redacted, a line with any part in a private
+  drawer is not listed, and the files are readable by their owner only, also
+  when they or their directory existed with wider modes. A line
+  the chunker cut is found in the file's joined chunks, so it is listed under a
+  drawer that does hold part of it.
+  `mempalace rules --since YYYY-MM-DD` prints the lists.
+  The list is a prompt for a review, not a capture of the rules: a rule phrased
+  without those words is missed. It is not filtered by wing, so a consumer that
+  sends it to a cloud model must apply the knowledge-graph runner's skip wings
+  and private path prefixes itself.
+
+  *Tests:* 56 (tests/test_rule_candidates.py)
+  *Files:* `mempalace/rule_candidates.py`, `mempalace/normalize.py`, `mempalace/jsonl_checkpoint.py`, `mempalace/convo_miner.py`, `mempalace/cli/parser.py`, `mempalace/cli/cmd_serve.py`, `tests/test_rule_candidates.py`
+
+
+- **the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where** ([`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d))
+  The phase file (#548) said `file` for everything between chunking a
+  transcript and finishing it: waiting on the per-file lock, reading what
+  the palace already holds, the metadata refresh, embedding and writing,
+  and the stale-drawer purge. A drain mine is one transcript, so the
+  11 h 26 m wait in #548 would still have read only "phase file".
+
+  Each of those steps now reports its own phase with the file counts
+  (`file`, `files_total`, `chunks`) carried through, plus `written` /
+  `changed` while writing and `orphans` while purging. `lock` is written
+  before the blocking flock, so a wait on another holder reads as `lock`,
+  not as embedding. The palace-daemon heartbeat prints the phase name
+  as-is, so no daemon change is needed.
+
+  *Tests:* 2 new, 1 updated (test_mine_phase: the phase file reads lock with the file counts while the per-file lock is entered; a re-mine of a shrunk file walks lock, reconcile, refresh, purge in order with an orphan count; the walk-order test now expects lock, reconcile and write inside file). Removing the lock, reconcile or purge report each turns one red
+  *Files:* `mempalace/convo_miner.py`, `tests/test_mine_phase.py`
+
+
+### Fixed
+
+
+- **KG setup waits at most 2 s for the Drawer table before building its unique index** ([`aba2b94`](https://github.com/techempower-org/mempalace/commit/aba2b94))
+  When the `drawer_id_unique` index was missing, every KnowledgeGraphAGE
+  init issued `CREATE UNIQUE INDEX IF NOT EXISTS` on the Drawer table.
+  That takes a SHARE lock, so it waited behind any open write-through
+  transaction, and while it waited every later writer queued behind it.
+  On familiar (2026-09-28, #556) the daemon's kg_stats init sat there until
+  statement_timeout cancelled it: "KnowledgeGraphAGE init failed".
+
+  The build now runs under `SET LOCAL lock_timeout = '2s'`. When the
+  lock is not free in time, setup rolls back, logs at info and carries on;
+  the next setup tries again. Any other error still raises.
+
+  Checked against Postgres 16 with AGE, a writer holding Drawer and an 8 s
+  statement limit: setup failed after 8.0 s before, and now returns in 2.1 s.
+  A second writer waited 7.5 s before and 1.5 s now.
+
+  Limits:
+
+  - A setup that gives up on the lock leaves the graph without the unique
+    index. If it and the busy writer then write the same drawer id at the
+    same time, the graph gets a duplicate Drawer.
+  - Once a duplicate exists, the index stays off at every setup until the
+    graph is deduplicated. Duplicates can keep growing meanwhile: any two
+    overlapping writes of one id add one, with no 2 s wait needed. Setup
+    logs a warning each time. No tool deduplicates the graph yet.
+  - While the index is missing, every setup counts all Drawer rows and
+    their distinct ids first, which reads the whole table.
+
+  The rest of #556 had already landed: the write-through commits once per
+  batch (#491) of at most 100 drawers (#644), each drawer's mentions go in
+  one UNWIND (#581), and setup skips the index work entirely once the
+  index exists (#570, #574).
+
+  *Tests:* test_the_index_build_waits_for_the_drawer_table_only_briefly and test_a_busy_drawer_table_skips_the_index_and_rolls_back fail on the previous code; test_other_index_errors_still_raise keeps every other error loud; test_kg_setup_does_not_wait_for_a_writer_to_build_the_drawer_index holds a real lock (needs AGE)
+  *Files:* `mempalace/knowledge_graph_age.py`, `tests/test_knowledge_graph_age_drawer_index.py`, `tests/test_knowledge_graph_age.py`
 
 
 ## [2026-11-21]
@@ -3041,7 +4042,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   consumer rather than of the mechanism — which is precisely what retrieval keys
   on.
 
-  *Tests:* none (shell script + docs); both controls reproducible via scratch/refuted-claims-provenance/nebula-505b-matcher-control.sh
+  *Tests:* none (shell script + docs); both controls reproducible with a local control script
   *Files:* `scripts/check-docs.sh`, `docs/specs/2026-09-17-failure-shape-index.md`
 
 

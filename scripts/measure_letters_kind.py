@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure redact's letters kind (Flow a249396b): how many random digitless base64 keys it misses, and how many
+"""Measure redact's letters kind: how many random digitless base64 keys it misses, and how many
 real names it takes.
 
     python scripts/measure_letters_kind.py [--per-length N] [--seed S] SOURCE_DIR...
