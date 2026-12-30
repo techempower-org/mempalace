@@ -40,6 +40,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   TEST_POSTGRES_DSN names a throwaway database; it skips elsewhere.
 
 
+- **`vault_hashes attribute` names the vault items whose values occur in a file of drawer rows** ([`f491cbb`](https://github.com/techempower-org/mempalace/commit/f491cbb))
+  `python -m mempalace.vault_hashes attribute ROWS.jsonl` reads drawer rows,
+  one JSON object per line, and prints one line per matching vault item: item
+  id, item name, number of rows. It takes the same fields of each item as
+  `build` and matches with the redactor's own hash pass, under the list's key.
+
+  No value, hash, field name or row text is printed. A name is printed as
+  `<name withheld>` when `redact()` would change it, or when it holds any
+  vault secret of any length: as it is, percent-, HTML- or backslash-encoded,
+  in other letter case, in compatibility characters, or split by spaces,
+  accents or characters that do not show, in any mix of these. A value that is
+  still on the list but no longer in the vault (replaced, deleted, retired) is
+  known by its hash alone, so it is not recognised in other letter case.
+  Percent-encoding is read as UTF-8, with no "+" for a space, and backslash
+  escapes as `\uXXXX`, `\u{X}`, `\UXXXXXXXX`, `\xXX`, octal, or a backslash
+  before a character. Base64 and
+  look-alike letters of another script are not recognised. Nothing is written. Each kind of failure has its own exit
+  code (2 the vault, 3 the file, 4 the list, key or prefix file, 5 anything
+  else), and prints no item line, except that output failing part way (a
+  closed pipe, exit 5) may be partly out. A rows file with a JSON key given
+  twice is refused, and one that other users can open is said on stderr.
+
+  Limits:
+
+  - It matches what the hash pass matches. A value with a space, a quote or a
+    comma in it, or one spelled another way (URL-encoded, base64), is not
+    found.
+  - It reads the vault as it is now: a value that was replaced is found only
+    while the item's password history holds it.
+
+  *Tests:* tests/test_vault_hashes_attribute.py
+  *Files:* `mempalace/vault_hashes.py`, `mempalace/redact.py`
+
+
 ### Fixed
 
 
@@ -65,6 +99,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   was. The file joins the test-postgres job's list in ci.yml.
 
 
+- **the conversation miner's paragraph chunker keeps breaks and indentation as written** ([`07574b4`](https://github.com/techempower-org/mempalace/commit/07574b4))
+  A conversation with fewer than three `>` lines is chunked by paragraph.
+  That chunker stripped each paragraph and rejoined short ones with one blank
+  line, so longer breaks, indentation at a paragraph's start and trailing
+  spaces were not stored as written (every word was). The line-group fallback
+  for text without blank lines stripped its groups the same way.
+  - A paragraph is now a span of the text less the blank lines at its edges,
+    and a short one joins the drawer before it with the text that stood
+    between them.
+  - Text whose breaks are one blank line, without indentation or trailing
+    spaces, is chunked byte for byte as before.
+  - `CONVO_CHUNKER_VERSION` is not raised: that would mine every stored
+    conversation again. A stored file keeps its drawers until it is next
+    mined, and only the chunks that differ are filed again.
+  - Drawer ids are positional, so a drawer moved to the private collection by
+    hand kept its place only while the boundaries did. Its text is now followed:
+    when it is no longer whole in the chunk of its own id, every chunk that
+    holds part of it is filed privately. If the source was edited since, only
+    its unchanged lines of 30 characters or more are followed. A redacted text
+    whose value a boundary now splits is found by the text around the value.
+  - The stored private text is what the next pass follows, so it is replaced
+    last, after the chunks it moved to are filed, and a pass that read the
+    file only up to a cut never replaces it with less.
+  The strict xfail in `tests/test_verbatim_always.py` is gone, and its
+  generated conversation property now compares paragraph breaks exactly.
+  Not changed: the exchange chunker trims the spaces at both ends of a `>`
+  line, and `normalize()` shortens four or more line breaks to three.
+
+  *Tests:* 3 new cases in test_convo_miner_unit.py, 13 in test_sensitive_chunks.py; the xfail in test_verbatim_always.py is now a plain test
+  *Files:* `mempalace/convo_miner.py`, `mempalace/sensitive.py`, `tests/test_convo_miner_unit.py`, `tests/test_sensitive_chunks.py`, `tests/test_verbatim_always.py`, `CLAUDE.md`
+
+
 - **a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement** ([`52697e4`](https://github.com/techempower-org/mempalace/commit/52697e4))
   psycopg's QueryCanceled (a statement_timeout or a cancel, SQLSTATE 57014)
   and LockNotAvailable (a lock_timeout, 55P03) subclass OperationalError,
@@ -78,6 +144,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* tests/test_postgres_reconnect.py, tests/test_kg_age_reconnect.py
   *Files:* `mempalace/backends/postgres.py`, `mempalace/knowledge_graph_age.py`
+
+
+- **a drawer re-mined with changed text replaces its extracted KG edges instead of adding to them** ([`276ccd6`](https://github.com/techempower-org/mempalace/commit/276ccd6))
+  Triple extraction MERGEs the two entities and CREATEs the edge, so each
+  re-mine of a changed drawer added a further full set of RELATION edges and
+  the facts of the old text stayed (open question 4 of
+  docs/specs/kg-triple-extraction.md).
+  - Both the local worker and the gateway runner now delete the edges
+    extracted from the drawer's earlier text before they write the new ones.
+    Only edges whose source and context are both "drawer:<id>" go, the pair the
+    extractors write; an edge added by hand is never touched, and kg_add now
+    refuses that pair.
+  - Both delete inside the transaction that writes and completes, so a lost
+    claim or a failed write leaves the old edges as they were. The local worker
+    claims a row whose write failed again, and completes it with the error
+    after the third time. It wrote the other edges and completed the row before.
+  - The local worker does not start with PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS below
+    1, which would send no write at all.
+  - The gateway runner skips a text it has extracted only while the drawer still
+    has the edges that text left. A ledger record from before this change does
+    not say which those are, so its text is sent once more when it is next
+    re-queued.
+  - A model call that fails, or a reply that holds no whole JSON answer (one that
+    is cut off, say), keeps the old edges. The local worker could not tell that from "no facts" before; it
+    now completes such a row with an error text that says so, so the drawers
+    left with their old text's edges can be listed.
+  - An empty list counts as "no facts" only when it is the whole reply, all a
+    code fence holds, or under "triples" or "facts" with no error beside it.
+    One inside prose ("Temporarily unavailable []") keeps the old edges.
+  - A drawer re-mined to a blank text loses its extracted edges, unless the
+    gateway runner excludes the drawer: then it keeps them.
+  - A drawer re-mined while the local worker's call was out is no longer
+    completed with the old text's triples: nothing is written, and its queue
+    row stays open for the new text.
+  - An index on the edge's context (idx_relation_context), installed by either
+    worker when it starts, with CREATE INDEX CONCURRENTLY, so edges are written
+    while it is built. One start builds it at a time, and an invalid index left
+    by a build that was cut off is dropped and built again. Without it the
+    delete is still right, but reads the whole RELATION table.
+  - Edges appended before this change stay until their drawer is next re-mined
+    with changed text. An edge with no context at all is never matched and stays.
+
+  *Tests:* 44 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a database of its own; run by CI's test-postgres job. The reply shapes are in test_kg_extractor.py
+  *Files:* `.github/workflows/ci.yml`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `mempalace/kg_gateway_runner.py`, `mempalace/kg_llm_extractor.py`, `mempalace/kg_triple_worker.py`, `mempalace/mcp_server/schemas.py`, `mempalace/mcp_server/tools_kg.py`, `tests/mcp/test_kg.py`, `tests/test_kg_extractor.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `tests/test_kg_remine_replaces_edges.py`, `tests/test_kg_triple_worker.py`, `website/reference/python-api/kg_gateway_runner.md`, `website/reference/python-api/kg_llm_extractor.md`, `website/reference/python-api/kg_triple_worker.md`
 
 
 ## [2026-12-27]
