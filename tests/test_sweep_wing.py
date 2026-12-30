@@ -2,8 +2,9 @@
 
 A sweep had no wing: its drawers carried no ``wing`` metadata, so every one of them was filed under the backend's
 fallback wing ``general`` (88cd5146: 67441 drawers that belonged in ``dreamteam``, moved back with a 67k-PATCH
-afterwards). The sweep now takes a wing, and without one it uses the wing the transcript's own directory names,
-the way ``mine`` defaults to the directory name.
+afterwards). The sweep now takes a wing, and without one it uses the wing the Stop-hook ingest gives the same
+transcript (``hooks_cli._ingest_wing``): the session's project, with a subagent's transcript and a worktree's folded
+into it. A transcript that names no project is filed under its directory's name (mp#830 review).
 """
 
 import argparse
@@ -48,11 +49,47 @@ def test_an_explicit_wing_is_filed_normalized(tmp_path):
     assert _wings(palace) == ["dream_team"]
 
 
-def test_without_a_wing_the_transcripts_directory_names_it(tmp_path):
-    path = _transcript(tmp_path / "-home-jp-Projects-dreamteam")
+PROJECTS = (".claude", "projects")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        PROJECTS + ("-home-u-Projects-dreamteam",),  # a session's transcript
+        PROJECTS
+        + ("-home-u-Projects-dreamteam", "0b1c", "subagents"),  # a subagent's, under its session
+        PROJECTS
+        + (
+            "-home-u-Projects-dreamteam--claude-worktrees-w1",
+        ),  # a worktree's, folded into its project
+    ],
+    ids=["session", "subagent", "worktree"],
+)
+def test_without_a_wing_a_claude_code_transcript_files_under_its_project(tmp_path, parts):
+    from mempalace import hooks_cli
+
+    path = _transcript(tmp_path.joinpath(*parts))
     palace = tmp_path / "palace"
     sweep(str(path), str(palace))
-    assert _wings(palace) == ["home_jp_projects_dreamteam"]
+    assert _wings(palace) == ["dreamteam"] == [hooks_cli._ingest_wing(str(path))]
+
+
+def test_without_a_wing_the_sessions_cwd_names_the_project(tmp_path):
+    path = tmp_path / "notes" / "session.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({**_record("u-1"), "cwd": "/home/u/Projects/money"}) + "\n", encoding="utf-8"
+    )
+    palace = tmp_path / "palace"
+    sweep(str(path), str(palace))
+    assert _wings(palace) == ["money"]
+
+
+def test_without_a_wing_a_transcript_naming_no_project_files_under_its_directory(tmp_path):
+    path = _transcript(tmp_path / "notes" / "transcripts")
+    palace = tmp_path / "palace"
+    sweep(str(path), str(palace))
+    assert _wings(palace) == ["transcripts"]
 
 
 def test_a_directory_sweep_names_each_file_by_its_own_directory(tmp_path):
@@ -73,7 +110,7 @@ def test_a_directory_sweep_with_a_wing_files_every_file_there(tmp_path):
     assert _wings(palace) == ["money"]
 
 
-@pytest.mark.parametrize("bad", ["../escape", "a/b", "x\x00y"])
+@pytest.mark.parametrize("bad", ["../escape", "a/b", "x\x00y", "---", "__"])
 def test_a_wing_that_is_not_a_name_is_refused_before_anything_is_written(tmp_path, bad):
     path = _transcript(tmp_path / "d")
     palace = tmp_path / "palace"

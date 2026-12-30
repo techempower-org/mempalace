@@ -1057,7 +1057,7 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
     p_sweep.add_argument(
         "--wing",
         default=None,
-        help="Wing to file the swept drawers into (default: the name of each transcript's directory)",
+        help="Wing to file the swept drawers into (default: the project the Stop-hook ingest gives each transcript, else its directory's name)",
     )
 
     # sync

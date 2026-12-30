@@ -209,14 +209,29 @@ def normalize_sweep_wing(wing: Optional[str]) -> Optional[str]:
     if wing is None or not str(wing).strip():
         return None
     slug = normalize_wing_name(str(wing))
-    return sanitize_name(slug, "wing") if slug else None
+    if not slug:
+        # "---" or "__" normalizes to nothing: a name was given, so refuse it rather than fall back to the default.
+        raise ValueError(f"wing {wing!r} normalizes to an empty name")
+    return sanitize_name(slug, "wing")
 
 
-def _directory_wing(path: str) -> Optional[str]:
-    """The wing a transcript's own directory names, the way ``mine`` defaults to the directory name. None when
-    that name is not a usable wing (the backend's fallback then applies)."""
+def _default_wing(path: str) -> Optional[str]:
+    """The wing a sweep files a transcript into when none is given: the one the Stop-hook ingest gives the same file
+    (``hooks_cli._ingest_wing``: the session's cwd, else the decoded ``.claude/projects`` folder with worktrees
+    collapsed to their project, so a subagent's transcript files with its session's project; a session started in
+    the home directory goes to the workstation wing). A transcript that names no project (not a Claude Code one) is
+    filed under its directory's name. None when that name is not a usable wing (the backend's fallback applies)."""
+    from . import hooks_cli
+
+    unfiled = hooks_cli._UNFILED_WING[len("wing_") :]
     try:
-        return normalize_sweep_wing(Path(path).expanduser().resolve().parent.name)
+        wing = hooks_cli._ingest_wing(path)
+        if (
+            wing == unfiled
+            and hooks_cli._wing_from_transcript_path(path) == hooks_cli._UNFILED_WING
+        ):
+            wing = Path(path).expanduser().resolve().parent.name
+        return normalize_sweep_wing(wing)
     except ValueError:
         return None
 
@@ -251,10 +266,10 @@ def sweep(
     * ``drawers_upserted`` — total writes = added + already_present.
 
     ``wing`` names the wing every drawer is filed into (normalized; ValueError for a bad name). Without one the
-    wing is the transcript's directory name; a sweep used to carry none, and the backend filed all of it under
-    ``general`` (88cd5146: 67441 drawers).
+    wing is the one the hook ingest gives this transcript (see ``_default_wing``); a sweep used to carry none, and
+    the backend filed all of it under ``general`` (88cd5146: 67441 drawers).
     """
-    wing = normalize_sweep_wing(wing) or _directory_wing(jsonl_path)
+    wing = normalize_sweep_wing(wing) or _default_wing(jsonl_path)
     collection = get_collection(palace_path, create=True)
     cursors: dict = {}
 
@@ -381,7 +396,7 @@ def sweep_directory(dir_path: str, palace_path: str, wing: Optional[str] = None)
     completed without error.
 
     ``wing`` files every file into that wing; without one each file is
-    filed under the wing its own directory names (see ``sweep``).
+    filed under the wing the hook ingest gives it (see ``sweep``).
     """
     wing = normalize_sweep_wing(wing)
     dir_p = Path(dir_path).expanduser().resolve()

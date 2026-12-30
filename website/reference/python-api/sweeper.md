@@ -126,8 +126,8 @@ drawers_upserted, cursor_by_session}``:
 * ``drawers_upserted`` — total writes = added + already_present.
 
 ``wing`` names the wing every drawer is filed into (normalized; ValueError for a bad name). Without one the
-wing is the transcript's directory name; a sweep used to carry none, and the backend filed all of it under
-``general`` (88cd5146: 67441 drawers).
+wing is the one the hook ingest gives this transcript (see ``_default_wing``); a sweep used to carry none, and
+the backend filed all of it under ``general`` (88cd5146: 67441 drawers).
 
 ### `sweep_directory`
 
@@ -143,4 +143,4 @@ than only successes; ``files_succeeded`` is the subset that
 completed without error.
 
 ``wing`` files every file into that wing; without one each file is
-filed under the wing its own directory names (see ``sweep``).
+filed under the wing the hook ingest gives it (see ``sweep``).
