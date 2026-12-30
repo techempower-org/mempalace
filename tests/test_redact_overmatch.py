@@ -136,3 +136,55 @@ def test_the_id_shapes_never_keep_a_pin_written_as_one(text, gone):
 )
 def test_a_key_shape_beside_the_kept_names_is_still_taken(text, gone):
     assert gone not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        # a generated passphrase (plain words joined by "-" or "_", one ending in a digit) is no file stem
+        ("new login saved: Crane-Sudden-Velvet7-Orbit", "Crane-Sudden-Velvet7-Orbit"),
+        ("it is Crane_Sudden_Velvet7_Orbit now", "Crane_Sudden_Velvet7_Orbit"),
+        ("use Maple-Tunnel-Orchid4 for the router", "Maple-Tunnel-Orchid4"),
+        ("password Crane-Sudden-Velvet7-Orbit", "Crane-Sudden-Velvet7-Orbit"),
+        # a camelCase stem right after a credential word is a value, not a name
+        ("password: LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3"),
+    ],
+)
+def test_a_passphrase_joined_like_a_name_is_still_taken(text, gone):
+    assert gone not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        # "Pin" in title case before words a notice uses is a PIN word
+        ("Enter your Pin to access voicemail: 4821", "4821"),
+        ("Use the Pin that we sent you: 4821", "4821"),
+        ("Change Pin your new one is 4821", "4821"),
+        # "Pin" before "the" with a PIN after it in reach is a PIN word too
+        ("Enter the Pin the bank sent: 4821", "4821"),
+        # a dashed name holding a 4-8 digit part that is no date, with no id label, may hold a PIN
+        ("PIN for line gv-vm-4821-box is set", "4821"),
+        ("PIN reset ok, account obi-4821-admin", "4821"),
+        # the value right after a PIN word is never a measure or a clock time
+        ("PIN 4821 s", "4821"),
+        ("voicemail PIN 4821 h", "4821"),
+        ("PIN 48:21", "48"),
+    ],
+)
+def test_a_pin_in_a_kept_shape_after_a_pin_word_is_still_taken(text, gone):
+    assert gone not in redact(text)
+
+
+RANDHEX = "3b9e71c4a08f52d6e1b7c39a4f06d82e5c1a97b3d40e6f28a5c7b19e3d02f64a"
+
+
+@pytest.mark.parametrize(
+    "key", ["pin_sha256", "vm_pin_md5", "acct_sha256", "card.sha1", "routing-digest"]
+)
+def test_a_digest_of_a_guessable_secret_is_the_secret(key):
+    assert RANDHEX not in redact(f'"{key}": "{RANDHEX}"')
+
+
+def test_a_digest_key_that_only_contains_such_a_word_keeps_its_hex():
+    assert RANDHEX in redact(f'"spinner_sha256": "{RANDHEX}"')
