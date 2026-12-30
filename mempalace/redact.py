@@ -1935,7 +1935,7 @@ def _sub_pass(
             while i < len(matches) and matches[i].start() < end:
                 end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
                 if seen is not None and matches[i].group("_mprkeep") is None:
-                    # replaced as part of the take, so recorded (money N2 on #817)
+                    # replaced as part of the take, so recorded (Oracle N2 on #817)
                     seen.add(
                         next(
                             k
