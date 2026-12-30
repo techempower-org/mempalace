@@ -791,13 +791,15 @@ def retry_after_s(value: Optional[str], now: float) -> float:
     """Seconds to wait after a 429: the Retry-After header (delta seconds or an HTTP date, RFC 9110 10.2.3)
     bounded to [BACKOFF_429_MIN_S, BACKOFF_429_MAX_S], else BACKOFF_429_S when the header is absent or
     unreadable. The bound keeps a huge value from parking the runner; it asks again after (mp#789, ported onto
-    #813's runner)."""
+    #813's runner). Delta seconds are ASCII digits only (``1*DIGIT``): an exponent, an underscore, a fraction or a
+    sign is unreadable. A date already past is unreadable too, and gets the default: clock skew is likelier than a
+    server that means "now", and a server that does says ``0``, which waits the floor."""
     if not isinstance(value, str) or not value.strip():
         return BACKOFF_429_S
     text = value.strip()
-    try:
+    if re.fullmatch(r"[0-9]+", text):
         secs = float(text)
-    except ValueError:
+    else:
         from email.utils import parsedate_to_datetime
 
         try:

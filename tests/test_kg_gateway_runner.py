@@ -739,6 +739,26 @@ def test_429_retry_after_as_an_http_date(tmp_path):
     assert 29 <= gap < G.BACKOFF_429_S
 
 
+def test_429_retry_after_zero_waits_the_one_second_floor(tmp_path):
+    """Retry-After: 0 is raised to BACKOFF_429_MIN_S, so a server that says "now" is not called again at once."""
+    assert G.retry_after_s("0", T0) == G.BACKOFF_429_MIN_S
+    gap = _gap_after_429(tmp_path, {"Retry-After": "0"})
+    assert G.BACKOFF_429_MIN_S <= gap < 5
+
+
+def test_429_retry_after_in_the_past_falls_back_to_the_default():
+    """A date already past reads as unreadable (clock skew is likelier than "retry now"): the default wait."""
+    when = datetime.fromtimestamp(T0 - 30, tz=timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    assert G.retry_after_s(when, T0) == G.BACKOFF_429_S
+
+
+@pytest.mark.parametrize("value", ["1e2", "1_0", "5.5", "+5", "٥"])
+def test_429_retry_after_delta_is_ascii_digits_only(value):
+    """RFC 9110 delta-seconds is 1*DIGIT: what float() would also take (an exponent, an underscore, a fraction, a
+    sign, another script's digits) is not a delay, so it gets the default."""
+    assert G.retry_after_s(value, T0) == G.BACKOFF_429_S
+
+
 @pytest.mark.parametrize("value", ["", "abc", "-3", "nan", "inf"])
 def test_429_unreadable_retry_after_falls_back_to_the_default(tmp_path, value):
     gap = _gap_after_429(tmp_path, {"Retry-After": value})
