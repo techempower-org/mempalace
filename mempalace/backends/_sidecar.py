@@ -88,7 +88,11 @@ def write_embedder_sidecar(path: Optional[str], collection_name: Optional[str], 
                         loaded = json.load(f)
                     if isinstance(loaded, dict):
                         data = loaded
-                except (OSError, ValueError):  # ValueError: bad JSON and bytes that are not UTF-8
+                except UnicodeDecodeError:
+                    # Bytes that are not UTF-8 may still hold identities: refuse, never replace the
+                    # file with only this entry (the outer handler raises the record error).
+                    raise
+                except (OSError, ValueError):  # ValueError: bad JSON
                     data = {}
             data[collection_name] = entry
             _write_atomically(path, data)
