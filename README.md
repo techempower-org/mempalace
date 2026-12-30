@@ -297,6 +297,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| A test that spawns the mempalace command fails unless that command runs the checkout under test | — | `HEAD` — pending resolution |
 | The postgres source manifest records no row for a path the write boundary rewrites | — | [`734771d`](https://github.com/techempower-org/mempalace/commit/734771d) |
 | the conversation miner's paragraph chunker keeps breaks and indentation as written | — | [`07574b4`](https://github.com/techempower-org/mempalace/commit/07574b4) |
 | A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend | — | [`8cba5c5`](https://github.com/techempower-org/mempalace/commit/8cba5c5) |
