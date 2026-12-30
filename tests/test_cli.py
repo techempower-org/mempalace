@@ -1357,9 +1357,7 @@ def _single_file_mine_args(src, mode):
 @patch("mempalace.cli._forward_mine_to_hub", return_value=False)
 @patch("mempalace.cli._daemon_strict", return_value=False)
 @patch("mempalace.cli.MempalaceConfig")
-def test_cmd_mine_rejects_a_file_in_extract_mode(
-    mock_config_cls, _strict, _hub, tmp_path, capsys
-):
+def test_cmd_mine_rejects_a_file_in_extract_mode(mock_config_cls, _strict, _hub, tmp_path, capsys):
     """extract walks a tree (scan_formats), so a file mines nothing: say so (#3018)."""
     mock_config_cls.return_value.palace_path = str(tmp_path / "palace")
     src = tmp_path / "notes.md"
