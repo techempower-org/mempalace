@@ -19,14 +19,22 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(
-    DSN is None, reason="set TEST_POSTGRES_DSN (scratch AGE database) to run"
-)
 
 GRAPH = "mempalace_kg"
 
-# CI's test-postgres job sets it to "1": there a database these tests cannot use is a failure, not a skip.
+# CI's test-postgres job sets it to "1": there a missing database, or one these tests cannot use, is a
+# failure, not a skip.
 REQUIRE_ENV = "MEMPALACE_REQUIRE_GATEWAY_LIVE"
+
+
+@pytest.fixture(autouse=True)
+def _needs_dsn():
+    """Skip without TEST_POSTGRES_DSN; fail where the tests are required."""
+    if DSN is not None:
+        return
+    if os.environ.get(REQUIRE_ENV) == "1":
+        pytest.fail(f"{REQUIRE_ENV}=1 but TEST_POSTGRES_DSN is not set")
+    pytest.skip("set TEST_POSTGRES_DSN (scratch AGE database) to run")
 
 
 def not_scratch(graph, tables):

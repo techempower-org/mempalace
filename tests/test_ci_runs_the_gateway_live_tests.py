@@ -4,6 +4,9 @@ Those tests want a database with no palace tables and no graph, and skip on any 
 both, in the same database, so the live file must come first there, and a skip in that job must be a failure.
 """
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,3 +42,37 @@ def test_a_used_database_fails_when_required_and_skips_otherwise(monkeypatch):
     monkeypatch.delenv(live.REQUIRE_ENV)
     with pytest.raises(pytest.skip.Exception, match="graph=True"):
         live.not_scratch(graph=1, tables=[])
+
+
+def test_the_job_gives_the_live_tests_a_database():
+    assert "TEST_POSTGRES_DSN" in _postgres_step()["env"]
+
+
+def _run_live_file(require):
+    """Run the live file in a child pytest with no TEST_POSTGRES_DSN; return (rc, output)."""
+    env = {k: v for k, v in os.environ.items() if k not in ("TEST_POSTGRES_DSN", live.REQUIRE_ENV)}
+    if require:
+        env[live.REQUIRE_ENV] = "1"
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", LIVE, "-q", "-p", "no:cacheprovider"],
+        cwd=CI.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_a_missing_dsn_fails_when_required():
+    rc, out = _run_live_file(require=True)
+    assert rc == 1, out
+    # pytest.fail in the autouse fixture reports each test as an error: a failure all the same.
+    assert "TEST_POSTGRES_DSN is not set" in out and "5 errors" in out, out
+    assert "skipped" not in out and "passed" not in out, out
+
+
+def test_a_missing_dsn_skips_when_not_required():
+    rc, out = _run_live_file(require=False)
+    assert rc == 0, out
+    assert "5 skipped" in out and "failed" not in out and "error" not in out, out
