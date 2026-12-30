@@ -445,15 +445,6 @@ def _close_backend_palace_clients():
         pass
 
 
-@pytest.fixture
-def mempalace_entry_script():
-    """Path of the ``mempalace`` entry script for a test that spawns it as a child, once it is shown to run THIS
-    checkout (tests/_entry_script.py); a script from another checkout's editable install fails the test, loud."""
-    from _entry_script import require_entry_script
-
-    return require_entry_script()
-
-
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_home():
     """Ensure HOME points to a temp dir for the entire test session.

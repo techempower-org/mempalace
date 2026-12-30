@@ -96,7 +96,16 @@ def _mine(tmp_path: Path, dsn: str, source: Path, mode: str, listed: str = LISTE
         if name in os.environ:
             env[name] = os.environ[name]
     done = subprocess.run(
-        [require_entry_script(), "mine", str(source), "--mode", mode, "--wing", "srv", "--direct"],
+        [
+            require_entry_script(env),
+            "mine",
+            str(source),
+            "--mode",
+            mode,
+            "--wing",
+            "srv",
+            "--direct",
+        ],
         env=env,
         capture_output=True,
         text=True,

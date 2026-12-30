@@ -12,10 +12,14 @@ body: |
   checkout, the child ran that checkout's code. Two of its tests then failed
   on main for code main had already fixed, with nothing in the output to say
   the child was not running the tree under test.
-  - `tests/_entry_script.py` reads the script's `#!` line and has that
-    interpreter import `mempalace` from an empty directory with no
-    PYTHONPATH. The package it finds must be this checkout's.
-  - The postgres redaction test, and any test that takes the new
-    `mempalace_entry_script` fixture, fails when it is not. It never
-    skips, because a spawned test against other code proves nothing.
-tests: 6 (tests/test_entry_script.py)
+  - `tests/_entry_script.py` reads the script's `#!` line (or the exec line
+    of pip's `#!/bin/sh` form for long interpreter paths) and has that
+    interpreter import `mempalace` from an empty directory, under the
+    environment the child will get. The package it finds must be this
+    checkout's. With no child environment given, PYTHONPATH, PYTHONHOME and
+    PYTHONSTARTUP are dropped, as for a child started plain.
+  - The postgres redaction test passes the child's environment to the check,
+    so an interpreter shim steered by an environment variable is judged as the
+    child runs it. A failing check fails the test and never skips it, because
+    a spawned test against other code proves nothing.
+tests: 11 (tests/test_entry_script.py)
