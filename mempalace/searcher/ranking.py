@@ -277,8 +277,10 @@ def _lexical_hit_vector_distances(drawers_col, query: str, lexical_hits: list, m
 
     try:
         from ..backends.embedding_wrapper import _embed_texts
+        from ..stage_trace import stage
 
-        query_vector = _embed_texts([query], query=True)[0]
+        with stage("embed"):  # the union path's own query embedding, not bm25's time (#804)
+            query_vector = _embed_texts([query], query=True)[0]
         stored = drawers_col.get(ids=ids, include=["embeddings"])
     except Exception:
         logger.debug(

@@ -548,15 +548,20 @@ class TestStageTiming:
 
 
 class TestStageTraceUnit:
-    def test_nested_stage_time_is_exclusive(self):
+    def test_nested_stage_time_is_exclusive(self, fake_clock):
+        # The fake clock (CodeRabbit on #804): a host pause in the outer-only part can no longer push
+        # a correct vector time past a bound; the exclusive times are asserted exactly.
         with tracing() as trace:
             with stage("vector"):
-                time.sleep(0.02)
+                fake_clock.sleep(0.02)
                 with stage("embed"):
-                    time.sleep(0.1)
+                    fake_clock.sleep(0.1)
         report = trace.report()
-        assert report["stages_ms"]["embed"] >= 95
-        assert report["stages_ms"]["vector"] < 80  # the embed time is not counted twice
+        assert report["stages_ms"]["embed"] == pytest.approx(100)
+        assert report["stages_ms"]["vector"] == pytest.approx(
+            20
+        )  # the embed time is not counted twice
+        assert report["total_ms"] == pytest.approx(120)
         _assert_sums_to_call(report)
 
     def test_two_contexts_keep_their_own_nesting(self, fake_clock):
@@ -663,3 +668,59 @@ def test_mcp_tool_search_asks_for_stage_times_and_keeps_them(monkeypatch):
     plain = mcp_server.tool_search(query="anything")
     assert not captured[-1].get("include_trace")
     assert "trace" not in plain
+
+
+class TestStagesOutsideTheWrapper:
+    """Embedding that does not pass through EmbeddingCollection.query still lands in ``embed``
+    (CodeRabbit on #804: 5048508861 and 5048508879)."""
+
+    def test_union_lexical_hit_embedding_is_embed_not_bm25(self, monkeypatch, fake_clock):
+        from types import SimpleNamespace
+
+        from mempalace.backends import embedding_wrapper
+
+        def slow(texts, **_kwargs):
+            fake_clock.sleep(_SLOW_S)
+            return [[1.0, 0.0] for _ in texts]
+
+        monkeypatch.setattr(embedding_wrapper, "_embed_texts", slow)
+
+        class _Col:
+            def get(self, ids, include):
+                return {"ids": list(ids), "embeddings": [[1.0, 0.0] for _ in ids]}
+
+        with tracing() as trace:
+            with stage("bm25"):
+                got = searcher_mod._lexical_hit_vector_distances(
+                    _Col(), "q", [SimpleNamespace(id="d1")], "cosine"
+                )
+        assert got  # the distance was computed
+        report = trace.report()
+        assert report["stages_ms"]["embed"] == pytest.approx(_SLOW_S * 1000)
+        assert report["stages_ms"]["bm25"] == pytest.approx(0)
+
+    def test_multi_encoder_query_encoding_is_embed_not_vector(self, monkeypatch, fake_clock):
+        from mempalace import multi_encoder as mc
+        from tests.test_multi_encoder import _FakeCollection, _env, _hit
+
+        mc.reset_encoder_cache()
+        fake = _FakeCollection({(0.1, 0.2): [_hit("D1", "fileA.py", 0, 0.10)]})
+
+        def encoder(_text):
+            fake_clock.sleep(_SLOW_S)
+            return [0.1, 0.2]
+
+        monkeypatch.setattr(mc, "get_encoder", lambda spec: encoder)
+        with _env(PALACE_RRF_ENCODERS=None):
+            with tracing() as trace:
+                with stage("vector"):
+                    result = mc.fused_query(
+                        query="q",
+                        palace_path="/dev/null",
+                        n_results=1,
+                        collection_getter=lambda _p: fake,
+                    )
+        assert result["ids"][0] == ["D1"]
+        report = trace.report()
+        assert report["stages_ms"]["embed"] == pytest.approx(_SLOW_S * 1000)
+        assert report["stages_ms"]["vector"] == pytest.approx(0)

@@ -727,6 +727,10 @@ def tool_search(
         }
     if cli_compatible and (include_media or query_task != "search"):
         return {"error": "cli_compatible cannot be combined with media/code task search"}
+    if cli_compatible and include_trace:
+        # The CLI-compatible path returns the CLI's rendered text, which has no place for a trace:
+        # refused rather than answered without the trace the caller asked for (#804).
+        return {"error": "cli_compatible cannot be combined with include_trace"}
     experimental = {
         name: value
         for name, value, default in (
@@ -836,19 +840,6 @@ def tool_search(
         all_classes=all_classes,
         **experimental,
     )
-    # Attach per-source trace if requested (Phase 4 hybrid retrieval).
-    # Surfaces matched_via counts so callers can debug which channel
-    # contributed which drawer.
-    if include_trace and isinstance(result, dict) and "results" in result:
-        from collections import Counter as _Counter
-
-        sources = _Counter(r.get("matched_via", "vector") for r in result["results"])
-        result["trace"] = {
-            **(result.get("trace") or {}),  # stages_ms / total_ms from search_memories
-            "candidate_strategy": candidate_strategy,
-            "fusion_mode": fusion_mode,
-            "sources": dict(sources),
-        }
     if _is_transient_index_error(result):
         # Post-bulk-write HNSW flush window (#1315): drop caches, give
         # the segment a moment to settle, retry once. Caller never sees
@@ -870,11 +861,25 @@ def tool_search(
             vector_disabled=_vector_disabled,
             candidate_strategy=candidate_strategy,
             collection_name=_config.collection_name,
+            fusion_mode=fusion_mode,
             all_classes=all_classes,
             **experimental,
         )
         if not _is_transient_index_error(result):
             result["index_recovered"] = True
+    # Attach per-source trace if requested (Phase 4 hybrid retrieval).
+    # Surfaces matched_via counts so callers can debug which channel
+    # contributed which drawer. After the retry, so it describes the result returned (#804).
+    if include_trace and isinstance(result, dict) and "results" in result:
+        from collections import Counter as _Counter
+
+        sources = _Counter(r.get("matched_via", "vector") for r in result["results"])
+        result["trace"] = {
+            **(result.get("trace") or {}),  # stages_ms / total_ms from search_memories
+            "candidate_strategy": candidate_strategy,
+            "fusion_mode": fusion_mode,
+            "sources": dict(sources),
+        }
     if _vector_disabled:
         result["vector_disabled"] = True
         result["vector_disabled_reason"] = _vector_disabled_reason

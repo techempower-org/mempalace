@@ -676,8 +676,49 @@ class TestSearchTool:
         assert entry["params"]["query"].startswith("[REDACTED")
         assert entry["params"]["safe"] == "ok"
 
+    # ── Chroma cache reset (#262) ────────────────────────────────────────────
 
-# ── Chroma cache reset (#262) ────────────────────────────────────────────
+    def test_trace_metadata_describes_the_retried_search(self, monkeypatch, config, kg):
+        """After a transient-index retry the trace still carries the MCP fields, merged once on the
+        result returned, and the retry runs with the requested fusion_mode (CodeRabbit on #804)."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace import mcp_server
+
+        calls = []
+
+        def fake_search(query, **kwargs):
+            calls.append(kwargs.get("fusion_mode"))
+            if len(calls) == 1:
+                return {
+                    "error": "Search error: Error executing plan: Internal error: Error finding id"
+                }
+            return {
+                "results": [{"text": "ok", "wing": "w", "room": "r", "matched_via": "bm25"}],
+                "trace": {"stages_ms": {"vector": 1.0}, "total_ms": 1.0},
+            }
+
+        monkeypatch.setattr(mcp_server, "search_memories", fake_search)
+        monkeypatch.setattr(mcp_server, "_force_chroma_cache_reset", lambda: None)
+        monkeypatch.setattr(mcp_server.time, "sleep", lambda _: None)
+
+        result = mcp_server.tool_search(query="needle", include_trace=True, fusion_mode="rrf")
+
+        assert calls == ["rrf", "rrf"]
+        assert result["index_recovered"] is True
+        trace = result["trace"]
+        assert trace["stages_ms"] == {"vector": 1.0} and trace["total_ms"] == 1.0
+        assert trace["fusion_mode"] == "rrf" and trace["candidate_strategy"] == "hybrid"
+        assert trace["sources"] == {"bm25": 1}
+
+    def test_cli_compatible_with_include_trace_is_refused(self, monkeypatch, config, kg):
+        """The CLI-compatible text has no trace, so asking for both is refused, not answered
+        without the trace (CodeRabbit on #804)."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        from mempalace import mcp_server
+
+        monkeypatch.setattr(mcp_server, "search_memories", lambda *a, **kw: pytest.fail())
+        result = mcp_server.tool_search(query="needle", cli_compatible=True, include_trace=True)
+        assert result == {"error": "cli_compatible cannot be combined with include_trace"}
 
 
 class TestForceChromaCacheReset:

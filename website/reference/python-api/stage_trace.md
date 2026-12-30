@@ -26,9 +26,10 @@ the stage that was open when it was made, and never pops another context's
 stage. Stages that run at the same time in two contexts are each timed by
 their own wall clock, so then the stages can add up to more than the call.
 
-Tolerance: the stages cover the call except for glue code, so
-``abs(total_ms - sum(stages_ms)) <= tolerance_ms`` where
-``tolerance_ms = max(TOLERANCE_FLOOR_MS, TOLERANCE_FRACTION * total_ms)``.
+Tolerance is a target, not a guarantee: when the stages cover the call except for
+glue code, ``abs(total_ms - sum(stages_ms)) <= tolerance_ms`` where
+``tolerance_ms = max(TOLERANCE_FLOOR_MS, TOLERANCE_FRACTION * total_ms)``. Work no
+stage times shows as ``unattributed_ms`` and can exceed it.
 
 With no trace active, :func:`stage` does nothing beyond a context-variable
 read.

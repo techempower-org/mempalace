@@ -968,8 +968,9 @@ def search_memories(
             ``graph``, ``rrf``, ``rerank``, ``filters``), ``total_ms`` for the whole call
             (widening repeats included), ``unattributed_ms`` (``total_ms`` less the
             stages) and
-            ``tolerance_ms``, the bound on ``unattributed_ms``: ``max(5 ms, 10% of
-            total_ms)``. Stage times are exclusive, so they add up. See
+            ``tolerance_ms``, the target for ``unattributed_ms``: ``max(5 ms, 10% of
+            total_ms)``; work no stage times can exceed it. Stage times are exclusive, so
+            they never double count. See
             ``mempalace.stage_trace``.
     """
 

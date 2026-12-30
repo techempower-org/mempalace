@@ -87,7 +87,11 @@ def search_with_media(
             collections.append((result_type, col))
         if not collections:
             raise ValueError("No text or media index found; mine the sandbox corpus first")
-        with embedding_section():
+        from ..stage_trace import stage
+
+        # This route returns before the normal stages, so it times its own embed and vector work
+        # for include_trace (#804).
+        with stage("embed"), embedding_section():
             ef = get_embedding_function()
             query_vectors = (
                 ef.embed_code_query([query]) if query_task == "code" else ef.embed_query([query])
@@ -96,15 +100,16 @@ def search_with_media(
         fetched = 0
         pool_full = False
         for result_type, col in collections:
-            count = col.count()
-            if not count:
-                continue
-            raw = col.query(
-                query_embeddings=query_vectors,
-                n_results=min(pool_size, count),
-                where=where or None,
-                include=["documents", "metadatas", "distances"],
-            )
+            with stage("vector"):
+                count = col.count()
+                if not count:
+                    continue
+                raw = col.query(
+                    query_embeddings=query_vectors,
+                    n_results=min(pool_size, count),
+                    where=where or None,
+                    include=["documents", "metadatas", "distances"],
+                )
             ids = raw["ids"][0]
             fetched += len(ids)
             pool_full = pool_full or len(ids) >= pool_size
