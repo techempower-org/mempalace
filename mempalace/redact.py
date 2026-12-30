@@ -678,9 +678,12 @@ _DIGEST_KEY_BEFORE = re.compile(
     r"(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?\Z"
 )
 # a key part naming a secret: a password, token or key word anywhere in the part, or a guessable value whose digest
-# is brute-forced in seconds (a PIN, an account, card or routing number, an SSN, a one-time code) as a whole part,
-# so "spinner_sha256" keeps its hex and "vm_pin_md5" does not
+# is brute-forced in seconds (a PIN, an account, card or routing number, an SSN, a one-time code) as a whole part
+# or a whole camelCase piece of one, so "spinner_sha256" and "spinnerPinned_md5" keep their hex and "vm_pin_md5"
+# and "voicemailPin_md5" do not
 _DIGEST_KEY_SECRET = re.compile(r"(?i:pass|pwd|secret|token|key|cred|auth)")
+# the pieces of a key part split at camelCase: "voicemailPin" -> "voicemail", "Pin"; "CVVCode" -> "CVV", "Code"
+_CAMEL_PIECE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _DIGEST_KEY_GUESSABLE = frozenset(
     ("pin", "acct", "account", "ssn", "card", "cvv", "cvc", "routing", "otp", "totp")
 )
@@ -691,7 +694,9 @@ def _digest_key_before(text: str, start: int) -> bool:
     if m is None or _DIGEST_KEY_SECRET.search(m.group("key")):
         return False
     return not any(
-        part.lower() in _DIGEST_KEY_GUESSABLE for part in _NAME_SEP.split(m.group("key"))
+        piece.lower() in _DIGEST_KEY_GUESSABLE
+        for part in _NAME_SEP.split(m.group("key"))
+        for piece in _CAMEL_PIECE.findall(part)
     )
 
 
@@ -2798,7 +2803,7 @@ _PIN_HELD_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|" + _PIN_PLACEHOLDER.pattern 
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
 # a PIN word and what may stand between it and its value: "PIN 4821", "PIN: 4821", "PIN is 4821", "PIN # 4821"
 _PIN_VALUE_BEFORE = re.compile(
-    _PIN_LEFT + _PIN_WORD + _PIN_END + r"(?:[ \t]*[:#=]|[ \t]+(?i:is|was))?[ \t]*\Z"
+    _PIN_LEFT + _PIN_WORD + _PIN_END + r"(?:[ \t]*[:#=,]|[ \t]+(?i:is|was))?[ \t]*\Z"
 )
 # an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
 # "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
