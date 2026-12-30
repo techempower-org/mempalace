@@ -48,7 +48,9 @@ name and writes ``[redacted assignment]``; one printed alone passes through.
 A quoted value, or one after a tight ``=``, is replaced whatever it looks
 like; a bare value after ``: `` or `` = `` (YAML, prose, code) only when it is
 8+ characters of two or more kinds, so ``password: hunter2`` stays readable.
-A PIN name takes only a run of 4+ digits (grouped or spelled out). A Bitwarden
+A PIN name takes only a run of 4+ digits (grouped or spelled out). A PIN in
+prose ("Your PIN is 4821") is caught after "PIN", "PIN number" or "passcode",
+and an account number only beside such a word; a lower-case "pin" alone is left. A Bitwarden
 custom field is redacted by a secret-ish sibling ``name`` or a hidden
 ``"type": 1`` in its own object, in any key order, and an item's ``notes``
 only near ``"object": "item"`` (proximity: an adjacent ``notes`` may be
@@ -72,11 +74,18 @@ starting ``_mpr``; one that breaks these fails closed.
 
 A webhook id beside its label is replaced (#692). Its limits:
 
+- JSON (a line, or the whole text, that parses as a JSON object or array): every key, string and number at
+  any depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
+  when spelled with ``\\u`` escapes) is replaced, keys too (a key may be an id; duplicate placeholder keys are kept, since the output is
+  redacted text, not data read back); ``true``, ``false``, ``null`` and ``""`` there are kept. A string that is
+  itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
+  through the text rules below, decoded. Only the characters of an id are replaced; the rest of the unit stays
+  as written, escapes and whitespace too. A unit past 4,194,304 characters, nested past 64 levels, or that is
+  not valid JSON goes through the text rules.
 - An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
   unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
-  values that hold a digit. A value that opens a list or an object (``[`` or ``{``), or starts on the next
-  line, is not read by this rule; the long-id shapes above may still catch the ids in it. Nested and
-  escaped-JSON values are design work on branch ``feat/redact-webhook-json-scan``.
+  values that hold a digit. Outside a JSON unit, a value that opens a list or an object (``[`` or ``{``), or
+  starts on the next line, is not read by this rule; the long-id shapes above may still catch the ids in it.
 - Inside a JSON string (the quote written ``\\"``), a quoted value ends at its first escaped quote.
 - In prose (the label, then blanks): the next token, and any comma-separated tokens after it, that hold a
   digit. ``webhook id(s) are not registered`` passes.
@@ -88,11 +97,14 @@ from __future__ import annotations
 import bisect
 import hashlib
 import itertools
+import json
 import logging
 import os
 import re
+import string
 import threading
 import time
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -264,8 +276,8 @@ DEFAULT_PATTERNS: Dict[str, str] = {
 
 # #619 prefix-free shapes. They run as their OWN pass after the assignment rule, so a value beside a
 # secret-ish name keeps "[redacted assignment]" and only a bare one reaches these kinds; and a value
-# with fewer than 8 distinct characters (a mask like "Ab1Ab1Ab1...", a repeated filler) is left,
-# since a random 20+ token or a 32-hex key has far more.
+# with fewer than 8 distinct characters that reads as a mask or filler ("Ab1Ab1Ab1...", a repeated
+# filler; see _shape_kept_for_few_distinct) is left, since a random 20+ token or a 32-hex key has far more.
 SHAPE_PATTERNS: Dict[str, str] = {
     # #619 (2026-11-15: a judge's free-text "why" quoted a bare 32-character key; no vendor prefix).
     # A token of 20+ from [A-Za-z0-9_-] holding upper case AND lower case AND a digit. It must be a
@@ -296,6 +308,45 @@ SHAPE_PATTERNS: Dict[str, str] = {
     r"[A-Za-z0-9+/=_-]{17,}(?=[\"'`])",
 }
 _SHAPE_MIN_DISTINCT = 8
+# Under _SHAPE_MIN_DISTINCT, a shape run is still taken when it holds _SHAPE_LOW_DISTINCT or more distinct
+# characters and no one character makes half of it ("AAAAQAAAB..." base64 of zero bytes). That takes #619's own
+# sample, a key a person typed as a head and a repeated unit (Flow 5d700cc1). A repeated unit alone is not read
+# as a mask: a WPA/WPA2 raw PSK is any 64 hex characters, and one unit repeated ("dead" "beef" x 8) is a key a
+# person may choose (review round 1); a unit of 4 or fewer characters has 4 or fewer distinct ones, which the
+# floor below keeps, except at exactly 64 hex characters (_HEX64, next).
+# Measured 2026-12-23 over five repos' source (2287 distinct token-shape runs, 1728 quoted): 10 have fewer than 8
+# distinct characters; 9 stay kept (base64 font data dominated by one letter, and one run of 3 distinct) and 1, a
+# mask repeated from its start, is now taken: the cost of taking a repeated key.
+_SHAPE_LOW_DISTINCT = 5
+# 64 hex characters are a WPA/WPA2 raw PSK's exact form, so neither the floor nor the half rule keeps one: only a
+# run of 1 or 2 distinct characters is a fill there ("f" x 64, "ab" x 32). Cost: a zero-heavy 64-hex value (a
+# padded address, a hash with a long run of zeros) is redacted (Oracle r2 on #784).
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _reads_as_filler(s: str) -> bool:
+    if _HEX64.fullmatch(s):
+        return len(set(s)) <= 2
+    if len(set(s)) < _SHAPE_LOW_DISTINCT:
+        return True
+    # one character makes half the run: a filler or zero-heavy base64
+    return max(s.count(c) for c in set(s)) * 2 >= len(s)
+
+
+# A short vendor-style prefix ("sk-", "ghp_"): the body after it is judged alone, so "sk-" + a mask stays, and a
+# prefix of the body's commonest letter cannot make a key-shaped body read as filler (review on #784).
+_SHAPE_PREFIXED_BODY = re.compile(r"[A-Za-z]{1,8}[-_]+")
+
+
+def _shape_kept_for_few_distinct(s: str) -> bool:
+    """True when a shape run is left for having too few distinct characters to be a key."""
+    if len(set(s)) >= _SHAPE_MIN_DISTINCT:
+        return False
+    m = _SHAPE_PREFIXED_BODY.match(s)
+    if m is not None and m.end() < len(s):
+        return _reads_as_filler(s[m.end() :])
+    return _reads_as_filler(s)
+
 
 # Kinds whose value may be short or guessable: an unkeyed hash of one would let any reader test
 # guesses, so the placeholder carries none.
@@ -477,7 +528,8 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
     combined, kinds = _shape_pass()
     spans = []
     for m in combined.finditer(s):
-        if m.group("_mprkeep") is not None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        # the same few-distinct rule as the shape pass, so a run that pass takes is seen here too (#784)
+        if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if not (skip_hex and kind == "hex"):
@@ -555,7 +607,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     return _ENCODED.sub(replace, text)
 
 
-# A bare key with no digit and no "+", "/" or "=" (Flow a249396b, follow-up to #690): the token kind
+# A bare key with no digit and no "+", "/" or "=" (follow-up to #690): the token kind
 # needs a digit and the encoded kind a marker, so such a key stayed in clear: (54/64)^n of random
 # base64 keys, 3.4% at 20 characters, 0.4% at 32. This kind takes a whole run of 20+ letters, "_"
 # and "-" (no digit, no marker; ended like the encoded kind's run, and started like it or right
@@ -621,7 +673,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         if m.group("_mprkeep") is not None:
             return m.group(0)
-        if len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+        if _shape_kept_for_few_distinct(m.group(0)):
             return m.group(0)
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if skip_hex and kind == "hex":
@@ -681,7 +733,7 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
     )
 
 
-# --- Every vault secret, by keyed hash (Flow 462f3772, 2026-12-10) ---------------------------------------
+# --- Every vault secret, by keyed hash (2026-12-10) ---------------------------------------
 # The shapes miss a short or plain password printed alone, and ``secret_vault_items`` holds at most five values
 # in memory. With ``"secret_vault_hashes": true`` in the config, every write is also checked against a list of
 # every vault secret, held as keyed hashes: HMAC-SHA256(key, value), first 16 bytes. At 1e9 token checks against
@@ -691,8 +743,9 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # The key only protects the list from a reader who cannot also read the key: both files sit beside config.json,
 # mode 0600 in a directory only this user can write, never in a synced or mined tree. Written by
 # ``python -m mempalace.vault_hashes build`` (one vault CLI ``list items`` call, values in memory only).
-# What is matched (the contract, no wider): each write is cut into tokens three ways, as the 2026-12-10
+# What is matched (the contract, no wider): each write is cut into tokens four ways: three as the 2026-12-10
 # transcript matcher did (whitespace/quote/bracket runs; those cut again at = : @ /; pure [A-Za-z0-9_-] runs),
+# and runs of letters, digits and "_" (_HASH_ALNUM: a short value glued to a word by "-", "license-<v>"),
 # once with JSON escapes (\n, \", \b, \f, \uXXXX, ...) blanked in place and once without; a token of 6..512
 # characters, or the same token less up to three trailing . ! ? : characters, is hashed and looked up. A hit
 # becomes ``[redacted vault listed]`` (no hash: the value may be guessable). Not matched: a value holding
@@ -755,7 +808,7 @@ _HASH_MISS_MAX, _HASH_MISS_TOKEN_MAX = 1 << 17, 64
 # already ends a token in every cut.
 _HASH_ESCAPE = re.compile(r"\\+(?:[bfnrt\"/]|u[0-9a-fA-F]{4})?")
 # Each is a maximal run of one character class, matched only when at least _HASH_MIN long: the same tokens a
-# "+" run gives, less the short ones no list entry can be (most words; Flow 49bccf86: the per-token loop, not
+# "+" run gives, less the short ones no list entry can be (most words; the per-token loop, not
 # the HMAC, was most of the full-palace scan's time).
 _HASH_TOKENS = tuple(
     re.compile(cls + "{%d,}" % _HASH_MIN)
@@ -765,6 +818,12 @@ _HASH_TOKENS = tuple(
         r"[A-Za-z0-9_-]",
     )
 )
+# The redactor's fourth cut (not the list builder's: _note_secrets lists what the three cuts above produce):
+# runs of letters, digits and "_", so a listed value of _HASH_MIN+ characters glued to a word by "-"
+# ("license-<value>") is looked up on its own. "_" still joins (an identifier holding a value, "<value>_suffix",
+# is left, as before). Flow da26f153 (c), row 04f8aa07, 2026-12-26: a
+# city account number (8 digits, too short for the prefix probe) sat in 135 runs as "license-<value>".
+_HASH_ALNUM = re.compile(r"[A-Za-z0-9_]{%d,}" % _HASH_MIN)
 _HASH_TRAIL = ".!?:"
 # A context-only entry ("c <hex>", see vault_hashes.context_only)
 # is redacted only right after a credential cue, so "password=sunshine" goes and "sunshine" in prose stays:
@@ -772,15 +831,17 @@ _HASH_TRAIL = ".!?:"
 # A cue word is a whole segment of a name (segments split by _ . -), so "db_pass=" and "api-token:" cue but
 # "monkey:", "keyboard =" and "compass:" do not.
 _CUE_ASSIGN = (
-    r"pass(?:word|wd|phrase)?|pwd|pw|psk|secret|token|api[_-]?key|apikey|private[_-]?key|key|pin|creds?"
+    r"pass(?:words?|wd|phrase|code)?|pwd|pw|psk|secret|token|api[_-]?key|apikey|private[_-]?key|key|pin|t?otp|creds?"
     r"|credentials?|auth|ssid|wifi|wlan|network"
 )
-_CUE_SPACE = r"pass(?:word|wd|phrase)?|pwd|pw|psk|pin|secret|token|api[_-]?key|apikey|ssid"
+_CUE_SPACE = (
+    r"pass(?:word|wd|phrase|code)?|pwd|pw|psk|pin|t?otp|secret|token|api[_-]?key|apikey|ssid"
+)
 # camelCase names (dbPassword, apiKey, clientSecret, accessTokenValue): case-sensitive, the cue word starts at a
 # capital after a lower-case head, so "monkeyBusiness" and "isPinned" do not cue (commit security review 2026-12-10)
 _CUE_CAMEL = (
-    r"Pass(?:word|wd|phrase)?|Pwd|Pw|Psk|Secret|Token|Api[_-]?Key|ApiKey|PrivateKey|Key|Pin|Creds?|Credentials?"
-    r"|Auth|Ssid|Wifi|Wlan|Network"
+    r"Pass(?:words?|wd|phrase|code)?|Pwd|Pw|Psk|Secret|Token|Api[_-]?Key|ApiKey|PrivateKey|Key|Pin|Totp|Otp|Creds?"
+    r"|Credentials?|Auth|Ssid|Wifi|Wlan|Network"
 )
 _HASH_CRED_CUE = re.compile(
     r"(?i)(?:"
@@ -794,12 +855,39 @@ _HASH_CRED_CUE = re.compile(
     # password value / the password is value / --token value / --api-key value
     r"|(?:^|[^A-Za-z0-9-])-{0,2}(?:"
     + _CUE_SPACE
-    + r")(?:[_.-][A-Za-z0-9]+)*\s+(?:(?:is|was)\s+)?[\"'`]?"
+    + r")(?:[_.-][A-Za-z0-9]+)*\s+(?:(?:is|was)\s*:?\s+)?[\"'`]?"
+    # "the password for the router is value" / "the pin for my home wifi was value": up to six words between
+    r"|(?:^|[^A-Za-z0-9-])(?:"
+    + _CUE_SPACE
+    + r")\s+for\s+(?:[A-Za-z0-9'._-]+\s+){1,6}?(?:is|was)\s*:?\s+[\"'`]?"
+    # a separator after the cue word: "password -> value", "password - value", "| password | value |", "password(value)"
+    r"|(?:^|[^A-Za-z0-9-])(?:"
+    + _CUE_SPACE
+    + r")(?:[_.-][A-Za-z0-9]+)*(?:\s*(?:->|=>|[-\u2013\u2014|])\s*|\()[\"'`]?"
+    # command forms: sshpass -p value / curl -u user:value / curl --user user:value / login user / value
+    r"|(?:^|[^A-Za-z0-9])sshpass\s+-p\s*[\"'`]?"
+    r"|(?:^|[^A-Za-z0-9])-(?:u|-user)[\s=]+[^\s:\"'`]+:[\"'`]?"
+    r"|(?:^|[^A-Za-z0-9])login\s+[^\s/]+\s*/\s*[\"'`]?"
+    # a spoken code: "unlock code value", "the door code is value"
+    r"|(?:^|[^A-Za-z0-9])(?:unlock|door|gate|entry|access|security|verification)\s+code\s+(?:(?:is|was)\s*:?\s+)?[\"'`]?"
     # URL userinfo: scheme://user:value@
     r"|://[^/\s@:]+:"
     r")$"
 )
 _HASH_CUE_WINDOW = 48
+# A cue that comes AFTER the value: "echo value | sudo -S ..." feeds the value to sudo as its password.
+# The options before -S may take an argument ("sudo -u root -S", "sudo -p 'a prompt' -S"); a word that is neither an
+# option nor an argument is the command, and a -S after it is the command's own. An argument is quoted (in a raw JSONL
+# line the quote is escaped) or a bare word that starts with no quote, so each is read one way only: linear.
+_SUDO_ARG = r"(?:\\?\"[^\"\n]*\"|\\?'[^'\n]*'|[^\s|;&\"'\\-][^\s|;&]*)"
+_SUDO_TAKES_ARG = (
+    r"-(?:[A-Za-z]*[CDghpRrTtUu]|-(?:user|group|prompt|host|chdir|chroot|close-from|role|type|other-user"
+    r"|command-timeout))"
+)
+_HASH_CRED_AFTER = re.compile(
+    r"[\"'`]?\s*\|\s*sudo(?:\s+" + _SUDO_TAKES_ARG + r"\s+" + _SUDO_ARG + r"|\s+-[^\s|;&]+)*?"
+    r"\s+(?:-[A-Za-z]*S[A-Za-z]*|--stdin)\b"
+)
 _PLACEHOLDER_RX = re.compile(_PLACEHOLDER)
 
 
@@ -998,7 +1086,7 @@ class _HashPass:
         self._key, self._hashes, self._contextual = key, hashes, contextual
         self._prefixes = prefixes or {}
         self._prefix_key = _prefix_key(key) if self._prefixes else b""
-        # Tokens already hashed and found in neither list (Flow 49bccf86: two thirds of a palace scan's HMAC calls
+        # Tokens already hashed and found in neither list (two thirds of a palace scan's HMAC calls
         # repeat a token). Only misses are kept, so the set never holds a listed value; one instance serves one key
         # and list (a rebuild of either loads a new instance), so a miss stays a miss. Bounded in count and token
         # length, emptied when full; the pass is shared across threads, so the check, clear and add hold a lock.
@@ -1052,7 +1140,9 @@ class _HashPass:
             )
         return cache[start]
 
-    def spans(self, text: str) -> List[Tuple[int, int]]:
+    def spans(self, text: str, all_cued: bool = False) -> List[Tuple[int, int]]:
+        # all_cued: the whole text is credential context (a value under a credential-named metadata key), so a
+        # context-only value is taken anywhere in it, with no cue to look back for.
         # Two views of the text, each the same length as it, so every span maps straight back; existing
         # placeholders are blanked in both and never looked into. The first also blanks JSON escapes, so a
         # "\n" never glues an "n" onto the next token. The second keeps them (a backslash is a delimiter of
@@ -1069,7 +1159,7 @@ class _HashPass:
         probed: Dict[str, List[Tuple[int, int]]] = {}
         windows: Dict[str, Tuple[int, ...]] = {}
         confirmed: Dict[str, bool] = {}
-        for view, rx in [(v, r) for v in (blank, raw) for r in _HASH_TOKENS]:
+        for view, rx in [(v, r) for v in (blank, raw) for r in (*_HASH_TOKENS, _HASH_ALNUM)]:
             for m in rx.finditer(view):
                 tok, end = m.group(0), m.end()
                 # The widest cut only: every other cut's tokens are pieces of its tokens, in the same view.
@@ -1090,7 +1180,14 @@ class _HashPass:
                     if cand not in seen:
                         seen[cand] = self._tier(cand)
                     tier = seen[cand]
-                    hit = tier == "always" or (tier == "cue" and self._cued(raw, m.start(), cued))
+                    hit = tier == "always" or (
+                        tier == "cue"
+                        and (
+                            all_cued
+                            or self._cued(raw, m.start(), cued)
+                            or _HASH_CRED_AFTER.match(raw, end) is not None
+                        )
+                    )
                     if hit:
                         hits.append((m.start(), end - k))
                         break
@@ -1102,8 +1199,8 @@ class _HashPass:
                 merged.append((s, e))
         return merged
 
-    def sub(self, repl: Any, text: str) -> str:
-        spans = self.spans(text)
+    def sub(self, repl: Any, text: str, all_cued: bool = False) -> str:
+        spans = self.spans(text, all_cued)
         if not spans:
             return text
         out, pos = [], 0
@@ -1535,7 +1632,7 @@ def vault_status() -> List[Tuple[str, Optional[float]]]:
         ]
 
 
-# --- The writer hands its needles to the mine children it spawns (Flow 3a002409) ------------------------
+# --- The writer hands its needles to the mine children it spawns ------------------------
 # Each ``mempalace mine`` child used to fetch every item itself, serially, 30 s limit each; under a re-mine
 # burst one fetch took ~8 s and some passed 30 s, so a child with no last good value failed closed. The
 # writer (palace-daemon, whose refresher holds good values) instead creates a pipe, writes its values with
@@ -1741,28 +1838,133 @@ def _placeholder(kind: str, value: str) -> str:
     return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
 
 
+# Redaction provenance: the vendor kinds whose pattern anchors at its prefix with no left boundary. A run glued
+# before the prefix ("<head>ghp_…") is part of the same token as far as the text shows, and leaving it put a piece
+# of a longer secret in clear against the placeholder. Such a match is taken from the start of its run instead,
+# by the left boundary the sk-do-/sk- kinds already use (a character outside [A-Za-z0-9_-], a JSON escape
+# "\b" "\f" "\n" "\r" "\t" "\uXXXX", a URL escape "%XX"), and to the end of its run (a run character glued after
+# the match; an escape on that side starts with "\" or "%", which already end a run). A later match that starts
+# inside the take joins it, so one run is one placeholder. When the take is wider than the match its kind says
+# so: "<kind>cut", a lower-case word the placeholder grammar and its readers already accept. The guarded kinds (digitalocean, canvas, litellm, pat, blob) never
+# start mid-run, and the structured ones (otpauth, pem, ppk) do not end a run at their start.
+_WHOLE_RUN_KINDS = frozenset(
+    ("anthropic", "openai", "github", "slack", "aws", "google", "notion", "jwt", "bcrypt")
+)
+_RUN_CHARS = frozenset(string.ascii_letters + string.digits + "_-")
+_HEX_CHARS = frozenset(string.hexdigits)
+
+
+def _run_start(text: str, pos: int, floor: int) -> int:
+    """Where the run that ``text[pos]`` continues starts: walk left over run characters, never below ``floor``
+    (the end of the last match in this pass) and never into a JSON or URL escape: a take that ate an escape's
+    letter or hex left a lone backslash, and the JSON around it no longer parsed."""
+    p = pos
+    while p > floor and text[p - 1] in _RUN_CHARS:
+        if p - 2 >= floor and text[p - 2] == "\\" and text[p - 1] in "bfnrt":
+            break
+        if (
+            p - 6 >= floor
+            and text[p - 6] == "\\"
+            and text[p - 5] == "u"
+            and all(c in _HEX_CHARS for c in text[p - 4 : p])
+        ):
+            break
+        if (
+            p - 3 >= floor
+            and text[p - 3] == "%"
+            and text[p - 2] in _HEX_CHARS
+            and text[p - 1] in _HEX_CHARS
+        ):
+            break
+        p -= 1
+    return p
+
+
+def _run_end(text: str, pos: int) -> int:
+    """Where the run that ``text[pos - 1]`` belongs to ends: walk right over run characters. A JSON or URL
+    escape starts with "\\" or "%", neither a run character, so the walk never enters one."""
+    p = pos
+    while p < len(text) and text[p] in _RUN_CHARS:
+        p += 1
+    return p
+
+
+def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) -> str:
+    """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
+    run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
+    quacks ``sub``: it keeps that call, unchanged. ``cued`` (see ``redact``) reaches the vault-hash pass only."""
+    if not isinstance(combined, re.Pattern):
+
+        def replace(m: Any) -> str:
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            return _placeholder(kind, m.group(0))
+
+        if cued and isinstance(combined, _HashPass):
+            return combined.sub(replace, text, all_cued=True)
+        return combined.sub(replace, text)
+    out = []
+    last = 0
+    matches = list(combined.finditer(text))
+    i = 0
+    while i < len(matches):
+        m = matches[i]
+        i += 1
+        if m.group("_mprkeep") is not None:
+            # Copied with the text around it. A placeholder starts with "[" and ends with "]", neither a run
+            # character, so no take walks into it from either side.
+            continue
+        kind = next(k for j, k in enumerate(kinds) if m.group(f"_mpr{j}") is not None)
+        start, end = m.start(), m.end()
+        if kind in _WHOLE_RUN_KINDS:
+            start = _run_start(text, start, last)
+            end = _run_end(text, end)
+            # A later match starting inside this take joins it (two vendor values glued into one run are one
+            # take); the take then runs to the end of that match's run too, so no part of it is left out. The walk
+            # runs only for a match that ends past the take (a JSON-dotted JWT can): one that ends inside it is in a
+            # run already walked, and re-walking it for every glued match was quadratic (Oracle H1 on #782).
+            while i < len(matches) and matches[i].start() < end:
+                end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
+                i += 1
+            if (start, end) != (m.start(), m.end()):
+                kind += "cut"
+        out.append(text[last:start])
+        out.append(_placeholder(kind, text[start:end]))
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def redact(
-    text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False
+    text: str,
+    skip_hex: bool = False,
+    skip_shapes: bool = False,
+    skip_bytes: bool = False,
+    skip_vault_hash: bool = False,
+    cued: bool = False,
 ) -> str:
     """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
     only the #619 ``hex`` shape, and is used only for a whole-hex value under a metadata key that
     names a digest or an id (a content hash for dedup); every other rule still applies.
     ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else, and
     ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
-    one identifier in an identity metadata field (``_redact_metadata``)."""
+    one identifier in an identity metadata field (``_redact_metadata``).
+    ``skip_vault_hash=True`` skips only the vault-hash pass; it is used only for a typed metadata
+    value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the whole text credential context for
+    the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
+    credential-named metadata key (``_credential_key``)."""
     passes = patterns()
     if not text:
         return text
-    clean = text
+    # Before anything else: a placeholder can break the JSON (one for a byte array or a bare number has no quotes), and
+    # then the walk no longer reads the unit. Only what is under a webhook key: a text rule can stop inside a longer
+    # secret (at a comma), and the passes below would not know what is left of it.
+    clean = _redact_webhook_json(text, text_rules=False)
     for combined, kinds in passes:
-
-        def replace(m: re.Match, kinds=kinds) -> str:
-            if m.group("_mprkeep") is not None:
-                return m.group(0)
-            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-            return _placeholder(kind, m.group(0))
-
-        clean = combined.sub(replace, clean)
+        if skip_vault_hash and isinstance(combined, _HashPass):
+            continue
+        clean = _sub_pass(combined, kinds, clean, cued)
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -1794,7 +1996,8 @@ def redact(
             clean = _redact_assignments(clean, wide=True)
         settled = clean
         clean = _redact_bare_key_values(clean)
-        clean = _redact_webhook_ids(clean)
+        clean = _redact_webhook_json(clean)
+        clean = _redact_pin_prose(clean)
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex)
         if not skip_bytes:
@@ -1836,12 +2039,13 @@ def _redact_bare_key_values(text: str) -> str:
 # A webhook id beside the words that name it (2026-12-13: Home Assistant's "Device(s) with webhook id(s) <id>"
 # error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
 # hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
-# Two rules (#692, narrowed by the lead after nine review rounds; values nested in lists, objects or escaped JSON are
-# design work on branch feat/redact-webhook-json-scan, Flow d9e1df03):
+# Two text rules (#692, narrowed by the lead after nine review rounds); JSON is parsed first (_redact_webhook_json,
+# below), and these rules run on what is not JSON and on the decoded strings inside JSON:
 # (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
-#     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
-#     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
-#     holds a digit. A quoted key with an unquoted value gets the placeholder in its own quotes, so JSON stays valid.
+#     backslash-escaped quote inside it does not close it, a newline does (not one escaped in JSON).
+#     An unquoted scalar goes up to the next blank, comma, semicolon, quote, backslash, bracket or brace, and so does
+#     each further scalar after ", " that holds a digit. A quoted key with an unquoted value gets the placeholder in
+#     its own quotes, so JSON stays valid.
 #     A value that opens "[" or "{" is not read here; a YAML "!secret <name>" reference is left.
 # (B) Prose: the label, then blanks only. The next blank-delimited token goes if it holds a digit, and so does each
 #     further token after one that ends in "," (HA lists several ids that way); "webhook id(s) are not registered"
@@ -1866,6 +2070,10 @@ _WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
 # A prose id token: id and base64 characters only, so it stops at a quote, backslash, bracket, brace, comma, semicolon
 # or paren and leaves the structure around it (xreview r10 on #692: {"message":"webhook id 4217"} lost its quote).
 _WEBHOOK_TOKEN = re.compile(r"[A-Za-z0-9_+/=.-]+")
+
+
+# (start, end, new): put new in place of text[start:end]; a list of edits is in text order
+_Edit = Tuple[int, int, str]
 
 
 def _webhook_scalar_end(text: str, i: int) -> int:
@@ -1900,29 +2108,204 @@ def _webhook_prose_end(text: str, i: int) -> int:
     return end
 
 
-def _redact_webhook_ids(text: str) -> str:
+def _webhook_text_edits(text: str) -> List[_Edit]:
+    """The two text rules on ``text`` (no JSON parse); see above."""
+    edits: List[_Edit] = []
     if "webhook" not in text.lower():
-        return text
-    out, pos = [], 0
+        return edits
+    pos = 0
     while (m := _WEBHOOK_LABEL.search(text, pos)) is not None:
-        q1, q2, i = m.group("q1"), m.group("q2"), m.end()
+        q1, q2, pos = m.group("q1"), m.group("q2"), m.end()
         if q2:
-            end = _WEBHOOK_QUOTED_BODY[q2].match(text, i).end()
-            if m.group("asg") is None and not any(c.isdigit() for c in text[i:end]):
-                end = i  # prose quotes a word: the digit rule holds there too ('webhook id "disabled"', r10)
+            end = _WEBHOOK_QUOTED_BODY[q2].match(text, pos).end()
+            if m.group("asg") is None and not any(c.isdigit() for c in text[pos:end]):
+                continue  # prose quotes a word: the digit rule holds there too ('webhook id "disabled"', r10)
         elif m.group("asg") is not None:
-            end = _webhook_scalar_end(text, i)
+            end = _webhook_scalar_end(text, pos)
         else:
-            end = _webhook_prose_end(text, i)
-        if end <= i:
-            out.append(text[pos:i])
-            pos = i
+            end = _webhook_prose_end(text, pos)
+        if end <= pos:
             continue
         value = q1 + ASSIGNMENT_PLACEHOLDER + q1 if (q1 and not q2) else ASSIGNMENT_PLACEHOLDER
-        out.append(text[pos:i] + value)
+        if text[pos:end] != value:
+            edits.append((pos, end, value))
         pos = end
-    out.append(text[pos:])
-    return "".join(out)
+    return edits
+
+
+def _apply_edits(text: str, edits: List[_Edit]) -> str:
+    out, pos = [], 0
+    for start, end, new in edits:
+        out += (text[pos:start], new)
+        pos = end
+    return "".join(out) + text[pos:]
+
+
+def _scan_webhook_ids(text: str) -> str:
+    return _apply_edits(text, _webhook_text_edits(text))
+
+
+# JSON first. The text rules above read a JSON value only as far as its first bracket, quote or escape, and
+# every edge of that (nested lists, \" inside strings, JSON stored in a string) took a round of patches on the parked
+# branch feat/redact-webhook-json-scan. A real parse has none of those edges: a line (or the whole text) that parses
+# as a JSON object or array is walked, and every key, string and number under a webhook key is replaced. Only the
+# characters of the id itself change: writing the whole unit back would spell its other strings out ("\\u0031" as "1"),
+# and a secret or a PIN can then read as an exempt identifier (CodeRabbit on #730). Whatever does not parse, or passes
+# a cap, goes to the text rules, which read a decoded string as they read a plain line, except that an escaped newline
+# does not end a quoted value. A value main took only through how the line was escaped can stay where labels follow one
+# another ("webhook id: webhook_id = X", which main leaves in a plain log as well) or a quote is left open. (What counts
+# as a label is better: raw, "\\nwebhook_id" reads "nwebhook_id".)
+# a key that ends in a webhook label ("Device with webhook id"), with the text rules' left boundary, so the JSON path
+# takes every value the text rules took after such a key, and "not-webhook_id" or "webhook_id_suffix" stay out
+_WEBHOOK_KEY = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)\Z"
+)
+_WEBHOOK_JSON_MAX = 4 * 1024 * 1024  # characters in one parsed unit
+_WEBHOOK_JSON_DEPTH = 64  # containers, counted through JSON stored in strings
+_WEBHOOK_JSON_LEVELS = 4  # JSON in a string in a string ...
+# any run of backslashes before "u": inside JSON in a string the escape is escaped again ("\\\\u0077"); it starts only at
+# the first backslash of a run, so a long run without a "u" is scanned once, not once per backslash
+_JSON_U_ESCAPE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
+# a string (its body has one way to match, so the scan is linear), a bracket or a comma, or a number or a literal
+_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{},]|[^\s\[\]{},:"]+')
+# an escape in a JSON string: each is one character of the value, a surrogate pair too
+_JSON_ESCAPE = re.compile(
+    r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^u])"
+)
+
+
+class _TooDeep(Exception):
+    pass
+
+
+def _refuse_json_constant(name: str) -> Any:
+    raise ValueError(name)  # NaN and Infinity are not JSON: such a unit goes to the text rules
+
+
+def _is_json_document(text: str) -> bool:
+    """Whether ``text`` is a JSON object or array (False also when it is too big, or nested past the parser)."""
+    if len(text) > _WEBHOOK_JSON_MAX or text.strip()[:1] not in ("{", "["):
+        return False
+    try:
+        json.loads(text, parse_int=str, parse_float=str, parse_constant=_refuse_json_constant)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _mentions_webhook(text: str) -> bool:
+    """Whether ``text`` says webhook, in any case, also when spelled with JSON \\u escapes ("\\u0077ebhook_id"), whose
+    own backslash can be an escape in JSON inside a string ("\\u005cu0077"): one more decode per level the walk reads."""
+    for _ in range(_WEBHOOK_JSON_LEVELS + 1):
+        if "webhook" in text.lower():
+            return True
+        if "\\u" not in text:
+            return False
+        text = _JSON_U_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return "webhook" in text.lower()
+
+
+def _in_json_string(raw: str, edits: List[_Edit]) -> List[_Edit]:
+    """``edits`` on the value of a JSON string, as edits on ``raw``, the string's body as written."""
+    at, ends = [], []  # for each escape: its index in the value, and where it ends in raw
+    for n, m in enumerate(_JSON_ESCAPE.finditer(raw)):
+        at.append(m.start() if n == 0 else at[-1] + 1 + m.start() - ends[-1])
+        ends.append(m.end())
+
+    def source(i: int) -> int:
+        k = bisect.bisect_left(at, i) - 1  # the last escape before i
+        return i if k < 0 else ends[k] + i - at[k] - 1
+
+    return [
+        (source(start), source(end), json.dumps(new, ensure_ascii=False)[1:-1])
+        for start, end, new in edits
+    ]
+
+
+def _webhook_string_edits(
+    raw: str, value: str, text_rules: bool, depth: int, level: int
+) -> List[_Edit]:
+    """A string outside any webhook key: JSON in it is walked, anything else goes through the text rules."""
+    if not _mentions_webhook(value):
+        return []
+    edits = None
+    if level < _WEBHOOK_JSON_LEVELS:
+        edits = _webhook_json_edits(value, text_rules, depth + 1, level + 1)
+    if edits is None:
+        # A newline here was an escape in the line as written, which does not end a quoted value there. A vertical tab in
+        # its place keeps every index and still ends an unquoted one, so the next line of a log stays.
+        edits = _webhook_text_edits(value.replace("\n", "\v")) if text_rules else []
+    return _in_json_string(raw, edits) if edits else []
+
+
+def _webhook_json_edits(
+    text: str, text_rules: bool, depth: int = 0, level: int = 0
+) -> Optional[List[_Edit]]:
+    """The edits that replace every key, string and number under a webhook key of the JSON document ``text``, and with
+    ``text_rules`` what the text rules find in its other strings. None when ``text`` is not one, or is too big. true,
+    false, null and "" are not ids and are kept."""
+    if not _is_json_document(text):
+        return None
+    edits: List[_Edit] = []
+    stack: List[Tuple[bool, bool]] = []  # the open containers: (an object, under a webhook key)
+    under = is_key = False  # of the next value: under a webhook key; an object key
+    for m in _JSON_TOKEN.finditer(text):
+        token, start, end = m.group(0), m.start(), m.end()
+        if token in ("]", "}"):
+            stack.pop()
+            continue
+        if token == ",":
+            is_key, under = stack[-1]
+            continue
+        if depth + len(stack) > _WEBHOOK_JSON_DEPTH:
+            raise _TooDeep
+        if token in ("[", "{"):
+            is_key = token == "{"
+            stack.append((is_key, under))
+        elif token[0] == '"':
+            raw = token[1:-1]
+            value = json.loads(token) if "\\" in raw else raw
+            if under:
+                if value:  # "" is not an id
+                    edits.append((start + 1, end - 1, ASSIGNMENT_PLACEHOLDER))
+            else:  # JSON in a key is not walked, only read by the text rules
+                at_level = _WEBHOOK_JSON_LEVELS if is_key else level
+                for a, b, new in _webhook_string_edits(
+                    raw, value, text_rules, depth + len(stack), at_level
+                ):
+                    edits.append((start + 1 + a, start + 1 + b, new))
+            if is_key:
+                under, is_key = under or _WEBHOOK_KEY.search(value) is not None, False
+        elif under and token not in ("true", "false", "null"):
+            edits.append((start, end, '"' + ASSIGNMENT_PLACEHOLDER + '"'))
+    return edits
+
+
+def _redact_webhook_json(text: str, text_rules: bool = True) -> str:
+    """``text`` with its webhook ids replaced, and every other character as it was. ``text_rules=False`` takes only what
+    is under a webhook key in a JSON unit."""
+    if not _mentions_webhook(text):
+        return text
+
+    def unit(part: str) -> Optional[str]:
+        """None when the text rules must take ``part`` (not JSON, or past a cap)."""
+        try:
+            edits = _webhook_json_edits(part, text_rules)
+        except _TooDeep:
+            return None
+        return None if edits is None else _apply_edits(part, edits)
+
+    if "\n" in text.strip():
+        whole = unit(text)  # one document over several lines (pretty-printed)
+        if whole is not None:
+            return whole
+    out = []
+    for line in text.split("\n"):
+        if _mentions_webhook(line):
+            done = unit(line)
+            line = done if done is not None else _scan_webhook_ids(line) if text_rules else line
+        out.append(line)
+    return "\n".join(out)
 
 
 # A one-time code beside the words that say what it is, either way round: "G-482913 is your Google
@@ -1939,6 +2322,13 @@ _CODE = re.compile(
     + r"[ \t]+code(?:[ \t]+is)?[ \t]*(?:[:=][ \t]*)?(?:G-)?(?P<b>[0-9]{4,8})(?![0-9]))"
 )
 CODE_PLACEHOLDER = "[redacted code]"
+
+
+def holds_redaction(value: str) -> bool:
+    """True when ``value`` holds the text every redaction placeholder starts with ("[redacted", any case): a stored
+    path that may be another path's rewritten form (#815). A superset of what the boundary writes, so a path that
+    could be one is never read as plainly its own."""
+    return "[redacted" in value.lower()
 
 
 # A key written as a byte-array literal (2026-12-18: a firmware mesh key as a Rust ``[u8; 32]`` sat raw in three
@@ -2204,6 +2594,789 @@ def _redact_codes(text: str) -> str:
     return "".join(out)
 
 
+# A PIN in prose (2026-12-24, row f295c831: a renewal notice read in a session printed a city account
+# number and its PIN as sentences, which the PIN-name rule, "PIN: 4821" / "pin=4821", does not take).
+# The word is "PIN" or "Pin" (also "PIN No."/"PIN #"), "PIN number"/"PIN code" or "passcode" in any case; a
+# lower-case "pin" alone is left (a header pin). The word takes EVERY run on both sides of it (#809's
+# xreview r1-r6 found the same secret on either side, in tables, after a notice line, after an account
+# number): before it, back to the start of its paragraph; after it, through its paragraph and the next
+# one ("Your PIN is shown below.", a blank line, "**4821**"). Each side reads at most _PIN_GAP characters
+# of content; whitespace (real or escaped in a raw JSONL line), table punctuation, the characters a separator is
+# made of, digits and placeholders already written ("[redacted code]") cost nothing, the same on both sides
+# (CodeRabbit on #812), so a second pass sees the same windows.
+# Inside a window every digit group is taken; outside them, a run is 4+ digits in all, one separator between groups
+# (see _PIN_SEP). An account number, after its
+# label or before "is your account number", is taken only beside a PIN word (within _PIN_PAIR_REACH
+# characters of content either side): alone it is an order or bill number and stays. Only the digits are
+# replaced, with no hash, as for a one-time code: a PIN is guessable. Bound in the safe direction: any run
+# in those windows is replaced, years and amounts included ("In 2024 I changed my PIN", "Your PIN is
+# 4821.", a blank line, "Rent is 1500.", "Connect PIN 1000 to ground"). The pass is its own fixed point
+# (xreview r3 on #811): every check reads the same before and after a run becomes a placeholder, so runs
+# and placeholders cost nothing in every distance, and a digit or a placeholder beside a word count alike.
+# Cost: the forward windows are one left-to-right walk; each backward window stops at the previous PIN
+# word, so no character is walked back twice; runs and placeholders are found in one scan each; the pair
+# check is a bisect over the sorted words (O(n log n) at worst).
+_PIN_GAP = 160
+# table punctuation, free in a PIN word's window (a markdown separator row of any width)
+_PIN_FREE = frozenset("|-:+=")
+_ACCOUNT_GAP = 24
+_PIN_PAIR_REACH = 200
+# a word start, also right after an escaped line break or tab inside a raw JSONL line ("\\nPIN\\t4821") or
+# after a JSON escape ("\\u201cPIN", CodeRabbit on #812); a digit may touch the word, as a placeholder may
+# ("4821PIN"), so replacing a run never makes a new word. A lookbehind cannot count backslashes, so a match
+# is kept only where _pin_word_start agrees: "\\\\u201cPIN" and "a\\\\nPIN" are a literal backslash and a word
+_PIN_LEFT = r"(?:(?<![A-Za-z_])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
+_PIN_END = r"(?![A-Za-z_])"
+_PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
+# between the words of the account reverse form: spaces, real line breaks, or escaped ones
+_PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
+# horizontal spaces: ASCII, no-break, ogham, en to hair, narrow no-break, math, ideographic (CodeRabbit on
+# #809, xreview r3 on #811), and a tab, real or escaped in a raw JSONL line (xreview r4). One class
+# everywhere: between digit groups, and free in both walks
+_PIN_SPACE_CHARS = " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+_PIN_MARK_CHARS = ",./-\u2010\u2011\u2012\u2013"
+_PIN_SPACE = "(?:[" + _PIN_SPACE_CHARS + "\t]|\\\\t)"
+_PIN_MARK = "[,./\\-\u2010\u2011\u2012\u2013]"
+# markup around one digit: a table cell's pipe, a backtick, bold or italic marks ("| 4 | 8 |", "`4` `8`",
+# "**4** **8**", xreview r5 on #811)
+_PIN_WRAP_CHARS = "|`*_"
+_PIN_GLUE = "(?:[" + _PIN_SPACE_CHARS + "\t|`*_]|\\\\t)"
+# one line break, real or escaped in a raw JSONL line: a digit per line or per table row (xreview r5)
+_PIN_LB = "(?:\r?\n|(?:\\\\r)?\\\\n)"
+# between the digit groups of a run (xreview r1-r3, r5 on #811): up to eight spaces or markup characters;
+# or one hyphen, dash, dot, slash or comma, or one line break, with up to four of them each side. Never two
+# line breaks: a blank line ends a run
+_PIN_SEP = (
+    "(?:"
+    + _PIN_GLUE
+    + "{1,8}|"
+    + _PIN_GLUE
+    + "{0,4}(?:"
+    + _PIN_MARK
+    + "|"
+    + _PIN_LB
+    + ")"
+    + _PIN_GLUE
+    + "{0,4})"
+)
+# the characters a separator is made of: free in both walks, so a run costs the same before and after it is
+# replaced (xreview r2 on #811; its line breaks are free there already), and a window reads as far after a PIN
+# word as before it (CodeRabbit on #812)
+_PIN_SEP_CHARS = frozenset(_PIN_SPACE_CHARS + _PIN_MARK_CHARS + _PIN_WRAP_CHARS)
+# whitespace in both walks; a line of only these is blank
+_PIN_HSPACE = frozenset(_PIN_SPACE_CHARS + "\t\r")
+# a run: 4+ digits in all, one separator between groups ("4821", "48 21", "4, 8, 2, 1", "123 / 456 / 789",
+# "4 | 8 | 2 | 1", "4\n8\n2\n1";
+# "1,500" is a run as "1500" is); letters after it do not matter, as letters before it do not
+# ("PIN 4821abc", CodeRabbit on #809)
+_PIN_RUN = re.compile("[0-9](?:" + _PIN_SEP + "?[0-9]){3,}(?![0-9])")
+# what a PIN word's window takes (xreview r6 on #811: a bullet list, padded cells): a run, or else ANY digit group,
+# a single digit included, so no layout between the digits matters. It starts at a group's first digit, also right
+# after a JSON escape ("\u00a04821"). Account numbers are still runs of 5+ digits.
+_PIN_TAKE_AT = re.compile(
+    r"(?:(?<![0-9])|(?<=\\u[0-9A-Fa-f]{4}))(?:" + _PIN_RUN.pattern + "|[0-9]+)"
+)
+# a placeholder an earlier pass wrote, and only in a form the redactor writes (_PLACEHOLDER: "[redacted code]",
+# "[redacted assignment]", "[redacted <kind> sha256:<8 hex>]", "[redacted vault <label>]" with a label of up to 63
+# characters, CodeRabbit on #809): free everywhere, never cut into. Writer text that only starts "[redacted" is no
+# placeholder, so a PIN in it is taken (CodeRabbit on #812, review 6507376537). Known hold: writer text in the exact
+# vault form ("[redacted vault acct-4821]") cannot be told from one the redactor wrote, and keeps its digits. Its
+# body holds no "[", so the placeholder a replacement writes never closes an earlier "[redacted" (xreview r4)
+_PIN_PLACEHOLDER = re.compile(
+    r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|vault "
+    + _VAULT_LABEL.pattern
+    + r")\]"
+)
+# held: a placeholder, or a JSON escape in a raw JSONL line ("\u2014", CodeRabbit on #809, Flow 8b70019a): free
+# everywhere, never cut into, and never a run (its hex digits stay). A backslash before "u" may itself be escaped:
+# "\\u4821" is a literal backslash, then "u4821", whose digits are digits (CodeRabbit on #812). _PIN_HELD is matched
+# only where a token starts (the forward walk reads escaped backslashes in pairs); _PIN_HELD_SCAN finds the held
+# spans from the start of the text, taking escaped backslashes in pairs so parity decides
+_PIN_ESCAPE = r"\\u[0-9A-Fa-f]{4}"
+_PIN_HELD = re.compile(_PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
+_PIN_HELD_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|" + _PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
+_PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
+# an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
+# "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
+_ACCOUNT_LABEL = re.compile(
+    _PIN_LEFT
+    + r"(?i:account|acct|customer|cust|client)"
+    + _PIN_END
+    + r"(?:[ \t]*(?i:number|num|no\.?|#|id)"
+    + _PIN_END
+    + ")?"
+    # a period only after an abbreviation ("(Customer No.)", "Acct. No.", xreview r5): a sentence end stays; a JSON
+    # escape in a raw JSONL line is one step ("Account number:\u00a0123456"), and an escaped backslash is a pair, so
+    # "\\u12345678" is a backslash, then "u", then the number (CodeRabbit on #812)
+    + r"(?:\\\\|\\u[0-9A-Fa-f]{4}|\\(?!\\|u[0-9A-Fa-f]{4})|[^0-9.\[\\]|"
+    + r"(?:(?<=[Nn][Oo])|(?<=[Nn][Rr])|(?<=[Nn][Uu][Mm])|(?<=[Aa][Cc][Cc][Tt])|(?<=[Cc][Uu][Ss][Tt]))\.){0,%d}?(?=[0-9])"
+    % _ACCOUNT_GAP
+)
+# the reverse form, read at a run's end: "123456 is your account number"
+_ACCOUNT_AFTER = re.compile(
+    _PIN_WS
+    + r"(?i:is|was)"
+    + _PIN_WS
+    + r"(?i:your|the|my)"
+    + _PIN_WS
+    + r"(?:[A-Za-z]+"
+    + _PIN_WS
+    + r"){0,2}(?i:account|acct)"
+    + _PIN_END
+)
+# the PIN reverse form, read at a run's end: "4821 is your PIN", also across a blank line ("4821\n\nis your PIN"),
+# as the merge base's explicit matcher took it; the backward window stops at a paragraph break (CodeRabbit on #812)
+_PIN_AFTER = re.compile(
+    _PIN_WS
+    + r"(?i:is|was)"
+    + _PIN_WS
+    + r"(?i:your|the|my)"
+    + _PIN_WS
+    + r"(?:[A-Za-z]+"
+    + _PIN_WS
+    + r"){0,2}"
+    + _PIN_WORD
+    + _PIN_END
+)
+# an account number has 5+ digits
+_ACCOUNT_DIGITS = 5
+
+
+def _pin_after_runs(text: str, cue_ends: List[int]) -> List[Tuple[int, int]]:
+    """The runs after each PIN word: through its paragraph and the next (a paragraph break is two or
+    more line breaks, real or escaped, with only whitespace between), at most _PIN_GAP characters of
+    content. One left-to-right walk: the content positions spent and the breaks passed are kept in queues
+    and a later word drops those before it, so each window ends where its own budget and breaks do and
+    no character is walked twice; a later word inside the walk looks again at the break it stopped on."""
+    from collections import deque
+
+    spans: List[Tuple[int, int]] = []
+    n, i = len(text), 0
+    spent: deque = deque()
+    breaks: deque = deque()
+    blank = in_break = (
+        False  # only whitespace since the last line break; inside a break's line breaks
+    )
+    for end in cue_ends:
+        if i < end:
+            i, blank, in_break = end, False, False
+            spent.clear()
+            breaks.clear()
+        else:
+            while spent and spent[0] < end:
+                spent.popleft()
+            while breaks and breaks[0] < end:
+                breaks.popleft()
+        while i < n and len(spent) < _PIN_GAP:
+            c = text[i]
+            esc = text[i + 1] if c == "\\" and i + 1 < n else ""
+            if c == "\n" or esc == "n":
+                if blank and not in_break:
+                    if breaks:  # a second break after the word: the next paragraph has ended
+                        break
+                    breaks.append(i)
+                    in_break = True
+                else:
+                    blank = True
+                i += 1 if c == "\n" else 2
+                continue
+            if c in _PIN_HSPACE or esc in ("t", "r"):
+                i += 1 if not esc else 2
+                continue
+            blank = in_break = False
+            if esc == "\\":
+                # an escaped backslash: two characters of content, and the next one starts a token
+                spent.append(i)
+                spent.append(i + 1)
+                i += 2
+                continue
+            if c in _PIN_FREE or c in _PIN_SEP_CHARS:
+                i += 1
+                continue
+            if "0" <= c <= "9":
+                m = _PIN_TAKE_AT.match(text, i)
+                if m:
+                    spans.append(m.span())
+                    i = m.end()
+                    continue
+                i += 1
+                continue
+            if c == "[" or esc == "u":
+                m = _PIN_HELD.match(text, i)
+                if m:
+                    i = m.end()
+                    continue
+            spent.append(i)
+            i += 1
+    return spans
+
+
+def _pin_escaped(text: str, k: int) -> bool:
+    """Whether text[k] follows an odd run of backslashes: an escape's letter, not a literal backslash's neighbour."""
+    b = k
+    while b > 0 and text[b - 1] == "\\":
+        b -= 1
+    return (k - b) % 2 == 1
+
+
+def _pin_before_runs(
+    text: str, cue_starts: List[int], held: List[Tuple[int, int]]
+) -> List[Tuple[int, int]]:
+    """The runs before each PIN word, back to the start of its paragraph, at most _PIN_GAP characters of
+    content, and never past the previous PIN word (whose own windows cover what lies after it): each
+    character is walked back at most once. held is _pin_free_spans' list, found from the start of the text, so
+    an escape's parity never depends on where a window starts."""
+    spans: List[Tuple[int, int]] = []
+    hstarts = [a for a, _ in held]
+    escape_at = {b: a for a, b in held if text[a] == "\\"}
+    lo = 0
+    for s in cue_starts:
+        j, spent, nl = s, 0, False
+        while j > lo and spent < _PIN_GAP:
+            c = text[j - 1]
+            esc = c in "nrt" and j - 2 >= lo and text[j - 2] == "\\" and _pin_escaped(text, j - 1)
+            if c == "\n" or (esc and c == "n"):
+                if nl:  # a paragraph break
+                    break
+                nl = True
+                j -= 2 if esc else 1
+                continue
+            if c in _PIN_HSPACE or esc:
+                j -= 2 if esc else 1
+                continue
+            nl = False
+            k = escape_at.get(j)
+            if k is not None and k >= lo:
+                j = k
+                continue
+            if c in _PIN_FREE or c in _PIN_SEP_CHARS or "0" <= c <= "9":
+                j -= 1
+                continue
+            if c == "]":
+                k = text.rfind("[", max(lo, j - 100), j)
+                if k >= 0 and _PIN_PLACEHOLDER.fullmatch(text, k, j):
+                    j = k
+                    continue
+            spent += 1
+            j -= 1
+        # digit groups in the window, none inside a placeholder ("[redacted vault acct-4821]") or an escape; a held
+        # span that starts before the window and ends inside it is still held
+        i0 = bisect.bisect_right(hstarts, j) - 1
+        if i0 < 0 or held[i0][1] <= j:
+            i0 += 1
+        spans += _pin_takes(text, j, s, held[i0 : bisect.bisect_left(hstarts, s)])
+        lo = s
+    return spans
+
+
+def _pin_takes(text: str, lo: int, hi: int, held: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """The takes in text[lo:hi], scanned only in the gaps between the held spans (sorted, inside [lo, hi)), so a
+    take never starts inside one nor runs into one ("\u20148821": 8821 is a take, 2014 is not)."""
+    out: List[Tuple[int, int]] = []
+    pos = lo
+    for a, b in held + [(hi, hi)]:
+        out.extend(m.span() for m in _PIN_TAKE_AT.finditer(text, pos, a))
+        pos = b
+    return out
+
+
+def _pin_word_start(text: str, x: int) -> bool:
+    """Whether a word may start at text[x]: after no letter, or after an escape whose backslash is not
+    itself escaped (an escaped line break or tab, or a JSON escape)."""
+    if x == 0 or not (text[x - 1].isascii() and (text[x - 1].isalpha() or text[x - 1] == "_")):
+        return True
+    if x >= 2 and text[x - 1] in "nrt" and text[x - 2] == "\\" and _pin_escaped(text, x - 1):
+        return True
+    # a JSON escape is "\\u" and four hex digits ("\\uA\\\\n" is not one, CodeRabbit on #812)
+    return (
+        x >= 6
+        and text[x - 6] == "\\"
+        and text[x - 5] == "u"
+        and all(c in "0123456789abcdefABCDEF" for c in text[x - 4 : x])
+        and _pin_escaped(text, x - 5)
+    )
+
+
+def _pin_matches(pattern: "re.Pattern[str]", text: str, held_end) -> List["re.Match[str]"]:
+    """pattern's matches at word starts and outside held spans, left to right without overlap. A match
+    rejected for starting inside a held span resumes at that span's end, and any other rejected match one
+    character on, so it never swallows a real match after it ("[redacted vault client] Account 12345",
+    CodeRabbit on #812)."""
+    out: List["re.Match[str]"] = []
+    pos, n = 0, len(text)
+    while pos <= n:
+        m = pattern.search(text, pos)
+        if m is None:
+            break
+        end = held_end(m.start())
+        if end is not None:
+            pos = max(end, m.start() + 1)
+        elif not _pin_word_start(text, m.start()):
+            pos = m.start() + 1
+        else:
+            out.append(m)
+            pos = max(m.end(), m.start() + 1)
+    return out
+
+
+def _pin_free_spans(text: str) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
+    """The held spans (placeholders, JSON escapes), and the takes outside them, each in one left-to-right scan:
+    what costs nothing anywhere in the pass."""
+    held = [m.span() for m in _PIN_HELD_SCAN.finditer(text) if m.group("pairs") is None]
+    return held, _pin_takes(text, 0, len(text), held)
+
+
+# an identifier: a hex token with a letter that is either the hash of a drawer reference ("drawer_<wing>_<room>_<hex>",
+# 12+ characters, any mix) or looks like a hash: 16+ characters whose digits and letters alternate, 3+ digit groups
+# and 3+ letter groups (a commit sha, a content hash). Its digits are part of it, never a PIN: a take is cut back to
+# what lies outside one, so an AAAK closet line's "→drawer_..." reference and a hash in prose near a PIN word stay
+# whole (CodeRabbit on #812, review 6502978925; Sen 19:53). A PIN glued into hex text that is neither
+# ("4821abcdefab2", "4821abcdefabcdef", "123456abcdef2", xreview r1 on #812) is taken. Bound: a PIN glued into a
+# 16+ character hex token that alternates as a hash does ("4821a1b2c3d4e5f6") is kept as an identifier. Tokens are
+# read on the view, with every escape it keeps blanked ("\n", "\t", "\\"), so those never join the token after them:
+# "\n98006c..." is a line break and a hash; an escape the view decodes is its character ("\u00a0" a space, so
+# "\u00a048214821" is a space and a PIN), and a token holding one is no identifier (xreview r5). A PIN glued to a word ("PIN
+# 4821abc", "PIN4821thankyou2") has letters that are not hex and is taken (CodeRabbit on #812 at 87ea9f73)
+_PIN_ID_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{12,}(?![A-Za-z0-9])")
+_PIN_ID_ESCAPE = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|.)", re.S)
+_PIN_HEX = frozenset("0123456789abcdefABCDEF")
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+_HEX_LETTER_GROUP = re.compile(r"[A-Fa-f]+")
+# where a drawer reference's hash starts: right after "drawer_", its wing and room, and "_"
+_PIN_DRAWER_TAIL = re.compile(
+    r"(?<![A-Za-z0-9_])drawer_[A-Za-z0-9_]{0,80}?_(?=[0-9A-Fa-f]{12,}(?![A-Za-z0-9]))"
+)
+
+
+def _pin_identifiers(text: str, at: "List[int] | None" = None) -> List[Tuple[int, int]]:
+    """The identifiers' spans, sorted and disjoint. A drawer reference is one from "drawer_" through its hash, so
+    a digit in its wing or room ("drawer_diary_v2_<hash>", diary_ingest's ids) is part of it (CodeRabbit on #812,
+    review 6507376537). A token holding a character the view decoded from an escape (``at`` as :func:`_pin_view`
+    gives it) is none, and neither is a drawer prefix holding one: only an identifier written as itself keeps its
+    digits (xreview r5 on #812: "PIN 4821\\u0031a1b2c3d4e5f6" decoded to a hash that held the PIN; xreview r1 on
+    #818: "PIN drawer_a_b\\u005f4821abcdefab" decoded to a drawer reference)."""
+    plain = _PIN_ID_ESCAPE.sub(lambda m: " " * len(m.group()), text)
+    # the drawer prefixes and the tokens are each found in order, so each walks the decoded positions once (xreview
+    # r4 on #818)
+    tail_decoded = _pin_decoded_in_order(at) if at else None
+    tails = {
+        m.end(): m.start()
+        for m in _PIN_DRAWER_TAIL.finditer(plain)
+        if not (tail_decoded and tail_decoded(*m.span()))
+    }
+    token_decoded = _pin_decoded_in_order(at) if at else None
+    out: List[Tuple[int, int]] = []
+    for m in _PIN_ID_TOKEN.finditer(plain):
+        token = m.group()
+        if not (all(c in _PIN_HEX for c in token) and any(c.isalpha() for c in token)):
+            continue
+        if token_decoded and token_decoded(*m.span()):
+            continue
+        start = tails.get(m.start())
+        if start is None and (
+            len(token) >= 16
+            and len(_DIGIT_GROUP.findall(token)) >= 3
+            and len(_HEX_LETTER_GROUP.findall(token)) >= 3
+        ):
+            start = m.start()
+        if start is None:
+            continue
+        # a prefix may hold an identifier found before it: one span to the furthest end
+        while out and out[-1][1] > start:
+            start = min(start, out.pop()[0])
+        out.append((start, m.end()))
+    return out
+
+
+def _pin_outside(
+    text: str, a: int, e: int, ids: List[Tuple[int, int]], ends: List[int]
+) -> List[Tuple[int, int]]:
+    """The parts of the take text[a:e] outside every identifier, each cut to its first and last digit. ids are
+    sorted and disjoint and ends their ends, so the walk starts at the first identifier ending after a and stops
+    at the first starting at or after e: only the ones the take overlaps are looked at (CodeRabbit on #812)."""
+    pieces, pos = [], a
+    for k in range(bisect.bisect_right(ends, a), len(ids)):
+        lo, hi = ids[k]
+        if lo >= e:
+            break
+        pieces.append((pos, max(pos, lo)))
+        pos = max(pos, hi)
+    pieces.append((pos, e))
+    out = []
+    for x, y in pieces:
+        while x < y and not "0" <= text[x] <= "9":
+            x += 1
+        while y > x and not "0" <= text[y - 1] <= "9":
+            y -= 1
+        if x < y:
+            out.append((x, y))
+    return out
+
+
+# a JSON escape in a raw JSONL line spells its character: a digit "\u0034" or "\uFF14" (xreview r1 on #812), a letter
+# of a PIN word (xreview r4). An escaped backslash before it makes it a backslash and text (pairs are read first, so
+# parity decides)
+# a JSON escape, and a low surrogate after a high one: the pair is one character (an astral decimal digit such as
+# MATHEMATICAL BOLD DIGIT is written as two escapes in JSON)
+_PIN_DIGIT_ESCAPE_SCAN = re.compile(
+    r"(?P<pairs>(?:\\\\)+)|\\u(?P<hex>[0-9A-Fa-f]{4})"
+    r"(?:(?<=\\u[dD][89abAB][0-9A-Fa-f]{2})\\u(?P<lo>[dD][c-fC-F][0-9A-Fa-f]{2}))?"
+)
+# line and paragraph separators other than "\n" (Unicode's, and the ASCII control ones str.isspace counts): read as a
+# space, so they cost nothing and a run of them never pushes a PIN out of its window (xreview r2 on #812). Not as a
+# line break, so two of them never end a paragraph: a window runs on past them, which takes more, never less
+_PIN_OTHER_BREAKS = "\u2028\u2029\x85\v\f\x1c\x1d\x1e"
+_PIN_ASCII_BREAK = re.compile("[\v\f\x1c-\x1e]")
+
+
+def _pin_view(text: str, letters: bool = True) -> Tuple[str, List[int], List[int]]:
+    """The text the PIN pass reads: every decimal digit as its ASCII digit, at the same position (a fullwidth or
+    Arabic-Indic digit is one character either way), every line or paragraph separator but "\\n" as a space, and
+    every eligible Unicode escape (a "\\uXXXX" escape or a surrogate pair of them) as the one character it spells
+    (an astral one as its surrogate pair; a decimal digit as its ASCII digit), so every matcher reads what an
+    escape spells as it reads plain text (xreview r3 on #812: a digit and glue was a gap to the account run and the
+    reverse form; r4: an escaped "P" hid "PIN"). An escaped quote,
+    backslash or control character and a lone surrogate stay escapes, and a placeholder a decoded escape helped make
+    is no placeholder (:func:`_pin_unforge`). Returns the view and where it shifts: view index
+    ``i`` is text index ``i + shift[k]`` for the last ``k`` with ``at[k] <= i`` (none: ``i``), so a span found in
+    the view is cut from the text, and one ending on an escaped digit takes the whole escape (xreview r1 on #812:
+    "\u0034\u0038\u0032\u0031" and "４８２１" are a PIN). With ``letters`` false only an escape of a decimal digit is
+    decoded and only #812's length rule unforges (a bracket span too long as written): #812's view, every other
+    escape held whole (:func:`_redact_pin_prose` reads both)."""
+    if text.isascii() and "\\u" not in text and not _PIN_ASCII_BREAK.search(text):
+        return text, [], []
+    table = {ord(c): " " for c in _PIN_OTHER_BREAKS if c in text}
+    if not text.isascii():
+        table.update(
+            {
+                ord(c): str(unicodedata.decimal(c))
+                for c in set(text)
+                if not c.isascii() and c.isdecimal()
+            }
+        )
+    if table:
+        text = text.translate(table)
+    at: List[int] = []
+    shift: List[int] = []
+    if "\\u" in text:
+        parts, pos = [], 0
+        for m in _PIN_DIGIT_ESCAPE_SCAN.finditer(text):
+            if m.group("hex") is None:
+                continue
+            cp = int(m.group("hex"), 16)
+            if m.group("lo") is not None:
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (int(m.group("lo"), 16) - 0xDC00)
+            # an escape is the character it spells (xreview r4 on #812: an escaped "P" makes "PIN"), but not one
+            # that would change how the line reads: a lone surrogate, a quote, a backslash or a control character
+            # stays an escape, held whole as before
+            if (
+                0xD800 <= cp <= 0xDFFF
+                or cp in (0x22, 0x5C)
+                or unicodedata.category(chr(cp)) == "Cc"
+            ):
+                continue  # a lone surrogate, a quote, a backslash or any control character (C0, DEL, C1)
+            ch = chr(cp)
+            if not letters and not ch.isdecimal():
+                continue  # #812's view: an escape of anything but a decimal digit is held whole
+            if ch.isdecimal():
+                ch = str(unicodedata.decimal(ch))
+            elif ch in _PIN_OTHER_BREAKS:
+                ch = " "
+            a, b = m.span()
+            parts.append(text[pos:a])
+            parts.append(ch)
+            gone = (shift[-1] if shift else 0) + b - a - 1
+            at.append(a - (shift[-1] if shift else 0) + 1)
+            shift.append(gone)
+            pos = b
+        if at:
+            parts.append(text[pos:])
+            text = "".join(parts)
+            text = _pin_unforge(text, at, shift, letters)
+    return text, at, shift
+
+
+# what stands in the view for the "[" of a placeholder it must not hold: a character every walk charges as content, as
+# it does "["; and the longest placeholder written ("[redacted" and an 80-character label and "]")
+_PIN_UNFORGED = "\ufffd"
+_PIN_PLACEHOLDER_LEN = 90
+
+
+def _pin_decoded_in_order(at: List[int]):
+    """Whether view span [a, b) holds a character the view decoded from an escape (one sits at ``at[k] - 1``), for
+    spans asked in order of their starts: one cursor walks the decoded positions once, however many spans."""
+    d = 0
+
+    def decoded(a: int, b: int) -> bool:
+        nonlocal d
+        while d < len(at) and at[d] - 1 < a:
+            d += 1
+        return d < len(at) and at[d] - 1 < b
+
+    return decoded
+
+
+_PIN_OPEN = re.compile(r"\[")
+_PIN_CLOSE = re.compile(r"\]")
+
+
+def _pin_unforge(text: str, at: List[int], shift: List[int], letters: bool = True) -> str:
+    """The view with no placeholder it must not hold. A "[" is read as a plain character, at the same position, when the
+    span from it through the first "]" after it holds a decoded escape and either the view decodes letters or the
+    span is longer than _PIN_PLACEHOLDER_LEN as written. In #812's reading (digits only) a placeholder too long as
+    written is none however short its view (CodeRabbit on #812, review 6507376537: a label of 20 escaped digits is
+    146 characters written and 46 in the view, so the view held it and the PIN word in it was none; main holds
+    none). In the reading that decodes every eligible Unicode escape no placeholder a decoded escape helped make is
+    held, only one written as itself (xreview r5 on #812: "\\u005bredacted code 4821\\u005d" and "[\\u0072edacted
+    code 4821]" held the PIN). A placeholder match is such a span (its body holds no bracket), and an outer "["
+    reaching the same "]" holds the same decoded escape and is longer still, so it changes too (xreview r6 on #812:
+    with only the matches changed, "\\u005bredacted x \\u005bredacted code 4821]" lost its inner match and its outer
+    one then held the PIN). The cursors are linear: the brackets and the decoded positions are walked once each, in
+    order (xreview r2 on #818); in the digits-only reading each qualifying "[" also costs two binary searches of
+    ``at``, so that reading's bracket scan is O(n log n) at worst (xreview r6 on #818)."""
+    closes = [m.start() for m in _PIN_CLOSE.finditer(text)]
+    if not closes:
+        return text
+
+    def to_text(i: int) -> int:
+        k = bisect.bisect_right(at, i) - 1
+        return i if k < 0 else i + shift[k]
+
+    starts = []
+    k = d = 0
+    for m in _PIN_OPEN.finditer(text):
+        o = m.start()
+        while k < len(closes) and closes[k] <= o:
+            k += 1
+        if k == len(closes):
+            break
+        # the first decoded character at or after this "[" (one sits at at[d] - 1)
+        while d < len(at) and at[d] - 1 < o:
+            d += 1
+        if (
+            d < len(at)
+            and at[d] - 1 <= closes[k]
+            and (letters or to_text(closes[k] + 1) - to_text(o) > _PIN_PLACEHOLDER_LEN)
+        ):
+            starts.append(o)
+    if not starts:
+        return text
+    chars = list(text)
+    for i in starts:
+        chars[i] = _PIN_UNFORGED
+    return "".join(chars)
+
+
+def _pin_walk(text: str, a: int, b: int, cap: int, held_end) -> Tuple[int, "int | None"]:
+    """Walk the content from a toward b as the windows count it (whitespace, line breaks, separators, digits,
+    the escapes the view holds and held spans cost nothing; an escaped backslash costs two). Returns the cost and, once it passes cap,
+    the index of the character that passed it (None if it never did before b)."""
+    cost, i, n = 0, a, len(text)
+    while i < b:
+        c = text[i]
+        if c == "\\" and i + 1 < n:
+            e = text[i + 1]
+            if e in "nrt":
+                i += 2
+                continue
+            if e == "\\":
+                cost += 2
+                if cost > cap:
+                    return cost, i
+                i += 2
+                continue
+        if c in "\\[":
+            end = held_end(i)
+            if end is not None:
+                i = end
+                continue
+        if (
+            c == "\n"
+            or c in _PIN_HSPACE
+            or c in _PIN_FREE
+            or c in _PIN_SEP_CHARS
+            or "0" <= c <= "9"
+        ):
+            i += 1
+            continue
+        cost += 1
+        if cost > cap:
+            return cost, i
+        i += 1
+    return cost, None
+
+
+def _pin_cost(text: str, a: int, b: int, cap: int, held_end) -> int:
+    """The content between a and b as the windows count it, stopping once it passes cap (xreview r1 on #812: the
+    account pairing counts as the windows do)."""
+    return _pin_walk(text, a, b, cap, held_end)[0]
+
+
+def _pin_reach(text: str, a: int, cap: int, held_end) -> int:
+    """How far the content from a stays within cap: ``_pin_cost(text, a, b, cap, held_end) <= cap`` exactly when
+    ``b <= _pin_reach(text, a, cap, held_end)``. The walk from a is the same for every b (b only ends it), so one
+    walk answers every b; the account pairing keeps one per cue instead of walking each account back through the
+    same free run (CI on e36a517c: 4000 accounts after 100,000 spaces took 58 s)."""
+    over = _pin_walk(text, a, len(text), cap, held_end)[1]
+    return len(text) if over is None else over
+
+
+# a JSONL line: one that starts with an object and ends with its close (prose that starts with "[" is prose)
+_PIN_JSONL_LINE = re.compile(r"[ \t]*\{")
+# what flips a JSON string's state: a quote; an escape is two characters and flips nothing
+_PIN_JSON_QUOTE = re.compile(r'\\.|"', re.S)
+_PIN_JSON_NUMBER_CHARS = frozenset("0123456789.+-eE")
+
+
+def _pin_replacements(text: str, merged: List[List[int]]) -> List[Tuple[int, int, str]]:
+    """Each span with what replaces it. In a JSONL line, a span outside every JSON string is a number (or several,
+    in an array): it is widened to the whole number and replaced by a quoted placeholder, so the line still parses
+    (xreview r1 on #812). One left-to-right scan of the quotes."""
+    out: List[Tuple[int, int, str]] = []
+    line_end, jsonl, pos, in_string = -1, False, 0, False
+    for start, end in merged:
+        if start > line_end:
+            line_start = text.rfind("\n", 0, start) + 1
+            nl = text.find("\n", start)
+            line_end = len(text) if nl < 0 else nl
+            jsonl = _PIN_JSONL_LINE.match(text, line_start) is not None and text[
+                line_start:line_end
+            ].rstrip(" \t\r").endswith("}")
+            pos, in_string = line_start, False
+        if jsonl:
+            for m in _PIN_JSON_QUOTE.finditer(text, pos, start):
+                if m.group() == '"':
+                    in_string = not in_string
+            pos = end
+            if not in_string:
+                # a span inside the last replacement joins it without walking the number again: each character
+                # is walked once, however many takes a number-looking run holds (xreview r3 on #812)
+                if out and start < out[-1][1]:
+                    start = out[-1][0]
+                    end = max(end, out[-1][1])
+                    out.pop()
+                else:
+                    # the last replacement ends at a character that is not part of a number (its own number's end,
+                    # or its string's closing quote), so this walk never enters it
+                    while start > 0 and text[start - 1] in _PIN_JSON_NUMBER_CHARS:
+                        start -= 1
+                while end < line_end and text[end] in _PIN_JSON_NUMBER_CHARS:
+                    end += 1
+                pos = end
+                out.append((start, end, '"' + CODE_PLACEHOLDER + '"'))
+                continue
+        out.append((start, end, CODE_PLACEHOLDER))
+    return out
+
+
+def _pin_text_spans(original: str, letters: bool) -> List[List[int]]:
+    """The spans one reading of the line takes, merged and in the text's positions (see :func:`_redact_pin_prose`)."""
+    text, at, shift = _pin_view(original, letters)
+    held, runs = _pin_free_spans(text)
+    # a PIN word inside a placeholder ("[redacted vault my-passcode]") is part of it
+    hstarts = [a for a, _ in held]
+
+    def held_end(x: int) -> "int | None":
+        k = bisect.bisect_right(hstarts, x) - 1
+        return held[k][1] if k >= 0 and x < held[k][1] else None
+
+    cue_matches = _pin_matches(_PIN_CUE, text, held_end)
+    if not cue_matches:
+        return []
+    cues = [m.start() for m in cue_matches]
+    spans = _pin_after_runs(text, [m.end() for m in cue_matches])
+    spans += _pin_before_runs(text, cues, held)
+    spans += [(a, e) for a, e in runs if _PIN_AFTER.match(text, e)]
+
+    def digits(a: int, b: int) -> int:
+        return sum(1 for c in text[a:b] if "0" <= c <= "9")
+
+    run_end = dict(runs)
+    accounts: List[Tuple[int, int, int, int]] = []  # (match start, run start, run end, match end)
+    # a label inside a placeholder ("[redacted vault client]") is part of it (CodeRabbit on #812)
+    for m in _pin_matches(_ACCOUNT_LABEL, text, held_end):
+        e = run_end.get(m.end())
+        if e is not None and digits(m.end(), e) >= _ACCOUNT_DIGITS:
+            accounts.append((m.start(), m.end(), e, e))
+    for a, e in runs:
+        if digits(a, e) >= _ACCOUNT_DIGITS:
+            m = _ACCOUNT_AFTER.match(text, e)
+            if m:
+                accounts.append((a, a, e, m.end()))
+    # an account pairs with the nearest PIN word on either side within _PIN_PAIR_REACH of content, counted as the
+    # windows count it (xreview r1 on #812: whitespace between them is free)
+    reach: Dict[int, int] = {}
+
+    def reach_from(cue: int) -> int:
+        if cue not in reach:
+            reach[cue] = _pin_reach(text, cue, _PIN_PAIR_REACH, held_end)
+        return reach[cue]
+
+    for ms, a, e, me in accounts:
+        k = bisect.bisect_left(cues, ms)
+        if (
+            (k < len(cues) and cues[k] < me)
+            or (k > 0 and ms <= reach_from(cues[k - 1]))
+            or (
+                k < len(cues)
+                and _pin_cost(text, me, cues[k], _PIN_PAIR_REACH, held_end) <= _PIN_PAIR_REACH
+            )
+        ):
+            spans.append((a, e))
+    ids = _pin_identifiers(text, at if letters else None)
+    if ids:
+        ends = [hi for _, hi in ids]
+        spans = [piece for a, e in spans for piece in _pin_outside(text, a, e, ids, ends)]
+    if not spans:
+        return []
+    # overlapping spans are one, to the furthest end (CodeRabbit on #809); then back to the text's positions, where
+    # a span ending on an escaped digit ends after the whole escape
+    merged: List[List[int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    if at:
+
+        def to_text(i: int) -> int:
+            k = bisect.bisect_right(at, i) - 1
+            return i if k < 0 else i + shift[k]
+
+        merged = [[to_text(a), to_text(e)] for a, e in merged]
+    return merged
+
+
+def _redact_pin_prose(original: str) -> str:
+    """Two readings of the line, and every span either takes. The first is #812's: an escape of a decimal digit is
+    its digit, every other escape is held whole and costs the windows nothing. The second, only for a line holding
+    a "\\u" escape, reads every eligible Unicode escape ("\\uXXXX" or a surrogate pair) as the character it spells
+    (a quote, backslash, control character or lone surrogate stays held; "\\/" and the other JSON escapes are not
+    decoded), so a PIN word or an account label written with an escaped letter is found (Flow 2b8610af); it
+    reads the line as the plain text it spells, a decoded letter costing what a letter does, and decoding makes no
+    held span (:func:`_pin_unforge`, :func:`_pin_identifiers`). So the pass takes everything #812's took (xreview
+    r1-r3 on #818: a decoded escape that hid a PIN word, used up a window or made an identifier is read the first
+    way too)."""
+    spans = _pin_text_spans(original, letters=False)
+    if "\\u" in original:
+        spans += _pin_text_spans(original, letters=True)
+    if not spans:
+        return original
+    merged: List[List[int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    out, pos = [], 0
+    for start, end, placeholder in _pin_replacements(original, merged):
+        out.append(original[pos:start])
+        out.append(placeholder)
+        pos = end
+    out.append(original[pos:])
+    return "".join(out)
+
+
 # --- Values named as secrets -------------------------------------------------------------------
 # A bare password or a random key has no shape to match, but it is usually printed beside its
 # name: an ``env`` dump, a ``.env`` file, a JS or JSON config, a connection URL (2026-11-07: a
@@ -2410,7 +3583,7 @@ def _value_span(text: str, key: re.Match):
 
 
 # A flat list after a secret-named key and ":" or a spaced "=": ``'aesKey': ['…', '…']``,
-# ``"api_key": ["…"]``, ``aes_key = [a, b]`` (Flow 8a2589a5). Each item is a quoted string (plain or
+# ``"api_key": ["…"]``, ``aes_key = [a, b]``. Each item is a quoted string (plain or
 # JSON-escaped once) or a bare scalar, separated by commas and blanks (line breaks included). Each item's value
 # goes, a quoted one inside its own quotes; a placeholder, a reference or an ellipsis stays. The list is read
 # only when it is flat and well formed: an item that opens a list or an object, a quote that never closes, or
@@ -2784,27 +3957,98 @@ _WHOLE_HEX = re.compile(
 _ID_FIELD = re.compile(
     r"(?i)(?:^|_)(?:hash|sha\d*|digest|ids?|ino|checksum|etag|fingerprint|recipe)\Z"
 )  # \Z, not $: "$" also matches before a final newline ("content_hash\n" is not this key)
+# Not when the key names a credential (Flow 5a8f7157): "webhook_id" ends like an id, but a webhook id is a bearer
+# credential (#692), and an unkeyed hash of a short secret ("password_hash") can be guessed offline. Author, authority,
+# tokenizer, tokenization and secretary only start like one, in any case ("AUTHOr", "TOKENIzer"), unless a capital after
+# a lower-case letter starts a new word there ("secretArn", "tokenIssued", "authOrigin"). Each is told by the letters
+# after it ("ary", "ize", "or" but not "orize" or "origin"), so "SECRETARN" and "TOKENISSUED" are not taken for them.
+# "Or" is one capital in odd casing, not the end of a lower-case "author", so "AUTHOrIZATION" is no author's either.
+# No new word may start anywhere inside such a word: "TOKENIsActive" and "SECRETAriaLabel" are "is active" and "aria
+# label", and "AUTHoR" is no author.
+# palace-daemon's CHECK secret-drawers reads this name: keep it one compiled pattern.
+_S = r"(?-i:(?<![a-z])|(?![A-Z]))"  # the same word goes on: no capital after a lower-case letter
+_ONLY_STARTS_LIKE_ONE = (
+    rf"(?i:{_S.join('author')}(?-i:(?!(?:(?<![a-z]{{2}})|(?![A-Z]))(?i:i[gsz])))"
+    rf"|{_S.join('tokeni')}{_S}[sz]{_S}[aei]"
+    rf"|{_S.join('secretar')}{_S}(?:y|i{_S}e|i{_S}a{_S}[lt]))"
+)
+_CREDENTIAL_KEY = re.compile(
+    r"(?i:webhook|passw|passphrase|credential|bearer|(?:api|private|access)[-_]?key)"
+    rf"|(?!{_ONLY_STARTS_LIKE_ONE})(?i:secret|token|auth)"
+)
+_ID_KEY = re.compile(r"(?i)(?:^|_)ids?\Z")  # the ids of _ID_FIELD, without its digests
 
 
-def _redact_value(value, skip_hex: bool = False):
-    """``value`` with its strings redacted, at any depth; the same object when nothing changed."""
+# A metadata key that names a credential (password, pin, secret, token, dbPassword, ...: the cue set of _HASH_CRED_CUE)
+# makes its whole value credential context, at any depth: every string under it, through dicts, lists and tuples. A
+# context-only vault value (a short all-digit password, a dictionary word) is then taken anywhere in that value, with
+# no window and no prefix; without it, such a value was kept under "password", because a value is redacted without
+# its key. Over-redaction there is the safe direction. Document text keeps the cue rule (only right after a cue).
+# Names a key may carry beyond the document cue set (Oracle round 1 on #728): passcode, pinCode, otp, cvv, pins, passwords,
+# mypin. A word of the key is a credential name only whole ("code", "login", "pinned", "compass" are not). The words are
+# read in three ways, each one pass over the key: a whole run of letters and digits ("wiFi", "PASSWORD"), the run split
+# where a capital follows a lower-case letter or a digit ("userPASSCODE"), and every camelCase hump ("myURLToken").
+# The cue pattern itself looks only at the key's last _HASH_CUE_WINDOW characters, for a phrase no single word says
+# ("the door code is"): over a whole key it was quadratic, and cubic in a key of cue words (CodeRabbit on #728). Every
+# key it named is still named, at any length; a cue word that does not end the key ("key points") now names one too.
+_CRED_KEY_SEGMENT = re.compile(
+    r"(?:my)?(?:pass(?:codes?|words?|wds?|phrases?)?|pwd|pw|psk|pins?|pincodes?|t?otp|cvv2?|cvc2?|secrets?|tokens?"
+    r"|(?:api|private)?key|creds?|credentials?|auth|authorization|bearer|ssid|wifi|wlan|network)\Z"
+)
+_CRED_KEY_WORDS = (
+    re.compile(r"[A-Za-z0-9]+"),
+    re.compile(r"(?:[A-Z]+[a-z0-9]*|[a-z0-9]+)"),
+    re.compile(r"[A-Z]?[a-z0-9]+"),
+)
+
+
+def _credential_key(key) -> bool:
+    if not isinstance(key, str):
+        return False
+    text = key + ": "
+    if _HASH_CRED_CUE.search(text, max(0, len(text) - _HASH_CUE_WINDOW)) is not None:
+        return True
+    return any(
+        _CRED_KEY_SEGMENT.match(word.group(0).lower())
+        for words in _CRED_KEY_WORDS
+        for word in words.finditer(key)
+    )
+
+
+def _redact_value(
+    value,
+    skip_hex: bool = False,
+    credential: bool = False,
+    inside: bool = False,
+    cued: bool = False,
+):
+    """``value`` with its strings redacted, at any depth; the same object when nothing changed. ``credential``: the key
+    that holds this dict or list names one, so ``{"webhook": {"id": ...}}`` is judged as ``webhook_id`` is. ``inside``:
+    some key above does, so an id is one of its (``{"webhooks": {"door": {"id": ...}}}``); a digest there is not.
+    ``cued``: a key above it cues its whole value for the vault-hash pass (see ``_credential_key``)."""
     if isinstance(value, str):
-        clean = redact(value, skip_hex=skip_hex)
+        clean = redact(value, skip_hex=skip_hex, cued=cued)
         return value if clean == value else clean
     if isinstance(value, dict):
         out = {
             k: _redact_value(
                 v,
                 isinstance(k, str)
+                and not credential
                 and bool(_ID_FIELD.search(k))
+                and not _CREDENTIAL_KEY.search(k)
+                and not (inside and _ID_KEY.search(k))
                 and isinstance(v, str)
                 and bool(_WHOLE_HEX.fullmatch(v)),
+                named := isinstance(k, str) and bool(_CREDENTIAL_KEY.search(k)),
+                inside or named,
+                cued or _credential_key(k),
             )
             for k, v in value.items()
         }
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
-        out = [_redact_value(v) for v in value]
+        out = [_redact_value(v, credential=credential, inside=inside, cued=cued) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
@@ -2825,11 +4069,13 @@ def _redact_value(value, skip_hex: bool = False):
 # (source_file, source_path) with a space in it is still a path: every rule but the byte-array one
 # applies to it. drawer_id and ids are generated without a space, so a spaced one is free text. Free text
 # under an id-named key is redacted in full, and so is any other key (an explicit list, never a
-# suffix rule).
+# suffix rule, so no key that names a credential is on it).
 # CHECK palace-secrets scans every value.
 _IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
 _ONE_IDENTIFIER = re.compile(r"\S+")
 _PATH_FIELD = re.compile(r"source_file|source_path")
+# a drawer's source_key (mempalace.ids.source_key): kept verbatim, and only in that exact form (row c06dd30a)
+_SOURCE_KEY_VALUE = re.compile(r"[0-9a-f]{64}")
 # The byte-array exemption goes by value, not by key alone (post-merge review of #746): only a value that
 # reads as one path (absolute, home-relative or a drive letter, one line) keeps it. Any other value under
 # an identity key, a key literal written straight into source_file for one, goes through the byte pass.
@@ -2841,12 +4087,64 @@ _PATH_FIELD = re.compile(r"source_file|source_path")
 _PATH_VALUE = re.compile(r"[^\n\r\[{]*[/\\][^\n\r]*")
 
 
+# Typed values (row fe1e83a8, 2026-12-17): the vault-hash pass took a 6-digit vault value out of the microseconds of
+# system timestamps (filed_at, last_modified), which then were no timestamps at all. Two shapes are typed, and a
+# top-level metadata value that IS one, whole, never goes through the vault-hash pass (every other pass still runs):
+# - an ISO 8601 date-time under any key but one that names a credential (_credential_key: what stands there is judged
+#   as a credential first, whatever its shape), as datetime.isoformat() writes it: YYYY-MM-DD, "T" or a space, HH:MM, then
+#   optional :SS, optional .fraction (1-9 digits), optional Z or +HH:MM / -HH:MM, each field in range. Every
+#   character is fixed by the format except digits, so the only vault value it could hold is a digit run, and its
+#   digits are the clock's (filed_at and last_modified are written by the system, never typed by a person);
+# - content_hash holding sha256 digests: 64 lower-case hex each, joined by "," or ";" (convo_miner's bundles). A
+#   digest is computed from the drawer's content; it is not a value anyone chose, and the content itself is redacted.
+# A value with anything more (a word, a space, a second field) is not typed and is redacted in full, so a key cannot
+# carry a secret past the pass by its name: the shape decides, and only these two shapes.
+# re.ASCII: without it \d takes any Unicode digit (fullwidth, Arabic-Indic, ...), and int() reads those too, so a
+# value someone wrote in another digit set would pass as a system timestamp and skip the vault-hash pass.
+_TIMESTAMP = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))?",
+    re.ASCII,
+)
+_CONTENT_HASHES = re.compile(r"[0-9a-f]{64}(?:[,;][0-9a-f]{64})*")
+
+
+def _is_timestamp(value: str) -> bool:
+    m = _TIMESTAMP.fullmatch(value)
+    if not m:
+        return False
+    y, mo, d, hh, mm, ss, oh, om = m.groups()
+    import datetime as _dt
+
+    try:
+        _dt.datetime(int(y), int(mo), int(d), int(hh), int(mm), int(ss or 0))
+    except ValueError:
+        return False
+    return oh is None or (int(oh) <= 23 and int(om) <= 59)
+
+
+def _typed_value(key, value) -> bool:
+    """A top-level metadata value of a typed shape (see above): kept out of the vault-hash pass only."""
+    if not isinstance(key, str) or not isinstance(value, str):
+        return False
+    if key == "content_hash" and _CONTENT_HASHES.fullmatch(value):
+        return True
+    return _is_timestamp(value) and not _credential_key(key)
+
+
 def _redact_metadata(meta):
     if not isinstance(meta, dict):
         return meta
     out = {}
     for k, v in meta.items():
-        if (
+        if k == "source_key" and isinstance(v, str) and _SOURCE_KEY_VALUE.fullmatch(v):
+            out[k] = (
+                v  # a sha256 of the path, set by the write boundary: no secret, and selects need it as is
+            )
+        # The typed check comes next: a timestamp under an identity key ("id") is typed like under any other key.
+        elif _typed_value(k, v):
+            clean = redact(v, skip_hex=k == "content_hash", skip_vault_hash=True)
+            out[k] = v if clean == v else clean
+        elif (
             isinstance(k, str)
             and _IDENTITY_FIELD.fullmatch(k)
             and isinstance(v, str)
@@ -2859,6 +4157,31 @@ def _redact_metadata(meta):
         else:
             out[k] = _redact_value({k: v})[k]
     return meta if all(out[k] is meta[k] for k in meta) else out
+
+
+def stored_identity(key: str, value: str) -> str:
+    """The value a write stores for metadata ``key`` (row c06dd30a): a path the boundary rewrites (a PIN cue in a
+    file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
+    reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815)."""
+    patterns()
+    return _redact_metadata({key: value})[key]
+
+
+def fits_stored_form(value: str, stored: str) -> bool:
+    """True when ``stored`` holds redaction placeholders and is ``value`` with some text in the place of each: what an
+    earlier write, under another vault list, may have stored for ``value``. Not proof on its own: two paths can fit
+    one stored form."""
+    segments = _PLACEHOLDER_RX.split(stored)
+    first, last = segments[0], segments[-1]
+    if len(segments) < 2 or not value.startswith(first):
+        return False
+    at = len(first)
+    for segment in segments[1:-1]:
+        at = value.find(segment, at + 1)  # a placeholder stands for one character or more
+        if at < 0:
+            return False
+        at += len(segment)
+    return value.endswith(last) and at < len(value) - len(last)
 
 
 def redact_metadatas(metadatas):
