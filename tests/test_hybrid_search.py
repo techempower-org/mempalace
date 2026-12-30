@@ -709,7 +709,14 @@ class TestStagesOutsideTheWrapper:
 
     def test_multi_encoder_query_encoding_is_embed_not_vector(self, monkeypatch, fake_clock):
         from mempalace import multi_encoder as mc
-        from tests.test_multi_encoder import _FakeCollection, _env, _hit
+        import importlib.util
+        import pathlib
+
+        sibling = pathlib.Path(__file__).with_name("test_multi_encoder.py")
+        spec = importlib.util.spec_from_file_location("_sibling_multi_encoder", sibling)
+        helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)
+        _FakeCollection, _env, _hit = helpers._FakeCollection, helpers._env, helpers._hit
 
         mc.reset_encoder_cache()
         fake = _FakeCollection({(0.1, 0.2): [_hit("D1", "fileA.py", 0, 0.10)]})
