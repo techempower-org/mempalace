@@ -717,7 +717,8 @@ def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]], Tuple[Any, ...]
     )
 
 
-def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
+def _pattern_passes() -> Tuple[Any, List[Pass]]:
+    """(the config, its built-in and configured pattern passes): everything ``_load`` compiles without the vault."""
     from .config import MempalaceConfig
 
     config = MempalaceConfig()
@@ -726,8 +727,13 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
     raw = config._file_config.get("secret_patterns", [])
     if not isinstance(raw, list) or not all(isinstance(p, str) and p for p in raw):
         raise SecretPatternsUnavailable("secret_patterns must be a list of non-empty strings")
+    return config, _compile(tuple(raw))
+
+
+def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
+    config, passes = _pattern_passes()
     return (
-        _compile(tuple(raw))
+        passes
         + _vault_passes(config._file_config.get("secret_vault_items", []), refetch=refetch)
         + _hash_passes(config._file_config.get("secret_vault_hashes", False))
     )
@@ -1277,13 +1283,11 @@ def _vault_fetch(item_id: str) -> str:
     return value
 
 
-def _needle_pattern(value: str) -> str:
+def _spellings(value: str) -> set:
     """The spellings of ``value`` a drawer commonly holds: as is, its whitespace-trimmed core, and
     the JSON-escaped forms (once, as in a JSON string; twice, as in a raw JSONL line holding JSON),
     each with ASCII escapes and with UTF-8 kept. Other equivalent JSON escapes (a letter written as
-    ``\\u0061``) are not generated; no JSON writer in the mining path emits them.
-    Word boundaries apply only at an alphanumeric edge, and a raw JSONL escape (``\\n`` etc.) right
-    before the value counts as a boundary, as in the shape rules."""
+    ``\\u0061``) are not generated; no JSON writer in the mining path emits them."""
     import json as _json
 
     spellings = {value, value.strip()}
@@ -1293,8 +1297,14 @@ def _needle_pattern(value: str) -> str:
             spellings.add(once)
             for ascii_twice in (True, False):
                 spellings.add(_json.dumps(once, ensure_ascii=ascii_twice)[1:-1])
+    return spellings
+
+
+def _needle_pattern(value: str) -> str:
+    """A pattern for the ``_spellings`` of ``value``. Word boundaries apply only at an alphanumeric edge, and a raw
+    JSONL escape (``\\n`` etc.) right before the value counts as a boundary, as in the shape rules."""
     alts = []
-    for v in sorted((v for v in spellings if len(v.strip()) >= 6), key=len, reverse=True):
+    for v in sorted((v for v in _spellings(value) if len(v.strip()) >= 6), key=len, reverse=True):
         head = r"(?:(?<![A-Za-z0-9%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))" if v[0].isalnum() else ""
         tail = r"(?![A-Za-z0-9])" if v[-1].isalnum() else ""
         alts.append(f"{head}{re.escape(v)}{tail}")
@@ -1954,7 +1964,20 @@ def redact(
     value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the whole text credential context for
     the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
     credential-named metadata key (``_credential_key``)."""
-    passes = patterns()
+    return _redact_with(patterns(), text, skip_hex, skip_shapes, skip_bytes, skip_vault_hash, cued)
+
+
+def _redact_with(
+    passes: List[Pass],
+    text: str,
+    skip_hex: bool = False,
+    skip_shapes: bool = False,
+    skip_bytes: bool = False,
+    skip_vault_hash: bool = False,
+    cued: bool = False,
+) -> str:
+    """:func:`redact` with the given pattern passes, for a caller that must not cause ``patterns()``'s vault
+    fetches; every other rule runs the same."""
     if not text:
         return text
     # Before anything else: a placeholder can break the JSON (one for a byte array or a bare number has no quotes), and
