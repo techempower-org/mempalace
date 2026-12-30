@@ -72,7 +72,7 @@ def test_filed_at_now_is_naive_local():
 def test_the_sql_day_narrowing_is_wide_enough_for_a_utc_row(pacific):
     """sqlite_bm25 narrows on the date text before the exact Python check. 2026-07-08T01:21Z is 18:21 on 07-07 PDT:
     a narrowing of [07-07, 07-08) would drop it before the window ever saw it."""
-    from mempalace.searcher.sqlite_bm25 import _window_sql_prefilters
+    from mempalace.searcher import _window_sql_prefilters
 
     since, before = datetime(2026, 7, 7, 18, 0), datetime(2026, 7, 7, 19, 0)
     bounds = dict((op, b) for op, b in _window_sql_prefilters(since, before))
