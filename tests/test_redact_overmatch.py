@@ -68,6 +68,8 @@ def test_an_identifier_or_measure_beside_a_pin_word_stays(text, keep):
             "-> CompanionApp2026_Release.1.16_V20_zipaligned.apk",
             "CompanionApp2026_Release.1.16_V20_zipaligned.apk",
         ),
+        # a file stem as a query value
+        ("open?doc=LeaseRenewal2026_SignedCopy-v3.pdf", "LeaseRenewal2026_SignedCopy-v3.pdf"),
         # a quoted phrase and a quoted flag
         (
             'was the agent over ssh (the "Brave/Chrome split" premise wrong)',
@@ -150,6 +152,9 @@ def test_a_key_shape_beside_the_kept_names_is_still_taken(text, gone):
         # a camelCase stem right after a credential word is a value, not a name
         ("password: LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3"),
         ("login saved LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3"),
+        # one camelCase word, or a stem with a one-letter part, is no file stem
+        ("use SilverlakeLighthouse2026 for the router", "SilverlakeLighthouse2026"),
+        ("use SilverlakeLighthouse2026_X for the router", "SilverlakeLighthouse2026_X"),
     ],
 )
 def test_a_passphrase_joined_like_a_name_is_still_taken(text, gone):
@@ -181,6 +186,10 @@ def test_a_passphrase_joined_like_a_name_is_still_taken(text, gone):
         ("Enter your Pin to access voicemail.\n4821", "4821"),
         # an 8-digit part that is no date
         ("PIN for acct-48214821-box", "48214821"),
+        # 8 digits with a month and a day but no century
+        ("PIN for acct-48211201-box", "48211201"),
+        # a dashed name with one part holding a letter is no id
+        ("PIN for line v-4821.5 is set", "4821"),
     ],
 )
 def test_a_pin_in_a_kept_shape_after_a_pin_word_is_still_taken(text, gone):
