@@ -226,6 +226,7 @@ def test_a_digest_of_a_guessable_secret_is_the_secret(key):
         # unquoted: a quoted mixed-case key is taken by the quoted shape first, and the hex with it
         f"spinnerPinned_md5={RANDHEX}",
         f"spinner_pinned_md5: {RANDHEX}",
+        f"pinball_sha256={RANDHEX}",
     ],
 )
 def test_a_digest_key_that_only_contains_such_a_word_keeps_its_hex(text):
@@ -284,6 +285,19 @@ STEM = "LeaseRenewal2026_SignedCopy-v3"
         # a measure that continues a PIN's digit groups
         ("PIN 48 21 seconds", "21"),
         ("PIN 48:21 s", "21"),
+        # a PIN name as a whole digest key part
+        (f"pincode_md5={RANDHEX}", RANDHEX),
+        (f'"PINcode_sha256": "{RANDHEX}"', RANDHEX),
+        # a run of more than 8 digits in a dashed part
+        ("PIN for account acme-east-482148214-box", "482148214"),
+        # padding, or a separator other than ":", between a PIN word and its value
+        ("PIN" + " " * 38 + "4821 s", "4821"),
+        ("PIN" + " " * 80 + "4821 s", "4821"),
+        ("PIN; 4821 s", "4821"),
+        ("PIN (4821 s)", "4821"),
+        ("PIN - 4821 s", "4821"),
+        ("PIN -> 4821 min", "4821"),
+        ("PIN; 48:21", "48"),
     ],
 )
 def test_a_credential_in_a_kept_shapes_layout_is_still_taken(text, gone):
