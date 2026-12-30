@@ -178,8 +178,12 @@ jobs:
       - name: Run postgres-backed tests (backends + AGE knowledge graph)
         env:
           TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/mempalace_test
+          MEMPALACE_REQUIRE_GATEWAY_LIVE: "1"
+        # test_kg_gateway_runner_live.py stays first: it needs a database with no palace tables or graph,
+        # which the files after it create. It drops what it made.
         run: |
           python -m pytest \
+            tests/test_kg_gateway_runner_live.py \
             tests/test_backends_postgres.py \
             tests/test_knowledge_graph_age.py \
             tests/test_mine_redaction_postgres.py \
