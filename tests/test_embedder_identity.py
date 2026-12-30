@@ -1066,7 +1066,9 @@ def test_a_second_sidecar_writer_mid_write_keeps_its_entry(tmp_path, monkeypatch
     with open(path, encoding="utf-8") as f:
         assert set(json.load(f)) == {"mempalace_drawers", "mempalace_closets"}
     lock = tmp_path / ("." + S.EMBEDDER_SIDECAR_FILENAME + ".lock")
-    assert lock.is_file() and (lock.stat().st_mode & 0o077) == 0  # owner-only, like the sidecar
+    assert lock.is_file()
+    if os.name == "posix":  # Windows derives st_mode from file attributes
+        assert (lock.stat().st_mode & 0o077) == 0  # owner-only, like the sidecar
 
 
 @pytest.mark.parametrize(
@@ -1163,3 +1165,39 @@ def test_the_mcp_postgres_open_with_the_recorded_model_returns_the_collection(
         col = mcp_server._get_collection_postgres(create=create)
         assert col is not None
         assert mcp_server._collection_open_error is None
+
+
+def test_a_sidecar_that_is_not_utf8_is_kept_and_the_record_refused(tmp_path):
+    """Bytes that do not decode are not "no entries": replacing the file would drop the identities
+    it holds (CodeRabbit 5093663876). Bad JSON still starts over, as before this PR."""
+    from mempalace.backends import _sidecar as S
+    from mempalace.backends.base import EmbedderIdentityRecordError
+
+    path = tmp_path / S.EMBEDDER_SIDECAR_FILENAME
+    raw = json.dumps({"mempalace_drawers": {"model_name": "minilm", "dimension": 384}}).encode("utf-16")
+    path.write_bytes(raw)
+    with pytest.raises(EmbedderIdentityRecordError):
+        S.write_embedder_sidecar(str(path), "mempalace_closets", EmbedderIdentity("minilm", 384))
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda m: m.tool_rate_memory("drawer_x", True),
+        lambda m: m.tool_rename_wing("wing_a", "wing_b"),
+        lambda m: m.tool_list_tags(),
+    ],
+    ids=["rate_memory", "rename_wing", "list_tags"],
+)
+def test_these_tools_report_the_model_refusal_not_no_palace(monkeypatch, call):
+    """A refused open is reported as the refusal by every tool, not as "No palace found" or an
+    earlier outage (CodeRabbit 5093663889)."""
+    from mempalace import mcp_server
+
+    refusal = {"error": "embedder_identity_mismatch", "message": "recorded minilm, configured gemma"}
+    monkeypatch.setattr(mcp_server, "_get_collection", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_server, "_collection_open_error", refusal)
+    monkeypatch.setattr(mcp_server, "_last_backend_error", {"type": "OperationalError", "message": "old outage"})
+    out = call(mcp_server)
+    assert out["error"] == "embedder_identity_mismatch"
