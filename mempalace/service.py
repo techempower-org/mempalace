@@ -388,16 +388,19 @@ def run_sweep(payload: dict[str, Any]) -> dict[str, Any]:
     from .palace import MineAlreadyRunning
     from .sweeper import sweep, sweep_directory
 
+    # only an explicit wing is passed: without one the sweeper names it by directory
+    wing_kw = {"wing": payload["wing"]} if payload.get("wing") else {}
+
     try:
         if os.path.isfile(target):
-            result = sweep(target, palace_path)
+            result = sweep(target, palace_path, **wing_kw)
             print(
                 f" Swept {target}: +{result['drawers_added']} new, "
                 f"{result['drawers_already_present']} already present, "
                 f"{result['drawers_skipped']} skipped (< cursor)."
             )
         elif os.path.isdir(target):
-            result = sweep_directory(target, palace_path)
+            result = sweep_directory(target, palace_path, **wing_kw)
             print(
                 f" Swept {result['files_succeeded']}/"
                 f"{result['files_attempted']} files from {target}: "

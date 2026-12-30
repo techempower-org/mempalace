@@ -46,6 +46,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator, Optional
 
+from .config import normalize_wing_name, sanitize_name
 from .palace import get_collection
 from .source_identity import source_directory_identity
 
@@ -201,7 +202,46 @@ def _drawer_id_for_message(session_id: str, message_uuid: str) -> str:
     return f"sweep_{session_id}_{message_uuid}"
 
 
-def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None) -> dict:
+def normalize_sweep_wing(wing: Optional[str]) -> Optional[str]:
+    """The wing a sweep files into, normalized the way every other writer's is (``normalize_wing_name``) and
+    validated as a name. ``None`` or blank stays ``None``: the caller then names the wing by directory. Raises
+    ValueError for a name ``sanitize_name`` refuses (path characters, NUL), before anything is written."""
+    if wing is None or not str(wing).strip():
+        return None
+    slug = normalize_wing_name(str(wing))
+    if not slug:
+        # "---" or "__" normalizes to nothing: a name was given, so refuse it rather than fall back to the default.
+        raise ValueError(f"wing {wing!r} normalizes to an empty name")
+    return sanitize_name(slug, "wing")
+
+
+def _default_wing(path: str) -> Optional[str]:
+    """The wing a sweep files a transcript into when none is given: the one the Stop-hook ingest gives the same file
+    (``hooks_cli._ingest_wing``: the session's cwd, else the decoded ``.claude/projects`` folder with worktrees
+    collapsed to their project, so a subagent's transcript files with its session's project; a session started in
+    the home directory goes to the workstation wing). A transcript that names no project (not a Claude Code one) is
+    filed under its directory's name. None when that name is not a usable wing (the backend's fallback applies)."""
+    from . import hooks_cli
+
+    unfiled = hooks_cli._UNFILED_WING[len("wing_") :]
+    try:
+        wing = hooks_cli._ingest_wing(path)
+        if (
+            wing == unfiled
+            and hooks_cli._wing_from_transcript_path(path) == hooks_cli._UNFILED_WING
+        ):
+            wing = Path(path).expanduser().resolve().parent.name
+        return normalize_sweep_wing(wing)
+    except ValueError:
+        return None
+
+
+def sweep(
+    jsonl_path: str,
+    palace_path: str,
+    source_label: Optional[str] = None,
+    wing: Optional[str] = None,
+) -> dict:
     """Ingest every user/assistant message not already represented.
 
     For each message in the jsonl:
@@ -224,7 +264,12 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
     * ``drawers_skipped`` — records skipped by the cursor (strictly
       earlier than what's already stored).
     * ``drawers_upserted`` — total writes = added + already_present.
+
+    ``wing`` names the wing every drawer is filed into (normalized; ValueError for a bad name). Without one the
+    wing is the one the hook ingest gives this transcript (see ``_default_wing``); a sweep used to carry none, and
+    the backend filed all of it under ``general`` (88cd5146: 67441 drawers).
     """
+    wing = normalize_sweep_wing(wing) or _default_wing(jsonl_path)
     collection = get_collection(palace_path, create=True)
     cursors: dict = {}
 
@@ -321,6 +366,8 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
         # decides a swept drawer by the same reading as a mined one (#2320).
         if source_dir_ino:
             metadata["source_dir_ino"] = source_dir_ino
+        if wing:
+            metadata["wing"] = wing
 
         batch_ids.append(drawer_id)
         batch_docs.append(document)
@@ -340,14 +387,18 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
     }
 
 
-def sweep_directory(dir_path: str, palace_path: str) -> dict:
+def sweep_directory(dir_path: str, palace_path: str, wing: Optional[str] = None) -> dict:
     """Sweep every .jsonl file in a directory (recursive).
 
     Returns aggregated summary across all files. ``files_attempted``
     includes files that raised, so the count reflects discovery rather
     than only successes; ``files_succeeded`` is the subset that
     completed without error.
+
+    ``wing`` files every file into that wing; without one each file is
+    filed under the wing the hook ingest gives it (see ``sweep``).
     """
+    wing = normalize_sweep_wing(wing)
     dir_p = Path(dir_path).expanduser().resolve()
     files = sorted(dir_p.rglob("*.jsonl"))
 
@@ -380,7 +431,7 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
             print(f"  SKIP: {f.name} (not a regular file)", file=sys.stderr)
             continue
         try:
-            result = sweep(str(f), palace_path, source_label=str(f))
+            result = sweep(str(f), palace_path, source_label=str(f), wing=wing)
         except Exception as exc:
             logger.error("sweeper: sweep failed on %s: %s", f, exc)
             print(f"  WARNING: sweep failed on {f}: {exc}", file=sys.stderr)

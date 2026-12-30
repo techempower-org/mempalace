@@ -86,10 +86,20 @@ message. That's intentional: a no-cursor sweep is recovered from on
 the next run by deterministic drawer IDs, so a degraded cursor never
 causes silent data loss.
 
+### `normalize_sweep_wing`
+
+```python
+def normalize_sweep_wing(wing: Optional[str]) -> Optional[str]
+```
+
+The wing a sweep files into, normalized the way every other writer's is (``normalize_wing_name``) and
+validated as a name. ``None`` or blank stays ``None``: the caller then names the wing by directory. Raises
+ValueError for a name ``sanitize_name`` refuses (path characters, NUL), before anything is written.
+
 ### `sweep`
 
 ```python
-def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None) -> dict
+def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None, wing: Optional[str] = None) -> dict
 ```
 
 Ingest every user/assistant message not already represented.
@@ -115,10 +125,14 @@ drawers_upserted, cursor_by_session}``:
   earlier than what's already stored).
 * ``drawers_upserted`` — total writes = added + already_present.
 
+``wing`` names the wing every drawer is filed into (normalized; ValueError for a bad name). Without one the
+wing is the one the hook ingest gives this transcript (see ``_default_wing``); a sweep used to carry none, and
+the backend filed all of it under ``general`` (88cd5146: 67441 drawers).
+
 ### `sweep_directory`
 
 ```python
-def sweep_directory(dir_path: str, palace_path: str) -> dict
+def sweep_directory(dir_path: str, palace_path: str, wing: Optional[str] = None) -> dict
 ```
 
 Sweep every .jsonl file in a directory (recursive).
@@ -127,3 +141,6 @@ Returns aggregated summary across all files. ``files_attempted``
 includes files that raised, so the count reflects discovery rather
 than only successes; ``files_succeeded`` is the subset that
 completed without error.
+
+``wing`` files every file into that wing; without one each file is
+filed under the wing the hook ingest gives it (see ``sweep``).
