@@ -648,7 +648,12 @@ def test_mcp_tool_search_asks_for_stage_times_and_keeps_them(monkeypatch):
     from mempalace import mcp_server
 
     captured = []
-    stage_trace = {"stages_ms": {name: 1.0 for name in STAGES}, "total_ms": 6.5}
+    stage_trace = {
+        "stages_ms": {name: 1.0 for name in STAGES},
+        "total_ms": 7.5,
+        "unattributed_ms": 0.5,
+        "tolerance_ms": 5.0,
+    }
 
     def fake_search(*args, **kwargs):
         captured.append(kwargs)
@@ -661,7 +666,8 @@ def test_mcp_tool_search_asks_for_stage_times_and_keeps_them(monkeypatch):
     traced = mcp_server.tool_search(query="anything", include_trace=True)
     assert captured[-1].get("include_trace") is True
     assert traced["trace"]["stages_ms"] == stage_trace["stages_ms"]
-    assert traced["trace"]["total_ms"] == 6.5
+    for key in ("total_ms", "unattributed_ms", "tolerance_ms"):  # passed through unchanged
+        assert traced["trace"][key] == stage_trace[key]
     assert traced["trace"]["sources"] == {"drawer": 1}
     assert "candidate_strategy" in traced["trace"] and "fusion_mode" in traced["trace"]
 
