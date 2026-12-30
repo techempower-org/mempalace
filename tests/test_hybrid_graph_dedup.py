@@ -163,3 +163,78 @@ class TestRrfIdentity:
         # The drawer key needs a chunk index, as on the union arm.
         r = {"drawer_id": "d1", "id": "the-id", "source_file": "f.md"}
         assert searcher._candidate_identity(r) == "the-id"
+
+
+def _sourceless_hit(drawer_id, text, distance=0.2):
+    """A vector-arm hit for a drawer filed with no source path: the path
+    fields are empty and ``source_file`` is the placeholder "?"."""
+    hit = _vector_hit(drawer_id, text, "", 0)
+    hit.update({"source_file": "?", "source_path": "", "_source_file_full": "", "distance": distance})
+    return hit
+
+
+class TestSourcelessDrawers:
+    """Drawers with no source path carry no chunk-precise key, so every
+    fallback that read ``id`` or ``source_file`` gave them all one identity
+    ("?"): the graph arm re-added a sourceless drawer the vector arm had
+    already surfaced, and RRF fused distinct sourceless drawers into one."""
+
+    def test_a_sourceless_vector_hit_is_not_re_added_by_the_graph_arm(self, monkeypatch):
+        _graph(monkeypatch, [("drawer_A", "w", "r", "alpha one", {"chunk_index": 0})])
+        hits = [_sourceless_hit("drawer_A", "alpha one")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["alpha one"]
+
+    def test_another_sourceless_drawer_from_the_graph_is_still_added(self, monkeypatch):
+        _graph(monkeypatch, [("drawer_B", "w", "r", "beta two", {"chunk_index": 0})])
+        hits = [_sourceless_hit("drawer_A", "alpha one")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["alpha one", "beta two"]
+
+    def test_another_chunk_of_the_same_sourceless_drawer_is_still_added(self, monkeypatch):
+        meta = {"chunk_index": 1, "parent_drawer_id": "P"}
+        _graph(monkeypatch, [("P_c1", "w", "r", "chunk one", meta)])
+        hits = [_sourceless_hit("P", "chunk zero")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["chunk zero", "chunk one"]
+
+    def test_the_same_chunk_of_a_sourceless_parent_is_not_re_added(self, monkeypatch):
+        meta = {"chunk_index": 0, "parent_drawer_id": "P"}
+        _graph(monkeypatch, [("P_c0", "w", "r", "chunk zero", meta)])
+        hits = [_sourceless_hit("P", "chunk zero")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["chunk zero"]
+
+    def test_a_sourceless_hit_does_not_block_a_sourced_chunk_of_the_same_id(self, monkeypatch):
+        # Only a row that is sourceless too matches on the bare id: a row with
+        # a path keeps its chunk-precise key.
+        meta = {"source_file": "/f/entry.md", "chunk_index": 1, "parent_drawer_id": "P"}
+        _graph(monkeypatch, [("P_c1", "w", "r", "chunk one", meta)])
+        hits = [_sourceless_hit("P", "the parent")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["the parent", "chunk one"]
+
+    def test_legacy_graph_rows_on_two_paths_both_survive(self, monkeypatch):
+        # Pins the ``or (full_source, chunk_index)`` fallback: without it both
+        # rows key on None and the second is dropped.
+        _graph(
+            monkeypatch,
+            [
+                ("o1", "w", "r", "legacy a", {"source_file": "/old/a.md"}),
+                ("o2", "w", "r", "legacy b", {"source_file": "/old/b.md"}),
+            ],
+        )
+        hits = []
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["legacy a", "legacy b"]
+
+    def test_sourceless_drawers_stay_distinct_in_rrf(self):
+        cands = [_sourceless_hit(d, "t " + d, 0.1 * i) for i, d in enumerate("abc", 1)]
+        ranked = searcher._rrf_rank(cands, "t")
+        assert sorted(r["drawer_id"] for r in ranked) == ["a", "b", "c"]
+
+    def test_sourceless_identity_is_the_drawer_id(self):
+        assert searcher._candidate_identity(_sourceless_hit("d1", "x")) == "d1"
+        assert searcher._candidate_identity(_sourceless_hit("d1", "x")) != searcher._candidate_identity(
+            _sourceless_hit("d2", "x")
+        )
