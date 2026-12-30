@@ -317,6 +317,62 @@ class TestSweeperDrawerMetadata:
                 "assistant",
             ), f"Drawer missing or wrong role metadata: {m}"
 
+    def test_sweep_without_wing_writes_no_wing_key(self, mock_claude_jsonl, tmp_path):
+        from mempalace.sweeper import sweep
+        from mempalace.palace import get_collection
+
+        palace_path = str(tmp_path / "palace")
+        sweep(str(mock_claude_jsonl), palace_path)
+
+        metas = get_collection(palace_path, create=False).get(include=["metadatas"])["metadatas"]
+        assert metas, "No drawers written"
+        for m in metas:
+            assert "wing" not in m, f"Unrequested wing in drawer metadata: {m}"
+
+    def test_sweep_with_wing_stamps_every_drawer(self, mock_claude_jsonl, tmp_path):
+        from mempalace.sweeper import sweep
+        from mempalace.palace import get_collection
+
+        palace_path = str(tmp_path / "palace")
+        sweep(str(mock_claude_jsonl), palace_path, wing="convos")
+
+        metas = get_collection(palace_path, create=False).get(include=["metadatas"])["metadatas"]
+        assert len(metas) == 4
+        for m in metas:
+            assert m.get("wing") == "convos", f"Drawer missing requested wing: {m}"
+            assert m.get("ingest_mode") == "sweep"
+
+    def test_sweep_directory_passes_wing_to_every_file(self, mock_claude_jsonl, tmp_path):
+        from mempalace.sweeper import sweep_directory
+        from mempalace.palace import get_collection
+
+        nested = mock_claude_jsonl.parent / "sub"
+        nested.mkdir()
+        (nested / "other.jsonl").write_text(
+            mock_claude_jsonl.read_text().replace('"abc"', '"def"')
+        )
+        palace_path = str(tmp_path / "palace")
+        result = sweep_directory(str(mock_claude_jsonl.parent), palace_path, wing="convos")
+
+        assert result["files_succeeded"] == 2
+        metas = get_collection(palace_path, create=False).get(include=["metadatas"])["metadatas"]
+        assert len(metas) == 8
+        assert {m["session_id"] for m in metas} == {"abc", "def"}
+        for m in metas:
+            assert m.get("wing") == "convos", f"Drawer missing requested wing: {m}"
+
+    def test_sweep_directory_without_wing_writes_no_wing_key(self, mock_claude_jsonl, tmp_path):
+        from mempalace.sweeper import sweep_directory
+        from mempalace.palace import get_collection
+
+        palace_path = str(tmp_path / "palace")
+        sweep_directory(str(mock_claude_jsonl.parent), palace_path)
+
+        metas = get_collection(palace_path, create=False).get(include=["metadatas"])["metadatas"]
+        assert metas, "No drawers written"
+        for m in metas:
+            assert "wing" not in m, f"Unrequested wing in drawer metadata: {m}"
+
 
 class TestSweeperDuplicateMessageIds:
     def test_sweep_collapses_repeated_uuid_last_record_wins(
