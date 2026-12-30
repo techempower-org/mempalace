@@ -547,3 +547,65 @@ def test_the_probe_costs_little_on_a_long_document():
     ratio = probed / base
     print(f"probe timing ratio on a 10k-token document: {ratio:.2f}")
     assert ratio < 3.0
+
+
+# --- cut 3 reads every script's letters and digits, not only ASCII (Flow 0fb15145) ---------------------------
+
+_FULLWIDTH = "".join(chr(0xFF10 + i) for i in range(10))
+_ARABIC_INDIC = "".join(chr(0x0660 + i) for i in range(10))
+
+
+@pytest.mark.parametrize("digits", [_FULLWIDTH, _ARABIC_INDIC], ids=["fullwidth", "arabic-indic"])
+@pytest.mark.parametrize("shape", ["{v}.abc", "abc.{v}", "abc.{v}.abc", "{v}."])
+@pytest.mark.parametrize("prefixes", [False, True], ids=["whole-token", "with-prefix-file"])
+def test_a_listed_non_ascii_digit_value_glued_to_a_dot_is_redacted(digits, shape, prefixes):
+    v = _fake(12, digits)
+    _write([v], prefixes=prefixes, marks="match" if prefixes else "none")
+    text = "x " + shape.format(v=v) + " y"
+    out = R.redact(text)
+    assert v not in out and GONE in out
+
+
+@pytest.mark.parametrize("digits", [_FULLWIDTH, _ARABIC_INDIC], ids=["fullwidth", "arabic-indic"])
+def test_the_same_non_ascii_digits_alone_stay(digits):
+    _write([_fake(12, digits)])
+    text = f"x abc.{_fake(12, digits)} y"
+    assert R.redact(text) == text
+
+
+@pytest.mark.parametrize("prefixes", [False, True], ids=["whole-token", "with-prefix-file"])
+def test_an_ascii_listed_value_glued_to_cjk_text_is_still_redacted(prefixes):
+    """The Unicode cut is added beside the ASCII one, not in its place: [\\w-] also takes CJK letters, so
+    "密码<value>是" is one token to it, and only the ASCII cut still isolates the listed value (review of
+    0fb15145's first draft, which replaced the ASCII cut and lost this case without a prefix file)."""
+    v = _fake(12, string.ascii_letters + string.digits)
+    _write([v], prefixes=prefixes, marks="match" if prefixes else "none")
+    out = R.redact(f"x 密码{v}是 y")
+    assert v not in out and GONE in out
+
+
+# The known limit the Unicode cut leaves (mp#786 review round 1, findings 1-3; on main as well): a listed value
+# of non-ASCII digits glued to CJK letters is one [\w-] token with them, and no other cut isolates it. With a prefix
+# file a value of 10+ characters is found by the prefix probe; a shorter one has no prefix entry. The fix is a cut
+# that stops at a change between CJK and other scripts, in its own change with its own scan-time measure
+# (Flow 7331966f).
+@pytest.mark.xfail(
+    strict=True, reason="non-ASCII value glued to CJK: no cut isolates it (known limit, own fix)"
+)
+@pytest.mark.parametrize(
+    "n, prefixes",
+    [(8, False), (8, True), (12, False)],
+    ids=["8-whole-token", "8-with-prefix-file", "12-whole-token"],
+)
+def test_a_non_ascii_digit_value_glued_to_cjk_is_redacted(n, prefixes):
+    v = _fake(n, _FULLWIDTH)
+    _write([v], prefixes=prefixes, marks="match" if prefixes else "none")
+    out = R.redact(f"x 密码{v}是 y")
+    assert v not in out and GONE in out
+
+
+def test_a_long_non_ascii_digit_value_glued_to_cjk_is_found_by_the_prefix_probe():
+    v = _fake(12, _FULLWIDTH)
+    _write([v])
+    out = R.redact(f"x 密码{v}是 y")
+    assert v not in out and GONE in out

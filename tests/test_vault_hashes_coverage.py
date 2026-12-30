@@ -664,3 +664,74 @@ def test_a_declared_value_equal_to_a_card_identity_or_labelled_note_value_is_sti
     else:
         item["notes"] = f"password: {value}\n"
     assert value in _kinds([item])
+
+
+# ---- the Unicode hash-token cut and note tokens (mp#786 review round 1, finding 4) ----
+#
+# The redactor's [\w-] cut also runs in _note_secrets, so it could have changed which note tokens get listed.
+# It does not: token_shaped takes only the ASCII token alphabet, and an all-ASCII run of the Unicode cut is
+# bounded by non-word characters, so the ASCII cut produces the same run. These pin that.
+
+_FW_DIGITS = "".join(chr(0xFF10 + i) for i in range(10))
+_FW_ALNUM = (
+    _FW_DIGITS
+    + "".join(chr(0xFF21 + i) for i in range(26))
+    + "".join(chr(0xFF41 + i) for i in range(26))
+)
+_AI_DIGITS = "".join(chr(0x0660 + i) for i in range(10))
+
+
+def _rand(n, alphabet):
+    return "".join(secrets.choice(alphabet) for _ in range(n))
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        lambda: _rand(8, _FW_DIGITS),
+        lambda: _rand(24, _FW_ALNUM),
+        lambda: _rand(12, _AI_DIGITS) + "a1b2c3d4e5f6g7h8",
+    ],
+    ids=["fullwidth-digits-8", "fullwidth-alnum-24", "arabic-indic-and-ascii"],
+)
+@pytest.mark.parametrize("template", ["abc.{f}.abc", "密码{f}是", "{f}", "see {f}."])
+def test_a_non_ascii_fragment_in_a_note_is_not_listed(fragment, template):
+    f = fragment()
+    items = [{"name": "n", "type": 2, "notes": template.format(f=f)}]
+    fixed = [v for v, k in VH.secret_fields(items) if k == VH.FIXED]
+    assert all(v.isascii() for v in fixed)
+
+
+def test_a_non_ascii_value_on_a_labelled_note_line_is_listed():
+    value = _rand(24, _FW_ALNUM)
+    assert _kinds([{"name": "n", "notes": f"password: {value}\n"}]).get(value) == VH.FREE
+
+
+@pytest.mark.parametrize("token", [HEX_TOKEN, B64_TOKEN, PREFIXED])
+def test_an_ascii_token_glued_to_cjk_in_a_note_is_listed(token):
+    items = [{"name": "n", "type": 2, "notes": f"密码{token}是"}]
+    assert _kinds(items).get(token) == VH.FIXED
+
+
+def test_the_unicode_cut_lists_no_note_token_the_ascii_cuts_do_not(monkeypatch):
+    rng = __import__("random").Random()
+    ascii_keyish = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    other = "密码是的值鍵éßЖжΩ" + _FW_ALNUM[:20] + _AI_DIGITS
+    seps = [".", "-", "_", " ", "\n", ":", "=", "/", "@", "、", "。", "：", "\u3000", ""]
+    pools = [ascii_keyish, other, ascii_keyish + other]
+
+    def note():
+        out = []
+        for _ in range(rng.randint(3, 12)):
+            pool = rng.choice(pools)
+            out.append("".join(rng.choice(pool) for _ in range(rng.randint(4, 36))))
+            out.append(rng.choice(seps))
+        return "".join(out)
+
+    assert len(R._HASH_TOKENS) == 4
+    notes = [note() for _ in range(1500)]
+    listed = [set(VH._note_secrets(n, WORDS)[1]) for n in notes]
+    # the corpus lists tokens at all, so an equal set is not two empties
+    assert sum(map(len, listed)) > 0
+    monkeypatch.setattr(VH, "_HASH_TOKENS", R._HASH_TOKENS[:3])
+    assert [set(VH._note_secrets(n, WORDS)[1]) for n in notes] == listed

@@ -743,8 +743,9 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
 # The key only protects the list from a reader who cannot also read the key: both files sit beside config.json,
 # mode 0600 in a directory only this user can write, never in a synced or mined tree. Written by
 # ``python -m mempalace.vault_hashes build`` (one vault CLI ``list items`` call, values in memory only).
-# What is matched (the contract, no wider): each write is cut into tokens four ways: three as the 2026-12-10
+# What is matched (the contract, no wider): each write is cut into tokens five ways: three as the 2026-12-10
 # transcript matcher did (whitespace/quote/bracket runs; those cut again at = : @ /; pure [A-Za-z0-9_-] runs),
+# [\w-] runs (any script's letters and digits, Flow 0fb15145),
 # and runs of letters, digits and "_" (_HASH_ALNUM: a short value glued to a word by "-", "license-<v>"),
 # once with JSON escapes (\n, \", \b, \f, \uXXXX, ...) blanked in place and once without; a token of 6..512
 # characters, or the same token less up to three trailing . ! ? : characters, is hashed and looked up. A hit
@@ -816,9 +817,13 @@ _HASH_TOKENS = tuple(
         r"[^\s\"'`,;()\[\]{}<>|\\]",
         r"[^\s\"'`,;()\[\]{}<>|\\=:@/]",
         r"[A-Za-z0-9_-]",
+        # Also \w: a listed value of fullwidth or Arabic-Indic digits (or any script's letters) glued to a "." is
+        # cut out too (Flow 0fb15145). Added, not in place of the ASCII cut: \w also takes CJK letters, so an
+        # ASCII value glued to CJK text ("密码<value>是") is isolated only by the ASCII cut above.
+        r"[\w-]",
     )
 )
-# The redactor's fourth cut (not the list builder's: _note_secrets lists what the three cuts above produce):
+# The redactor's fifth cut (not the list builder's: _note_secrets lists what the four cuts above produce):
 # runs of letters, digits and "_", so a listed value of _HASH_MIN+ characters glued to a word by "-"
 # ("license-<value>") is looked up on its own. "_" still joins (an identifier holding a value, "<value>_suffix",
 # is left, as before). Flow da26f153 (c), row 04f8aa07, 2026-12-26: a
