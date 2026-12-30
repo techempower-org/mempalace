@@ -192,6 +192,7 @@ def test_a_passphrase_joined_like_a_name_is_still_taken(text, gone):
         ("PIN for acct-48211201-box", "48211201"),
         # a dashed name with one part holding a letter is no id
         ("PIN for line v-4821.5 is set", "4821"),
+        ("PIN for line v-482-1 is set", "482"),
     ],
 )
 def test_a_pin_in_a_kept_shape_after_a_pin_word_is_still_taken(text, gone):
@@ -274,6 +275,7 @@ STEM = "LeaseRenewal2026_SignedCopy-v3"
         ("PIN is: 4821 s", "4821"),
         ("PIN is: 48:21", "48"),
         ("PIN\u00a04821 s", "4821"),
+        ("Your PIN\u00a0is 4821 s", "4821"),
         ("Your PIN is now 4821 minutes", "4821"),
         ("PIN changed to 4821 min ago", "4821"),
         ('Your PIN is "4821 s"', "4821"),
