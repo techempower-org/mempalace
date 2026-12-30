@@ -306,3 +306,18 @@ def test_a_credential_in_a_kept_shapes_layout_is_still_taken(text, gone):
 
 def test_an_assignment_to_a_file_stem_with_no_credential_word_stays():
     assert redact(f"line={STEM}") == f"line={STEM}"
+
+
+# Known over-redaction, kept on purpose (a kept credential is the worse failure): a credential word with up to two
+# prose words before a run of names reads as a cue, so the names go.
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        (
+            "the auth flow uses OAuthClient/TokenRefresher/SessionStore",
+            "OAuthClient/TokenRefresher/SessionStore",
+        )
+    ],
+)
+def test_known_over_redaction_stays_taken(text, gone):
+    assert gone not in redact(text)
