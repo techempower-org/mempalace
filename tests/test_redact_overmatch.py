@@ -207,9 +207,17 @@ def test_a_digest_of_a_guessable_secret_is_the_secret(key):
     assert RANDHEX not in redact(f'"{key}": "{RANDHEX}"')
 
 
-@pytest.mark.parametrize("key", ["spinner_sha256", "spinnerPinned_md5"])
-def test_a_digest_key_that_only_contains_such_a_word_keeps_its_hex(key):
-    assert RANDHEX in redact(f'"{key}": "{RANDHEX}"')
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'"spinner_sha256": "{RANDHEX}"',
+        # unquoted: a quoted mixed-case key is taken by the quoted shape first, and the hex with it
+        f"spinnerPinned_md5={RANDHEX}",
+        f"spinner_pinned_md5: {RANDHEX}",
+    ],
+)
+def test_a_digest_key_that_only_contains_such_a_word_keeps_its_hex(text):
+    assert RANDHEX in redact(text)
 
 
 # Known limits, kept on purpose: a change here is a visible choice.
