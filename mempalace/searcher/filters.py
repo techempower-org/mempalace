@@ -52,7 +52,29 @@ def _extract_drawer_ids_from_closet(closet_doc: str) -> list:
     return list(seen.keys())
 
 
-def _scoped_source_filter(source_file: str, parent_drawer_id=None) -> dict:
+def _source_identity(source_file, source_key=None):
+    """What tells one source from another in search: ``("path", source_file)`` or ``("key", source_key)``.
+
+    The write boundary redacts ``source_file``, so two files whose paths differ only inside a redacted span are
+    stored under one path holding a placeholder ("/notes/PIN [redacted code] plan.md"); each row's
+    ``source_key`` is the sha256 of the path as the miner knew it (:func:`mempalace.ids.source_key`), so it keeps
+    them apart. A stored path with no placeholder was never rewritten: it names its own file, keyed or not, as it
+    always has (its key is the same path's hash). A placeholder path with no key (a row written before keys) may
+    be any of the files that redact to it: ``None``, so it takes no closet boost and no enrichment
+    (row d2fb68af; CodeRabbit review 6503403503 on mempalace#812).
+    """
+    if not isinstance(source_file, str) or not source_file:
+        return None
+    from ..redact import holds_redaction
+
+    if not holds_redaction(source_file):
+        return ("path", source_file)
+    if isinstance(source_key, str) and source_key:
+        return ("key", source_key)
+    return None
+
+
+def _scoped_source_filter(source_file: str, parent_drawer_id=None, source_key=None) -> dict:
     """Build a Chroma ``where`` clause that scopes a query to ``source_file``,
     additionally constrained by ``parent_drawer_id`` when one is supplied.
 
@@ -65,16 +87,16 @@ def _scoped_source_filter(source_file: str, parent_drawer_id=None) -> dict:
     group. Otherwise (pre-#1539 drawers, single-chunk writes, and
     ``diary_ingest`` drawers grouped by real file path) the original
     file-global shape is preserved. Mirrors the conditional-``$and``
-    precedent in ``build_where_filter``.
+    precedent in ``build_where_filter``. ``source_key`` (given for a stored
+    path holding a redaction placeholder, see :func:`_source_identity`)
+    narrows it to the one file of the files stored under that path.
     """
+    clauses = [{"source_file": source_file}]
+    if source_key:
+        clauses.append({"source_key": source_key})
     if parent_drawer_id:
-        return {
-            "$and": [
-                {"source_file": source_file},
-                {"parent_drawer_id": parent_drawer_id},
-            ]
-        }
-    return {"source_file": source_file}
+        clauses.append({"parent_drawer_id": parent_drawer_id})
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
 
 def _expand_with_neighbors(drawers_col, matched_doc: str, matched_meta: dict, radius: int = 1):

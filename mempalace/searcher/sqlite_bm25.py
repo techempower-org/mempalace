@@ -519,6 +519,7 @@ def _bm25_only_via_sqlite(  # noqa: C901 — fork tag/scope filters atop upstrea
                 # may share a basename, and one source_file is split across
                 # multiple chunks. Stripped before this helper returns.
                 "_source_file_full": full_source,
+                "_source_key": meta.get("source_key"),
                 "_chunk_index": meta.get("chunk_index"),
             }
         )
@@ -539,6 +540,7 @@ def _bm25_only_via_sqlite(  # noqa: C901 — fork tag/scope filters atop upstrea
         # (notably the union-merge path) opt in via _include_internal.
         if not _include_internal:
             h.pop("_source_file_full", None)
+            h.pop("_source_key", None)
             h.pop("_chunk_index", None)
 
     result = {
@@ -724,6 +726,7 @@ def _bm25_only_via_postgres(
             # Internal — needed for candidate-union dedup. Stripped below
             # when caller didn't request them.
             "_source_file_full": full_source,
+            "_source_key": (metadata or {}).get("source_key"),
             "_chunk_index": (metadata or {}).get("chunk_index"),
         }
         if _include_internal:
@@ -734,6 +737,7 @@ def _bm25_only_via_postgres(
             entry["drawer_id"] = _result_drawer_id(metadata, drawer_id)
         else:
             entry.pop("_source_file_full", None)
+            entry.pop("_source_key", None)
             entry.pop("_chunk_index", None)
         results.append(entry)
 
@@ -1239,6 +1243,7 @@ def _merge_bm25_union_candidates(
                     "matched_via": "bm25_backend",
                     "bm25_score": round(float(hit.score), 3),
                     "_source_file_full": full_source,
+                    "_source_key": meta.get("source_key"),
                     "_chunk_index": meta.get("chunk_index"),
                 }
             )

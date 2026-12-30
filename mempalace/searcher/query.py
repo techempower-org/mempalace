@@ -214,8 +214,8 @@ def _closet_boosts(closets_col, *, query: str, n_results: int, where: dict) -> d
         hits = getattr(result, "hits", None) or []
         for rank, hit in enumerate(hits):
             meta = hit.metadata or {}
-            source = meta.get("source_file", "")
-            if source and source not in boosts:
+            source = _source_identity(meta.get("source_file", ""), meta.get("source_key"))
+            if source is not None and source not in boosts:
                 preview = (hit.document or "")[:200]
                 boosts[source] = (rank, 0.0, preview)
         return boosts
@@ -236,8 +236,8 @@ def _closet_boosts(closets_col, *, query: str, n_results: int, where: dict) -> d
         )
     ):
         cmeta = cmeta or {}
-        source = cmeta.get("source_file", "")
-        if source and source not in boosts:
+        source = _source_identity(cmeta.get("source_file", ""), cmeta.get("source_key"))
+        if source is not None and source not in boosts:
             boosts[source] = (rank, cdist, (cdoc or "")[:200])
     return boosts
 
@@ -425,7 +425,8 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         warnings.append(f"vector search unavailable: {e}")
 
     # Gather closet hits (best-per-source) to build a boost lookup.
-    closet_boost_by_source: dict = {}  # source_file -> (rank, closet_dist, preview)
+    # _source_identity -> (rank, closet_dist, preview): by path, or by source_key for a placeholder path
+    closet_boost_by_source: dict = {}
     try:
         closets_col = get_closets_collection(palace_path, create=False, read_only=True)
     except Exception:
@@ -464,8 +465,9 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         boost = 0.0
         matched_via = "drawer"
         closet_preview = None
-        if source in closet_boost_by_source:
-            c_rank, c_dist, c_preview = closet_boost_by_source[source]
+        source_id = _source_identity(source, meta.get("source_key"))
+        if source_id is not None and source_id in closet_boost_by_source:
+            c_rank, c_dist, c_preview = closet_boost_by_source[source_id]
             if c_dist <= CLOSET_DISTANCE_CAP and c_rank < len(CLOSET_RANK_BOOSTS):
                 boost = CLOSET_RANK_BOOSTS[c_rank]
                 matched_via = "drawer+closet"
@@ -523,6 +525,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
             # files share a basename across different directories).
             "_sort_key": effective_dist,
             "_source_file_full": source,
+            "_source_key": meta.get("source_key"),
             "_chunk_index": meta.get("chunk_index"),
             "_parent_drawer_id": meta.get("parent_drawer_id"),
             # The graph's node id for this row (a chunk's own id, not the
@@ -655,6 +658,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     for h in hits:
         h.pop("_sort_key", None)
         h.pop("_source_file_full", None)
+        h.pop("_source_key", None)
         h.pop("_chunk_index", None)
         h.pop("_stored_drawer_id", None)
 

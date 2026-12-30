@@ -1,0 +1,28 @@
+seq: 271
+id: search-source-key-identity
+date: '2026-12-27'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: two files stored under one redacted path no longer share a closet boost or enrichment
+body: |
+  The write boundary redacts a drawer's `source_file`, so files whose
+  paths differ only inside a redacted span ("/notes/PIN 4821 plan.md",
+  "/notes/PIN 7390 plan.md") are stored under one path. Search grouped by
+  that stored path: one file's closet boosted the other's drawers and
+  showed its preview, and a hit was enriched with the other file's
+  chunks. Every row already carries `source_key`, the sha256 of the path
+  as the miner knew it (#815).
+
+  Search now tells sources apart with `_source_identity`: a stored path
+  with no redaction placeholder is its own file, as before (keyed or not:
+  its key is that path's hash); a placeholder path goes by its
+  `source_key`; a placeholder path with no key (a row written before
+  keys) may be any of those files, so it takes no closet boost and no
+  enrichment. The closet map (both arms), its lookup, the enrichment
+  fetch and its cache, and the rendered-copy dedupe all use it; every
+  search hit carries its key internally and drops it before returning.
+
+  Tests: `tests/test_search_source_key.py`. Source: CodeRabbit review
+  6503403503 on #812.
+fork_pr: 842
