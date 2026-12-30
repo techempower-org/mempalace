@@ -4,11 +4,11 @@ import tempfile
 import shutil
 import time
 from pathlib import Path
-from _holder_wait import hold_until, wait_ready
 
 import chromadb
 import pytest
 
+from _holder_wait import hold_until, wait_ready
 from mempalace.convo_miner import (
     _is_ai_tool_path,
     _register_file,
@@ -272,7 +272,6 @@ def _hold_palace_lock_in_child(palace_path, ready_flag, release_flag):
     with miner.mine() without self-deadlock). The convos concurrency
     guarantee is across processes / threads, so the test has to mirror that.
     """
-
     from mempalace.palace import mine_palace_lock as _mpl
 
     with _mpl(palace_path):

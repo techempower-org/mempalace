@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-from mempalace import cli
 from _holder_wait import hold_until, wait_ready
+from mempalace import cli
 from mempalace.sources import (
     AdapterSchema,
     BaseSourceAdapter,

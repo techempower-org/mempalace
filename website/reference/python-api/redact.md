@@ -78,11 +78,18 @@ starting ``_mpr``; one that breaks these fails closed.
 
 A webhook id beside its label is replaced (#692). Its limits:
 
+- JSON (a line, or the whole text, that parses as a JSON object or array): every key, string and number at
+  any depth under a webhook key (a key that ends in a label, as the text rules read one, in any case, also
+  when spelled with ``\u`` escapes) is replaced, keys too (a key may be an id; duplicate placeholder keys are kept, since the output is
+  redacted text, not data read back); ``true``, ``false``, ``null`` and ``""`` there are kept. A string that is
+  itself a JSON document is parsed the same way, up to 4 levels of JSON in a string; any other string goes
+  through the text rules below, decoded. Only the characters of an id are replaced; the rest of the unit stays
+  as written, escapes and whitespace too. A unit past 4,194,304 characters, nested past 64 levels, or that is
+  not valid JSON goes through the text rules.
 - An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
   unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
-  values that hold a digit. A value that opens a list or an object (``[`` or ``&#123;``), or starts on the next
-  line, is not read by this rule; the long-id shapes above may still catch the ids in it. Nested and
-  escaped-JSON values are design work on branch ``feat/redact-webhook-json-scan``.
+  values that hold a digit. Outside a JSON unit, a value that opens a list or an object (``[`` or ``&#123;``), or
+  starts on the next line, is not read by this rule; the long-id shapes above may still catch the ids in it.
 - Inside a JSON string (the quote written ``\"``), a quoted value ends at its first escaped quote.
 - In prose (the label, then blanks): the next token, and any comma-separated tokens after it, that hold a
   digit. ``webhook id(s) are not registered`` passes.
@@ -210,7 +217,7 @@ until then; an item with none fails closed, and so does an unreadable or invalid
 ### `redact`
 
 ```python
-def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False) -> str
+def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False, skip_bytes: bool = False, skip_vault_hash: bool = False, cued: bool = False) -> str
 ```
 
 ``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
@@ -219,6 +226,10 @@ names a digest or an id (a content hash for dedup); every other rule still appli
 ``skip_shapes=True`` skips the broad #619 shapes (token, hex, quoted) and nothing else, and
 ``skip_bytes=True`` skips the byte-array rule (#746) and nothing else; both are used only for
 one identifier in an identity metadata field (``_redact_metadata``).
+``skip_vault_hash=True`` skips only the vault-hash pass; it is used only for a typed metadata
+value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the whole text credential context for
+the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
+credential-named metadata key (``_credential_key``).
 
 ### `holds_redaction`
 
@@ -247,6 +258,16 @@ def stored_identity(key: str, value: str) -> str
 The value a write stores for metadata ``key`` (row c06dd30a): a path the boundary rewrites (a PIN cue in a
 file name) is stored in this form. The collision guard compares stored forms with it, and the legacy count
 reads keyless rows under it; a source's rows are found by their ``source_key``, never by this form (#815).
+
+### `fits_stored_form`
+
+```python
+def fits_stored_form(value: str, stored: str) -> bool
+```
+
+True when ``stored`` holds redaction placeholders and is ``value`` with some text in the place of each: what an
+earlier write, under another vault list, may have stored for ``value``. Not proof on its own: two paths can fit
+one stored form.
 
 ### `redact_metadatas`
 

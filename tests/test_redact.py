@@ -1150,6 +1150,166 @@ def test_619_idempotent_on_new_kinds():
     assert redact(once) == once
 
 
+# #619's own repetitive sample (Flow 5d700cc1), built at run time: a head and a repeated unit, 7 distinct
+# characters. A person types a key like this; it is not a mask.
+REPETITIVE = "Zx9" + "qW3e" * 8
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "why: the key {t} looks live",
+        "bare on a line\n{t}\nnext",
+        'cfg "{t}" end',
+        '{{"type":"text","text":"x\\n{t}"}}',
+    ],
+)
+def test_619_the_issues_repetitive_sample_is_redacted(template):
+    out = redact(template.format(t=REPETITIVE))
+    assert REPETITIVE not in out and "qW3eqW3e" not in out
+    assert "[redacted" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "mask " + "Ab1" * 8 + " here",  # one unit repeated from the start: a mask
+        'cfg "' + "xX1" * 7 + '" end',
+        # one letter is most of it: zero-heavy base64
+        'blob "' + "A" * 12 + "Qb1" + "A" * 6 + "z9" + '" end',
+        "filler " + "x" * 12 + "X1" * 4 + " end",
+        "Ordinary prose with Version2 and HTTPServer3 and a 2026-12-22 date stays as written.",
+    ],
+)
+def test_619_masks_and_prose_with_few_distinct_characters_are_kept(plain):
+    assert redact(plain) == plain
+
+
+# Review round 1 on #784: a WPA/WPA2 raw PSK is any 64 hex characters, and a person may choose one unit repeated.
+# Repetition is not evidence of a mask: a run of 5+ distinct characters is taken whatever its period (a repeat of
+# a unit of 4 or fewer characters has 4 or fewer distinct ones, which the distinct floor keeps, but for 64 hex).
+WPA_REPEAT = ("dead" + "beef") * 8
+
+
+@pytest.mark.parametrize(
+    "value",
+    [WPA_REPEAT, "Ab1Cd" * 5, "xY2zW7" * 4, "sk-" + "Ab1x9" * 6],
+    ids=["wpa-psk-64-hex", "unit-5", "unit-6", "vendor-prefix-8-distinct"],
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_repeated_unit_of_five_or_more_distinct_characters_is_redacted(value, template):
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+# Oracle r2 on #784: a 64-hex raw PSK of 4 or fewer distinct characters is still a key a person may choose. At
+# exactly 64 hex characters only a run of 1 or 2 distinct ones is a fill; every other run keeps the floor of 5.
+IN_CONTEXT = pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["beef" * 16, "f00d" * 16, "a1b2" * 16, ("c0ffee" * 11)[:64]],
+    ids=["3-distinct", "f00d", "4-distinct", "c0ffee"],
+)
+@IN_CONTEXT
+def test_784_a_64_hex_key_of_three_or_four_distinct_characters_is_redacted(value, template):
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["f" * 64, "ab" * 32, "a1b2" * 8, "a1b2" * 17, "Aa1b" * 6],
+    ids=["one-character", "two-characters", "32-hex", "68-hex", "not-hex"],
+)
+@IN_CONTEXT
+def test_784_fills_and_other_runs_under_five_distinct_characters_are_kept(value, template):
+    plain = template.format(v=value)
+    assert redact(plain) == plain
+
+
+@IN_CONTEXT
+def test_784_a_64_hex_key_that_is_exactly_half_one_character_is_redacted(template):
+    value = "0" * 32 + ("dead" + "beef") * 4
+    out = redact(template.format(v=value))
+    assert value not in out and "[redacted" in out
+    assert redact(out) == out
+
+
+# Review on #784 (CodeRabbit at f3fc2ba1): a run with a short prefix is judged by the body after it alone. A
+# prefix of the body's most common letter must not make the whole run read as filler, and a prefix before a mask
+# keeps the mask. Neither value has 8 distinct characters, so the prefix check decides both (no vendor prefix).
+PREFIX_HIDES_BODY = "a" * 8 + "-" + "a" * 9 + "B1cd" * 3
+PREFIX_BEFORE_MASK = "ab-" + "Ab1" * 7
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "seen in the old router log: {v} yesterday",
+        "bare on a line\n{v}\nnext",
+        'cfg "{v}" end',
+    ],
+)
+def test_784_a_prefixed_run_is_judged_by_its_body_alone(template):
+    out = redact(template.format(v=PREFIX_HIDES_BODY))
+    assert PREFIX_HIDES_BODY not in out and "[redacted" in out
+    assert redact(out) == out
+    kept = template.format(v=PREFIX_BEFORE_MASK)
+    assert redact(kept) == kept
+
+
+# The limits of the few-distinct rule, one case on each side (Oracle r2 on #784). No value is 64 hex characters.
+@pytest.mark.parametrize(
+    "kept, taken",
+    [
+        # one character is exactly half of a run of 5 distinct: kept; one less than half: taken
+        ("A" * 12 + "Qb1z" * 3, "A" * 11 + "Qb1z" * 3),
+        # a prefix has at most 8 letters: with 9 the whole run is judged, and it is no mask
+        ("abcdabcd-" + "Ab1" * 7, "abcdabcda-" + "Ab1" * 7),
+        # a prefix ends in "-" or "_": without one the whole run is judged
+        ("abcdabcd_" + "1bA" * 5, "abcdabcd" + "1bA" * 5),
+        # 7 distinct characters can read as filler (one is half the run); 8 never do
+        ("A" * 14 + "Qb1z9x", "A" * 14 + "Qb1z9xw"),
+    ],
+    ids=["exactly-half", "prefix-length", "prefix-separator", "seven-distinct"],
+)
+def test_784_the_limits_of_the_few_distinct_rule(kept, taken):
+    assert len(set(kept)) < 8
+    plain = f"seen in the old router log: {kept} yesterday"
+    assert redact(plain) == plain
+    out = redact(f"seen in the old router log: {taken} yesterday")
+    assert taken not in out and "[redacted token" in out
+
+
+def test_619_long_low_distinct_runs_are_judged_in_linear_time(scales_linearly):
+    out = redact("a " + "Zx9" + "qW3e" * 5000 + " b")
+    assert "qW3eqW3e" not in out
+    scales_linearly(lambda n: "Zx9" + "qW3e" * n, redact, n=5_000)  # taken: head, then a unit
+    # taken: 8 distinct, the floor decides
+    scales_linearly(lambda n: "sk-" + "Ab1x9" * n, redact, n=5_000)
+    # kept: the prefix check judges the body
+    scales_linearly(lambda n: "ab-" + "Ab1" * n, redact, n=5_000)
+
+
 # The vault needle: config names vault item ids; the values are fetched in process, never on disk.
 VAULT_VALUE = "hunt" + "erpass"  # lower case only: no shape rule can catch it
 
@@ -2955,6 +3115,17 @@ def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
         assert redact(out) == out
 
 
+def test_a_run_whose_inner_equals_tail_has_few_distinct_characters_is_taken_whole():
+    # #784 CodeRabbit: the tail is #619's repetitive sample (7 distinct), which the shape pass now takes;
+    # the inner-equals rule must see it too, or the head stays in clear and a second pass rewrites it.
+    head = _rand_seg(_random.Random(784), 18)
+    run = head + "=" + REPETITIVE
+    out = redact(f"k {run} k")
+    assert head not in out and "qW3eqW3e" not in out
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
 @pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
 @pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
 def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, eq):
@@ -3140,9 +3311,7 @@ _WH_VALUES = [
     "-" + "1234567",
     "0." + "12345678",
     "4217",  # r5
-    "true",
-    "null",  # not ids, still gone: over-redaction is fine here
-]
+]  # true, false and null under a webhook key are not ids and are kept (test_a_json_literal_under_a_webhook_key_is_kept)
 
 
 def _wh_json(value, compact):
@@ -3198,12 +3367,42 @@ def test_an_unquoted_assigned_list_takes_every_digit_bearing_item(first, later):
     assert out == "webhook ids: " + _ASSIGN + " done"
 
 
-@pytest.mark.parametrize("value", ['["abcd' + '1234"]', '{"a": "abcd' + '1234"}', '[[1], ["x"]]'])
-def test_a_list_or_object_value_is_left_to_the_other_rules_and_json_stays_valid(value):
-    # the documented limit: rule A does not read a value that opens "[" or "{" (branch feat/redact-webhook-json-scan)
-    text = '{"webhook_ids": ' + value + ', "n": 3}'
+# A JSON line is parsed: every string and number at any depth under a webhook key is replaced, and the
+# line is written back only when something changed. Values that held the parked text-scanner branch's edge cases.
+_WH_ID = "abcd" + "1234"
+_WH_NESTED = [
+    '["' + _WH_ID + '"]',
+    '{"a": "' + _WH_ID + '"}',
+    '[[1, 2], ["' + _WH_ID + '"]]',
+    '{"a": {}, "b": "' + _WH_ID + '"}',
+    '{"x": "}]\\"", "b": "' + _WH_ID + '"}',  # brackets and an escaped quote inside a string
+    "[" + "4" + "8213907561" + ', {"deep": [["' + _WH_ID + '"]]}]',
+]
+
+
+def _leaves(value):
+    if isinstance(value, dict):
+        return [x for v in value.values() for x in _leaves(v)]
+    if isinstance(value, list):
+        return [x for v in value for x in _leaves(v)]
+    return [value]
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("value", _WH_NESTED)
+def test_a_list_or_object_under_a_webhook_key_loses_every_id_and_stays_valid(compact, value):
+    text = (
+        '{"webhook_ids":'
+        + ("" if compact else " ")
+        + value
+        + (',"n":3}' if compact else ', "n": 3}')
+    )
     out = redact(text)
-    assert json.loads(out)["n"] == 3
+    data = json.loads(out)
+    assert data["n"] == 3
+    assert _WH_ID not in out and "8213907561" not in out
+    assert all(leaf == _ASSIGN for leaf in _leaves(data["webhook_ids"])), data
+    assert redact(out) == out
 
 
 def test_the_r3_id_is_gone_unquoted_and_in_prose():
@@ -3270,9 +3469,9 @@ def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
 def test_adversarial_webhook_separators_scan_in_linear_time(make, scales_linearly):
     """xreview r1 #1 on #692: the old "[ \\t]*[=:]?[ \\t]*" took 6 s on the first input. Flow fbc43bb9: growth from
     n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound."""
-    from mempalace.redact import _redact_webhook_ids
+    from mempalace.redact import _redact_webhook_json
 
-    scales_linearly(make, _redact_webhook_ids, n=1_250)
+    scales_linearly(make, _redact_webhook_json, n=1_250)
 
 
 @pytest.mark.parametrize(
@@ -3292,14 +3491,376 @@ def test_adversarial_webhook_separators_scan_in_linear_time(make, scales_linearl
     ],
 )
 def test_text_the_webhook_rule_must_leave(text):
-    from mempalace.redact import _redact_webhook_ids
+    from mempalace.redact import _redact_webhook_json
 
-    assert _redact_webhook_ids(text) == text
+    assert _redact_webhook_json(text) == text
 
 
 def test_the_fragment_was_the_gap():
     """The 22-hex fragment alone (no name beside it) is still passed by every other rule: the name is what tells."""
     assert redact("x " + _WH_FRAG + " y") == "x " + _WH_FRAG + " y"
+
+
+@pytest.mark.parametrize("literal", ["true", "false", "null"])
+def test_a_json_literal_under_a_webhook_key_is_kept(literal):
+    # not an id; the line is unchanged, byte for byte
+    text = '{"webhook_id": ' + literal + ',  "n" :1}'
+    assert redact(text) == text
+
+
+def test_an_unchanged_json_line_is_byte_identical():
+    for text in (
+        '{ "webhook_id" : true ,"note":"webhook ids are not registered",  "n":1.50 }',
+        '[{"webhook_ids": []}, {"webhook_ids": {}}]',
+    ):
+        assert redact(text) == text
+
+
+@pytest.mark.parametrize("levels", [1, 2, 4])
+def test_escaped_json_in_a_string_is_parsed_and_redacted(levels):
+    inner = {"webhook_ids": [12345678, _WH_ID, {"k": _WH_ID}], "n": 2}
+    doc = inner
+    for _ in range(levels):
+        doc = {"log": json.dumps(doc)}
+    out = redact(json.dumps(doc))
+    assert _WH_ID not in out and "12345678" not in out
+    for _ in range(levels):
+        out = json.loads(out)["log"] if isinstance(out, str) else out["log"]
+    data = json.loads(out) if isinstance(out, str) else out
+    assert data["n"] == 2 and all(leaf == _ASSIGN for leaf in _leaves(data["webhook_ids"]))
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "\\u0077ebhook_id",  # the first letter as a JSON unicode escape
+        "webhook\\u005fid",  # the underscore
+        "\\u0057\\u0045BHOOK_ID",  # escapes and capitals
+        "WEBHOOK_ID",
+        "WebhookIds",
+        "webhookId",
+    ],
+)
+def test_a_webhook_key_spelled_with_escapes_or_in_any_case_is_found(key):
+    text = '{"' + key + '":"' + _WH_ID + '","n":1}'
+    out = redact(text)
+    assert _WH_ID not in out
+    assert json.loads(out)["n"] == 1
+
+
+def test_duplicate_keys_and_number_texts_survive_a_rewrite():
+    text = '{"a":1,"a":2,"x":1.0e5,"big":' + "1234567890" * 3 + ',"webhook_id":"' + _WH_ID + '"}'
+    out = redact(text)
+    assert _WH_ID not in out
+    assert out.startswith('{"a":1,"a":2,"x":1.0e5,"big":' + "1234567890" * 3 + ',"webhook_id":')
+
+
+def test_a_json_lines_text_is_redacted_line_by_line():
+    lines = [json.dumps({"webhook_id": _WH_ID, "i": i}) for i in range(3)]
+    out = redact("\n".join(lines) + "\n")
+    assert out.endswith("\n") and _WH_ID not in out
+    assert [json.loads(ln)["i"] for ln in out.splitlines()] == [0, 1, 2]
+
+
+def test_a_pretty_printed_document_is_parsed_whole():
+    text = json.dumps({"webhook_ids": {"b": _WH_ID, "c": [_WH_ID]}, "n": 3}, indent=2)
+    out = redact(text)
+    assert _WH_ID not in out
+    # both keys under the webhook key are replaced too; the duplicate placeholder keys stay in the text
+    assert out.count('"' + _ASSIGN + '":') == 2
+    assert out.count("\n") == text.count("\n"), "the document lost its line breaks"
+    assert json.loads(out) == {"webhook_ids": {_ASSIGN: [_ASSIGN]}, "n": 3}
+
+
+def test_a_line_that_does_not_parse_goes_to_the_text_scanner():
+    from mempalace.redact import _redact_webhook_json, _scan_webhook_ids
+
+    for text in ('{"webhook_id": "' + _WH_ID + '", ', '{"webhook_id": "' + _WH_ID + '"} trailing'):
+        assert _redact_webhook_json(text) == _scan_webhook_ids(text) != text
+
+
+def test_a_document_past_the_depth_cap_goes_to_the_text_scanner():
+    from mempalace.redact import _WEBHOOK_JSON_DEPTH, _redact_webhook_json, _scan_webhook_ids
+
+    deep = (
+        '{"webhook_ids": '
+        + "[" * (_WEBHOOK_JSON_DEPTH + 2)
+        + '"'
+        + _WH_ID
+        + '"'
+        + "]" * (_WEBHOOK_JSON_DEPTH + 2)
+        + "}"
+    )
+    assert _redact_webhook_json(deep) == _scan_webhook_ids(deep)
+    shallow = '{"webhook_ids": ' + "[" * 8 + '"' + _WH_ID + '"' + "]" * 8 + "}"
+    assert _WH_ID not in _redact_webhook_json(shallow)
+
+
+def test_a_line_past_the_size_cap_goes_to_the_text_scanner():
+    from mempalace.redact import _WEBHOOK_JSON_MAX, _redact_webhook_json, _scan_webhook_ids
+
+    text = '{"webhook_ids": ["' + _WH_ID + '"], "pad": "' + "x" * _WEBHOOK_JSON_MAX + '"}'
+    assert _redact_webhook_json(text) == _scan_webhook_ids(text)
+
+
+def test_a_key_escaped_inside_json_in_a_string_passes_the_prefilter():
+    # review of 305287e: the outer escape of an inner \u escape ("\\u0077") left a backslash inside "webhook"
+    inner = '{"\\u0077\\u0065bhook_id":"' + _WH_ID + '","n":2}'
+    out = redact(json.dumps({"log": inner}))
+    assert _WH_ID not in out
+    assert json.loads(json.loads(out)["log"])["n"] == 2
+
+
+@pytest.mark.parametrize("key", ["Device with webhook id", "the webhook ids", "local webhook"])
+def test_a_key_that_ends_in_a_webhook_label_names_its_value(key):
+    # review of 305287e: the text rules took the value after such a key; the JSON path must too
+    out = redact(json.dumps({key: _WH_ID, "n": 1}))
+    assert _WH_ID not in out and json.loads(out)["n"] == 1
+
+
+@pytest.mark.parametrize(
+    "key", ["not-webhook_id", "x.webhook_id", "webhook_id_suffix", "mywebhook_id"]
+)
+def test_a_key_that_only_contains_a_label_does_not(key):
+    text = json.dumps({key: _WH_ID})
+    assert redact(text) == text
+
+
+def test_an_escaped_string_beside_a_webhook_id_is_not_spelled_out(_config):
+    # review of 305287e: a rewrite wrote "\\u0031" back as "1", after the configured pass had run on the escaped spelling.
+    # The escaped spelling stays now, as it does in a line without a webhook id.
+    (_config / "config.json").write_text('{"secret_patterns": ["acme_[0-9]{8}"]}')
+    text = '{"webhook_id":"' + _WH_ID + '","note":"acme_\\u0031' + "2345678" + '"}'
+    out = redact(text)
+    assert out == text.replace(_WH_ID, _ASSIGN)
+    assert redact(out) == out
+
+
+# CodeRabbit review 6518626674 on #730.
+_WH_PIN_NOTE = (
+    "PIN 4821" + "\\u0031a1b2c3d4e5f6"
+)  # decoded, the PIN is the head of a hash-like run and is exempt
+_WH_SPLIT_TOKEN = (
+    "aBcDef0123456789aBcD" + "\\u0065f1234567890AbCdEf12"
+)  # decoded, 40 hex: a git sha, exempt
+
+
+@pytest.mark.parametrize("note", [_WH_PIN_NOTE, _WH_SPLIT_TOKEN])
+def test_a_webhook_id_does_not_change_how_the_rest_of_its_line_is_judged(note):
+    line = '{"%s":"%s","note":"' + note + '"}'
+    alone = redact(line % ("other", "on"))
+    assert (
+        note not in alone
+    )  # positive control: the note is redacted in a line without a webhook id
+    out = redact(line % ("webhook_id", _WH_ID))
+    assert out == alone.replace('"other":"on"', '"webhook_id":"' + _ASSIGN + '"')
+
+
+def test_an_exempt_identifier_field_keeps_the_escapes_of_its_text():
+    # skip_shapes is the identity-metadata exemption: it may leave a value as it was, never spell it out
+    text = '{"webhook_id":"' + _WH_ID + '","note":"' + _WH_SPLIT_TOKEN + '"}'
+    assert redact(text, skip_shapes=True) == text.replace(_WH_ID, _ASSIGN)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{ "a" : "\\u00e9\\/x",\t"webhook_id" :"' + _WH_ID + '" , "n":1.50e3,"n": [ ] }',
+        '{\n  "webhook_ids": [\n    "' + _WH_ID + '"\n  ],\n  "s": "\\ud83d\\ude00 \\ud800"\n}\n',
+        # inside JSON in a string, after escapes of one and two characters
+        '{"log": "\\ud83d\\ude00 \\u0077ebhook id ' + _WH_ID + ' \\u0031"}',
+        r'{"log": "{ \"s\" : \"\\u0031\ud83d\ude00\",  \"webhook_id\":\"'
+        + _WH_ID
+        + r'\" }", "k": "\u0031"}',
+    ],
+)
+def test_only_the_id_itself_is_replaced(text):
+    assert redact(text) == text.replace(_WH_ID, _ASSIGN)
+
+
+def test_a_number_inside_json_in_a_string_keeps_the_string_valid():
+    out = redact(json.dumps({"log": json.dumps({"log": json.dumps({"webhook_id": 12345678})})}))
+    assert json.loads(json.loads(json.loads(out)["log"])["log"]) == {"webhook_id": _ASSIGN}
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        '"api_key":[1,2,3,4,5,6,7,8]',  # the byte-array placeholder is not a JSON value
+        '"note":"your verification code is below","code":482913',
+        '"note":"acct","n":' + "77" * 5,  # a configured pattern takes a bare number
+    ],
+)
+def test_a_placeholder_that_breaks_the_json_does_not_hide_a_webhook_id(first, _config):
+    (_config / "config.json").write_text('{"secret_patterns": ["(?:77){5}"]}')
+    out = redact("{" + first + ',"webhook_ids":["' + _WH_ID + '",{"k":"' + _WH_ID + '"}]}')
+    assert _WH_ID not in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("wrap", ["%s", '{"log": "%s"}'])
+def test_the_early_walk_does_not_cut_a_longer_secret_short(wrap):
+    # the text rule for an unquoted value stops at the comma; the URL rule takes the whole password, so it goes first
+    out = redact(wrap % ("webhook_id=postgres://u:ab1" + ",xYzfakepassword@db.example/x"))
+    assert "xYzfakepassword" not in out
+
+
+@pytest.mark.parametrize("nested", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "\\u005cu0077ebhook_id",  # the backslash of the inner escape is itself an escape
+        "\\u005c\\u0075\\u0030077ebhook_id",  # and its "u" and a digit
+        "\\\\u0077ebhook_id",
+    ],
+)
+def test_a_label_whose_escape_is_escaped_passes_the_prefilter(key, nested):
+    text = '{"log":"{\\"' + key + '\\":\\"' + _WH_ID + '\\"}"}'
+    assert list(json.loads(json.loads(text)["log"])) == [
+        "webhook_id"
+    ]  # the fixture is what it claims
+    for _ in range(nested - 1):
+        text = json.dumps({"log": text})
+    assert _WH_ID not in redact(text)
+
+
+@pytest.mark.parametrize("outer", ["Device with webhook ids", "webhook_ids"])
+def test_a_labelled_key_under_a_webhook_key_is_replaced(outer):
+    # review of 1e7d478: keys under a webhook key were skipped; the text rules on main redact these
+    out = redact(json.dumps({outer: {"webhook id " + _WH_ID: True}, "n": 1}))
+    assert _WH_ID not in out
+    doc = json.loads(out)
+    assert doc["n"] == 1 and list(doc[outer].values()) == [True]
+
+
+def test_an_id_as_a_key_under_a_webhook_key_is_replaced():
+    # pre-existing: main's text rules leave this key too; every key under a webhook key is now replaced
+    out = redact(json.dumps({"webhook_ids": {_WH_ID: "name"}}))
+    assert _WH_ID not in out
+    assert json.loads(out) == {"webhook_ids": {_ASSIGN: _ASSIGN}}
+
+
+def test_a_nested_object_whose_keys_are_ids_loses_every_key():
+    ids = ["abcd" + str(1000 + i) for i in range(3)]
+    out = redact(json.dumps({"webhook_ids": {"group": {ids[0]: 1, ids[1]: [ids[2]]}}, "n": 2}))
+    assert not any(i in out for i in ids)
+    assert out.count('"' + _ASSIGN + '":') == 3  # duplicate placeholder keys are kept in the text
+    assert json.loads(out)["n"] == 2
+
+
+def test_keys_outside_a_webhook_key_are_kept():
+    text = json.dumps({"settings": {"primary": "on", "backup": "off"}, "webhook_id": _WH_ID})
+    out = redact(text)
+    assert _WH_ID not in out
+    assert json.loads(out)["settings"] == {"primary": "on", "backup": "off"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"webhook_id": "' + _ASSIGN + '",  "n" :1}',
+        '{ "webhook_ids" : { "' + _ASSIGN + '" :  "' + _ASSIGN + '" } }',
+    ],
+)
+def test_a_placeholder_already_present_with_odd_spacing_is_byte_identical(text):
+    # review of 1e7d478: a placeholder counted as a change, so the line's whitespace was rewritten
+    assert redact(text) == text
+
+
+# CodeRabbit 6520904700 on #730: the walk hands the text rules a decoded string, where the escaped newline is a real one,
+# and a quoted value ended there. The raw line has no newline in it, so the rules alone took the whole value.
+@pytest.mark.parametrize(
+    "line, ids",
+    [
+        (r"""{"message": "webhook_id=\"ab12\ncd34\""}""", ["ab12", "cd34"]),
+        (r"""{"message": "webhook_id: \"\nQ7k2x9\""}""", ["Q7k2x9"]),
+        (r"""{"message": "webhook_id='ab12\ncd34'"}""", ["ab12", "cd34"]),
+        (
+            r"""{"msg": "Device with webhook id=\"k3y9\nz8w7\" failed", "level": "error"}""",
+            ["k3y9", "z8w7"],
+        ),
+    ],
+)
+def test_an_escaped_newline_does_not_end_a_quoted_webhook_id(line, ids):
+    before = json.loads(line)
+    out = redact(line)
+    after = json.loads(out)
+    assert not [i for i in ids if i in out], out
+    assert _ASSIGN in out and after.keys() == before.keys()
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("escape", ["\n", "\r", "\t", "\r\n", "\\\n", "\n\n", "\n" * 40, "\u000b"])
+@pytest.mark.parametrize(
+    "wrap", [lambda s: {"m": s}, lambda s: {s: 1}, lambda s: {"o": json.dumps({"m": s})}]
+)
+def test_an_escape_inside_a_quoted_webhook_id_is_part_of_it(quote, escape, wrap):
+    text = "at webhook_id=" + quote + "ab12" + escape + "cd34" + quote + " end\nnext"
+    want = "at webhook_id=" + quote + _ASSIGN + quote + " end\nnext"
+    assert redact(json.dumps(wrap(text))) == json.dumps(wrap(want))
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("WEBHOOK_ID=ab12\nOTHER=foo7\nLAST=1", "WEBHOOK_ID=" + _ASSIGN + "\nOTHER=foo7\nLAST=1"),
+        ("webhook_id: ab12, cd34\nport: 81", "webhook_id: " + _ASSIGN + "\nport: 81"),
+        ("webhook id ab12\ncd34", "webhook id " + _ASSIGN + "\ncd34"),
+        (
+            "webhook_id:\n  name: door7",
+            "webhook_id:\n  name: door7",
+        ),  # the value is on the next line: not read
+    ],
+)
+def test_an_escaped_newline_still_ends_an_unquoted_webhook_id(text, want):
+    # as in the raw line, where the escape's backslash ends it: the lines after it are not the id's
+    assert redact(json.dumps({"m": text})) == json.dumps({"m": want})
+    assert redact(text) == want
+
+
+# Three choices nothing pinned (Oracle's read of #730, mutants G4, G10 and G11).
+def test_an_empty_string_under_a_webhook_key_is_kept():
+    for text in ('{"webhook_id": ""}', '{"webhook_ids": ["",  ""], "n": {"webhook_id" :""}}'):
+        assert redact(text) == text
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_a_line_with_a_constant_json_lacks_goes_to_the_text_rules(constant):
+    # not JSON, so the walk, which keeps true, must not read it; the text rules take any scalar after the label
+    line = '{"webhook_id": true, "n": ' + constant + ', "webhook_ids": "ab12"}'
+    want = (
+        '{"webhook_id": "' + _ASSIGN + '", "n": ' + constant + ', "webhook_ids": "' + _ASSIGN + '"}'
+    )
+    assert redact(line) == want
+
+
+def test_json_inside_a_key_is_read_by_the_text_rules_only():
+    line = json.dumps({'{"webhook_id": "ab12"}': 1, '{"webhook_ids": ["cd34"]}': 2})
+    want = json.dumps({'{"webhook_id": "' + _ASSIGN + '"}': 1, '{"webhook_ids": ["cd34"]}': 2})
+    assert redact(line) == want
+
+
+def test_a_placeholder_under_a_webhook_key_is_not_a_change():
+    from mempalace.redact import _redact_webhook_json
+
+    out = redact(json.dumps({"webhook_ids": [_WH_ID, {"a": _WH_ID}], "n": 1}))
+    assert _redact_webhook_json(out) == out
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: '{"webhook_ids": [' + '"abcd1234", ' * n + "1]}",
+        lambda n: ('{"webhook_id": "abcd1234", "s": "\\u00e9"}\n') * (n // 8),
+        lambda n: '{"log": "' + "\\u0077ebhook " * n + '"}',
+        lambda n: "[" * n + "]" * n + " webhook",
+    ],
+)
+def test_the_json_path_scales_linearly(make, scales_linearly):
+    from mempalace.redact import _redact_webhook_json
+
+    scales_linearly(make, _redact_webhook_json, n=1_250)
 
 
 # Flow a249396b: a bare key with no digit and no "+", "/" or "=" (the residual measured above). Keys are random,
@@ -3677,6 +4238,218 @@ def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
     once = redact(build(k))
     assert k not in once
     assert redact(once) == once
+
+
+# Redaction provenance (a vendor match takes its whole run). A vendor pattern anchors at its prefix, so a run
+# glued before the prefix ("<head>ghp_…") was left in clear against the placeholder: the redactor took the tail
+# of a run another reader may have started. It now takes the run from its start (the same left boundary the
+# sk-do-/sk- kinds use: a character outside [A-Za-z0-9_-], a raw JSONL escape, a URL escape), and says so in the
+# kind ("<kind>cut"), so a later sweep can tell such a whole take from an old placeholder that may have a head.
+_WHOLE_RUN_FAKE = ("anthropic", "aws", "bcrypt", "github", "google", "notion", "openai", "slack")
+_GLUED_HEADS = {"alnum6": "q7Zk9w", "alnum12": "q7Zk9wR2mP4x", "dash_us": "q7_Zk-9w"}
+_GLUED_FRAMES = {"prose": "see {h}{v} end", "url": "https://example.test/x?k={h}{v}&y=1"}
+
+
+@pytest.mark.parametrize("frame", sorted(_GLUED_FRAMES))
+@pytest.mark.parametrize("head", sorted(_GLUED_HEADS))
+@pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
+def test_a_vendor_value_with_a_glued_head_is_taken_whole(kind, head, frame):
+    h, v = _GLUED_HEADS[head], FAKE[kind]
+    text = _GLUED_FRAMES[frame].format(h=h, v=v)
+    out = redact(text)
+    assert v not in out
+    assert h not in out
+    assert _placeholder(kind + "cut", h + v) in out, out
+    assert redact(out) == out
+
+
+# The run's other end (xreview r1 on this change): a run glued AFTER the vendor match was left in clear.
+_JWT_FAKE = "eyJ" + "hb4Gc1Oi" * 2 + ".e" + "yJzdWIi" * 3 + "." + "S1gN4tUr" * 3
+_TAIL_FAKE = {**{k: FAKE[k] for k in _WHOLE_RUN_FAKE}, "jwt": _JWT_FAKE}
+_GLUED_TAILS = {"dash_z": "-z", "alnum6": "Q7zK9w", "us_dash": "_x-9"}
+
+
+@pytest.mark.parametrize("frame", sorted(_GLUED_FRAMES))
+@pytest.mark.parametrize("tail", sorted(_GLUED_TAILS))
+@pytest.mark.parametrize("kind", sorted(_TAIL_FAKE))
+def test_a_vendor_value_with_a_glued_tail_is_taken_whole(kind, tail, frame):
+    tl, v = _GLUED_TAILS[tail], _TAIL_FAKE[kind]
+    if kind == "bcrypt" and tl[0].isalnum():
+        # The bcrypt pattern (unchanged here, the same on main) refuses a hash followed by a letter or digit, so
+        # there is no match to extend: a pattern boundary, not the take's end. Tracked apart from this change.
+        pytest.xfail("bcrypt's own pattern refuses an alphanumeric glued tail")
+    text = _GLUED_FRAMES[frame].format(h="", v=v + tl)
+    out = redact(text, skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert v not in out and tl not in out, out
+    # The kinds whose pattern ends in an open run class (anthropic, jwt, ...) already match the tail, so the
+    # take is the match and keeps its kind; the others are widened and say so.
+    assert _placeholder(kind + "cut", v + tl) in out or _placeholder(kind, v + tl) in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("kind", sorted(_TAIL_FAKE))
+def test_a_vendor_value_with_a_glued_head_and_tail_is_one_take(kind):
+    h, v, tl = "q7Zk9w", _TAIL_FAKE[kind], "-z9"  # the head moves the start, so every kind says cut
+    out = redact(f"see {h}{v}{tl} end", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"see {_placeholder(kind + 'cut', h + v + tl)} end", out
+    assert redact(out) == out
+
+
+def test_the_reviewers_case_leaves_no_tail():
+    v = FAKE["aws"]
+    out = redact(f"x {v}-z y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('awscut', v + '-z')} y", out
+    out = redact(f"x q7Zk9w{v}-z y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('awscut', 'q7Zk9w' + v + '-z')} y", out
+
+
+@pytest.mark.parametrize(
+    "stop", ["\\n", "\\u00e9", "%2F", " ", ".", "[redacted token sha256:12345678]"]
+)
+def test_a_glued_tail_stops_at_an_escape_a_separator_or_a_placeholder(stop):
+    v = FAKE["github"]
+    out = redact(f"x {v}-z{stop}q y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('githubcut', v + '-z')}{stop}q y", out
+    assert redact(out) == out
+
+
+def test_a_joined_match_that_runs_past_the_run_is_taken_to_its_own_end():
+    """A JWT has dots, which end a run: glued after an AWS key it starts inside the AWS take and ends past it.
+    The take runs to the JWT's end, so none of the JWT is left in clear."""
+    a = FAKE["aws"]
+    out = redact(f"k {a}-{_JWT_FAKE} y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"k {_placeholder('awscut', a + '-' + _JWT_FAKE)} y", out
+    assert redact(out) == out
+
+
+def test_a_run_holding_two_vendor_values_and_glued_text_is_one_take():
+    a, g = FAKE["aws"], FAKE["github"]
+    text = f"k {a}-mid-{g}-end."
+    out = redact(text, skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"k {_placeholder('awscut', a + '-mid-' + g + '-end')}.", out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("glue", ["", "z"], ids=["back_to_back", "z_between"])
+def test_a_run_of_glued_vendor_values_is_taken_in_linear_time(glue, scales_linearly):
+    """Oracle H1 on #782 (comment 8119052942): every match joined into a take walked to the run's end again, so k
+    glued AWS-shaped values in one run cost about k * n / 2: 8000 of them (160 KB) took 45 s, against 0.11 s before
+    the whole-run take. redact() runs on every document at the write boundary."""
+    unit = FAKE["aws"] + glue
+    scales_linearly(lambda n: "x " + unit * n + " y", redact, n=150)
+
+
+def test_a_vendor_take_never_reaches_back_past_an_earlier_match():
+    """Oracle Info on #782 (mutant M5): the backward walk of a whole-run take stops at the end of the pass's last
+    match. A canvas token is not a whole-run kind, so its take ends inside the run; the AWS value glued after it
+    takes only the "-" between them, never the canvas text again."""
+    can, a = _canvas(), FAKE["aws"]
+    out = redact(f"x {can}-{a} y", skip_hex=True, skip_shapes=True, skip_bytes=True)
+    assert out == f"x {_placeholder('canvas', can)}{_placeholder('awscut', '-' + a)} y", out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("kind", _WHOLE_RUN_FAKE)
+def test_a_vendor_value_at_a_run_start_keeps_its_kind(kind):
+    v = FAKE[kind]
+    for lead in ("see ", "k=", "/x/", '"', "(", "\t"):
+        text = f"{lead}{v} end"
+        out = redact(text)
+        assert out == f"{lead}{_placeholder(kind, v)} end", (lead, out)
+
+
+@pytest.mark.parametrize("lead", ["\\n", "\\r", "\\t", "%2F", "%3d"])
+def test_a_glued_head_stops_at_a_jsonl_or_url_escape(lead):
+    v = FAKE["github"]
+    out = redact(f"x {lead}q7Zk9w{v} y")
+    assert out == f"x {lead}{_placeholder('githubcut', 'q7Zk9w' + v)} y", out
+    out = redact(f"x {lead}{v} y")
+    assert out == f"x {lead}{_placeholder('github', v)} y", out
+
+
+@pytest.mark.parametrize("lead", ["\\b", "\\f", "\\u00e9", "\\u2028", "\\uABCD"])
+def test_a_glued_head_stops_at_any_json_escape(lead):
+    """Every JSON escape is kept whole: a take that ate its letter (or its hex) left a lone backslash."""
+    v = FAKE["github"]
+    out = redact(f"x {lead}q7Zk9w{v} y")
+    assert out == f"x {lead}{_placeholder('githubcut', 'q7Zk9w' + v)} y", out
+    out = redact(f"x {lead}{v} y")
+    assert out == f"x {lead}{_placeholder('github', v)} y", out
+
+
+@pytest.mark.parametrize("esc", ["\b", "\f", "\n", "\t", "\u00e9", "\u2028"])
+def test_a_json_document_with_an_escape_before_a_vendor_value_still_parses(esc):
+    for head in ("", "q7Zk9w"):
+        doc = json.dumps({"note": esc + head + FAKE["github"]})
+        out = redact(doc)
+        assert FAKE["github"] not in out
+        assert json.loads(out)["note"].startswith(esc), out
+
+
+def test_a_glued_head_never_reaches_into_an_earlier_placeholder():
+    """A take starts no earlier than the end of the match before it, in the same pass or an earlier one."""
+    v, a = FAKE["github"], FAKE["aws"]
+    # two vendor matches glued into one run are one take: the run's first kind, flagged cut
+    once = redact(f"a {a}{v} b")
+    assert once == f"a {_placeholder('awscut', a + v)} b", once
+    assert redact(once) == once
+    assert (
+        redact(f"a [redacted token sha256:12345678]{v} b")
+        == f"a [redacted token sha256:12345678]{_placeholder('github', v)} b"
+    )
+
+
+@pytest.mark.parametrize("kind", ["digitalocean", "litellm"])
+def test_the_kinds_that_already_refuse_a_glued_start_are_unchanged(kind):
+    v = FAKE[kind]
+    out = redact(f"see q7Zk9w{v} end")
+    assert v not in out and "q7Zk9w" not in out
+    assert f"[redacted {kind}cut " not in out
+
+
+# #700's collateral shapes (paths, versions, ids next to a stored placeholder), pinned unchanged: a whole-run take
+# starts only from a vendor match, never from text that is already a placeholder.
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        (
+            "see https://example.org/x9Kq2mZ7[redacted token sha256:12345678] now",
+            "https://example.org/x9Kq2mZ7",
+        ),
+        ("file report.x9Kq2mZ7[redacted token sha256:12345678].txt", "report.x9Kq2mZ7"),
+        ("call foo2Bar[redacted token sha256:12345678]()", "foo2Bar"),
+        ("[Docs](https://ex.org/docs/[redacted token sha256:12345678])", "https://ex.org/docs/"),
+        ("path /srv/app/v2/[redacted hex sha256:0a1b2c3d]/log", "/srv/app/v2/"),
+        ("# Heading[redacted token sha256:12345678]", "# Heading"),
+        ("file src/v2[redacted token sha256:12345678] here", "src/v2"),
+        ("see docs/x9Kq2mZ7[redacted token sha256:12345678] here", "docs/x9Kq2mZ7"),
+        ("cd lib/Ab3dEf/build[redacted hex sha256:0a1b2c3d]", "lib/Ab3dEf/build"),
+        ("file src/C++/v2[redacted token sha256:12345678] here", "src/C++/v2"),
+        ("see a+b/c+d/Item2[redacted token sha256:12345678]", "a+b/c+d/Item2"),
+    ],
+)
+def test_700_collateral_next_to_a_placeholder_stays(text, kept):
+    out = redact(text)
+    assert kept in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "file src/C++/Build2[redacted token sha256:12345678] here",
+        "see a+b/c+d/Item12[redacted token sha256:12345678]",
+        "use C++17[redacted token sha256:12345678] now",
+        "use C++20[redacted token sha256:12345678] now",
+        "ver v1.2.3rc4[redacted token sha256:12345678]",
+        "id AB12CD[redacted token sha256:12345678]",
+        "README2[redacted token sha256:12345678]",
+        "build x86_64-linux-gnu[redacted token sha256:12345678]",
+        "k Q2w+E4r/T6[redacted token sha256:12345678] k",
+    ],
+)
+def test_700_versions_paths_and_ids_next_to_a_placeholder_are_unchanged(text):
+    assert redact(text) == text
 
 
 # 2026-12-24 (row f295c831): a renewal notice read in a session printed a city account number and
@@ -5378,3 +6151,11 @@ def test_known_hold_writer_text_in_the_exact_vault_form():
     digits stay. A PIN word outside it is still taken."""
     out = redact("PIN 1357 [redacted vault acct-4821] done")
     assert "[redacted vault acct-4821]" in out and "1357" not in out, out
+
+
+def test_a_deeply_nested_webhook_json_value_raises_nothing():
+    """`_WEBHOOK_JSON_DEPTH` keeps a RecursionError out of redact(): 500 nested lists under a webhook key
+    must come back as a string, not raise."""
+    text = '{"webhook_ids": ' + "[" * 500 + '"abc123def456"' + "]" * 500 + "}"
+    out = redact(text)
+    assert isinstance(out, str)

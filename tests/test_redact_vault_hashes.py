@@ -8,6 +8,7 @@ session transcripts). With ``secret_vault_hashes`` on, a token whose HMAC is in 
 from __future__ import annotations
 
 import json
+import pathlib
 import os
 
 import pytest
@@ -817,3 +818,561 @@ def test_the_miss_cache_bound_holds_across_threads(_config, monkeypatch):
     for th in threads:
         th.join()
     assert set.__len__(hp._misses) <= 2
+
+
+# --- Row fe1e83a8 (2026-12-17): a short all-digit vault value took the microseconds of system timestamps ---------
+# Fake values, built at run time: a 6-digit "PIN", and the ISO timestamps a write stamps (datetime.isoformat()).
+D6 = "40" + "71" + "93"
+D8 = "52" + "08" + "16" + "37"
+D9 = "61" + "39" + "27" + "485"
+STAMP = "2026-12-16T08:15:06." + D6
+DIGEST = "ab" * 32  # a sha256 hex digest's shape
+
+
+def test_a_timestamp_whose_fraction_is_a_listed_value_is_unchanged_in_metadata(_config):
+    # The structural rule: listed STRONG (the list as it stood), the typed values still come through whole.
+    _write(_config, values=(PLAIN, D6))
+    meta = {"filed_at": STAMP, "last_modified": STAMP, "content_hash": DIGEST, "note": f"pin {D6}"}
+    out = R.redact_metadatas([meta])[0]
+    assert out["filed_at"] == STAMP and out["last_modified"] == STAMP, out
+    assert out["content_hash"] == DIGEST
+    assert out["note"] == f"pin {GONE}"  # control: the pass still runs on every other value
+    for t in (STAMP, "2026-12-16 08:15:06." + D6 + "+05:30", "2026-12-16T08:15:06." + D6 + "Z"):
+        assert R.redact_metadatas({"seen_at": t})["seen_at"] == t, t  # any key: the shape decides
+
+
+def test_a_content_hash_digest_list_is_typed_and_only_under_its_key(_config):
+    _write(_config, values=(DIGEST,))  # a listed 64-hex value, to see which values skip the pass
+    joined = DIGEST + "," + "cd" * 32
+    assert R.redact_metadatas({"content_hash": joined})["content_hash"] == joined
+    assert GONE in R.redact_metadatas({"body": DIGEST})["body"]  # another key: not typed
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("filed_at", STAMP + " extra"),  # anything more than the timestamp
+        ("filed_at", "at " + STAMP),
+        ("filed_at", "2026-13-40T08:15:06." + D6),  # no such date
+        ("filed_at", "2026-12-16T25:15:06." + D6),  # no such hour
+        ("filed_at", STAMP + "+24:00"),  # no such offset
+        ("content_hash", DIGEST.upper()),  # not a lower-case digest
+        ("content_hash", DIGEST[:-2] + " " + D6),  # not a digest list
+        (
+            "content_hash",
+            DIGEST + " " + D6,
+        ),  # a digest, then more: a prefix match is not the whole value
+        ("content_hash", DIGEST + "," + D6),  # a list whose second item is no digest
+    ],
+)
+def test_a_value_that_only_looks_typed_still_goes_through_the_pass(_config, key, value):
+    _write(_config, values=(D6, DIGEST.upper()))
+    assert GONE in R.redact_metadatas({key: value})[key], value
+
+
+def test_a_short_digit_password_is_listed_context_only(_config, monkeypatch):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    assert len(_cue_lines(_config)) == 1
+    assert R.redact(STAMP) == STAMP  # in a document's text too: an uncued digit run is left
+    assert R.redact(f"logged {D6} rows") == f"logged {D6} rows"
+    for cued in (f"password: {D6}", f"pin {D6}", f"PIN={D6}"):
+        assert D6 not in R.redact(cued) and GONE in R.redact(cued), cued
+
+
+def test_the_digit_floor_is_nine(_config, monkeypatch):
+    items = [{"name": "a", "login": {"password": D8}}, {"name": "b", "login": {"password": D9}}]
+    _build_with(_config, monkeypatch, items, words=frozenset())
+    assert len(_cue_lines(_config)) == 1  # the 8-digit one
+    assert R.redact(f"logged {D8} rows") == f"logged {D8} rows"
+    assert D9 not in R.redact(f"logged {D9} rows")  # 9 digits: strong, everywhere
+
+
+def test_non_ascii_digits_are_not_a_short_digit_run(_config, monkeypatch):
+    arabic = "".join(chr(0x0660 + int(c)) for c in D6)  # the same number in Arabic-Indic digits
+    _build_with(
+        _config, monkeypatch, [{"name": "p", "login": {"password": arabic}}], words=frozenset()
+    )
+    assert _cue_lines(_config) == []
+    assert arabic not in R.redact(f"logged {arabic} rows")
+
+
+def _digits(run: str, zero: int) -> str:
+    """``run`` (ASCII digits) written in another Unicode digit set, ``zero`` being that set's 0."""
+    return "".join(chr(zero + int(c)) for c in run)
+
+
+FULLWIDTH, ARABIC_INDIC = 0xFF10, 0x0660
+
+
+NON_ASCII_STAMPS = {
+    # a fullwidth-digit fraction: \d took it, so the value was typed and skipped the pass
+    "fullwidth-fraction": "2026-12-16T08:15:06." + _digits(D6, FULLWIDTH),
+    # an Arabic-Indic year (int() reads it as 2026)
+    "arabic-indic-year": _digits("2026", ARABIC_INDIC) + "-12-16T08:15:06." + D6,
+    # an Arabic-Indic fraction
+    "arabic-indic-fraction": "2026-12-16T08:15:06." + _digits(D6, ARABIC_INDIC),
+}
+
+
+@pytest.mark.parametrize("stamp", list(NON_ASCII_STAMPS.values()), ids=list(NON_ASCII_STAMPS))
+def test_a_timestamp_with_non_ascii_digits_is_not_typed_and_goes_through_the_pass(
+    _config, monkeypatch, stamp
+):
+    # The typed shape is ASCII only: a timestamp the system writes has ASCII digits, so a value in any other digit
+    # set is one someone wrote, and the vault-hash pass runs on it like on any other value.
+    _write(_config, values=(PLAIN, D6))
+    assert not R._is_timestamp(stamp)
+    seen = []
+    spans = R._HashPass.spans
+
+    def spy(self, text, *a):
+        seen.append(text)
+        return spans(self, text, *a)
+
+    monkeypatch.setattr(R._HashPass, "spans", spy)
+    R.redact_metadatas({"filed_at": stamp})
+    assert stamp in seen, "the vault-hash pass did not run on the value"
+
+
+def test_a_listed_value_in_a_timestamp_with_an_arabic_indic_year_is_redacted(_config):
+    _write(_config, values=(PLAIN, D6))
+    out = R.redact_metadatas({"filed_at": NON_ASCII_STAMPS["arabic-indic-year"]})["filed_at"]
+    assert D6 not in out and GONE in out, out
+    # Not covered here, and not by this change: a listed run of non-ASCII digits glued to the "." before it is no
+    # token of any cut (the ASCII-only third cut cannot separate it), in a timestamp or in any other text. That gap
+    # predates the typed values and is tracked separately.
+
+
+def test_a_short_digit_fixed_value_stays_strong_but_never_takes_a_typed_timestamp(
+    _config, monkeypatch
+):
+    # A 6-digit identity number is FIXED: never demoted, taken everywhere in text; a typed metadata value is still
+    # out of the pass's reach.
+    _build_with(
+        _config, monkeypatch, [{"name": "i", "identity": {"licenseNumber": D6}}], words=frozenset()
+    )
+    assert _cue_lines(_config) == []
+    assert D6 not in R.redact(f"logged {D6} rows")
+    assert R.redact_metadatas({"filed_at": STAMP})["filed_at"] == STAMP
+
+
+# A metadata key that names a credential cues its value (review of 6a33ecd): a short-digit value is listed context-only,
+# and a metadata value is redacted without its key, so before this "password": <the value> was kept. The key is now
+# the cue, at the top level and below it (the nearest credential-named key up the tree).
+CUED_METADATA = {
+    "password": lambda v: {"password": v},
+    "pin": lambda v: {"pin": v},
+    "secret": lambda v: {"secret": v},
+    "token": lambda v: {"token": v},
+    "camel-case": lambda v: {"dbPassword": v},
+    "nested-dict": lambda v: {"account": {"password": v}},
+    "nested-list": lambda v: {"pin_codes": [v, "x"]},
+    "nearest-cue-up-the-tree": lambda v: {"secret": {"history": {"rows": [v]}}},
+    # a key longer than the vault-hash pass's look-back for its cue (review of e5911d9)
+    "long-key": lambda v: {"password_" + "x" * 50: v},
+    "long-camel-case-key": lambda v: {"dbPasswordFor" + "x" * 50: v},
+    "long-nested-key": lambda v: {"account": {"pin_" + "y" * 60: [v]}},
+    # the whole value is credential context: no cue window, and not only the first token (review of e7c0569)
+    "leading-whitespace": lambda v: {"password": " " * 50 + v},
+    "leading-whitespace-in-a-list": lambda v: {"password": [" " * 50 + v]},
+    "leading-whitespace-in-a-tuple": lambda v: {"secret": {"a": (" " * 50 + v,)}},
+    "not-the-first-token": lambda v: {"password": "old one " + v},
+    "long-prose": lambda v: {
+        "password": "the old garage code we used for years and years was " + v
+    },
+}
+
+
+def _free_short_digits(_config, monkeypatch):
+    _build_with(
+        _config,
+        monkeypatch,
+        [{"name": "p", "login": {"password": D6}}, {"name": "q", "login": {"password": PLAIN}}],
+        words=frozenset(),
+    )
+    assert len(_cue_lines(_config)) == 1  # D6 context-only, PLAIN strong
+
+
+@pytest.mark.parametrize("shape", list(CUED_METADATA.values()), ids=list(CUED_METADATA))
+def test_a_short_digit_value_under_a_credential_key_in_metadata_is_redacted(
+    _config, monkeypatch, shape
+):
+    _free_short_digits(_config, monkeypatch)
+    out = R.redact_metadatas(shape(D6))
+    assert D6 not in json.dumps(out) and GONE in json.dumps(out), out
+
+
+PLAIN_METADATA = {
+    "note": lambda v: {"note": v},
+    "count": lambda v: {"count": v},
+    "rows": lambda v: {"rows": v},
+    "nested": lambda v: {"stats": {"rows": [v]}},
+}
+
+
+@pytest.mark.parametrize("shape", list(PLAIN_METADATA.values()), ids=list(PLAIN_METADATA))
+def test_the_same_digits_under_a_key_that_names_no_credential_are_kept(_config, monkeypatch, shape):
+    _free_short_digits(_config, monkeypatch)
+    assert R.redact_metadatas(shape(D6)) == shape(D6)
+
+
+def test_a_dictionary_word_password_under_a_credential_key_is_redacted(_config, monkeypatch):
+    # A dictionary-word password is context-only too: under a credential-named key it is taken anywhere in the value;
+    # under a plain key, as in prose, it is kept.
+    _build_with(_config, monkeypatch, [{"name": "w", "login": {"password": WORDY}}])
+    assert len(_cue_lines(_config)) == 1
+    out = R.redact_metadatas({"password": "it was " + WORDY + " then"})
+    assert WORDY not in json.dumps(out) and GONE in json.dumps(out), out
+    assert R.redact_metadatas({"note": "it was " + WORDY + " then"}) == {
+        "note": "it was " + WORDY + " then"
+    }
+
+
+def test_a_timestamp_under_an_identity_key_is_typed(_config):
+    # The typed check runs before the identity branch, so a timestamp under "id" keeps its fraction like under any key.
+    _write(_config, values=(PLAIN, D6))
+    for key in ("id", "ids", "drawer_id"):
+        assert R.redact_metadatas({key: STAMP}) == {key: STAMP}, key
+    assert (
+        D6 not in R.redact_metadatas({"id": "x " + STAMP})["id"]
+    )  # control: not typed, the pass runs
+
+
+# ---- Oracle round 1 on #728 (head 41e097aa): the forms main redacted and the head kept -----------------------------
+# Synthetic values only; the listed value is a made-up 6-digit password built through _vault_items.
+CRED_KEYS = [
+    "passcode",
+    "pinCode",
+    "pin_code",
+    "pin-code",
+    "PINCODE",
+    "otp",
+    "cvv",
+    "cvv2",
+    "pins",
+    "passwords",
+    "mypin",
+    "myPassword",
+    "userPasscode",
+    "totp",
+    "authorization",  # CodeRabbit 5072951349
+    "Authorization",
+    "proxy_authorization",
+    "bearer",
+    "bearerValue",
+]
+
+
+@pytest.mark.parametrize("key", CRED_KEYS)
+def test_a_short_digit_value_under_more_credential_key_names_is_redacted(_config, monkeypatch, key):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    out = R.redact_metadatas([{key: D6}])[0][key]
+    assert D6 not in out and GONE in out, (key, out)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "code",
+        "login",
+        "pinned",
+        "spinning",
+        "compass",
+        "pincher",
+        "otpx",
+        "authorized_by",
+        "forbearer",
+    ],
+)
+def test_the_same_digits_under_names_that_are_no_credential_stay(_config, monkeypatch, key):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    assert R.redact_metadatas([{key: D6}])[0][key] == D6, key
+
+
+CUED_FORMS = [
+    "sshpass -p {v} ssh ops@host.example",
+    "curl -u admin:{v} https://host.example/api",
+    "curl --user admin:{v} https://host.example/api",
+    "echo {v} | sudo -S systemctl restart x",
+    "echo '{v}' | sudo -S -k true",
+    # CodeRabbit 5070703596: an option's own argument stood between sudo and -S
+    "echo {v} | sudo -u root -S true",
+    "echo {v} | sudo -u root -g wheel --stdin true",
+    "echo {v} | sudo -nu root -S true",
+    "echo {v} | sudo --user root -S true",
+    "echo {v} | sudo --user=root -S true",
+    "echo {v} | sudo -p '' -S true",
+    'echo {v} | sudo -p "sudo password: " -S true',
+    'echo {v} | sudo -p \\"sudo password: \\" -S true',  # the same in a raw JSONL line
+    # CodeRabbit 5070703600: labels that cue a metadata key and not a line of text
+    "otp: {v}",
+    "totp: {v}",
+    "TOTP={v}",
+    "passwords: {v}",
+    "passcode: {v}",
+    "userOtp: {v}",
+    "backup_otp = {v}",
+    "the otp is {v}",
+    "login admin / {v}",
+    "the pin was: {v}",
+    "the pin is: {v}",
+    "the password for the router is {v}",
+    "the password for my home wifi router was {v}",
+    "password -> {v}",
+    "password => {v}",
+    "password - {v}",
+    "| password | {v} |",
+    "password({v})",
+    "unlock code {v}",
+    "the door code is {v}",
+]
+
+
+@pytest.mark.parametrize("form", CUED_FORMS)
+def test_a_short_digit_password_after_a_command_or_prose_cue_is_redacted(
+    _config, monkeypatch, form
+):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    out = R.redact(form.format(v=D6))
+    assert D6 not in out and GONE in out, (form, out)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{v} rows were loaded",
+        "build -p {v} of the batch",  # -p without sshpass
+        "ls -u {v}",
+        "echo {v} | wc -l",
+        "echo {v} | sudo true",  # sudo without -S
+        "echo {v} | sudo -u root true",
+        "echo {v} | sudo -u root true -S",  # the command's own -S
+        "echo {v} | sudo -u root; sort -S 1",
+        "otpx: {v}",
+        "tokens: {v}",  # a count, in every usage log
+        "the password for the router is set",  # no value
+        "code {v} was shipped",
+        "order {v} - shipped",
+        "| id | {v} |",
+        "total({v})",
+    ],
+)
+def test_the_same_digits_without_a_credential_cue_stay(_config, monkeypatch, text):
+    _build_with(_config, monkeypatch, [{"name": "p", "login": {"password": D6}}], words=frozenset())
+    assert R.redact(text.format(v=D6)) == text.format(v=D6), text
+
+
+def test_a_typed_value_still_goes_through_every_other_pass(_config):
+    """Oracle round 1 on #728 (mutant `clean = v`): a typed value skips the vault-hash pass and nothing else, so a
+    configured pattern still redacts it. Synthetic pattern: the made-up fraction D6 and the made-up digest."""
+    _write(_config, values=(PLAIN,))
+    (_config / "config.json").write_text(
+        json.dumps({"secret_vault_hashes": True, "secret_patterns": [D6 + r"\b", "abab" * 4]})
+    )
+    R._cache["key"] = None
+    out = R.redact_metadatas([{"filed_at": STAMP, "content_hash": DIGEST}])[0]
+    assert D6 not in out["filed_at"] and out["filed_at"] != STAMP, out
+    assert out["content_hash"] != DIGEST and "abab" * 4 not in out["content_hash"], out
+
+
+def test_the_content_hash_exemption_is_by_key_and_is_stated(_config):
+    """Oracle round 1 on #728, item 3: a listed 64-hex value under `content_hash` is kept (a system-written digest
+    field), under any other key it is redacted. The exemption is by key and by shape together, and the fork-change
+    entry says so."""
+    _write(_config, values=(DIGEST,))
+    assert R.redact_metadatas({"content_hash": DIGEST})["content_hash"] == DIGEST
+    for key in ("api_key", "note", "hash_of_it"):
+        assert GONE in R.redact_metadatas({key: DIGEST})[key], key
+    entry = (
+        pathlib.Path(__file__).parent.parent
+        / "docs"
+        / "fork-changes"
+        / "2026-12-17-vault-hash-short-digits-typed-metadata.yaml"
+    ).read_text()
+    assert "content_hash" in entry and "by key" in entry
+
+
+# ---- CodeRabbit on #728 (head 41e097aa): a long metadata key, and a timestamp under content_hash -------------------
+# The cue pattern was searched over the whole key: quadratic for a key of many segments or humps (3.6 s at 8,000
+# characters), cubic when they are cue words themselves (1.4 s at 1,000), with vault-hash matching off as well.
+LONG_KEYS = {
+    "segments": (lambda n: "a_" * n, 250),
+    "camel-humps": (lambda n: "a" + "Key" * n + "!", 250),
+    "cue-words-that-do-not-end-the-key": (lambda n: "key_" * n + "!", 30),
+}
+
+
+@pytest.mark.parametrize("make,n", list(LONG_KEYS.values()), ids=list(LONG_KEYS))
+def test_a_long_metadata_key_is_judged_in_linear_time(make, n, scales_linearly):
+    scales_linearly(make, lambda key: R.redact_metadatas({key: "x"}), n=n)
+
+
+FAR = (
+    "_" + "x" * 60
+)  # further from the end of the key than the vault-hash pass looks back for a cue
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        w + FAR
+        for w in ("api_key", "apikey", "private-key", "key", "creds", "credentials", "auth", "ssid")
+    ]
+    + [w + FAR for w in ("wifi", "wiFi", "WLAN", "network", "db.password", "my_token")]
+    + [w + "For" + "x" * 60 for w in ("dbApiKey", "myURLToken", "homeWifi", "userAuth", "dbCreds")]
+    + ["the door code is", "home wifi", "ssid is", "userPASSCODE" + FAR],
+)
+def test_a_cue_anywhere_in_a_long_metadata_key_still_cues_its_value(_config, monkeypatch, key):
+    _free_short_digits(_config, monkeypatch)
+    out = R.redact_metadatas({key: D6})[key]
+    assert D6 not in out and GONE in out, (key, out)
+
+
+def test_every_key_the_cue_pattern_names_is_a_credential_key():
+    # The linear rule may name more keys than the document cue pattern, never fewer: every way of joining these
+    # pieces that the whole-key search finds, _credential_key finds too.
+    pieces = [
+        "db",
+        "x1",
+        "password",
+        "Token",
+        "KEY",
+        "wiFi",
+        "URLPin",
+        "api",
+        "Api",
+        "Key",
+        "code",
+        "is",
+        "monkey",
+    ]
+    joins = ["", "_", "-", ".", " ", "__", "/"]
+    keys = [
+        a + i + b + j + c
+        for a in pieces
+        for i in joins
+        for b in pieces
+        for j in joins
+        for c in pieces
+    ]
+    named = [k for k in keys if R._HASH_CRED_CUE.search(k + ": ")]
+    assert len(named) > 10_000  # control: the corpus holds keys the pattern names
+    assert [k for k in named if not R._credential_key(k)] == []
+
+
+def test_a_timestamp_under_content_hash_is_typed(_config):
+    # 5063510671: under content_hash only a digest list was typed, so a timestamp there lost its fraction.
+    _write(_config, values=(PLAIN, D6))
+    assert R.redact_metadatas({"content_hash": STAMP}) == {"content_hash": STAMP}
+    assert D6 not in R.redact_metadatas({"content_hash": STAMP + " x"})["content_hash"]  # not typed
+
+
+@pytest.mark.parametrize("key", ["password", "pin", "dbPassword", "api_key", "otp"])
+def test_a_credential_key_is_judged_before_the_typed_value_rule(_config, key):
+    # The typed exemption is for values the system stamps; what stands under a credential key is a credential.
+    _write(_config, values=(PLAIN, D6))
+    out = R.redact_metadatas({key: STAMP})[key]
+    assert D6 not in out and GONE in out, (key, out)
+    # control: the same value under a key that names no credential is typed
+    assert R.redact_metadatas({"filed_at": STAMP}) == {"filed_at": STAMP}
+
+
+def test_a_credential_name_inside_nested_metadata_cues_its_value(_config, monkeypatch):
+    _free_short_digits(_config, monkeypatch)
+    for key in ("authorization", "bearer"):
+        out = R.redact_metadatas({"headers": [{key: D6}], "n": D6})
+        assert GONE in out["headers"][0][key] and out["n"] == D6, out
+
+
+def test_a_time_under_a_key_that_only_starts_like_a_credential_is_still_typed(_config):
+    _write(_config, values=(PLAIN, D6))
+    for key in ("authorized_at", "authored_at"):
+        assert R.redact_metadatas({key: STAMP}) == {key: STAMP}
+
+
+@pytest.mark.parametrize(
+    "option", [" -u root", " -p 'a b'", ' -p "a b"', " -n", " -u", " --user x", ' -p "']
+)
+def test_a_long_run_of_sudo_options_is_read_in_linear_time(option, scales_linearly):
+    scales_linearly(lambda n: "' | sudo" + option * n + " true", R._HASH_CRED_AFTER.match, n=250)
+
+
+# ---- CodeRabbit's review body of 41e097aa on #728: a row stored before the value was demoted -----------------------
+class _Rows:
+    def __init__(self, **rows):
+        self.rows = rows
+
+    def get(self, ids, include=None):
+        held = [i for i in ids if i in self.rows]
+        return {"ids": held, "metadatas": [self.rows[i] for i in held]}
+
+
+OLD_PATH = f"/chats/{D6}/notes-{D6}.jsonl"
+
+
+def _stored_before(_config, monkeypatch, keyed):
+    """The row of OLD_PATH as the strong list stored it, with the list then rebuilt context-only."""
+    from mempalace.ids import source_key
+
+    _write(_config, values=(PLAIN, D6))
+    row = R.redact_metadatas({"source_file": OLD_PATH, "chunk_index": 0})
+    assert row["source_file"].count(GONE) == 2 and D6 not in row["source_file"]
+    _free_short_digits(_config, monkeypatch)
+    assert (
+        R.stored_identity("source_file", OLD_PATH) == OLD_PATH
+    )  # the same path is stored whole now
+    return {**row, "source_key": source_key(OLD_PATH)} if keyed else row
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_a_file_stored_before_its_value_was_demoted_is_mined_again(_config, monkeypatch, keyed):
+    from mempalace.collision_scan import assert_no_collisions
+
+    row = _stored_before(_config, monkeypatch, keyed)
+    assert_no_collisions([("d1", {"source_file": OLD_PATH, "chunk_index": 0})], _Rows(d1=row))
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"source_file": f"/chats/{D6}/other-{D6}.jsonl", "chunk_index": 0},
+        {"source_file": f"/chats/{D6}/notes-{D6}.jsonl.bak", "chunk_index": 0},
+        {"source_file": "/chats//notes-.jsonl", "chunk_index": 0},  # nothing where a value stood
+        {"source_file": OLD_PATH, "chunk_index": 1},
+    ],
+    ids=["another name", "another ending", "no value", "another chunk"],
+)
+def test_another_file_or_chunk_is_still_a_collision(_config, monkeypatch, keyed, meta):
+    from mempalace.collision_scan import CollisionError, assert_no_collisions
+
+    row = _stored_before(_config, monkeypatch, keyed)
+    with pytest.raises(CollisionError):
+        assert_no_collisions([("d1", meta)], _Rows(d1=row))
+
+
+def test_a_row_with_another_files_key_is_still_a_collision(_config, monkeypatch):
+    from mempalace.collision_scan import CollisionError, assert_no_collisions
+
+    row = {**_stored_before(_config, monkeypatch, False), "source_key": "0" * 64}
+    with pytest.raises(CollisionError):
+        assert_no_collisions([("d1", {"source_file": OLD_PATH, "chunk_index": 0})], _Rows(d1=row))
+
+
+@pytest.mark.parametrize(
+    "value, stored, fits",
+    [
+        ("/a/x.md", f"/a/{GONE}.md", True),
+        ("/a/xy", f"/a/{GONE}{GONE}", True),
+        ("/a/x-b-y", f"/a/{GONE}-b-{GONE}", True),
+        ("/a/x", f"/a/{GONE}{GONE}", False),  # one character for two placeholders
+        ("/a/-b-y", f"/a/{GONE}-b-{GONE}", False),
+        ("/a/x-b-", f"/a/{GONE}-b-{GONE}", False),
+        ("/a/x-c-y", f"/a/{GONE}-b-{GONE}", False),
+        ("/z/x.md", f"/a/{GONE}.md", False),
+        ("/a/x.txt", f"/a/{GONE}.md", False),
+        ("/a/x.md", "/a/x.md", False),  # no placeholder: the plain comparison's case
+    ],
+)
+def test_a_value_fits_a_stored_form_around_its_placeholders(value, stored, fits):
+    assert R.fits_stored_form(value, stored) is fits
