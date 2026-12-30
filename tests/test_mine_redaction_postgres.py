@@ -18,11 +18,11 @@ import os
 import secrets
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
+from _entry_script import require_entry_script
 from mempalace import redact as R
 
 POSTGRES_DSN = os.environ.get("TEST_POSTGRES_DSN")
@@ -34,7 +34,6 @@ pytestmark = pytest.mark.skipif(
 LISTED = "amber" + "willow" + "thirty"
 KEY = bytes(range(32))
 GONE = "[redacted vault listed]"
-MEMPALACE = str(Path(sys.executable).with_name("mempalace"))
 
 
 @pytest.fixture
@@ -97,7 +96,16 @@ def _mine(tmp_path: Path, dsn: str, source: Path, mode: str, listed: str = LISTE
         if name in os.environ:
             env[name] = os.environ[name]
     done = subprocess.run(
-        [MEMPALACE, "mine", str(source), "--mode", mode, "--wing", "srv", "--direct"],
+        [
+            require_entry_script(env),
+            "mine",
+            str(source),
+            "--mode",
+            mode,
+            "--wing",
+            "srv",
+            "--direct",
+        ],
         env=env,
         capture_output=True,
         text=True,

@@ -18,6 +18,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-30]
+
+
+### Added
+
+
+- **A test that spawns the mempalace command fails unless that command runs the checkout under test** (`HEAD` — pending resolution)
+  `tests/test_mine_redaction_postgres.py` runs the mine as a child process
+  through the `mempalace` script beside the test's interpreter. In an
+  environment where that script came from an editable install of another
+  checkout, the child ran that checkout's code. Two of its tests then failed
+  on main for code main had already fixed, with nothing in the output to say
+  the child was not running the tree under test.
+  - `tests/_entry_script.py` reads the script's `#!` line (or the exec line
+    of pip's `#!/bin/sh` form for long interpreter paths) and has that
+    interpreter import `mempalace` from an empty directory, under the
+    environment the child will get. The package it finds must be this
+    checkout's. With no child environment given, PYTHONPATH, PYTHONHOME and
+    PYTHONSTARTUP are dropped, as for a child started plain.
+  - The postgres redaction test passes the child's environment to the check,
+    so an interpreter shim steered by an environment variable is judged as the
+    child runs it. A failing check fails the test and never skips it, because
+    a spawned test against other code proves nothing.
+
+  *Tests:* 11 (tests/test_entry_script.py)
+
+
 ## [2026-12-28]
 
 
