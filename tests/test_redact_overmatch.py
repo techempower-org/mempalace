@@ -70,6 +70,8 @@ def test_an_identifier_or_measure_beside_a_pin_word_stays(text, keep):
         ),
         # a file stem as a query value
         ("open?doc=LeaseRenewal2026_SignedCopy-v3.pdf", "LeaseRenewal2026_SignedCopy-v3.pdf"),
+        # a file stem in a path value: the encoded pass must not see the stem as a piece to cut
+        ("path=reports/LeaseRenewal2026_SignedCopy-v3", "reports/LeaseRenewal2026_SignedCopy-v3"),
         # a quoted phrase and a quoted flag
         (
             'was the agent over ssh (the "Brave/Chrome split" premise wrong)',
