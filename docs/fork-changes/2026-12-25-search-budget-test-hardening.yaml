@@ -2,7 +2,7 @@ seq: 274
 id: search-budget-test-hardening
 date: '2026-12-25'
 bucket: Fixed
-commit: HEAD
+commit: 384542c
 area: CLI
 summary: search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter
 body: |

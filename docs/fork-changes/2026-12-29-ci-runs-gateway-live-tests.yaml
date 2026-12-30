@@ -2,7 +2,7 @@ seq: 275
 id: ci-runs-gateway-live-tests
 date: '2026-12-29'
 bucket: Added
-commit: HEAD
+commit: a555863
 area: Tests
 summary: CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure
 body: |

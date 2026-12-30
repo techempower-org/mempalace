@@ -2,8 +2,7 @@ seq: 275
 id: rebuild-keeps-judged-drawers
 date: '2026-12-29'
 bucket: Fixed
-commit: HEAD
-fork_pr: 858
+commit: 48cdbd9
 area: Mining
 summary: a failed re-mine on chroma no longer loses a drawer's triage verdict
 body: |
@@ -17,5 +16,6 @@ body: |
   chroma's merging upsert) and put back from the snapshot if that batch
   fails. A judged drawer whose chunk is gone is deleted, as before.
 tests: tests/test_rebuild_keeps_judged_drawers.py
+fork_pr: 858
 files:
 - mempalace/miner.py
