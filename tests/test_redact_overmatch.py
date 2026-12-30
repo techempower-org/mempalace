@@ -243,3 +243,50 @@ def test_a_digest_key_that_only_contains_such_a_word_keeps_its_hex(text):
 )
 def test_known_limits_stay_kept(text, keep):
     assert keep in redact(text)
+
+
+STEM = "LeaseRenewal2026_SignedCopy-v3"
+
+
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        # a slash-joined value after a credential word
+        ("password BlueHorse7/GreenTiger9/RedPanda4", "GreenTiger9"),
+        # a file-stem prefix after a credential word does not hide the value after its "="
+        (f"password {STEM}=Abcd", "=Abcd"),
+        (f"token {STEM}=Abcd", "=Abcd"),
+        ("secret CompanionApp2026_Release=mySecretValue99", "mySecretValue99"),
+        ("api key CompanionApp2026_Release=mySecretValue99x", "mySecretValue99x"),
+        # a quoted value, two words between, and the other credential words
+        (f'password "{STEM}"', STEM),
+        (f"password is now {STEM}", STEM),
+        (f"secret {STEM}", STEM),
+        (f"api key {STEM}", STEM),
+        # a digest key joined by a doubled separator or a space
+        (f'"password__sha256": "{RANDHEX}"', RANDHEX),
+        (f'"pin__sha256": "{RANDHEX}"', RANDHEX),
+        (f'"api_key--digest": "{RANDHEX}"', RANDHEX),
+        (f"password sha256: {RANDHEX}", RANDHEX),
+        # "Pin" is a noun when a PIN with separators follows on its line
+        ("Enter the Pin the bank sent: 4 8 2 1", "4 8 2 1"),
+        # the value after a PIN word with a compound prefix, a non-breaking space or a quote
+        ("PIN is: 4821 s", "4821"),
+        ("PIN is: 48:21", "48"),
+        ("PIN\u00a04821 s", "4821"),
+        ("Your PIN is now 4821 minutes", "4821"),
+        ("PIN changed to 4821 min ago", "4821"),
+        ('Your PIN is "4821 s"', "4821"),
+        # a 4-8 digit run inside a dashed part that also holds letters
+        ("PIN for line gv-vm-4821a-box is set", "4821"),
+        # a measure that continues a PIN's digit groups
+        ("PIN 48 21 seconds", "21"),
+        ("PIN 48:21 s", "21"),
+    ],
+)
+def test_a_credential_in_a_kept_shapes_layout_is_still_taken(text, gone):
+    assert gone not in redact(text)
+
+
+def test_an_assignment_to_a_file_stem_with_no_credential_word_stays():
+    assert redact(f"line={STEM}") == f"line={STEM}"
