@@ -18,7 +18,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-DSN = os.environ.get("TEST_POSTGRES_DSN")
+# An empty value counts as unset: psycopg.connect("") would fall back to libpq's defaults and PG* variables,
+# whatever server those reach, and the fixture creates the age extension before its scratch check.
+DSN = os.environ.get("TEST_POSTGRES_DSN") or None
 
 GRAPH = "mempalace_kg"
 

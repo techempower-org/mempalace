@@ -18,7 +18,9 @@ body: |
   The job sets `MEMPALACE_REQUIRE_GATEWAY_LIVE=1`, which turns that skip
   into a failure, so a later reorder cannot switch the tests off unseen.
   The same holds when the step has no `TEST_POSTGRES_DSN`: required, the
-  five tests fail instead of skipping. Anywhere else they skip as before.
+  five tests fail instead of skipping. An empty `TEST_POSTGRES_DSN` counts
+  as unset, so it never reaches libpq's defaults. Anywhere else they skip
+  as before.
 
   `docs/kg-gateway-runner.md` says what two ledgers on one database do to
   the graph: a drawer claimed by the second is extracted again, and where

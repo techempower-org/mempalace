@@ -48,9 +48,20 @@ def test_the_job_gives_the_live_tests_a_database():
     assert "TEST_POSTGRES_DSN" in _postgres_step()["env"]
 
 
-def _run_live_file(require):
-    """Run the live file in a child pytest with no TEST_POSTGRES_DSN; return (rc, output)."""
-    env = {k: v for k, v in os.environ.items() if k not in ("TEST_POSTGRES_DSN", live.REQUIRE_ENV)}
+def _run_live_file(require, dsn=None):
+    """Run the live file in a child pytest with no usable TEST_POSTGRES_DSN; return (rc, output).
+
+    libpq's PG* variables are dropped and PGHOST names a directory that does not exist, so an
+    empty DSN that slipped through could reach no server, local or otherwise."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("TEST_POSTGRES_DSN", live.REQUIRE_ENV) and not k.startswith("PG")
+    }
+    env["PGHOST"] = "/nonexistent-mempalace-test-socket-dir"
+    env["PGPORT"] = "1"
+    if dsn is not None:
+        env["TEST_POSTGRES_DSN"] = dsn
     if require:
         env[live.REQUIRE_ENV] = "1"
     done = subprocess.run(
@@ -64,15 +75,17 @@ def _run_live_file(require):
     return done.returncode, done.stdout + done.stderr
 
 
-def test_a_missing_dsn_fails_when_required():
-    rc, out = _run_live_file(require=True)
+@pytest.mark.parametrize("dsn", [None, ""], ids=["unset", "empty"])
+def test_a_missing_dsn_fails_when_required(dsn):
+    rc, out = _run_live_file(require=True, dsn=dsn)
     assert rc == 1, out
     # pytest.fail in the autouse fixture reports each test as an error: a failure all the same.
     assert "TEST_POSTGRES_DSN is not set" in out and "5 errors" in out, out
     assert "skipped" not in out and "passed" not in out, out
 
 
-def test_a_missing_dsn_skips_when_not_required():
-    rc, out = _run_live_file(require=False)
+@pytest.mark.parametrize("dsn", [None, ""], ids=["unset", "empty"])
+def test_a_missing_dsn_skips_when_not_required(dsn):
+    rc, out = _run_live_file(require=False, dsn=dsn)
     assert rc == 0, out
     assert "5 skipped" in out and "failed" not in out and "error" not in out, out
