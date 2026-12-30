@@ -1000,6 +1000,147 @@ def test_kg_setup_does_not_wait_for_a_writer_to_build_the_drawer_index():
                 conn.close()
 
 
+# ── a btree on id on each vertex label (mempalace#607) ───────────────
+
+_VERTEX_LABELS = {"Drawer", "Entity", "Wing", "Room"}
+
+
+def _id_btrees(conn) -> dict:
+    """Each label table in the KG graph -> the names of its valid plain btrees whose one key column is ``id``: the
+    index AGE 1.8's edge write looks an endpoint up by (apache/age#2351). Expression and partial indexes are not."""
+    rows = conn.execute(
+        "SELECT c.relname, ic.relname FROM pg_index i"
+        " JOIN pg_class c ON c.oid = i.indrelid"
+        " JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " JOIN pg_class ic ON ic.oid = i.indexrelid"
+        " JOIN pg_am am ON am.oid = ic.relam"
+        " JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]"
+        " WHERE n.nspname = %s AND am.amname = 'btree' AND i.indnatts = 1 AND a.attname = 'id'"
+        " AND i.indexprs IS NULL AND i.indpred IS NULL AND i.indisvalid",
+        ("mempalace_kg",),
+    ).fetchall()
+    out: dict = {}
+    for table, index in rows:
+        out.setdefault(table, []).append(index)
+    return {t: sorted(v) for t, v in out.items()}
+
+
+def _one_vertex_of_each_label(kg) -> None:
+    """A cleared graph with one vertex of each label, written after the setup that opened ``kg``."""
+    kg.clear()
+    kg._run_cypher(
+        "CREATE (d:Drawer {id: 'd1'})-[:MENTIONS {count: 1}]->(e:Entity {name: 'E'}) "
+        "CREATE (w:Wing {name: 'w'}) CREATE (r:Room {name: 'r'})",
+        {},
+    )
+
+
+@pgmark
+def test_kg_setup_puts_a_btree_on_id_on_each_vertex_label():
+    """AGE 1.6 and 1.7 create a label's table with no index on id, and Postgres does not copy the parent's
+    ``_ag_label_vertex_pkey`` to it; without one, AGE 1.8 still scans both endpoint tables on every edge write.
+    ``drawer_id_unique`` is on ``properties->>'id'``, not on id, so it does not count."""
+    import psycopg
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        _one_vertex_of_each_label(kg)
+        with psycopg.connect(POSTGRES_DSN, autocommit=True) as watch:
+            assert set(_id_btrees(watch)) & _VERTEX_LABELS == set(), "precondition: AGE made none"
+            KnowledgeGraphAGE(dsn=POSTGRES_DSN).close()
+            got = _id_btrees(watch)
+            sql = "SELECT count(*) FROM pg_indexes WHERE schemaname = %s AND indexname = 'drawer_id_unique'"
+            assert watch.execute(sql, ("mempalace_kg",)).fetchone()[0] == 1
+        assert {t: got.get(t) for t in _VERTEX_LABELS} == {
+            "Drawer": ["idx_drawer_id"],
+            "Entity": ["idx_entity_id"],
+            "Wing": ["idx_wing_id"],
+            "Room": ["idx_room_id"],
+        }
+    finally:
+        kg.close()
+
+
+@pgmark
+def test_kg_setup_keeps_an_id_btree_already_there_and_adds_no_second():
+    """AGE 1.8 makes ``"<Label>_pkey"`` for a label it creates: that index is the one the lookup uses, so the
+    setup adds nothing beside it. A second setup changes nothing."""
+    import psycopg
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        _one_vertex_of_each_label(kg)
+        with psycopg.connect(POSTGRES_DSN, autocommit=True) as watch:
+            watch.execute(
+                'CREATE UNIQUE INDEX "Drawer_pkey" ON mempalace_kg."Drawer" USING btree (id)'
+            )
+            KnowledgeGraphAGE(dsn=POSTGRES_DSN).close()
+            first = _id_btrees(watch)
+            KnowledgeGraphAGE(dsn=POSTGRES_DSN).close()
+            assert _id_btrees(watch) == first
+        assert first["Drawer"] == ["Drawer_pkey"]
+        assert first["Entity"] == ["idx_entity_id"]
+    finally:
+        kg.close()
+
+
+@pgmark
+def test_kg_setup_on_a_graph_with_no_vertex_yet_installs_nothing():
+    import psycopg
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    try:
+        kg.clear()
+        KnowledgeGraphAGE(dsn=POSTGRES_DSN).close()
+        with psycopg.connect(POSTGRES_DSN, autocommit=True) as watch:
+            assert set(_id_btrees(watch)) & _VERTEX_LABELS == set()
+    finally:
+        kg.close()
+
+
+@pgmark
+def test_kg_setup_does_not_wait_for_a_writer_to_build_a_vertex_id_index():
+    """#556's rule for the new indexes: a label whose table a writer holds is skipped, the others are built and
+    kept (each label commits on its own), and the next setup builds the skipped one."""
+    import time
+
+    import psycopg
+
+    from mempalace.knowledge_graph_age import KnowledgeGraphAGE, dsn_with_statement_timeout
+
+    kg = KnowledgeGraphAGE(dsn=POSTGRES_DSN)
+    writer = watch = late = None
+    try:
+        _one_vertex_of_each_label(kg)
+        kg._ensure_drawer_unique_index()  # so only the new index has to wait for the writer
+        watch = psycopg.connect(POSTGRES_DSN, autocommit=True)
+        writer = psycopg.connect(POSTGRES_DSN)
+        writer.execute('LOCK TABLE mempalace_kg."Drawer" IN ROW EXCLUSIVE MODE')
+
+        start = time.monotonic()
+        late = KnowledgeGraphAGE(dsn=dsn_with_statement_timeout(POSTGRES_DSN, 6000))
+        assert time.monotonic() - start < 5
+        got = _id_btrees(watch)
+        assert "Drawer" not in got, "skipped, not built"
+        assert {t for t in got if t in _VERTEX_LABELS} == {"Entity", "Wing", "Room"}
+        assert _cypher_count(late, "MATCH (d:Drawer {id: 'd1'})") == 1  # its connection is usable
+        late._conn.rollback()
+
+        writer.rollback()
+        KnowledgeGraphAGE(dsn=POSTGRES_DSN).close()
+        assert _id_btrees(watch)["Drawer"] == ["idx_drawer_id"]
+    finally:
+        for conn in (writer, watch, late, kg):
+            if conn is not None:
+                conn.close()
+
+
 @pgmark
 def test_delete_drawers_without_commit_is_undone_by_a_rollback():
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
