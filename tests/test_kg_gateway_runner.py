@@ -42,9 +42,11 @@ class FakeClock(G.Clock):
 
 
 class FakeResp:
-    def __init__(self, status: int, payload: dict):
+    def __init__(self, status: int, payload: dict, headers: Optional[dict] = None):
         self.status_code = status
         self._p = payload
+        # lower-cased keys, as httpx's case-insensitive Headers answer them
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
 
     def json(self):
         return self._p
@@ -704,6 +706,63 @@ def test_429_releases_and_backs_off_without_counting_spend(tmp_path):
     assert (
         h.ledger.db.execute("SELECT cost FROM calls WHERE outcome='http_429'").fetchone()[0] == 0.0
     )
+
+
+def _gap_after_429(tmp_path, headers):
+    """Seconds between a 429 carrying ``headers`` and the next call (the same drawer, retried)."""
+    h = Harness(
+        tmp_path,
+        [drawer(1)],
+        script=[FakeResp(429, {"error": {"type": "rate_limit"}}, headers), ok()],
+        concurrency=1,
+    )
+    assert h.run() == 0
+    assert h.store.done["d0001"] == (1, None)
+    return h.http.calls[1]["t"] - h.http.calls[0]["t"]
+
+
+def test_429_waits_the_retry_after_seconds_the_server_names(tmp_path):
+    """mp#789 on #813's runner: a short Retry-After is honoured, not rounded up to the fixed 60 s."""
+    gap = _gap_after_429(tmp_path, {"Retry-After": "5"})
+    assert 5 <= gap < G.BACKOFF_429_S
+
+
+def test_429_retry_after_is_bounded(tmp_path):
+    """A huge value cannot park the runner: it waits the bound (600 s) and asks again."""
+    gap = _gap_after_429(tmp_path, {"retry-after": "900"})
+    assert 600 <= gap < 600 + G.BACKOFF_429_S
+
+
+def test_429_retry_after_as_an_http_date(tmp_path):
+    when = datetime.fromtimestamp(T0 + 30, tz=timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    gap = _gap_after_429(tmp_path, {"Retry-After": when})
+    assert 29 <= gap < G.BACKOFF_429_S
+
+
+def test_429_retry_after_zero_waits_the_one_second_floor(tmp_path):
+    """Retry-After: 0 is raised to BACKOFF_429_MIN_S, so a server that says "now" is not called again at once."""
+    assert G.retry_after_s("0", T0) == G.BACKOFF_429_MIN_S
+    gap = _gap_after_429(tmp_path, {"Retry-After": "0"})
+    assert G.BACKOFF_429_MIN_S <= gap < 5
+
+
+def test_429_retry_after_in_the_past_falls_back_to_the_default():
+    """A date already past reads as unreadable (clock skew is likelier than "retry now"): the default wait."""
+    when = datetime.fromtimestamp(T0 - 30, tz=timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    assert G.retry_after_s(when, T0) == G.BACKOFF_429_S
+
+
+@pytest.mark.parametrize("value", ["1e2", "1_0", "5.5", "+5", "٥"])
+def test_429_retry_after_delta_is_ascii_digits_only(value):
+    """RFC 9110 delta-seconds is 1*DIGIT: what float() would also take (an exponent, an underscore, a fraction, a
+    sign, another script's digits) is not a delay, so it gets the default."""
+    assert G.retry_after_s(value, T0) == G.BACKOFF_429_S
+
+
+@pytest.mark.parametrize("value", ["", "abc", "-3", "nan", "inf"])
+def test_429_unreadable_retry_after_falls_back_to_the_default(tmp_path, value):
+    gap = _gap_after_429(tmp_path, {"Retry-After": value})
+    assert G.BACKOFF_429_S <= gap < G.BACKOFF_429_S + 30
 
 
 def test_401_stops_with_exit_3_and_releases(tmp_path):
