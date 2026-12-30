@@ -87,6 +87,9 @@ def test_postgres_branch_lazy_constructs_backend():
             },
         ),
         patch("mempalace.backends.postgres.PostgresBackend", return_value=fake_backend),
+        # A MagicMock's attributes read as another model; the identity check this branch now
+        # runs (#803) has its own tests in test_embedder_identity.py.
+        patch("mempalace.palace._enforce_embedder_identity", return_value=None),
     ):
         result1 = mcp_server._get_collection_postgres()
         result2 = mcp_server._get_collection_postgres()

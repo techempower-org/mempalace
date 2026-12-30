@@ -601,7 +601,10 @@ def test_qdrant_enforcement_model_swap_raises(tmp_path, monkeypatch, clear_ident
 
 
 def _sidecar_dir_entries(path):
-    return sorted(p.name for p in path.parent.iterdir())
+    """The sidecar folder's files less the writers' lock file (kept on purpose, #803): no temp
+    file may be left behind."""
+    lock = "." + path.name + ".lock"
+    return sorted(p.name for p in path.parent.iterdir() if p.name != lock)
 
 
 def test_sidecar_write_keeps_other_entries_and_owner_only_mode(tmp_path):
@@ -1028,3 +1031,135 @@ def test_postgres_backend_does_not_alias_two_collections_on_one_table(tmp_path, 
     drawers.set_embedder_identity(EmbedderIdentity("minilm", 384))
     assert closets.get_stored_embedder_identity() is None
     assert drawers.get_stored_embedder_identity().model_name == "minilm"
+
+
+# ---------------------------------------------------------------------------
+# #803 CodeRabbit round on c2039405 (5047946250, 5047946274, 5047946262).
+# ---------------------------------------------------------------------------
+
+
+def test_a_second_sidecar_writer_mid_write_keeps_its_entry(tmp_path, monkeypatch):
+    """A writer that runs while another sits between its read and its replace must not lose
+    its entry: read, merge and replace are one locked step (5047946250)."""
+    import threading
+
+    from mempalace.backends import _sidecar as S
+
+    path = str(tmp_path / S.EMBEDDER_SIDECAR_FILENAME)
+    real = S._write_atomically
+    other = {}
+
+    def write_closets():
+        S.write_embedder_sidecar(path, "mempalace_closets", EmbedderIdentity("minilm", 384))
+
+    def replace_after_a_rival(p, data):
+        if not other:
+            other["t"] = threading.Thread(target=write_closets)
+            other["t"].start()
+            other["t"].join(0.5)  # unlocked, the rival finishes here and this replace drops it
+        real(p, data)
+
+    monkeypatch.setattr(S, "_write_atomically", replace_after_a_rival)
+    S.write_embedder_sidecar(path, "mempalace_drawers", EmbedderIdentity("minilm", 384))
+    other["t"].join(5)
+    assert not other["t"].is_alive()
+    with open(path, encoding="utf-8") as f:
+        assert set(json.load(f)) == {"mempalace_drawers", "mempalace_closets"}
+    lock = tmp_path / ("." + S.EMBEDDER_SIDECAR_FILENAME + ".lock")
+    assert lock.is_file() and (lock.stat().st_mode & 0o077) == 0  # owner-only, like the sidecar
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"mempalace_drawers": {"model_name": "minilm", "dimension": "invalid"}}',
+        b'{"mempalace_drawers": {"model_name": "minilm", "dimension": [384]}}',
+        b'{"mempalace_drawers": {"model_name": "minilm", "dimension": 1e999}}',
+        b'\xff\xfe{"mempalace_drawers": {}}',
+    ],
+    ids=["text-dimension", "list-dimension", "infinite-dimension", "not-utf8"],
+)
+def test_a_malformed_sidecar_reads_as_unknown_and_status_still_answers(tmp_path, raw):
+    """Bad field values or bytes in the sidecar are the unknown state, never an exception
+    that takes the status payload down with it (5047946274)."""
+    from mempalace import mcp_server
+    from mempalace.backends._sidecar import EMBEDDER_SIDECAR_FILENAME, read_embedder_sidecar
+
+    path = tmp_path / EMBEDDER_SIDECAR_FILENAME
+    path.write_bytes(raw)
+    assert read_embedder_sidecar(str(path), "mempalace_drawers") is None
+    assert mcp_server._recorded_embedder_identity(str(tmp_path), "mempalace_drawers") == {
+        "state": "unknown"
+    }
+
+
+def test_a_malformed_entry_leaves_a_valid_one_readable(tmp_path):
+    from mempalace.backends._sidecar import EMBEDDER_SIDECAR_FILENAME, read_embedder_sidecar
+
+    path = tmp_path / EMBEDDER_SIDECAR_FILENAME
+    path.write_text(
+        json.dumps(
+            {
+                "mempalace_drawers": {"model_name": "minilm", "dimension": 384},
+                "mempalace_closets": {"model_name": "minilm", "dimension": "invalid"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    got = read_embedder_sidecar(str(path), "mempalace_drawers")
+    assert got is not None and got.model_name == "minilm" and got.dimension == 384
+    assert read_embedder_sidecar(str(path), "mempalace_closets") is None
+
+
+def _mcp_on_postgres(monkeypatch, palace_dir):
+    from types import SimpleNamespace
+
+    from mempalace import mcp_server
+    from mempalace.backends.postgres import PostgresCollection
+
+    monkeypatch.setattr(PostgresCollection, "_open", lambda self, create=False: None)
+    monkeypatch.setattr(PostgresCollection, "_ensure_setup", lambda self, create=False: None)
+    monkeypatch.setattr(PostgresCollection, "count", lambda self, *a, **k: 5)
+    monkeypatch.setattr("mempalace.palace._maybe_attach_writethrough", lambda *a, **k: None)
+    monkeypatch.setattr(
+        mcp_server,
+        "_config",
+        SimpleNamespace(
+            backend="postgres",
+            postgres_dsn="postgresql://example",
+            palace_path=str(palace_dir),
+            collection_name="mempalace_drawers",
+        ),
+    )
+    monkeypatch.setattr(mcp_server, "_postgres_backend_cache", None)
+    monkeypatch.setattr(mcp_server, "_collection_cache", None)
+    monkeypatch.setattr(mcp_server, "_collection_open_error", None)
+    monkeypatch.setattr(mcp_server, "_last_backend_error", None)
+    return mcp_server
+
+
+def test_the_mcp_postgres_write_open_refuses_another_model_on_every_open(
+    tmp_path, monkeypatch, clear_identity_cache
+):
+    """The MCP postgres open runs the RFC 001 check, as the chroma open does through
+    _checked_chroma_collection; the second open, a backend cache hit, is refused too (5047946262)."""
+    mcp_server = _mcp_on_postgres(monkeypatch, tmp_path)
+    _postgres_collection(tmp_path).set_embedder_identity(EmbedderIdentity("minilm", 384))
+    monkeypatch.setenv("MEMPALACE_EMBEDDING_MODEL", "embeddinggemma")
+    for _ in range(2):
+        assert mcp_server._get_collection_postgres(create=True) is None
+        assert mcp_server._collection_open_error is not None
+        assert mcp_server._last_backend_error is None  # a model refusal, not an outage
+    assert mcp_server._postgres_backend_cache is not None
+
+
+def test_the_mcp_postgres_open_with_the_recorded_model_returns_the_collection(
+    tmp_path, monkeypatch, clear_identity_cache
+):
+    mcp_server = _mcp_on_postgres(monkeypatch, tmp_path)
+    _postgres_collection(tmp_path).set_embedder_identity(EmbedderIdentity("minilm", 384))
+    monkeypatch.setenv("MEMPALACE_EMBEDDING_MODEL", "minilm")
+    for create in (True, True, False):
+        col = mcp_server._get_collection_postgres(create=create)
+        assert col is not None
+        assert mcp_server._collection_open_error is None

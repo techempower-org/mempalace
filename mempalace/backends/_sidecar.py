@@ -9,6 +9,7 @@ must not create one. The sidecar is unguarded, so a brand-new palace can record
 identity immediately — the same approach the chroma backend uses.
 """
 
+import contextlib
 import json
 import os
 import tempfile
@@ -30,17 +31,18 @@ def read_embedder_sidecar(path: Optional[str], collection_name: Optional[str]):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: bad JSON and bytes that are not UTF-8
         return None
     if not isinstance(data, dict):
         return None
     entry = data.get(collection_name)
     if not isinstance(entry, dict) or not entry.get("model_name"):
         return None
-    return EmbedderIdentity(
-        model_name=str(entry["model_name"]),
-        dimension=int(entry.get("dimension") or 0),
-    )
+    try:
+        dimension = int(entry.get("dimension") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None  # a malformed field is the unknown state too, never a raise (#803)
+    return EmbedderIdentity(model_name=str(entry["model_name"]), dimension=dimension)
 
 
 def write_embedder_sidecar(path: Optional[str], collection_name: Optional[str], identity) -> None:
@@ -70,23 +72,57 @@ def write_embedder_sidecar(path: Optional[str], collection_name: Optional[str], 
             os.chmod(directory, 0o700)
         except (OSError, NotImplementedError):
             pass
-    data: dict = {}
-    if os.path.isfile(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                data = loaded
-        except (OSError, json.JSONDecodeError):
-            data = {}
-    data[collection_name] = {
+    entry = {
         "model_name": str(identity.model_name),
         "dimension": int(identity.dimension or 0),
     }
     try:
-        _write_atomically(path, data)
+        # Read, merge and replace under one lock: two writers (drawers and closets opening at once,
+        # in two processes or two threads) would otherwise both read the same file and the later
+        # replace would drop the other's new entry while both calls returned success (#803).
+        with _sidecar_lock(path):
+            data: dict = {}
+            if os.path.isfile(path):
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except (OSError, ValueError):  # ValueError: bad JSON and bytes that are not UTF-8
+                    data = {}
+            data[collection_name] = entry
+            _write_atomically(path, data)
     except (OSError, NotImplementedError, TypeError, ValueError) as exc:
         raise _record_error(path, collection_name, exc) from exc
+
+
+@contextlib.contextmanager
+def _sidecar_lock(path: str):
+    """Hold an exclusive lock on the sidecar's lock file for one read-merge-replace.
+
+    The lock file (``.<sidecar name>.lock`` beside the sidecar) is never removed, so every writer
+    locks the same inode. ``flock`` locks belong to the open file, so a second thread of this
+    process waits as another process does. Closing the file releases the lock.
+    """
+    lock_path = os.path.join(os.path.dirname(path) or ".", "." + os.path.basename(path) + ".lock")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+    finally:
+        os.close(fd)
 
 
 def _record_error(path: str, collection_name: str, exc: BaseException):

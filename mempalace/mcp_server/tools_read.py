@@ -176,7 +176,10 @@ def _recorded_embedder_identity(palace_path, collection_name) -> dict:
     from ..backends._sidecar import EMBEDDER_SIDECAR_FILENAME, read_embedder_sidecar
 
     path = os.path.join(palace_path, EMBEDDER_SIDECAR_FILENAME) if palace_path else None
-    identity = read_embedder_sidecar(path, collection_name)
+    try:
+        identity = read_embedder_sidecar(path, collection_name)
+    except Exception:  # bookkeeping never takes the status payload down with it
+        identity = None
     if identity is None:
         return {"state": "unknown"}
     return {
