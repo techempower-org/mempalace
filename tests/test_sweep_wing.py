@@ -119,6 +119,17 @@ def test_a_wing_that_is_not_a_name_is_refused_before_anything_is_written(tmp_pat
     assert not palace.exists() or get_collection(str(palace), create=False).count() == 0
 
 
+@pytest.mark.parametrize("bad", ["a/b", "---"])
+def test_a_directory_sweep_refuses_a_bad_wing_before_any_file(tmp_path, bad):
+    # Refused once, up front: checked per file instead, it would end as 0 succeeded with a warning per file
+    # (the service's directory route), not as an error.
+    _transcript(tmp_path / "d")
+    palace = tmp_path / "palace"
+    with pytest.raises(ValueError):
+        sweep_directory(str(tmp_path / "d"), str(palace), wing=bad)
+    assert not palace.exists() or get_collection(str(palace), create=False).count() == 0
+
+
 # ── the CLI, the daemon job and the service ──────────────────────────────
 
 
@@ -184,6 +195,21 @@ def test_the_daemon_job_carries_the_wing_when_one_is_given(tmp_path):
     ):
         cli.cmd_sweep(args)
     assert submit.call_args.args[1] == {"target": str(tmp_path / "s.jsonl"), "wing": "money"}
+
+
+def test_the_daemon_job_carries_no_wing_key_when_none_is_given(tmp_path):
+    # No key, rather than "wing": None: the daemon then names the wing itself, and what it would make of a null is
+    # not this repo's to pin.
+    args = _args(palace=str(tmp_path / "p"), target=str(tmp_path / "s.jsonl"))
+    with (
+        patch(
+            "mempalace.cli._resolve_cli_write_routing_or_exit",
+            return_value=_route(WriteRoutingPolicy.PREFER),
+        ),
+        patch("mempalace.cli._submit_daemon_cli_job") as submit,
+    ):
+        cli.cmd_sweep(args)
+    assert "wing" not in submit.call_args.args[1]
 
 
 def test_the_service_hands_the_wing_to_the_sweep(tmp_path):

@@ -374,7 +374,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   names no project is filed under its directory's name. A bare sweep no
   longer lands in `general`, nor in a wing per encoded path.
 
-  *Tests:* test_sweep_wing.py (red first at a63be770: 12 of 12; 10 of 10 perturbations red; the review rows red first at ab755303: 6 of 19); test_sweeper.py and test_cli_write_routing.py unchanged and green
+  *Tests:* test_sweep_wing.py (red first at a63be770: 12 of 12; 10 of 10 perturbations red; the review rows red first at ab755303: 6 of 19; the r1 rows, no wing key in a bare daemon job and a directory sweep refusing a bad wing up front, red under their two mutants); test_sweeper.py and test_cli_write_routing.py unchanged and green
   *Files:* `mempalace/sweeper.py`, `mempalace/cli/cmd_mine.py`, `mempalace/cli/parser.py`, `mempalace/service.py`, `tests/test_sweep_wing.py`
 
 
