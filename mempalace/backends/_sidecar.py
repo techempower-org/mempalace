@@ -102,7 +102,9 @@ def _sidecar_lock(path: str):
 
     The lock file (``.<sidecar name>.lock`` beside the sidecar) is never removed, so every writer
     locks the same inode. ``flock`` locks belong to the open file, so a second thread of this
-    process waits as another process does. Closing the file releases the lock.
+    process waits as another process does. Closing the file releases the lock. On a network
+    filesystem ``flock`` may lock only on the local host (older NFS) or not at all, so writers on
+    two hosts sharing one palace directory are not serialized by it.
     """
     lock_path = os.path.join(os.path.dirname(path) or ".", "." + os.path.basename(path) + ".lock")
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
