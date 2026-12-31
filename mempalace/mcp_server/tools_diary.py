@@ -132,7 +132,8 @@ def tool_diary_write(
             )
             # Success only for a row that is there, as the chunked path below checks. The id is enough:
             # it carries the entry's own digest and a microsecond timestamp.
-            if entry_id not in _get_result_ids(col.get(ids=[entry_id], include=["metadatas"])):
+            row = _diary_read_back(lambda: col.get(ids=[entry_id], include=["metadatas"]))
+            if entry_id not in _get_result_ids(row):
                 raise RuntimeError(
                     "Diary write was acknowledged but its row does not read back. "
                     "The palace index may be stale; run reconnect or repair."
@@ -196,7 +197,7 @@ def tool_diary_write(
         col.add(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
         # Not every backend commits a batch whole: success only for an entry that landed whole,
         # as add_drawer and update_drawer check (xreview r3).
-        missing = _unlanded_rows(col, chunk_ids, chunk_docs)
+        missing = _diary_read_back(lambda: _unlanded_rows(col, chunk_ids, chunk_docs))
         if missing:
             raise RuntimeError(
                 f"Diary write was acknowledged but {len(missing)} of {len(chunk_ids)} chunk rows "
@@ -231,8 +232,32 @@ def tool_diary_write(
             "error": f"another mine is in progress: {e}",
             "error_class": LOCK_REFUSAL_ERROR_CLASS,
         }
+    except DiaryReadBackFailed as e:
+        # Acknowledged, so it may well be stored: a caller that writes it again could file it twice.
+        logger.warning("Diary write not confirmed for %s: %s", entry_id, e)
+        return {
+            "success": False,
+            "error": f"{e}; the entry may be stored: look for {entry_id} before writing it again",
+            "error_class": type(e).__name__,
+            "entry_id": entry_id,
+            "warnings": warnings,
+        }
     except Exception as e:
         return {**_embed_failure(e, success=False), "warnings": warnings}
+
+
+class DiaryReadBackFailed(RuntimeError):
+    """The backend acknowledged a diary write, and reading it back raised: stored or not is unknown."""
+
+
+def _diary_read_back(read):
+    """``read()``, the check after an acknowledged diary write; its own failure is told apart from a missing row."""
+    try:
+        return read()
+    except Exception as e:
+        raise DiaryReadBackFailed(
+            f"Diary write was acknowledged but could not be read back: {e}"
+        ) from e
 
 
 def _diary_read_response(agent_name: str, entries: list, total: int, wing: str = "") -> dict:
