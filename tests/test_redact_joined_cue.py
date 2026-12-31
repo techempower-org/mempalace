@@ -2,13 +2,14 @@
 written after it (follow-up to #869). Every value below is fictional.
 
 The file-name keep needs the run to be part of a file name or a path: an extension at its end or right after it, or
-a "/" or "\\" right before or after it. Outside such a context the run goes through the shape rules. In a PIN
-window (a PIN word up to 40 characters before, on the same line) a number is taken even when it is written as a
-duration, a clock time or a version.
+a "/" or "\\" right before or after it, or a "=" right before it (the value of a key=value pair; after a credential
+key the cue check still takes it). Outside such a context the run goes through the shape rules. In a PIN window (a
+PIN word up to 40 characters before, in the same clause: no newline, ";" or "|" between) a number is taken even when
+it is written as a duration, a clock time or a version.
 """
 import pytest
 
-from mempalace.redact import redact
+from mempalace.redact import _file_context, _shape_spans, redact
 
 PW = "SunsetBeach2024_Guest"
 
@@ -65,6 +66,26 @@ def test_value_is_taken(text, gone):
 )
 def test_file_names_and_paths_keep_their_stems(text, keep):
     assert keep in redact(text)
+
+
+# The file-context check alone: (text, the run, whether it reads as part of a file name or a path)
+@pytest.mark.parametrize(
+    "text, run, want",
+    [
+        ("LeaseRenewal2026_SignedCopy-v3.pdf", "LeaseRenewal2026_SignedCopy-v3.pdf", True),
+        ("D:\\scans\\LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3", True),
+        ("LeaseRenewal2026_SignedCopy-v3\\page1", "LeaseRenewal2026_SignedCopy-v3", True),
+        (f"we picked {PW} today", PW, False),
+    ],
+)
+def test_file_context(text, run, want):
+    start = text.index(run)
+    assert _file_context(text, start, start + len(run)) is want
+
+
+# The span pass cuts a joined run that stands alone, as the shape pass does.
+def test_shape_spans_cut_a_joined_run_outside_a_file_context():
+    assert _shape_spans(PW, skip_hex=False) != []
 
 
 # The digest-key probes stay taken.
