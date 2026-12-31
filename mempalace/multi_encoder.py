@@ -372,7 +372,10 @@ def fused_query(  # noqa: C901 — N-encoder fan-out + RRF fusion; complexity is
             continue
         encoder = get_encoder(spec)
         try:
-            vec = encoder(query)
+            from .stage_trace import stage
+
+            with stage("embed"):  # each encoder's query encoding, out of the vector stage (#804)
+                vec = encoder(query)
         except Exception as e:
             logger.warning(
                 "multi_encoder: skipping encoder %s — query encoding failed: %s", spec.name, e

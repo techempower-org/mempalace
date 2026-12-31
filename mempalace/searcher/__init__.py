@@ -47,6 +47,7 @@ from ..provenance import annotate as _annotate_provenance
 from ..result_ordering import prefer_curated as _prefer_curated
 from ..ratings import net_rating, rating_distance_adjustment
 from ..recency import RECENCY_HALFLIFE_DAYS, recency_distance_adjustment
+from ..stage_trace import stage as _stage, tracing as _tracing
 
 # Closet pointer line format: "topic|entities|→drawer_id_a,drawer_id_b"
 # Multiple lines may join with newlines inside one closet document.

@@ -156,3 +156,50 @@ def test_media_query_releases_request_lock_only_during_inference(
     assert not found.get("error"), found
     assert found["results"]
     assert events == ["enter", "inference", "exit"]
+
+
+def test_media_route_times_its_embed_and_vector_work(indexed_media, monkeypatch):
+    """The media/code route returns before the normal stages, so it times its own query embedding
+    and vector queries for include_trace instead of leaving them unattributed (CodeRabbit on #804)."""
+    import mempalace.searcher.media_search as media_mod
+    import mempalace.stage_trace as stage_trace_mod
+
+    palace, provider, _ = indexed_media
+
+    class _Clock:
+        now = 1000.0
+
+        def perf_counter(self):
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(stage_trace_mod, "time", clock)
+    real_embed = provider.embed_query
+
+    def slow_embed(input):
+        clock.now += 0.25
+        return real_embed(input)
+
+    monkeypatch.setattr(provider, "embed_query", slow_embed)
+    real_get = media_mod.get_collection
+
+    class _SlowQuery:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def query(self, **kwargs):
+            clock.now += 0.1
+            return self._inner.query(**kwargs)
+
+    monkeypatch.setattr(media_mod, "get_collection", lambda *a, **k: _SlowQuery(real_get(*a, **k)))
+    found = search_memories(
+        "find the screenshot", palace, include_media=True, n_results=5, include_trace=True
+    )
+    assert not found.get("error"), found
+    trace = found["trace"]
+    assert trace["stages_ms"]["embed"] == pytest.approx(250)
+    assert trace["stages_ms"]["vector"] == pytest.approx(200)  # text and asset collections
+    assert trace["unattributed_ms"] == pytest.approx(0, abs=0.01)
