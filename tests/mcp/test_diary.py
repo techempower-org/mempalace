@@ -1,7 +1,9 @@
 """MCP server tests — diary tools and chunked diary ids."""
 
+import logging
 from datetime import datetime
 
+import pytest
 from _mcp_server_helpers import (
     _get_collection,
     _patch_mcp_server,
@@ -360,10 +362,8 @@ class TestDiaryTools:
     def test_diary_write_short_entry_that_did_not_land_is_a_failure(
         self, monkeypatch, config, palace_path, kg, caplog
     ):
-        """Flow 60c93fdc: a one-row entry is read back too, as a chunked one is: a backend that
+        """A one-row entry is read back too, as a chunked one is: a backend that
         acknowledges the write and stores nothing must not end in ``success`` and a success line."""
-        import logging
-
         _patch_mcp_server(monkeypatch, config, kg)
         _client, _col = _get_collection(palace_path, create=True)
         del _client
@@ -379,6 +379,34 @@ class TestDiaryTools:
         assert "does not read back" in r["error"]
         assert "Diary entry: " not in caplog.text
         assert col.count() == 0
+
+    @pytest.mark.parametrize("size", [20, 5000], ids=["one-row", "chunked"])
+    def test_diary_write_that_cannot_be_read_back_is_told_apart_from_one_that_did_not_land(
+        self, monkeypatch, config, palace_path, kg, caplog, size
+    ):
+        """The write landed and only the check failed: not a success, and not "nothing was stored" either. A caller
+        that writes the entry again would file it twice, so the result names the class and the id to look for."""
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace import mcp_server
+
+        col = mcp_server._get_collection(create=True)
+
+        def broken_get(self, *a, **kw):
+            raise RuntimeError("canceling statement due to statement timeout")
+
+        caplog.set_level(logging.INFO)
+        with monkeypatch.context() as m:
+            m.setattr(type(col), "get", broken_get)
+            r = mcp_server.tool_diary_write(agent_name="TestAgent", entry="Z" * size)
+
+        assert r["success"] is False, r
+        assert r["error_class"] == "DiaryReadBackFailed"
+        assert "may be stored" in r["error"] and "statement timeout" in r["error"]
+        assert "Diary entry: " not in caplog.text
+        stored = col.get(include=["metadatas"])["ids"]
+        assert stored and all(i.startswith(r["entry_id"]) for i in stored), (r, stored)
 
     def test_diary_write_oversized_entry_chunked(self, monkeypatch, config, palace_path, kg):
         """Regression for #1539: an entry far above CHUNK_SIZE must be

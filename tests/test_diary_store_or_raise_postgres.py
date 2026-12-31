@@ -1,4 +1,4 @@
-"""A diary write on postgres stores its row or reports a failure (Flow 60c93fdc).
+"""A diary write on postgres stores its row or reports a failure.
 
 A statement timeout used to be taken for a dead connection: the backend dropped a healthy connection and ran the
 statement again. Whatever stops the statement, ``success`` must mean the row is in the table. Each check reads the
