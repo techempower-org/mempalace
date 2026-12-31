@@ -93,16 +93,31 @@ def sanitizer_report(sanitized: dict):
 
 
 def _strip_wrapping_quotes(candidate: str) -> str:
-    candidate = candidate.strip()
-    while len(candidate) >= 2 and candidate[:1] in QUOTE_CHARS and candidate[:1] == candidate[-1:]:
-        candidate = candidate[1:-1].strip()
-        if not candidate:
-            return ""
-    if candidate[:1] in QUOTE_CHARS:
-        candidate = candidate[1:].strip()
-    if candidate[-1:] in QUOTE_CHARS:
-        candidate = candidate[:-1].strip()
-    return candidate
+    """Drop every matching pair of quotes around ``candidate``, then one unmatched quote at either end.
+
+    The ends move inwards and the text is cut once: a copy per pair made a long run of quotes quadratic.
+    """
+    start, end = _strip_bounds(candidate, 0, len(candidate))
+    while (
+        end - start >= 2
+        and candidate[start] in QUOTE_CHARS
+        and candidate[start] == candidate[end - 1]
+    ):
+        start, end = _strip_bounds(candidate, start + 1, end - 1)
+    if start < end and candidate[start] in QUOTE_CHARS:
+        start, end = _strip_bounds(candidate, start + 1, end)
+    if start < end and candidate[end - 1] in QUOTE_CHARS:
+        start, end = _strip_bounds(candidate, start, end - 1)
+    return candidate[start:end]
+
+
+def _strip_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """The bounds of ``text[start:end].strip()``, without the copy."""
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return start, end
 
 
 def sanitize_query(raw_query: str) -> dict:

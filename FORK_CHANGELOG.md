@@ -18,23 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
-## [2026-12-30]
-
-
-### Fixed
-
-
-- **the query sanitizer's question check is linear on a long run of spaces** ([`4e5b256`](https://github.com/techempower-org/mempalace/commit/4e5b256))
-  The check for a query that ends in a question mark was a pattern with
-  whitespace on both sides of an optional quote. On a long run of spaces
-  after a question mark it was quadratic: 20,000 spaces took about 2 s
-  with the GIL held. It now reads from the end of the text. The answers
-  are the same: a test compares both on every short string.
-
-  *Tests:* tests/test_query_sanitizer.py
-  *Files:* `mempalace/query_sanitizer.py`
-
-
 ## [2026-12-29]
 
 
