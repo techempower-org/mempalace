@@ -37,12 +37,14 @@ _SENTENCE_SPLIT = re.compile(r"[.!?。！？\n]+")
 # terminator, so a sentence that ends in a question mark can still be told apart.
 _SENTENCE_WITH_TERMINATOR = re.compile(r"[^.!?。！？\n]+[.!?。！？]*")
 
-# Question detector: ends with ? or ？ (possibly with trailing whitespace/quotes)
-_QUESTION_MARK = re.compile(r'[?？]\s*["\']?\s*$')
-
 
 def _ends_in_question(text: str) -> bool:
-    return bool(_QUESTION_MARK.search(text))
+    """``text`` ends with ? or ？, possibly with one quote and whitespace after it. Read from the end, in linear
+    time: a pattern with whitespace on both sides of the optional quote is quadratic on a long run of spaces."""
+    text = text.rstrip()
+    if text[-1:] in QUOTE_CHARS:
+        text = text[:-1].rstrip()
+    return text.endswith(("?", "？"))
 
 
 def _sanitized(
