@@ -13,15 +13,38 @@ existing behavior by aliasing these functions.
 
 Semantics (issue spec, #1128):
 * ``since`` is inclusive, ``before`` is exclusive: ``[since, before)``.
-* Comparison is wall-clock and timezone-naive. ``filed_at`` values are
-  written as naive local ISO strings (``datetime.now().isoformat()``)
-  almost everywhere; the one aware writer (``diary_ingest``, UTC) is
-  compared on its wall-clock fields after the offset is dropped.
+* Comparison is wall-clock and timezone-naive. ``filed_at`` has one write
+  convention, naive local ISO (``filed_at_now()`` / ``to_filed_at()``,
+  #506). Older palaces also hold UTC values (``...Z``, ``...+00:00``) from
+  writers that used UTC before #506: such a value is read as the instant it
+  names, converted to this host's local wall clock, so it falls in the same
+  window as a local value for the same moment. A bound's own offset is still
+  dropped (its wall-clock fields are matched), as before.
 * A drawer whose ``filed_at`` is missing or unparseable is EXCLUDED
   whenever a bound is active — a date-filtered result must never
   silently include rows of unknown age.
 
 ## Functions
+
+### `filed_at_now`
+
+```python
+def filed_at_now() -> str
+```
+
+The ``filed_at`` write convention (#506): this host's local wall clock, naive ISO.
+
+### `to_filed_at`
+
+```python
+def to_filed_at(value) -> str
+```
+
+An external timestamp (a transcript's, a source's) in the ``filed_at`` convention.
+
+An aware value (``Z`` or an offset) becomes this host's local wall clock, naive; a naive value is kept as
+written. A value that is empty or does not parse is returned unchanged: the window then excludes it, as it
+excludes any ``filed_at`` it cannot read.
 
 ### `parse_date_bound`
 
@@ -70,8 +93,10 @@ def filed_at_in_window(filed_at, since_dt: Optional[datetime], before_dt: Option
 True if a drawer's ``filed_at`` falls in ``[since, before)``.
 
 ``since`` is inclusive and ``before`` is exclusive, matching the issue spec.
-Parsing (``Z``/offset normalization, tz drop) is delegated to
-``parse_date_bound`` so a bound and a ``filed_at`` are compared
-identically. A drawer whose ``filed_at`` is missing or unparseable cannot
-be confirmed in-window, so it is EXCLUDED whenever a bound is active — a
-date-filtered listing must never silently include rows of unknown age.
+A naive ``filed_at`` (the convention) is compared as written. A UTC or
+offset one, written before #506, is converted to this host's local wall
+clock first, so it lands where a local value for the same instant does
+(#506: 5,474 production drawers sat up to 8 h out of place). A drawer whose
+``filed_at`` is missing or unparseable cannot be confirmed in-window, so it
+is EXCLUDED whenever a bound is active — a date-filtered listing must never
+silently include rows of unknown age.

@@ -423,12 +423,11 @@ def recency_sort_key(meta: Optional[dict], order_field: str = "filed_at") -> tup
     This compares the timestamps as *text*, which is chronological only while
     every value shares one offset representation. It is not a new assumption:
     Layer 1 has sorted ``filed_at`` as text since #1630 and this key just
-    names the behaviour. It is also not currently true of ``filed_at`` --
-    ``diary_ingest`` writes ``datetime.now(timezone.utc).isoformat()``
-    (``...+00:00``) while every other writer uses ``datetime.now().isoformat()``
-    (naive local), so on a host that is not on UTC the two sort against each
-    other skewed by the local offset. Standardising the writers is a separate
-    change; it needs a migration for palaces that already hold both forms.
+    names the behaviour. Every writer now uses one ``filed_at`` convention,
+    naive local (``date_window.filed_at_now``, #506), but a palace written
+    before #506 also holds UTC values (``...Z``, ``...+00:00``) that sort
+    against the local ones skewed by the local offset until
+    ``scripts/normalize_filed_at.py`` has converted them.
     """
     value = (meta or {}).get(order_field)
     if not isinstance(value, str) or not value:

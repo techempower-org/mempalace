@@ -92,9 +92,20 @@ class TestFiledAtInWindow:
     def test_unparseable_filed_at_excluded(self):
         assert not filed_at_in_window("not-a-date", datetime(2026, 1, 1), None)
 
-    def test_aware_filed_at_compared_wall_clock(self):
-        # diary_ingest stamps aware UTC ("+00:00"); the offset is dropped and
-        # the wall-clock fields are compared.
-        since = datetime(2026, 1, 5)
-        assert filed_at_in_window("2026-01-05T00:00:00+00:00", since, None)
-        assert not filed_at_in_window("2026-01-04T23:59:59+00:00", since, None)
+    def test_aware_filed_at_compared_at_its_local_instant(self, monkeypatch):
+        # diary_ingest stamped aware UTC ("+00:00") before #506. Such a value is
+        # read as the instant it names, at this host's local wall clock; its
+        # UTC digits are not compared as if they were local.
+        import time
+
+        monkeypatch.setenv("TZ", "America/Los_Angeles")
+        time.tzset()
+        try:
+            since = datetime(2026, 1, 5)
+            assert filed_at_in_window("2026-01-05T08:00:00+00:00", since, None)  # 00:00 PST
+            assert not filed_at_in_window(
+                "2026-01-05T00:00:00+00:00", since, None
+            )  # 16:00 PST, 01-04
+        finally:
+            monkeypatch.undo()
+            time.tzset()

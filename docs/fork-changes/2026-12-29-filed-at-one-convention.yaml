@@ -1,0 +1,20 @@
+seq: 276
+id: filed-at-one-convention
+date: '2026-12-29'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: one filed_at write convention (naive local); a date window places a UTC filed_at at its instant
+body: |
+  Most writers stamped filed_at as naive local time, but diary ingest and
+  media stamped UTC (+00:00), warp and opencode UTC (Z), and the session
+  manifest copied the transcript's UTC time. The date window dropped the
+  offset and compared the UTC digits as if they were local, so on a host
+  west of UTC those drawers sat up to 8 h out of place in since/before
+  filters (#506). Every writer now goes through date_window.filed_at_now
+  or to_filed_at. A UTC value already stored is converted to this host's
+  local clock before the window compares it, and the SQLite pre-filter
+  widens by a day each side so it cannot drop one first.
+  scripts/normalize_filed_at.py counts each form in a read-only session
+  and converts stored UTC values (a dry run unless --apply --tz ZONE;
+  the old value is kept, a rerun changes nothing).

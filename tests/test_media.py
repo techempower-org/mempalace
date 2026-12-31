@@ -212,7 +212,11 @@ def test_store_media_asset_upserts_normalized_768d_vector_with_flat_metadata(tmp
     assert metadata["source_file"] == str(path.resolve())
     assert metadata["embedding_identity"] == embedder.identity
     assert metadata["embedding_dimension"] == 768
-    assert metadata["filed_at"] == metadata["indexed_at"]
+    # filed_at is the same instant as indexed_at, in the filed_at convention (naive local, #506)
+    from mempalace.date_window import to_filed_at
+
+    assert metadata["filed_at"] == to_filed_at(metadata["indexed_at"])
+    assert not metadata["filed_at"].endswith("Z") and "+" not in metadata["filed_at"]
     assert metadata["last_modified"] == metadata["indexed_at"]
     assert metadata["wing"] == "demo"
     assert metadata["room"] == "media"

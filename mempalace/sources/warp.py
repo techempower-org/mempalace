@@ -26,11 +26,11 @@ import json
 import logging
 import os
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 from ..config import normalize_wing_name
+from ..date_window import filed_at_now
 from ..convo_miner import chunk_exchanges, detect_convo_room
 from .base import (
     AdapterClosedError,
@@ -341,9 +341,7 @@ class WarpSourceAdapter(BaseSourceAdapter):
             last_ts = row["last_ts"] or ""
             primary_pwd = cmd_list[0].get("pwd") or ""
             primary_host = cmd_list[0].get("hostname") or ""
-            filed_at = (
-                datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-            )
+            filed_at = filed_at_now()  # the filed_at convention, naive local (#506)
 
             for chunk in chunks:
                 content = chunk["content"]
@@ -459,9 +457,7 @@ class WarpSourceAdapter(BaseSourceAdapter):
             first_ts = row["first_ts"] or ""
             last_ts = row["last_ts"] or ""
             wd = (queries[0]["working_directory"] or "") if queries else ""
-            filed_at = (
-                datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-            )
+            filed_at = filed_at_now()  # the filed_at convention, naive local (#506)
 
             for chunk in chunks:
                 content = chunk["content"]
