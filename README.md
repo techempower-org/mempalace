@@ -297,7 +297,6 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
-| diary_write reads a one-row entry back before it reports success | — | [`1bd3380`](https://github.com/techempower-org/mempalace/commit/1bd3380) |
 | CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure | — | [`a555863`](https://github.com/techempower-org/mempalace/commit/a555863) |
 | a failed re-mine on chroma no longer loses a drawer's triage verdict | — | [`48cdbd9`](https://github.com/techempower-org/mempalace/commit/48cdbd9) |
 | search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter | — | [`384542c`](https://github.com/techempower-org/mempalace/commit/384542c) |
