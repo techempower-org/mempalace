@@ -200,6 +200,8 @@ def test_a_cursor_that_does_not_move_stops_with_an_error(capsys):
 
     def stuck(name, arguments):
         calls.append(arguments)
+        if len(calls) > 5:  # without the guard the CLI loops: fail here rather than hang
+            raise AssertionError("the CLI kept asking for the same page")
         return _page([("w", "/a.md", 1), ("w", "/b.md", 1), ("w", "/c.md", 1)], 3)
 
     with pytest.raises(SystemExit) as exc:
