@@ -47,10 +47,16 @@ def kg():
     _sql(
         [
             (f'DROP TABLE IF EXISTS "{TABLE}"', None),
-            (f'CREATE TABLE "{TABLE}" (id text PRIMARY KEY, document text, wing text, room text)', None),
+            (
+                f'CREATE TABLE "{TABLE}" (id text PRIMARY KEY, document text, wing text, room text)',
+                None,
+            ),
         ]
         + [
-            (f'INSERT INTO "{TABLE}" (id, document, wing, room) VALUES (%s, %s, %s, %s)', (i, "text", w, r))
+            (
+                f'INSERT INTO "{TABLE}" (id, document, wing, room) VALUES (%s, %s, %s, %s)',
+                (i, "text", w, r),
+            )
             for i, w, r in DRAWERS
         ]
     )
@@ -98,6 +104,8 @@ def test_an_unfiltered_pass_still_builds_every_wing_and_tunnel(kg):
 def test_a_wing_filtered_backfill_builds_only_that_wing(kg):
     from mempalace.backfill_age import backfill
 
-    backfill(dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_entities=True, restart=True)
+    backfill(
+        dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_entities=True, restart=True
+    )
     assert _names(kg, "Wing") == ["probe"]
     assert _count(kg, "(:Wing)-[e:SHARED_VIA]->(:Wing)") == 0

@@ -92,12 +92,16 @@ def _populate(**kw):
     fake_pg.connect.side_effect = lambda dsn: _Conn(sql_log)
     graph = _Graph()
     with patch("mempalace.backends.postgres._load_psycopg2", return_value=(fake_pg, None)):
-        counters = palace_graph_age.populate_from_postgres(graph, dsn="postgresql://fake/none", **kw)
+        counters = palace_graph_age.populate_from_postgres(
+            graph, dsn="postgresql://fake/none", **kw
+        )
     return counters, graph.cypher, sql_log
 
 
 def _merged(cypher, label):
-    return sorted(p["name"] for c, p in cypher if c.startswith(f"MERGE ({label[0].lower()}:{label} "))
+    return sorted(
+        p["name"] for c, p in cypher if c.startswith(f"MERGE ({label[0].lower()}:{label} ")
+    )
 
 
 def test_a_wing_filter_builds_only_that_wings_wing_and_rooms():
@@ -105,7 +109,10 @@ def test_a_wing_filter_builds_only_that_wings_wing_and_rooms():
     assert _merged(cypher, "Wing") == ["probe"]
     assert _merged(cypher, "Room") == ["probe-only", "shared"]
     contains = [p for c, p in cypher if "MERGE (w)-[:CONTAINS]->(r)" in c]
-    assert sorted((p["wing"], p["room"]) for p in contains) == [("probe", "probe-only"), ("probe", "shared")]
+    assert sorted((p["wing"], p["room"]) for p in contains) == [
+        ("probe", "probe-only"),
+        ("probe", "shared"),
+    ]
     assert counters["wings"] == 1 and counters["rooms"] == 2 and counters["contains_edges"] == 2
 
 

@@ -196,7 +196,9 @@ def backfill(
     Args:
         dsn: Postgres DSN — must point at a database where AGE is loaded.
         table_name: Source drawer table.
-        wing_filter: If set, only process drawers in this wing.
+        wing_filter: If set, only process this wing: its drawers, and in the
+            palace phase only its Wing/Room structure (no SHARED_VIA tunnels,
+            which join wings; an unfiltered run builds them).
         skip_palace: Skip Wing/Room/Drawer/SHARED_VIA population. Useful
             if you've already run it once and just want a fresh entity
             pass.
@@ -254,6 +256,8 @@ def backfill(
                 # palace pass only needs the structural Wing/Room/SHARED_VIA.
                 skip_drawers=True,
                 skip_tunnels=False,
+                # Only the filtered wing's Wing/Room structure; tunnels join wings, so a filtered run makes none.
+                wing_filter=wing_filter,
             )
             _checkpoint_mark(checkpoint_conn, "palace", palace_key)
         else:

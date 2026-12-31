@@ -52,6 +52,7 @@ def populate_from_postgres(
     skip_drawers: bool = False,
     skip_tunnels: bool = False,
     batch_log_every: int = 500,
+    wing_filter: Optional[str] = None,
 ) -> dict:
     """Populate palace structure into AGE from the drawer table.
 
@@ -72,6 +73,11 @@ def populate_from_postgres(
         skip_tunnels: If True, skip SHARED_VIA edges (room→wing
             adjacency). Useful for first-pass population on huge
             palaces where you want CONTAINS first.
+        wing_filter: If set, read and build only this wing: its Wing node,
+            its rooms, its Wing-CONTAINS-Room edges (and with drawers, its
+            drawers). No SHARED_VIA tunnel is built: a tunnel joins two
+            wings, so it belongs to an unfiltered pass (Flow 68fc6e29: a
+            31-drawer wing rebuilt the whole palace's map for 15+ min).
 
     Returns a counters dict: {wings, rooms, drawers, contains_edges,
     shared_via_edges}.
@@ -90,18 +96,20 @@ def populate_from_postgres(
 
     # Pass 1: aggregate wing → set of rooms; room → set of wings.
     # Single SQL scan, same approach as palace_graph._build_graph_postgres.
+    wing_sql, wing_params = ("AND wing = %s", (wing_filter,)) if wing_filter else ("", ())
     sql_rooms = f"""
         SELECT room, array_agg(DISTINCT wing ORDER BY wing) AS wings
         FROM "{table_name}"
         WHERE wing IS NOT NULL AND wing <> ''
           AND room IS NOT NULL AND room <> ''
+          {wing_sql}
         GROUP BY room
     """
     conn = psycopg2.connect(dsn)
     try:
         with conn:
             with conn.cursor() as cur:
-                cur.execute(sql_rooms)
+                cur.execute(sql_rooms, wing_params)
                 rooms_by_wings: list[tuple[str, list[str]]] = [
                     (r[0], list(r[1] or [])) for r in cur.fetchall()
                 ]
@@ -157,13 +165,14 @@ def populate_from_postgres(
             SELECT id, wing, room FROM "{table_name}"
             WHERE wing IS NOT NULL AND wing <> ''
               AND room IS NOT NULL AND room <> ''
+              {wing_sql}
         """
         conn = psycopg2.connect(dsn)
         try:
             with conn:
                 with conn.cursor(name="palace_drawers_cur") as cur:
                     cur.itersize = 1000
-                    cur.execute(sql_drawers)
+                    cur.execute(sql_drawers, wing_params)
                     for drawer_id, _wing, room in cur:
                         d_id = sanitize_kg_value(drawer_id, "drawer_id")
                         room_clean = sanitize_kg_value(room, "room")
@@ -190,7 +199,12 @@ def populate_from_postgres(
 
     # Pass 3 (optional): SHARED_VIA tunnels — Wing ↔ Wing where they
     # share a Room. One bidirectional edge per (wing_a, wing_b) pair.
-    if not skip_tunnels:
+    if wing_filter and not skip_tunnels:
+        logger.info(
+            "palace_graph_age: wing=%s: SHARED_VIA tunnels skipped (they join wings; an unfiltered pass builds them)",
+            wing_filter,
+        )
+    if not skip_tunnels and not wing_filter:
         seen_pairs: set[tuple[str, str]] = set()
         for room, wings in rooms_by_wings:
             if len(wings) < 2:
