@@ -61,7 +61,7 @@ Tiers:
 | embeddinggemma, embeddinggemma2, adaptmem_ft, openai-compat (`embedding.py`) | supported | alternative embedders | a switch is a full re-embed; #386 and #468 (no embedder identity recorded) first | unclear | — |
 | flashrank `ms-marco-TinyBERT-L-2-v2` | live | palace-daemon rerank (`PALACE_RERANK_ENABLED=true`) | — | none | — |
 | PostgreSQL + pgvector (HNSW) | live | drawer store, BM25 (`doc_tsv`), trigram, `source_file` index (#567) | — | unclear | — |
-| Apache AGE | live (store) | knowledge graph (`MEMPALACE_KG_BACKEND=age`) | — | unclear | — |
+| Apache AGE | live (store) | knowledge graph (`MEMPALACE_KG_BACKEND=age`) | AGE ≥ 1.8 for a fast KG write-through, with a btree on each vertex label's `id` ([#607](operators/2026-12-29-age-vertex-id-indexes.md)) | unclear | — |
 | KG write-through and LLM triple extraction | supported, off | `MEMPALACE_KG_WRITETHROUGH=0`, `MEMPALACE_KG_EXTRACTION_QUEUE=0` | #379 (re-enable after the extractor redo) | unclear | — |
 
 Not palace backends, though they are sometimes listed as such: nomic embed
