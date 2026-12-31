@@ -284,19 +284,25 @@ def test_a_json_array_takes_its_own_key_not_the_field_before_it():
 # --- scaling, measured per near-miss family (no general bound is claimed) -------------------------------------
 
 
+# Each family's n puts the small case at about 20 ms of CPU time or more (Flow e657318a): at 2-5 ms one scheduler
+# hiccup on a slow runner moved the 8x ratio from 8x to 20x. A larger small case and a best of 5 keep the ratio
+# steady; quadratic work still reads 64x against the 16x bound (tests/test_linear_time_check.py).
 @pytest.mark.parametrize(
-    "family",
+    "family, n",
     [
-        lambda n: "key = [" + ", ".join("1" for _ in range(n)) + "\n" + "secret [0x1, " * n,
-        lambda n: "key = [1, 2, 3, 4, 5, 6, 7]\n" * n,  # one value short, every time
-        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x\n" * n,  # interrupted and unclosed, every time
-        lambda n: "key = [1, /* " * n,  # unclosed comments
-        lambda n: "key = [" + " " * n + "1" + ", 2" * 7,  # a long gap
-        lambda n: "k" * n + " = [1, 2, 3, 4, 5, 6, 7, 8]",  # a long name
-        lambda n: "key = [# " * n,  # openers inside one long # line comment
-        lambda n: "key = [// " * n,  # the same with // comments
+        (
+            lambda n: "key = [" + ", ".join("1" for _ in range(n)) + "\n" + "secret [0x1, " * n,
+            16_000,
+        ),
+        (lambda n: "key = [1, 2, 3, 4, 5, 6, 7]\n" * n, 8_000),  # one value short, every time
+        (lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x\n" * n, 2_000),  # unclosed, every time
+        (lambda n: "key = [1, /* " * n, 8_000),  # unclosed comments
+        (lambda n: "key = [" + " " * n + "1" + ", 2" * 7, 200_000),  # a long gap
+        (lambda n: "k" * n + " = [1, 2, 3, 4, 5, 6, 7, 8]", 2_000_000),  # a long name
+        (lambda n: "key = [# " * n, 8_000),  # openers inside one long # line comment
+        (lambda n: "key = [// " * n, 8_000),  # the same with // comments
         # tails with unclosed comments holding ]
-        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x /* ] " * n,
+        (lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x /* ] " * n, 2_000),
     ],
     ids=[
         "mixed",
@@ -310,15 +316,18 @@ def test_a_json_array_takes_its_own_key_not_the_field_before_it():
         "tail-comments",
     ],
 )
-def test_the_rule_scales_linearly_on_near_misses(scales_linearly, family):
-    scales_linearly(family, R._redact_byte_arrays, n=2_000)
+def test_the_rule_scales_linearly_on_near_misses(scales_linearly, family, n):
+    scales_linearly(family, R._redact_byte_arrays, n=n, repeats=5)
 
 
 def test_both_tail_readings_scale_linearly(scales_linearly):
     # a quote in every interrupted, unclosed array: the tail is read twice (as a literal and as a lifetime), each
     # reading bounded at _BYTES_TAIL_MAX; a smaller n, the per-array cost being twice the unclosed family's
     scales_linearly(
-        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x 'a\n" * n, R._redact_byte_arrays, n=500
+        lambda n: "key = [1, 2, 3, 4, 5, 6, 7, 8, x 'a\n" * n,
+        R._redact_byte_arrays,
+        n=500,
+        repeats=5,
     )
 
 
@@ -326,7 +335,8 @@ def test_byte_array_scan_is_linear_end_to_end(scales_linearly):
     scales_linearly(
         lambda n: "key = [" + ", ".join("1" for _ in range(n)) + "\n" + "secret [0x1, " * n,
         R.redact,
-        n=2_000,
+        n=8_000,
+        repeats=5,
     )
 
 
