@@ -1,0 +1,29 @@
+seq: 275
+id: sidecars-inside-palace-dir
+date: '2026-12-29'
+bucket: Fixed
+commit: HEAD
+area: Graph
+summary: tunnels.json and hallways.json live inside the palace dir; sibling palaces no longer share them
+body: |
+  config.tunnel_file and config.hallway_file resolved to
+  dirname(palace_path), beside the palace dir. Two palaces that are
+  siblings (~/palaces/a and ~/palaces/b, or every pytest tmp_path in one
+  run) therefore read and wrote one tunnels.json, and one palace's tunnels
+  showed up in the other. Both files now resolve inside the palace dir.
+  A file still beside the palace dir is never read, merged or moved. It
+  is named in a warning once a process, and the warning says what to do
+  with it. When the palace dir has its own file, that one wins. Migrate
+  and an in-place repair rebuild both put a fresh palace dir in place of
+  the old one, so both now copy the two files across, as repair already
+  copies the KG SQLite. After upgrading, a palace whose tunnels.json is
+  still beside its dir reads no tunnels until the file is moved in.
+  Hallways stored in Postgres (hallway_backend: postgres) are not
+  affected.
+tests: tests/test_sidecars_inside_palace_dir.py, tests/test_migrate.py, tests/test_repair.py
+files:
+- mempalace/config.py
+- mempalace/palace_graph.py
+- mempalace/hallways.py
+- mempalace/migrate.py
+- mempalace/repair.py

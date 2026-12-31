@@ -150,7 +150,11 @@ directory, so the palace follows the config wherever XDG places it.
 def tunnel_file(self)
 ```
 
-Path to the tunnel file, sibling of palace_path.
+Path to the tunnel file, inside palace_path.
+
+It used to sit beside the palace dir, so sibling palaces (``~/palaces/a``
+and ``~/palaces/b``) read and wrote one file (#488). A file still there
+is named in a warning, never read: see ``warn_sidecar_outside_palace``.
 
 #### `hallway_file`
 
@@ -158,13 +162,15 @@ Path to the tunnel file, sibling of palace_path.
 def hallway_file(self)
 ```
 
-Path to the hallway file, sibling of palace_path.
+Path to the hallway file, inside palace_path.
 
 Mirrors ``tunnel_file`` so within-wing hallway state is scoped to the
-configured palace and survives palace rebuilds (it does not live in
-ChromaDB which can be recreated). Prior to this property the path was
-hardcoded under ``~/.mempalace/hallways.json`` and multiple palaces on
-one host silently shared one file (see ``hallways._legacy_hallway_file``).
+configured palace. It is not stored in ChromaDB, and the palace dir
+swaps (migrate, an in-place repair rebuild) carry it across
+(``PALACE_SIDECAR_FILES``). Before it was palace-scoped the path was
+hardcoded under ``~/.mempalace/hallways.json`` (see
+``hallways._legacy_hallway_file``), and until #488 it sat beside the
+palace dir, where sibling palaces shared it.
 
 #### `collection_name`
 
@@ -1218,6 +1224,27 @@ def sanitize_content(value: str, max_length: int = 100000) -> str
 ```
 
 Validate drawer/diary content length.
+
+### `sidecar_outside_palace`
+
+```python
+def sidecar_outside_palace(current: str) -> str
+```
+
+Where releases before #488 kept the sidecar now at ``current`` (``&lt;palace>/&lt;name>``): beside the palace
+dir, ``&lt;parent of palace>/&lt;name>``.
+
+### `warn_sidecar_outside_palace`
+
+```python
+def warn_sidecar_outside_palace(current: str, log: logging.Logger) -> str
+```
+
+Name a sidecar file still at its pre-#488 place, beside the palace dir, once a process. Returns that path.
+
+The file there is never read, merged or moved: sibling palaces shared it, so which palace's entries it holds
+is not knowable here, and merging graph state from two places could overwrite newer data. When the palace dir
+holds its own file too, that one wins.
 
 ### `normalize_milvus_consistency_level`
 

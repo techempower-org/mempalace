@@ -36,10 +36,9 @@ from mempalace.config import MempalaceConfig
 
 @pytest.fixture
 def cfg(tmp_path):
-    # NOTE the nesting: `config.tunnel_file` is dirname(palace_path)/tunnels.json,
-    # i.e. the palace's PARENT. A palace rooted directly at `tmp_path` therefore
-    # shares one tunnels.json with every other test in the run, and these tests
-    # pollute each other. Nest one level so the tunnel file lands inside tmp_path.
+    # `config.tunnel_file` is inside palace_path since #488, so a palace rooted at
+    # tmp_path no longer shares one tunnels.json with every other test in the run.
+    # The nesting stays: it matches a real palace dir.
     return MempalaceConfig(palace_path=str(tmp_path / "palace"))
 
 

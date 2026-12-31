@@ -30,7 +30,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from .config import MempalaceConfig, normalize_wing_name
+from .config import MempalaceConfig, normalize_wing_name, warn_sidecar_outside_palace
 from .dynamics import initialize_dynamics_fields, potentiate
 from .palace import get_collection as _get_palace_collection
 from .palace import mine_lock
@@ -826,8 +826,13 @@ def _load_tunnels(config=None):
     ``config`` may be passed in by the caller to avoid re-instantiating
     ``MempalaceConfig`` (which re-reads ``mempalace.yaml`` from disk) on
     every helper call within a single create_tunnel cycle.
+
+    Since #488 the file is inside the palace dir. One still beside it, where
+    sibling palaces shared it, is named once a process and never read
+    (``warn_sidecar_outside_palace``), whether or not the palace dir has its own.
     """
     current_tunnel_file = _get_tunnel_file(config)
+    outside = warn_sidecar_outside_palace(current_tunnel_file, logger)
     if os.path.exists(current_tunnel_file):
         try:
             with open(current_tunnel_file, "r", encoding="utf-8") as f:
@@ -841,7 +846,7 @@ def _load_tunnels(config=None):
         return data if isinstance(data, list) else []
 
     legacy = _legacy_tunnel_file()
-    if legacy != current_tunnel_file and os.path.exists(legacy):
+    if legacy not in (current_tunnel_file, outside) and os.path.exists(legacy):
         logger.warning(
             "Legacy tunnels file at '%s' is being ignored; configured location is '%s'. "
             "Move or copy the legacy file to the configured path to recover its tunnels.",

@@ -501,3 +501,36 @@ def test_migrate_restores_palace_on_swap_failure(tmp_path, capsys):
     # No CRITICAL message — rollback succeeded cleanly.
     out = capsys.readouterr().out
     assert "CRITICAL" not in out
+
+
+def test_migrate_carries_the_palace_sidecar_files_into_the_new_palace(tmp_path):
+    """tunnels.json and hallways.json live inside the palace dir (#488). The swap puts a fresh directory in its
+    place and then removes the old one, so the new palace must get them first, unchanged."""
+    palace_dir = tmp_path / "palace"
+    palace_dir.mkdir()
+    (palace_dir / "chroma.sqlite3").write_text("dummy db")
+    (palace_dir / "tunnels.json").write_text('[{"id": "t1"}]', encoding="utf-8")
+    (palace_dir / "hallways.json").write_text('{"hallways": [{"id": "h1"}]}', encoding="utf-8")
+
+    fake_col = MagicMock()
+    fake_col.count.return_value = 1
+    drawers = [{"id": "id1", "document": "doc", "metadata": {"wing": "w", "room": "r"}}]
+    with (
+        patch("mempalace.migrate.detect_chromadb_version", return_value="0.5.x"),
+        patch("mempalace.backends.chroma.ChromaBackend") as mock_backend_cls,
+        patch("mempalace.migrate.collection_write_roundtrip_works", return_value=False),
+        patch("mempalace.migrate.extract_drawers_from_sqlite", return_value=drawers),
+        patch("mempalace.migrate.confirm_destructive_action", return_value=True),
+    ):
+        mock_backend_cls.backend_version.return_value = "1.5.4"
+        mock_backend_cls.return_value.get_collection.return_value = fake_col
+        mock_backend_cls.return_value.get_or_create_collection.return_value = fake_col
+        migrate(str(palace_dir))
+
+    assert not (tmp_path / "palace.old").exists(), (
+        "precondition: the swap ran and removed the old palace"
+    )
+    assert (palace_dir / "tunnels.json").read_text(encoding="utf-8") == '[{"id": "t1"}]'
+    assert (palace_dir / "hallways.json").read_text(
+        encoding="utf-8"
+    ) == '{"hallways": [{"id": "h1"}]}'

@@ -112,9 +112,13 @@ def _load_hallways(config=None) -> list[dict]:
     exists at a different path, log a one-line warning naming both paths so
     users can move the file manually. We do NOT auto-migrate — auto-merging
     hallway state across two locations is too magical for a bugfix and risks
-    clobbering newer data. Same posture as ``palace_graph._load_tunnels``.
+    clobbering newer data. Same posture as ``palace_graph._load_tunnels``,
+    which also names a file still beside the palace dir (#488).
     """
+    from .config import warn_sidecar_outside_palace
+
     current_hallway_file = _get_hallway_file(config)
+    outside = warn_sidecar_outside_palace(current_hallway_file, logger)
     if os.path.exists(current_hallway_file):
         try:
             with open(current_hallway_file, encoding="utf-8") as f:
@@ -129,7 +133,7 @@ def _load_hallways(config=None) -> list[dict]:
         return []
 
     legacy = _legacy_hallway_file()
-    if legacy != current_hallway_file and os.path.exists(legacy):
+    if legacy not in (current_hallway_file, outside) and os.path.exists(legacy):
         logger.warning(
             "Legacy hallways file at '%s' is being ignored; configured location is '%s'. "
             "Move or copy the legacy file to the configured path to recover its hallways.",
@@ -156,10 +160,13 @@ def _iter_hallways(config=None) -> Iterator[dict]:
     """
     from .migrate_hallways import iter_hallway_records
 
+    from .config import warn_sidecar_outside_palace
+
     current_hallway_file = _get_hallway_file(config)
     if not os.path.exists(current_hallway_file):
-        _load_hallways(config)  # emits the legacy-file warning, returns []
+        _load_hallways(config)  # emits the legacy-file warnings, returns []
         return
+    warn_sidecar_outside_palace(current_hallway_file, logger)
     yield from iter_hallway_records(current_hallway_file)
 
 
