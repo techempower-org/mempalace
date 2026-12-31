@@ -199,12 +199,13 @@ def populate_from_postgres(
 
     # Pass 3 (optional): SHARED_VIA tunnels — Wing ↔ Wing where they
     # share a Room. One bidirectional edge per (wing_a, wing_b) pair.
+    # A filtered pass read one wing, so every room carries that wing alone and no pair forms below.
     if wing_filter and not skip_tunnels:
         logger.info(
-            "palace_graph_age: wing=%s: SHARED_VIA tunnels skipped (they join wings; an unfiltered pass builds them)",
+            "palace_graph_age: wing=%s: no SHARED_VIA tunnel (they join wings; an unfiltered pass builds them)",
             wing_filter,
         )
-    if not skip_tunnels and not wing_filter:
+    if not skip_tunnels:
         seen_pairs: set[tuple[str, str]] = set()
         for room, wings in rooms_by_wings:
             if len(wings) < 2:
