@@ -1,0 +1,91 @@
+"""A run joined by "_" or "-" is kept as a file name only in a file or path context, and a PIN word takes the value
+written after it (follow-up to #869). Every value below is fictional.
+
+The file-name keep needs the run to be part of a file name or a path: an extension at its end or right after it, or
+a "/" or "\\" right before or after it. Outside such a context the run goes through the shape rules. In a PIN
+window (a PIN word up to 40 characters before, on the same line) a number is taken even when it is written as a
+duration, a clock time or a version.
+"""
+import pytest
+
+from mempalace.redact import redact
+
+PW = "SunsetBeach2024_Guest"
+
+# (text, the value that must be gone)
+TAKEN = [
+    # a joined value in prose: the credential word further back, after it, or a wifi or JSON key
+    (f"The password for the guest network is {PW}", PW),
+    (f"guest wifi: {PW}", PW),
+    (f"{PW} is the new router password", PW),
+    (f"The wifi password at the cabin is {PW}", PW),
+    (f"the password we picked is {PW}", PW),
+    ("bank login for JP is HarborLights1987_Boston", "HarborLights1987_Boston"),
+    ("ssh key passphrase on the laptop is GreenTea_Mountain2020", "GreenTea_Mountain2020"),
+    (f'{{"wifi_psk": "{PW}"}}', PW),
+    # a digit run in a PIN window that reads as a duration, a clock time or a version
+    ("Your PIN has been changed to 4821 s", "4821"),
+    ("Your PIN, which is 48:21", "48:21"),
+    ("PIN for acme-box-48.21", "48.21"),
+]
+
+# controls: taken with or without the file-context rule
+STILL_TAKEN = [
+    ("wifi password - MyDogRex2019_HomeSweet", "MyDogRex2019_HomeSweet"),
+    ("my passphrase for the vault is BlueOcean-Rocket7-Harbor", "BlueOcean-Rocket7-Harbor"),
+    (f"Password: {PW}", PW),
+    ("Your PIN is 4821", "4821"),
+    ("Pin each digit: 4821", "4821"),
+    (f"password is now {PW}", PW),
+    ("the password we picked is MyDogRex2019_HomeSweet", "MyDogRex2019_HomeSweet"),
+    ("the password we picked is BlueOcean-Rocket7-Harbor", "BlueOcean-Rocket7-Harbor"),
+    ("the new token for staging is QuietRiver42_DeployBot", "QuietRiver42_DeployBot"),
+    (f"export DB_PASS={PW}", PW),
+]
+
+
+@pytest.mark.parametrize("text, gone", TAKEN + STILL_TAKEN)
+def test_value_is_taken(text, gone):
+    out = redact(text)
+    assert out != text
+    assert gone not in out
+
+
+# file names and paths keep their stems (the #869 negatives, restated with the context each needs)
+@pytest.mark.parametrize(
+    "text, keep",
+    [
+        ("~/scripts/sign-pdf LeaseRenewal2026_SignedCopy-v3.pdf /var/tmp/out", "LeaseRenewal2026_SignedCopy-v3.pdf"),
+        ("-> CompanionApp2026_Release.1.16_V20_zipaligned.apk", "CompanionApp2026_Release.1.16_V20_zipaligned.apk"),
+        ("open?doc=LeaseRenewal2026_SignedCopy-v3.pdf", "LeaseRenewal2026_SignedCopy-v3.pdf"),
+        ("path=reports/LeaseRenewal2026_SignedCopy-v3", "reports/LeaseRenewal2026_SignedCopy-v3"),
+        ("see LeaseRenewal2026_SignedCopy-v3/ for the scans", "LeaseRenewal2026_SignedCopy-v3/"),
+        ("C:\\docs\\LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3"),
+    ],
+)
+def test_file_names_and_paths_keep_their_stems(text, keep):
+    assert keep in redact(text)
+
+
+# The digest-key probes stay taken.
+@pytest.mark.parametrize("label", ["voicemail PIN's sha256:", "PIN, sha256:", "PIN sha256:"])
+def test_pin_digest_stays_taken(label):
+    hexv = "9f2c4e6a8b0d1f3e5a7c9b2d4f6e8a0c1e3b5d7f9a2c4e6b8d0f1a3c5e7b9d2f"
+    assert hexv not in redact(f"{label} {hexv}")
+
+
+# A shape check over every output above: no joined run the file-name keep would pass is left visible, and an output
+# that holds a PIN word has no run of 2+ digits left visible.
+_JOINED = __import__("re").compile(r"[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+")
+_PIN = __import__("re").compile(r"(?i)(?<![A-Za-z])(?:pin(?:\s*(?:number|code|no\.?|#))?|passcode)(?![A-Za-z])")
+
+
+@pytest.mark.parametrize("text", [t for t, _ in TAKEN + STILL_TAKEN])
+def test_no_kept_shape_left_visible(text):
+    from mempalace.redact import _is_file_name
+
+    re = __import__("re")
+    out = re.sub(r"\[redacted [^\]]*\]", " ", redact(text))
+    assert not any(_is_file_name(m.group(0)) for m in _JOINED.finditer(out))
+    if _PIN.search(out):
+        assert not re.search(r"[0-9]{2,}", out)
