@@ -357,6 +357,29 @@ class TestDiaryTools:
         del _client2
         assert col.count() == 1
 
+    def test_diary_write_short_entry_that_did_not_land_is_a_failure(
+        self, monkeypatch, config, palace_path, kg, caplog
+    ):
+        """Flow 60c93fdc: a one-row entry is read back too, as a chunked one is: a backend that
+        acknowledges the write and stores nothing must not end in ``success`` and a success line."""
+        import logging
+
+        _patch_mcp_server(monkeypatch, config, kg)
+        _client, _col = _get_collection(palace_path, create=True)
+        del _client
+        from mempalace import mcp_server
+
+        col = mcp_server._get_collection(create=True)
+        monkeypatch.setattr(type(col), "add", lambda self, **kw: None)
+        caplog.set_level(logging.INFO)
+
+        r = mcp_server.tool_diary_write(agent_name="TestAgent", entry="A short entry.")
+
+        assert r["success"] is False, r
+        assert "does not read back" in r["error"]
+        assert "Diary entry: " not in caplog.text
+        assert col.count() == 0
+
     def test_diary_write_oversized_entry_chunked(self, monkeypatch, config, palace_path, kg):
         """Regression for #1539: an entry far above CHUNK_SIZE must be
         sliced into bounded per-chunk drawers, each linked by a
