@@ -130,6 +130,13 @@ def tool_diary_write(
                 documents=[embed_text],
                 metadatas=[{**base_metadata, "chunk_index": 0}],
             )
+            # Success only for a row that is there, as the chunked path below checks. The id is enough:
+            # it carries the entry's own digest and a microsecond timestamp.
+            if entry_id not in _get_result_ids(col.get(ids=[entry_id], include=["metadatas"])):
+                raise RuntimeError(
+                    "Diary write was acknowledged but its row does not read back. "
+                    "The palace index may be stale; run reconnect or repair."
+                )
             logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic}")
             for _w in warnings:
                 logger.warning("room taxonomy: %s (entry=%s)", _w, entry_id)
