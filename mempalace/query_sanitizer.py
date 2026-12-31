@@ -92,6 +92,19 @@ def sanitizer_report(sanitized: dict):
     }
 
 
+def _strip_wrapping_quotes(candidate: str) -> str:
+    candidate = candidate.strip()
+    while len(candidate) >= 2 and candidate[:1] in QUOTE_CHARS and candidate[:1] == candidate[-1:]:
+        candidate = candidate[1:-1].strip()
+        if not candidate:
+            return ""
+    if candidate[:1] in QUOTE_CHARS:
+        candidate = candidate[1:].strip()
+    if candidate[-1:] in QUOTE_CHARS:
+        candidate = candidate[:-1].strip()
+    return candidate
+
+
 def sanitize_query(raw_query: str) -> dict:
     """
     Extract the actual search intent from a potentially contaminated query.
@@ -127,20 +140,6 @@ def sanitize_query(raw_query: str) -> dict:
     stripped = raw_query.strip()
     raw_query = strip_lone_surrogates(stripped)
     replaced = raw_query != stripped
-
-    def _strip_wrapping_quotes(candidate: str) -> str:
-        candidate = candidate.strip()
-        while (
-            len(candidate) >= 2 and candidate[:1] in QUOTE_CHARS and candidate[:1] == candidate[-1:]
-        ):
-            candidate = candidate[1:-1].strip()
-            if not candidate:
-                return ""
-        if candidate[:1] in QUOTE_CHARS:
-            candidate = candidate[1:].strip()
-        if candidate[-1:] in QUOTE_CHARS:
-            candidate = candidate[:-1].strip()
-        return candidate
 
     def _trim_candidate(candidate: str) -> str:
         candidate = _strip_wrapping_quotes(candidate)
