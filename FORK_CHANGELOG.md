@@ -18,6 +18,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-30]
+
+
+### Fixed
+
+
+- **diary_write reads a one-row entry back before it reports success** ([`1bd3380`](https://github.com/techempower-org/mempalace/commit/1bd3380))
+  A long diary entry was read back after the write, a short one was not: a
+  backend that acknowledged the write and stored nothing still ended in
+  success and a "Diary entry" log line. The one-row path now checks that
+  its row is there and otherwise returns success false. New postgres tests
+  hold the rest of the rule: a statement timeout fails the write once, on
+  the same connection, and a dead connection reconnects and stores it.
+
+  *Tests:* tests/mcp/test_diary.py, tests/test_diary_store_or_raise_postgres.py
+  *Files:* `mempalace/mcp_server/tools_diary.py`
+
+
 ## [2026-12-29]
 
 

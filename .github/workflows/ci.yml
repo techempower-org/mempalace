@@ -190,6 +190,7 @@ jobs:
             tests/test_palace_graph.py \
             tests/test_kg_deletethrough_attach.py \
             tests/test_diary_metadata_redaction_postgres.py \
+            tests/test_diary_store_or_raise_postgres.py \
             tests/test_hallway_replace_wing_diff.py \
             tests/test_kg_remine_replaces_edges.py \
             -v --cov=mempalace --cov-report=xml --cov-report=term-missing --cov-fail-under=0
