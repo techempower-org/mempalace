@@ -1,0 +1,26 @@
+seq: 276
+id: mined-limit-zero-pages
+date: '2026-12-31'
+bucket: Fixed
+commit: HEAD
+area: CLI
+summary: mempalace mined --limit 0 lists every source on the daemon route, in pages
+body: |
+  `mempalace mined --limit 0` is documented as "show all", but on the
+  daemon route the CLI refused it, because the daemon refused 0 and one
+  unpaged aggregation over a large palace passes its 10 s statement timeout
+  (#620). palace-daemon#506 made `limit: 0` mean all and added keyset pages
+  (`page_size`, `after`). The CLI now sends `limit: 0` with
+  `page_size` 2000 and follows each page's `next_after` until a short page,
+  then prints the merged listing (`--json`: the one-call shape, totals over
+  every page, and `pages`). A daemon older than #506 refuses `limit: 0`
+  with -32602 before it runs anything; the CLI then says, as before, to use
+  `--limit 1` or more, or `--palace`. A failure on a later page, or a
+  cursor that does not move, exits 2 with nothing on stdout, so a partial
+  listing is never shown as the whole one. A positive limit is sent as
+  before, with no `page_size`.
+
+  Tests: `tests/test_cli_mined_paging.py` (a fake daemon that pages as #506
+  does: every call's arguments, the merged totals, the older daemon, a
+  failure on page 2, a later -32602, a stuck cursor, an answer without a
+  page block).

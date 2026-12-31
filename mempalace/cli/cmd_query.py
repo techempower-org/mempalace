@@ -3274,6 +3274,85 @@ def cmd_reconcile_docs(args):
     sys.exit(0 if queued else 1)
 
 
+# (source_file, wing) groups per mempalace_mined page on the daemon route; palace-daemon#506 caps it at 5000.
+MINED_DAEMON_PAGE_SIZE = 2000
+
+
+def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
+    """Every mined source from the daemon, page by page, merged into ``mempalace_mined``'s one-call shape (#620).
+
+    Each call sends ``limit: 0`` with ``page_size`` (and ``after``, the previous page's ``next_after``). A daemon
+    older than palace-daemon#506 refuses ``limit: 0`` with -32602 before it runs anything: the first page's
+    -32602 says that daemon needs --limit 1 or more, or --palace. Any failure exits 2 with nothing printed on
+    stdout, so a partial listing is never shown as the whole one. ``pages`` counts the calls it took.
+    """
+    by_wing: dict = {}
+    wing_filter = wing
+    after = None
+    pages = 0
+    while True:
+        payload: dict = {"limit": 0, "page_size": MINED_DAEMON_PAGE_SIZE}
+        if wing:
+            payload["wing"] = wing
+        if after is not None:
+            payload["after"] = after
+        try:
+            data = _call_daemon_tool("mempalace_mined", payload)
+        except DaemonError as e:
+            if pages == 0 and "-32602" in str(e):
+                msg = (
+                    f"{e}: this daemon is older than palace-daemon#506 and refuses --limit 0 (show all); "
+                    "use --limit 1 or more, or --palace"
+                )
+            else:
+                msg = (
+                    f"{e} (page {pages + 1}; nothing is printed from the {pages} page(s) before it)"
+                )
+            _mined_pages_fail(msg, want_json=want_json, source="daemon")
+        pages += 1
+        if pages == 1:
+            wing_filter = data.get("wing_filter", wing)
+        for name, block in (data.get("sources_by_wing") or {}).items():
+            block = block or {}
+            sources = block.get("sources") or []
+            slot = by_wing.setdefault(
+                name, {"sources": [], "total_sources": 0, "total_drawers": 0, "truncated": False}
+            )
+            slot["sources"].extend(sources)
+            slot["total_sources"] += block.get("total_sources", len(sources))
+            slot["total_drawers"] += block.get(
+                "total_drawers", sum(s.get("drawer_count", 0) for s in sources)
+            )
+        page = data.get("page")
+        if not isinstance(page, dict):
+            break  # a daemon that did not page answered the whole listing at once
+        next_after = page.get("next_after")
+        if next_after is None:
+            break
+        if next_after == after:
+            _mined_pages_fail(
+                f"the daemon's next_after did not move past {next_after!r} (page {pages}); stopped",
+                want_json=want_json,
+                source="cli",
+            )
+        after = next_after
+    return {
+        "sources_by_wing": by_wing,
+        "wing_filter": wing_filter,
+        "total_wings": len(by_wing),
+        "total_sources": sum(slot["total_sources"] for slot in by_wing.values()),
+        "pages": pages,
+    }
+
+
+def _mined_pages_fail(msg: str, *, want_json: bool, source: str):
+    if want_json:
+        _emit_json({"error": msg, "source": source})
+    else:
+        print(f"\n  ERROR: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
 def cmd_mined(args):
     """List mined source files grouped by wing.
 
@@ -3293,16 +3372,11 @@ def cmd_mined(args):
 
     if _daemon_strict() and not args.palace:
         if getattr(args, "limit", None) == 0:
-            # The daemon refuses 0 ("limit must be positive", #620): say so here, before any call. With
-            # --palace the CLI reads the palace itself, where 0 still means show all.
-            msg = (
-                "--limit 0 (show all) works only with --palace; the daemon needs --limit 1 or more"
-            )
-            if want_json_early:
-                _emit_json({"error": msg, "source": "cli"})
-            else:
-                print(f"\n  ERROR: {msg}", file=sys.stderr)
-            sys.exit(2)
+            # 0 means all (#620). One unpaged aggregation over a large palace passes the daemon's statement
+            # timeout, so ask for pages (palace-daemon#506) and print only once every page is in.
+            data = _daemon_mined_all_pages(getattr(args, "wing", None), want_json=want_json_early)
+            _print_daemon_mined(data, want_json=want_json_early, limit=0)
+            return
         try:
             payload: dict = {}
             if getattr(args, "wing", None):
