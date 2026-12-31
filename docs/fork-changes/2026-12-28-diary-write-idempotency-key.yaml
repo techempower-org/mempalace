@@ -1,0 +1,37 @@
+seq: 271
+id: diary-write-idempotency-key
+date: '2026-12-28'
+bucket: Added
+commit: HEAD
+area: Diary
+summary: diary_write takes an idempotency_key, so a client can resend a write that timed out without filing it twice
+body: |
+  A diary entry's id came from the server's clock, so a client whose write
+  timed out could not tell whether it landed, and a resend filed the entry
+  a second time. With an `idempotency_key` (palace-daemon's hook sends
+  session, trigger and its own timestamp, Flow 60c93fdc) the entry's id is
+  derived from the key and the key is kept in each drawer's metadata. A
+  write whose rows are all filed answers success with `duplicate: true`
+  and writes nothing. One with a chunk missing files only that chunk. The
+  check reads by id, so it needs no metadata index on postgres. Two
+  writes racing under one key meet on the id, and postgres keeps the
+  first: the other write reads its rows back, and a row holding another
+  entry is the named refusal below, never a success (a chunked write
+  whose rows do not read back as written fails as before). A key names
+  one entry: a different entry under a key already filed (another
+  agent's in the same explicit wing, or a short entry and a chunked one)
+  is refused with a named error and files nothing, so the caller keeps it
+  rather than losing it to a `duplicate: true`. So is this entry filed
+  in another chunk layout (chunk_size changed between a write and its
+  replay, even with the same number of chunks on other boundaries: each
+  filed chunk must hold this write's own): filing the rest would put a
+  second copy beside it or mix two splits. Keyed writes under one key are
+  serialized from that check to the read-back (a lock striped on the key
+  for threads, the palace lock across processes), so a short write and a
+  chunked one under one key, which use different ids, cannot both be
+  filed. The key
+  is stripped and at most 512 characters. Without a key nothing changes.
+tests: tests/mcp/test_diary_idempotency_key.py
+files:
+- mempalace/mcp_server/tools_diary.py
+- mempalace/mcp_server/schemas.py

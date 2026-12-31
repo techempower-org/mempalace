@@ -7,7 +7,7 @@ Source: [`mempalace/mcp_server/tools_diary.py`](https://github.com/techempower-o
 ### `tool_diary_write`
 
 ```python
-def tool_diary_write(agent_name: str, entry: str, topic: str = 'general', wing: str = '', session_id: str = '')
+def tool_diary_write(agent_name: str, entry: str, topic: str = 'general', wing: str = '', session_id: str = '', idempotency_key: str = '')
 ```
 
 Write a diary entry for this agent. Entries are timestamped and

@@ -12,6 +12,7 @@ def tool_diary_write(
     topic: str = "general",
     wing: str = "",
     session_id: str = "",
+    idempotency_key: str = "",
 ):
     """
     Write a diary entry for this agent. Entries are timestamped and
@@ -28,39 +29,40 @@ def tool_diary_write(
     that diary reads are case-insensitive (see #1243). "Claude",
     "claude", and "CLAUDE" all resolve to the same agent.
     """
+    key = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
+    if not key:
+        return _diary_write(agent_name, entry, topic, wing, session_id, idempotency_key)
+    # One key names one entry, and a short entry and a chunked one under it use different ids, so the backend's
+    # per-row uniqueness cannot keep the second out (CodeRabbit 5086662374 on #843). Keyed writes are serialized
+    # from the check of what is filed to the read-back of what was written: across this process's threads by a lock
+    # striped on the key (the palace lock passes a thread of a process that holds it straight through), across
+    # processes by the palace lock, which a write takes anyway (col.add) and which refuses the same way.
+    from ..daemon import LOCK_REFUSAL_ERROR_CLASS
+    from ..palace import MineAlreadyRunning, mine_palace_lock
+
+    stripe = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % len(_DIARY_KEY_LOCKS)
+    with _DIARY_KEY_LOCKS[stripe]:
+        try:
+            with mine_palace_lock(_config.palace_path):
+                return _diary_write(agent_name, entry, topic, wing, session_id, idempotency_key)
+        except MineAlreadyRunning as e:  # the same refusal as col.add's own (see _diary_write)
+            return {
+                "success": False,
+                "error": f"another mine is in progress: {e}",
+                "error_class": LOCK_REFUSAL_ERROR_CLASS,
+            }
+
+
+def _diary_write(agent_name, entry, topic, wing, session_id, idempotency_key):
+    """tool_diary_write's body: with a key, called under that key's locks."""
     from ..daemon import LOCK_REFUSAL_ERROR_CLASS
     from ..palace import MineAlreadyRunning
 
-    # Observation-grade write sanitizer (#40) runs ahead of the strict
-    # shape checks; see tool_add_drawer for rationale.
-    agent_pass = sanitize_write_name(agent_name, "agent_name")
-    if agent_pass["error"]:
-        return {"success": False, "error": agent_pass["error"]}
-    entry_pass = sanitize_write_content(entry)
-    if entry_pass["error"]:
-        return {"success": False, "error": entry_pass["error"]}
-    topic_pass = sanitize_write_name(topic, "topic")
-    if topic_pass["error"]:
-        return {"success": False, "error": topic_pass["error"]}
-    diary_sanitize_flags = sorted(
-        set(agent_pass["flags"]) | set(entry_pass["flags"]) | set(topic_pass["flags"])
-    )
-    try:
-        agent_name = sanitize_name(agent_pass["cleaned"], "agent_name").lower()
-        entry = sanitize_content(entry_pass["cleaned"])
-        topic = sanitize_name(topic_pass["cleaned"], "topic")
-    except ValueError as e:
-        return {"success": False, "error": str(e)}
-
-    if wing:
-        wing_pass = sanitize_write_name(wing, "wing")
-        if wing_pass["error"]:
-            return {"success": False, "error": wing_pass["error"]}
-        if wing_pass["flags"]:
-            diary_sanitize_flags = sorted(set(diary_sanitize_flags) | set(wing_pass["flags"]))
-        wing = sanitize_name(wing_pass["cleaned"])
-    else:
-        wing = f"wing_{agent_name.replace(' ', '_')}"
+    cleaned = _diary_clean_inputs(agent_name, entry, topic, wing)
+    if "error" in cleaned:
+        return {"success": False, "error": cleaned["error"]}
+    agent_name, entry, topic, wing = (cleaned[k] for k in ("agent_name", "entry", "topic", "wing"))
+    diary_sanitize_flags = cleaned["flags"]
     # NB: ``diary`` is not in the canonical 7-room taxonomy. Per #86 it
     # is accepted as-is and the soft-warn lands in the response's
     # ``warnings`` field. Pre-#86 this room name triggered an FK
@@ -71,15 +73,47 @@ def tool_diary_write(
     from ..room_taxonomy import validate_room
 
     warnings = validate_room(room)
+    # A key the caller names its write with (palace-daemon Flow 60c93fdc). Without one the entry id comes from this
+    # server's clock, so a client whose write timed out cannot find it, and its resend files the entry twice. With
+    # one the id is the key's (below): a write whose rows are all filed answers success with that id and writes
+    # nothing; one with some rows missing writes only those.
+    idempotency_key = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
+    if len(idempotency_key) > _DIARY_IDEMPOTENCY_KEY_MAX:
+        return {
+            "success": False,
+            "error": f"idempotency_key is longer than {_DIARY_IDEMPOTENCY_KEY_MAX} characters",
+        }
+
     col = _get_collection(create=True)
     if not col:
         return _collection_error_or_no_palace()
 
     now = datetime.now()
-    entry_id = (
-        f"diary_{wing}_{now.strftime('%Y%m%d_%H%M%S%f')}_"
-        f"{hashlib.sha256(entry.encode()).hexdigest()[:12]}"
-    )
+    filed_ids: set = set()
+    if idempotency_key:
+        entry_id, entry_sha, filed_ids, all_filed, refusal = _diary_keyed_plan(
+            col, wing, entry, idempotency_key, warnings
+        )
+        if refusal is not None:
+            return refusal
+        if all_filed:
+            logger.info(
+                "Diary entry: %s already filed under its idempotency key; nothing written", entry_id
+            )
+            return {
+                "success": True,
+                "entry_id": entry_id,
+                "duplicate": True,
+                "agent": agent_name,
+                "topic": topic,
+                "warnings": warnings,
+                "sanitize_flags": diary_sanitize_flags,
+            }
+    else:
+        entry_id = (
+            f"diary_{wing}_{now.strftime('%Y%m%d_%H%M%S%f')}_"
+            f"{hashlib.sha256(entry.encode()).hexdigest()[:12]}"
+        )
 
     _wal_log(
         "diary_write",
@@ -117,6 +151,10 @@ def tool_diary_write(
         session_id = sanitize_session_id(session_id)
         if session_id:
             base_metadata["session_id"] = session_id
+        if idempotency_key:
+            base_metadata["idempotency_key"] = idempotency_key  # every chunk carries it
+            # what the key names: a different entry under it is refused, not taken for a duplicate
+            base_metadata["idempotency_entry_sha256"] = entry_sha
         # Verbatim guarantee: preserve the raw AAAK source whenever the
         # embed text was augmented so ``diary_read`` and search hits can
         # surface the original line, not the decoded sidecar.
@@ -130,6 +168,10 @@ def tool_diary_write(
                 documents=[embed_text],
                 metadatas=[{**base_metadata, "chunk_index": 0}],
             )
+            if idempotency_key:
+                refusal = _diary_short_read_back(col, entry_id, entry_sha, wing, warnings)
+                if refusal is not None:
+                    return refusal
             logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic}")
             for _w in warnings:
                 logger.warning("room taxonomy: %s (entry=%s)", _w, entry_id)
@@ -166,6 +208,9 @@ def tool_diary_write(
         # clash that should surface as an error rather than silently
         # overwrite the prior entry (cf. ``tool_add_drawer`` whose
         # content-hash ids are deliberately idempotent and use upsert).
+        # A keyed entry's ids are the key's: the rows already filed under it
+        # (``filed_ids``) are not sent again, so a replay of a partly filed
+        # entry adds only the missing ones.
         # Redacted whole, then split off words and placeholders: a secret across a
         # fixed offset would reach the per-document redaction as two fragments (#667).
         from ..chunk_split import storage_chunks
@@ -186,7 +231,12 @@ def tool_diary_write(
             )
         for chunk_meta in chunk_metas:
             chunk_meta["split_total"] = len(chunk_metas)  # the split's own count
-        col.add(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
+        todo = [i for i, cid in enumerate(chunk_ids) if cid not in filed_ids]
+        col.add(
+            ids=[chunk_ids[i] for i in todo],
+            documents=[chunk_docs[i] for i in todo],
+            metadatas=[chunk_metas[i] for i in todo],
+        )
         # Not every backend commits a batch whole: success only for an entry that landed whole,
         # as add_drawer and update_drawer check (xreview r3).
         missing = _unlanded_rows(col, chunk_ids, chunk_docs)
@@ -226,6 +276,141 @@ def tool_diary_write(
         }
     except Exception as e:
         return {**_embed_failure(e, success=False), "warnings": warnings}
+
+
+_DIARY_IDEMPOTENCY_KEY_MAX = 512
+_DIARY_KEY_LOCKS = tuple(threading.Lock() for _ in range(64))  # keyed writes, striped on the key
+
+
+def _diary_row_ids(entry_id: str, entry: str, chunk_size: int) -> list:
+    """The drawer ids ``entry`` is filed under: ``entry_id`` itself, or one per storage chunk."""
+    if len(entry) <= chunk_size:
+        return [entry_id]
+    from ..chunk_split import storage_chunks
+
+    return [f"{entry_id}_chunk_{i:06d}" for i in range(len(storage_chunks(entry, chunk_size)))]
+
+
+def _diary_rows_filed(col, row_ids: list) -> dict:
+    """The rows of ``row_ids`` already filed, read by id (the primary key on postgres; no metadata index needed):
+    id -> its metadata (``{}`` for a row without any: its ``idempotency_entry_sha256`` is then None, which matches no
+    entry)."""
+    got = col.get(ids=list(row_ids), include=["metadatas"])
+    metas = _get_result_metadatas(got) or []
+    return {
+        rid: dict(metas[i] or {}) if i < len(metas) else {}
+        for i, rid in enumerate(_get_result_ids(got))
+    }
+
+
+def _diary_key_refusal(entry_id: str, wing: str, warnings: list, layout: bool = False) -> dict:
+    """The named refusal of a keyed write whose key already names something else: another entry, or (``layout``)
+    this entry filed in another chunk layout. Nothing is written; the caller keeps the entry."""
+    what = "this entry in another chunk layout" if layout else "a different entry"
+    logger.warning("Diary entry refused: idempotency key of %s already names %s", entry_id, what)
+    return {
+        "success": False,
+        "entry_id": entry_id,
+        "error": (
+            f"idempotency_key already names {what} in wing {wing!r} ({entry_id}); "
+            "nothing written: send this entry under a key of its own"
+        ),
+        "warnings": warnings,
+    }
+
+
+def _diary_clean_inputs(agent_name, entry, topic, wing) -> dict:
+    """A diary write's names and text, cleaned: ``{"agent_name", "entry", "topic", "wing", "flags"}``, or
+    ``{"error": ...}``. The observation-grade write sanitizer (#40) runs ahead of the strict shape checks; see
+    tool_add_drawer for rationale. ``agent_name`` is lowercased (#1243); with no wing the agent's own is used."""
+    agent_pass = sanitize_write_name(agent_name, "agent_name")
+    if agent_pass["error"]:
+        return {"error": agent_pass["error"]}
+    entry_pass = sanitize_write_content(entry)
+    if entry_pass["error"]:
+        return {"error": entry_pass["error"]}
+    topic_pass = sanitize_write_name(topic, "topic")
+    if topic_pass["error"]:
+        return {"error": topic_pass["error"]}
+    flags = set(agent_pass["flags"]) | set(entry_pass["flags"]) | set(topic_pass["flags"])
+    try:
+        agent_name = sanitize_name(agent_pass["cleaned"], "agent_name").lower()
+        entry = sanitize_content(entry_pass["cleaned"])
+        topic = sanitize_name(topic_pass["cleaned"], "topic")
+    except ValueError as e:
+        return {"error": str(e)}
+
+    if wing:
+        wing_pass = sanitize_write_name(wing, "wing")
+        if wing_pass["error"]:
+            return {"error": wing_pass["error"]}
+        flags |= set(wing_pass["flags"])
+        wing = sanitize_name(wing_pass["cleaned"])
+    else:
+        wing = f"wing_{agent_name.replace(' ', '_')}"
+    return {
+        "agent_name": agent_name,
+        "entry": entry,
+        "topic": topic,
+        "wing": wing,
+        "flags": sorted(flags),
+    }
+
+
+def _diary_keyed_plan(col, wing: str, entry: str, idempotency_key: str, warnings: list) -> tuple:
+    """A keyed write's id and what is filed under it already: ``(entry_id, entry_sha, filed_ids, all_filed,
+    refusal)``, ``refusal`` the answer to return at once when the key names another entry or another layout.
+
+    Named by the key, not the clock: a resend under the same key reaches the same id, so finding what is filed is a
+    read by id on every backend (never a metadata filter, which no index serves on postgres), and two writes racing
+    under one key meet on the id, where postgres' add() keeps the first row (the other write reads its rows back
+    after its add: another entry's row there is a refusal, not a success)."""
+    entry_id = f"diary_{wing}_key_{hashlib.sha256(idempotency_key.encode()).hexdigest()[:32]}"
+    entry_sha = hashlib.sha256(entry.encode()).hexdigest()
+    planned = _diary_row_ids(entry_id, entry, _config.chunk_size)
+    # One key names ONE entry (nebula r1 on #843). A row under the key that holds another entry (another agent's,
+    # in the same explicit wing), or the other shape of id (one row vs ``_chunk_`` rows), refuses this write:
+    # answered as a duplicate, the second text was dropped without a word.
+    filed = _diary_rows_filed(
+        col, planned + [i for i in (entry_id, f"{entry_id}_chunk_000000") if i not in planned]
+    )
+    if any(m.get("idempotency_entry_sha256") != entry_sha for m in filed.values()):
+        return entry_id, entry_sha, set(), False, _diary_key_refusal(entry_id, wing, warnings)
+    # The same entry in another chunk layout (chunk_size changed between the write and its replay): a row outside
+    # the planned ids, or a chunk of another split (CodeRabbit 5081337382 on #843). Filing the missing rows would
+    # put a second copy beside it, or mix two splits: refused, named, nothing written.
+    layout = _diary_key_refusal(entry_id, wing, warnings, layout=True)
+    if any(
+        rid not in planned or (len(planned) > 1 and m.get("split_total") != len(planned))
+        for rid, m in filed.items()
+    ):
+        return entry_id, entry_sha, set(), False, layout
+    filed_ids = set(filed) & set(planned)
+    # Equal split_totals are not equal layouts: chunk_size 1000 and 900 can both split an entry in three, on other
+    # boundaries (CodeRabbit 5086662366 on #843). A filed row must hold this write's own chunk, as the read-back
+    # after the write checks, before a gap is filled or the write is answered as a duplicate.
+    if len(planned) > 1 and filed_ids:
+        from ..chunk_split import storage_chunks
+
+        if filed_ids & set(_unlanded_rows(col, planned, storage_chunks(entry, _config.chunk_size))):
+            return entry_id, entry_sha, set(), False, layout
+    return entry_id, entry_sha, filed_ids, len(filed_ids) == len(planned), None
+
+
+def _diary_short_read_back(col, entry_id: str, entry_sha: str, wing: str, warnings: list):
+    """A keyed one-row write's read-back: None when its own row is filed, the named refusal when another entry's is.
+    Two writers under one key can both pass the check; the backend keeps the first row and skips the other
+    (postgres: ON CONFLICT (id) DO NOTHING), so the row is read back (CodeRabbit 5081337376 on #843). No row at
+    all raises, as the chunked read-back does."""
+    landed = _diary_rows_filed(col, [entry_id])
+    if entry_id not in landed:
+        raise RuntimeError(
+            "Diary write was acknowledged but its row does not read back. "
+            "The palace index may be stale; run reconnect or repair."
+        )
+    if landed[entry_id].get("idempotency_entry_sha256") != entry_sha:
+        return _diary_key_refusal(entry_id, wing, warnings)
+    return None
 
 
 def _diary_read_response(agent_name: str, entries: list, total: int, wing: str = "") -> dict:
