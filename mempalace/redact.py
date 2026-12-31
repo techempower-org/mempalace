@@ -541,7 +541,7 @@ def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, 
         if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-        if kind == "token" and not cued and _is_file_name(m.group(0)):
+        if kind == "token" and not cued and _is_file_name(m.group(0)) and _file_context(s, m.start(), m.end()):
             continue
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
@@ -740,6 +740,21 @@ def _is_file_name(s: str) -> bool:
     )
 
 
+_FILE_EXT_AFTER = re.compile(r"\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])")
+_FILE_EXT_END = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}\Z")
+
+
+def _file_context(text: str, start: int, end: int) -> bool:
+    """A run is part of a file name or a path: it ends in an extension ("...-v3.pdf"), an extension follows it, a
+    "/" or "\\" stands right before or right after it, or it is the value right after a "=". Outside such a context a joined run goes through the shape
+    rules like any other token ("SunsetBeach2024_Guest" in prose is taken)."""
+    if _FILE_EXT_END.search(text, start, end) or _FILE_EXT_AFTER.match(text, end):
+        return True
+    if start > 0 and text[start - 1] == "=":
+        return True  # the value of a key=value pair ("line=..."); after a credential key the cue check still takes it
+    return (start > 0 and text[start - 1] in "/\\") or (end < len(text) and text[end] in "/\\")
+
+
 def _credential_cue_before(text: str, start: int) -> bool:
     return _CREDENTIAL_CUE_BEFORE.search(text, max(0, start - 40), start) is not None
 
@@ -763,6 +778,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
         if (
             kind == "token"
             and _is_file_name(m.group(0))
+            and _file_context(text, m.start(), m.end())
             and not _credential_cue_before(text, m.start())
         ):
             return m.group(0)
@@ -3187,7 +3203,23 @@ def _pin_dashed_id(text: str, m: "re.Match[str]") -> bool:
     # "acme-east-482148214-box"): kept only as a YYYYMMDD date or after an id label
     if any(len(r) >= 4 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)):
         return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
+    # right after a PIN word, any digit group of 2+ may be the PIN written as a version ("PIN for acme-box-48.21")
+    if _pin_near_before(text, m.start()) and any(
+        len(r) >= 2 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)
+    ):
+        return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
     return True
+
+
+# a PIN word up to 40 characters before, in the same clause ("Your PIN has been changed to 4821 s", "Your PIN, which
+# is 48:21", "PIN for acme-box-48.21"): what follows reads as the PIN's value, so a measure, clock or version shape
+# there is taken (a kept PIN is the worse failure; an over-matched value is reobtainable from its transcript). A ";",
+# a "|" or a line break ends the clause ("PIN never asked: no person; voicemail at 41.37 s" keeps its measure).
+_PIN_NEAR_BEFORE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END + r"[^\n;|]{0,40}\Z")
+
+
+def _pin_near_before(text: str, start: int) -> bool:
+    return _PIN_NEAR_BEFORE.search(text, max(0, start - 64), start) is not None
 
 
 def _pin_any(text: str, m: "re.Match[str]") -> bool:
@@ -3204,6 +3236,7 @@ def _pin_not_value(text: str, m: "re.Match[str]") -> bool:
     return (
         _PIN_VALUE_BEFORE.search(text, lo, m.start()) is None
         and _PIN_VALUE_CONTINUES.search(text, lo, m.start()) is None
+        and not _pin_near_before(text, m.start())
     )
 
 
