@@ -41,6 +41,10 @@ _SENTENCE_WITH_TERMINATOR = re.compile(r"[^.!?。！？\n]+[.!?。！？]*")
 _QUESTION_MARK = re.compile(r'[?？]\s*["\']?\s*$')
 
 
+def _ends_in_question(text: str) -> bool:
+    return bool(_QUESTION_MARK.search(text))
+
+
 def _sanitized(
     clean_query: str, method: str, original_length: int, replaced: bool, source: str
 ) -> dict:
@@ -170,7 +174,7 @@ def sanitize_query(raw_query: str) -> dict:
     # Look for question marks in segments (prefer later ones = more likely the actual query)
     question_sentences = []
     for seg in reversed(all_segments):
-        if _QUESTION_MARK.search(seg):
+        if _ends_in_question(seg):
             question_sentences.append(seg)
 
     if not question_sentences:

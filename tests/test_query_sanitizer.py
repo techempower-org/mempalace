@@ -8,12 +8,17 @@ Tests cover all 4 pipeline stages:
   Step 4: tail truncation (fallback)
 """
 
+import itertools
+import re
+import time
+
 import pytest
 
 from mempalace.query_sanitizer import (
     MAX_QUERY_LENGTH,
     MIN_QUERY_LENGTH,
     SAFE_QUERY_LENGTH,
+    _ends_in_question,
     sanitize_query,
     sanitizer_report,
 )
@@ -321,3 +326,24 @@ def test_dropped_content_is_counted_even_with_edge_whitespace():
     result = sanitize_query("  " + "You are a helpful assistant. " * 40 + "Where is the config?  ")
     assert result["clean_query"] == "Where is the config"
     assert result["truncated"] is True and result["was_sanitized"] is True
+
+
+@pytest.mark.parametrize("gap", [" ", "\t", "\u3000", " ' "], ids=["space", "tab", "wide", "quote"])
+def test_a_long_run_of_whitespace_after_a_question_mark_is_read_in_linear_time(gap):
+    """Flow 12e4ae08: the question pattern tried every split of the run between its two ``\\s*``: 20,000 spaces took
+    2 s with the GIL held, 40,000 four times that. Linear, 40,000 take milliseconds: the bound is far from both."""
+    run = gap.center(40_000)
+    start = time.perf_counter()
+    result = sanitize_query("what is it?" + run + "x")
+    took = time.perf_counter() - start
+    assert took < 2.0, f"{took:.1f} s"
+    assert result["clean_query"] == "what is it?"
+
+
+def test_question_ending_answers_as_the_pattern_did():
+    """Every string of up to six of these characters: the linear check and the pattern it replaced agree."""
+    pattern = re.compile(r"[?？]\s*[\"']?\s*$")
+    for n in range(7):
+        for chars in itertools.product("?？ \n'\"a", repeat=n):
+            text = "".join(chars)
+            assert _ends_in_question(text) is bool(pattern.search(text)), repr(text)
