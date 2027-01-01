@@ -2,7 +2,7 @@ seq: 278
 id: sanitizer-question-check-linear
 date: '2026-12-30'
 bucket: Fixed
-commit: HEAD
+commit: 8792b8c
 area: Search
 summary: the query sanitizer is linear on long runs of spaces and of quotes
 body: |

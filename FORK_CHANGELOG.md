@@ -18,6 +18,77 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-31]
+
+
+### Fixed
+
+
+- **A wing-filtered AGE backfill builds only that wing's palace structure** ([`5f3a7f7`](https://github.com/techempower-org/mempalace/commit/5f3a7f7))
+  `mempalace-backfill-age --wing <w>` (and palace-daemon's
+  `/backfill-age` with a wing) scoped its entity phase to the wing, but
+  its palace phase called `populate_from_postgres` with no wing. Every
+  wing's Wing and Room nodes and Wing-CONTAINS-Room edges, and every
+  SHARED_VIA tunnel (a Wing-to-Wing MATCH per wing pair), were MERGEd
+  again. A 31-drawer probe wing ran 15+ minutes.
+  `populate_from_postgres` takes `wing_filter`: it reads only that
+  wing's rows and builds its Wing, its rooms and their CONTAINS edges
+  (with drawers, its drawers). Of the tunnels it draws only those that
+  include the wing: one query finds the other wings that hold its rooms,
+  and each pair gets a tunnel unless it already has one (either way
+  round); tunnels between other wings are left to an unfiltered run. The
+  backfill hands its wing to the palace phase. An unfiltered run reads
+  and builds as before, but it too draws a tunnel only for a pair that
+  has none: it used to MERGE on the via room, and drew a twin beside a
+  tunnel drawn through a different room. `shared_via_edges` counts the
+  tunnels written, not the pairs tried.
+
+  Tests: `tests/test_backfill_age_wing_scope.py` (DSN-free: a fake
+  driver and a graph that records every statement) and
+  `tests/test_backfill_age_wing_scope_live.py` (apache/age 1.6.0: a
+  probe-filtered pass and backfill build only the probe wing; a new
+  probe drawer in a shared room gets its two tunnels from a filtered run,
+  once, and no second edge beside an existing one; a later unfiltered
+  pass adds no twin where the room orders disagree; the unfiltered
+  control builds three wings and three tunnels), which joins the test-postgres
+  job.
+
+
+## [2026-12-30]
+
+
+### Fixed
+
+
+- **the query sanitizer is linear on long runs of spaces and of quotes** ([`8792b8c`](https://github.com/techempower-org/mempalace/commit/8792b8c))
+  The check for a query that ends in a question mark was a pattern with
+  whitespace on both sides of an optional quote. On a long run of spaces
+  after a question mark it was quadratic: 20,000 spaces took about 2 s
+  with the GIL held. It now reads from the end of the text. The answers
+  are the same: a test compares both on every short string. Removing the
+  quotes around a query copied the text once per pair, which was quadratic
+  on a long run of quotes. It now cuts the text once.
+
+  *Tests:* tests/test_query_sanitizer.py
+  *Files:* `mempalace/query_sanitizer.py`
+
+
+- **diary_write reads a one-row entry back before it reports success** ([`4e92ebb`](https://github.com/techempower-org/mempalace/commit/4e92ebb))
+  A long diary entry was read back after the write, a short one was not: a
+  backend that acknowledged the write and stored nothing still ended in
+  success and a "Diary entry" log line. The one-row path now checks that
+  its row is there and otherwise returns success false. When the check
+  itself fails (a timeout, a lost connection), or a Milvus level below
+  Strong may not show the row yet, the entry may be stored: the
+  result then carries error_class DiaryReadBackFailed and the entry id, so
+  a caller can look before it writes the entry again. New postgres tests
+  hold the rest of the rule: a statement timeout fails the write once, on
+  the same connection, and a dead connection reconnects and stores it.
+
+  *Tests:* tests/mcp/test_diary.py, tests/test_diary_store_or_raise_postgres.py
+  *Files:* `mempalace/mcp_server/tools_diary.py`, `mempalace/backends/base.py`, `mempalace/backends/milvus.py`, `mempalace/backends/embedding_wrapper.py`
+
+
 ## [2026-12-29]
 
 
