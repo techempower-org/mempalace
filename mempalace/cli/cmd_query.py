@@ -3378,7 +3378,8 @@ def _mined_reply_problem(data, *, first: bool):
 
     ``_call_daemon_tool`` returns ``{}`` when the daemon's content was empty, and a tool that failed answers
     ``{"error": ...}``; neither is a listing, and after a valid page neither is the end of one. A reply without a
-    page block is a whole listing only from a daemon that did not page, so only as the first reply.
+    page block is a whole listing only from a daemon that did not page, so only as the first reply. Every wing
+    block is checked too (``_mined_block_problem``), since the merge trusts its shape.
     """
     if not isinstance(data, dict):
         return f"the daemon's mempalace_mined reply was not an object ({type(data).__name__})"
@@ -3388,6 +3389,10 @@ def _mined_reply_problem(data, *, first: bool):
         return f"the daemon's mempalace_mined reply was an error: {data['error']}"
     if not isinstance(data.get("sources_by_wing"), dict):
         return "the daemon's mempalace_mined reply has no sources_by_wing listing"
+    for name, block in data["sources_by_wing"].items():
+        problem = _mined_block_problem(block)
+        if problem:
+            return f"the daemon's mempalace_mined reply: wing {name!r} {problem}"
     page = data.get("page")
     if page is None:
         return (
@@ -3397,6 +3402,33 @@ def _mined_reply_problem(data, *, first: bool):
         )
     if not isinstance(page, dict) or "next_after" not in page:
         return "the daemon's mempalace_mined reply has a page block without next_after"
+    return None
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _mined_block_problem(block):
+    """What is wrong with one wing block of a ``mempalace_mined`` reply, or None.
+
+    The daemon sends each block as an object whose ``sources`` is a list of objects, with integer totals and
+    counts. The merge adds and sorts those numbers, so any other shape would raise there (a traceback, exit 1)
+    or merge a listing that disagrees with its totals.
+    """
+    if not isinstance(block, dict):
+        return f"is not an object ({type(block).__name__})"
+    sources = block.get("sources")
+    if not isinstance(sources, list):
+        return f"has no sources list ({type(sources).__name__})"
+    for key in ("total_sources", "total_drawers"):
+        if key in block and not _is_int(block[key]):
+            return f"{key} is not an integer ({type(block[key]).__name__})"
+    for entry in sources:
+        if not isinstance(entry, dict):
+            return f"has a source that is not an object ({type(entry).__name__})"
+        if "drawer_count" in entry and not _is_int(entry["drawer_count"]):
+            return f"drawer_count is not an integer ({type(entry['drawer_count']).__name__})"
     return None
 
 

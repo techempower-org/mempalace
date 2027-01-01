@@ -23,11 +23,16 @@ body: |
   page: empty, an error payload, one without the listing, or, once paging
   has started, one without a page block carrying `next_after`; only a valid
   first reply without a page block is read as a daemon that did not page.
+  Each wing block is checked before the merge: an object whose `sources` is
+  a list of objects, with integer totals and drawer counts. Any other shape
+  exits 2 with the wing and page named, not with a traceback, and never as a
+  listing that disagrees with its totals.
   A positive limit is sent as before, with no `page_size`.
 
   Tests: `tests/test_cli_mined_paging.py` (a fake daemon that pages as #506
   does: every call's arguments, the merged totals, the older daemon, a
   failure on page 2, a later -32602, a stuck cursor, a cycling cursor, an exact
   multiple of the page size, an answer without a page block, an empty,
-  error or malformed reply on the first page and after it, and the output
+  error or malformed reply on the first page and after it, each malformed
+  wing block shape on either page, and the output
   order against the local route's, text and JSON).
