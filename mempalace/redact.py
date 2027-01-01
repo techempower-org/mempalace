@@ -528,7 +528,7 @@ def _is_encoded(s: str) -> bool:
 
 
 def _shape_spans(
-    s: str, skip_hex: bool, cued: bool = False, text: Optional[str] = None, at: int = 0
+    s: str, skip_hex: bool, text: Optional[str] = None, at: int = 0, keep_files: bool = True
 ) -> List[Tuple[int, int]]:
     """The spans of ``s`` the combined shape pass (token, hex, quoted) replaces when run on ``s`` alone.
 
@@ -539,7 +539,7 @@ def _shape_spans(
 
     Whether a run is a file name depends on what stands around it, so that question is asked of ``text``,
     which holds ``s`` at ``at`` (``s`` alone when it is not given): an extension after ``s`` counts, and
-    so does a credential word in the clause."""
+    so does a credential word in the clause. Without ``keep_files`` no run is one."""
     if text is None:
         text, at = s, 0
     combined, kinds = _shape_pass()
@@ -549,7 +549,11 @@ def _shape_spans(
         if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-        if kind == "token" and not cued and _kept_as_file_name(text, at + m.start(), at + m.end()):
+        if (
+            kind == "token"
+            and keep_files
+            and _kept_as_file_name(text, at + m.start(), at + m.end())
+        ):
             continue
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
@@ -620,7 +624,10 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
         # span: after the name when the left side is a name, else the whole run. A value the later
         # pass takes whole ("line%3D<hex>") is left to it, so its kind stays.
         if eq > 0:
-            spans = _shape_spans(s, skip_hex, cued, text, m.start())
+            # A file name is kept only as the one value of a name or an option. After anything else, or with a second
+            # "=", it goes with the rest of the run: what stands before it is no name, so it may be a value.
+            named = _is_name(_name_of(s, eq).lstrip("-")) and _ENC_EQ.search(s, eq) is None
+            spans = _shape_spans(s, skip_hex, text, m.start(), keep_files=named and not cued)
             if spans:
                 start = eq if _keeps_name(s, eq) else 0
                 if spans != [(start, len(s))]:
