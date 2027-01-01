@@ -116,7 +116,8 @@ downstream observability. Hits without text are scored as ``-inf`` so
 they sink to the bottom of the reranked window — keeping recall
 invariant (no hit is dropped).
 
-A scorer that fails raises out of here. Search runs the rerank as an
+A scorer that fails raises out of here, and so does a score that is NaN or
+infinite: it cannot be ordered. Search runs the rerank as an
 optional leg: it logs the failure, keeps the fused order and marks the
 answer ``degraded``, which it can only do when it sees the exception.
 

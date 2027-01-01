@@ -12,7 +12,8 @@ body: |
     The enrichment's neighbor fetch lets it through too;
   - a reranker whose scorer fails (a GPU out of memory, a model that fails on first use)
     raises to the leg runner. `rerank()` used to log it and return the fused order
-    itself, so the answer came back without `degraded`;
+    itself, so the answer came back without `degraded`. A NaN or infinite score
+    raises too: it made the order arbitrary and is not valid JSON;
   - closet enrichment runs on copies of the hits and commits only on success, so a
     leg that fails after editing some hits leaves every hit as it was;
   - only a not-found closets collection is a plain drawer-only search; an open that
