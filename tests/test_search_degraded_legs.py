@@ -98,8 +98,13 @@ def test_cross_encoder_failure_degrades(palace_path, seeded_collection, monkeypa
 
 @pytest.mark.parametrize(
     "scorer",
-    [_boom, lambda pairs: [0.5] * (len(pairs) - 1), lambda pairs: [None] * len(pairs)],
-    ids=["raises", "too-few-scores", "not-a-number"],
+    [
+        _boom,
+        lambda pairs: [0.5] * (len(pairs) - 1),
+        lambda pairs: [None] * len(pairs),
+        lambda pairs: [float("nan")] * len(pairs),
+    ],
+    ids=["raises", "too-few-scores", "not-a-number", "nan"],
 )
 def test_a_scorer_that_fails_inside_the_real_rerank_degrades(
     palace_path, seeded_collection, monkeypatch, scorer

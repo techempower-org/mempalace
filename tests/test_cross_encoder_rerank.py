@@ -263,6 +263,19 @@ def test_rerank_raises_when_the_scorer_fails():
     assert all("cross_encoder_score" not in h for h in hits)
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("at", [0, 1])
+def test_a_score_that_is_no_finite_number_raises(bad, at):
+    """A NaN makes the order arbitrary and is not JSON: the rerank failed, it did not answer."""
+    hits = [_make_hit("a"), _make_hit("b")]
+    scores = [0.5, 0.5]
+    scores[at] = bad
+
+    with pytest.raises(ValueError, match="1 of 2 scores"):
+        cer.rerank("q", hits, scorer=lambda _pairs: scores, top_n=10)
+    assert all("cross_encoder_score" not in h for h in hits)
+
+
 def test_rerank_stable_for_tie_scores():
     """Equal scores preserve the original fused ordering (stable sort by index)."""
     hits = [_make_hit("first"), _make_hit("second"), _make_hit("third")]
