@@ -50,11 +50,17 @@ import pathlib
 out = "".join(p.read_text() for p in sorted(pathlib.Path("docs/fork-changes").glob("*.yaml")))
 pathlib.Path({target!r}).write_text(out)
 """
+API = """
+import pathlib
+page = pathlib.Path("website/reference/python-api/mod.md")
+page.parent.mkdir(parents=True, exist_ok=True)
+page.write_text(pathlib.Path("mod.txt").read_text())
+"""
 CHECK = """#!/bin/bash
 echo "strict=$STRICT_RESOLVED" >> "$FIX/check.log"
 gh auth status
 [ -z "${DURING_CHECK:-}" ] || bash -c "$DURING_CHECK"
-! grep -rqs 'commit: HEAD' docs/fork-changes
+! grep -rqs 'commit: HEAD' docs/fork-changes && cmp -s mod.txt website/reference/python-api/mod.md
 """
 FAKE_GH = """#!{py}
 import json, os, pathlib, sys
@@ -140,12 +146,16 @@ class Fixture:
         (w / "scripts/render-llms-full.py").write_text(
             RENDER.format(target="website/public/llms-full.txt")
         )
+        (w / "scripts/render-api-docs.py").write_text(API)
+        (w / "website/reference/python-api").mkdir(parents=True)
         _exe(w / "scripts/check-docs.sh", CHECK)
         for f in (
             "README.md",
             "FORK_CHANGELOG.md",
             "docs/fork-changes/.gitkeep",
             "website/public/llms-full.txt",
+            "website/reference/python-api/mod.md",
+            "mod.txt",
             "pyproject.toml",
         ):
             (w / f).write_text("")
@@ -277,6 +287,18 @@ def _read_since(path):
 
 def _unread(path):
     os.utime(path, ns=(0, path.stat().st_mtime_ns))
+
+
+def test_stale_api_pages_are_drift_too(fx):
+    """A docstring that changed without them fails the strict check: a pull request without them could never open."""
+    (fx.work / "mod.txt").write_text("a new docstring")
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    assert fx.run() == 0 and " drifted: 4 files " in fx.line
+    assert fx.pr() == 0, fx.out
+    shown = _sh(
+        "git", "-C", str(fx.origin), "show", f"{BRANCH}:website/reference/python-api/mod.md"
+    )
+    assert shown == "a new docstring" and len(fx.prs) == 1
 
 
 def test_report_does_not_touch_a_token_file(fx):
@@ -805,6 +827,7 @@ def test_a_pr_that_could_not_be_opened_is_opened_by_the_next_run(fx):
         ("check-docs.sh", "#!/bin/bash\nexit 1\n"),
         ("maintain-fork-changes.py", "raise SystemExit(2)"),
         ("render-docs.py", "raise SystemExit(1)"),
+        ("render-api-docs.py", "raise SystemExit(1)"),
         ("render-llms-full.py", "raise SystemExit(1)"),
         ("render-docs.py", "open('setup.cfg', 'w').write('x')"),
         ("render-docs.py", "open('pyproject.toml', 'w').write('x')"),
@@ -813,6 +836,7 @@ def test_a_pr_that_could_not_be_opened_is_opened_by_the_next_run(fx):
         "strict check red",
         "resolve fails",
         "render fails",
+        "api pages fail",
         "llms fails",
         "a new stray file",
         "a stray edit",
