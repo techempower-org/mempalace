@@ -21,6 +21,8 @@ body: |
   - Key detection ignores a quote, an encoded character or another pair before
     the value. The key is read whole, whatever its length, and decoded when it
     or its equals sign is encoded.
+  - The value of a secret's key is followed to its end, however long, also in
+    quotes and with blanks in it.
   - A version glued to a value (`.v2`, `.v1.2`) is no longer read as a file
     extension. `Name.v2.pdf` still is a file name.
   - With random text instead of a name before the `=`, or a second `=` in the

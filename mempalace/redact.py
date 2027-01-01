@@ -528,7 +528,12 @@ def _is_encoded(s: str) -> bool:
 
 
 def _shape_spans(
-    s: str, skip_hex: bool, text: Optional[str] = None, at: int = 0, keep_files: bool = True
+    s: str,
+    skip_hex: bool,
+    text: Optional[str] = None,
+    at: int = 0,
+    keep_files: bool = True,
+    secrets: "Optional[_SecretValues]" = None,
 ) -> List[Tuple[int, int]]:
     """The spans of ``s`` the combined shape pass (token, hex, quoted) replaces when run on ``s`` alone.
 
@@ -542,6 +547,8 @@ def _shape_spans(
     so does a credential word in the clause. Without ``keep_files`` no run is one."""
     if text is None:
         text, at = s, 0
+    if secrets is None:
+        secrets = _SecretValues(text)
     combined, kinds = _shape_pass()
     spans = []
     for m in combined.finditer(s):
@@ -552,7 +559,7 @@ def _shape_spans(
         if (
             kind == "token"
             and keep_files
-            and _kept_as_file_name(text, at + m.start(), at + m.end())
+            and _kept_as_file_name(text, at + m.start(), at + m.end(), secrets)
         ):
             continue
         if not (skip_hex and kind == "hex"):
@@ -601,6 +608,8 @@ def _keeps_name(s: str, eq: int) -> bool:
 
 
 def _redact_encoded(text: str, skip_hex: bool = False) -> str:
+    secrets = _SecretValues(text)
+
     def replace(m: re.Match) -> str:
         s = m.group(0)
         cued = _credential_cue_before(text, m.start())
@@ -627,7 +636,9 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
             # A file name is kept only as the one value of a name or an option. After anything else, or with a second
             # "=", it goes with the rest of the run: what stands before it is no name, so it may be a value.
             named = _is_name(_name_of(s, eq).lstrip("-")) and _ENC_EQ.search(s, eq) is None
-            spans = _shape_spans(s, skip_hex, text, m.start(), keep_files=named and not cued)
+            spans = _shape_spans(
+                s, skip_hex, text, m.start(), keep_files=named and not cued, secrets=secrets
+            )
             if spans:
                 start = eq if _keeps_name(s, eq) else 0
                 if spans != [(start, len(s))]:
@@ -797,46 +808,80 @@ def _credential_in_clause(text: str, start: int, end: int) -> bool:
     )
 
 
-# A key of the "key=value" a run stands in, and what its value may hold between the "=" and the run: anything without a
-# blank ("PGPASSWORD=src/<run>", "...=pre%2F<run>", "...=x&b=<run>"), or anything inside a quote that is still open.
-# Then the words that make such a key a secret's. They count anywhere in the key ("PGPASSWORD", "clientsecret"); the
-# short ones only where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=")
-# costs a file name, the safer failure.
-# The key may be percent-encoded, more than once, or hold a JSON escape, and its "=" may be "%3D"; it is judged decoded.
-# It is read whole up to _KEY_MAX characters before the run; one that is longer still counts as a secret's.
-_ASSIGNED_KEY = re.compile(
-    r"(?:(?<![A-Za-z0-9_.%-])|(?<=%3[Dd]))"
-    r"(?P<key>(?:[A-Za-z0-9_.%-]|\\+(?:u00|x)[0-9A-Fa-f]{2})+?)(?:=|%(?:25)*3[Dd])"
+# A key and its "=". Either may be percent-encoded, more than once, and the key may hold a JSON escape; it is judged
+# decoded. The words that make a key a secret's count anywhere in it ("PGPASSWORD", "clientsecret"); the short ones only
+# where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=") costs a file name,
+# the safer failure.
+_KEY_AND_EQ = re.compile(
+    r"(?P<key>(?:(?!%(?:25)*3[Dd])[A-Za-z0-9_.%-]|(?<!\\)\\+(?:u00|x)[0-9A-Fa-f]{2})+)"
+    r"(?P<eq>=|%(?:25)*3[Dd])?"
 )
-_KEY_TAIL_REVERSED = re.compile(r"[A-Za-z0-9_.%\\-]*")
-_KEY_MAX = 1024
 _KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|\\+(?:u00|x)([0-9A-Fa-f]{2})")
-_SAME_VALUE = re.compile(r"""\S*|'[^'\n]*|"[^"\n]*""")
+_BLANK = re.compile(r"\s|\Z")
+# an opening quote, as it is, escaped in JSON, or with a prefix (b"...", $'...')
+_QUOTE_OPEN = re.compile(r"""(?:\$|[bBfFrRuU]{1,2})?(?P<esc>\\*)(?P<quote>\"{3}|'{3}|["'`])""")
 _VALUE_KEY_SECRET = re.compile(
     r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
     r"|(?:pw|otp|sid|sig|code|(?<![a-z])pin)(?![a-z]))"
 )
 
 
-def _secret_key_before(text: str, start: int) -> bool:
-    """Any such key whose value reaches the run, not only the nearest: a value can hold an "=" of its own."""
-    window, limit = max(0, start - 160), max(0, start - _KEY_MAX)
-    first = window - _KEY_TAIL_REVERSED.match(text[limit:window][::-1]).end()
-    cut = 0 < first == limit
-    before = text[first:start]
-    for m in _ASSIGNED_KEY.finditer(before):
-        key = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), m.group("key"))
-        if (cut and m.start() == 0) or _VALUE_KEY_SECRET.search(key):
-            if _SAME_VALUE.fullmatch(before, m.end()):
-                return True
-    return False
+def _quoted_end(text: str, at: int) -> int:
+    """Where the quote that opens at ``at`` ends, or -1 when none opens there. A quote with more backslashes before it
+    than the opening one has is part of the value. Only a triple quote goes on past the line."""
+    m = _QUOTE_OPEN.match(text, at)
+    if m is None:
+        return -1
+    quote = m.group("quote")
+    line_end = "" if len(quote) == 3 else r"|\n"
+    closing = re.compile(rf"(?<!\\)(\\*){quote}{line_end}")
+    for e in closing.finditer(text, m.end()):
+        if len(e.group(1) or "") <= len(m.group("esc")):
+            return e.start()
+    return len(text)
+
+
+class _SecretValues:
+    """How far the value of each secret's key in a text reaches: to the next blank ("PGPASSWORD=src/<run>",
+    "...=x&b=<run>"), or, when it opens with a quote, to that quote's end if that is further.
+
+    One pass over the whole text, made when it is first asked for. A look back from each run would need a limit, and a
+    longer key or value would then pass as an ordinary one."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._starts: Optional[List[int]] = None
+        # for each start, the furthest end of any value that starts there or earlier
+        self._reach: List[int] = []
+
+    def _read(self) -> List[int]:
+        text, starts, blank, furthest = self._text, [], -1, -1
+        for m in _KEY_AND_EQ.finditer(text):
+            if m.group("eq") is None:
+                continue
+            key = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), m.group("key"))
+            if not _VALUE_KEY_SECRET.search(key):
+                continue
+            at = m.end()
+            if blank < at:
+                blank = _BLANK.search(text, at).start()
+            furthest = max(furthest, blank, _quoted_end(text, at))
+            starts.append(at)
+            self._reach.append(furthest)
+        return starts
+
+    def holds(self, start: int) -> bool:
+        if self._starts is None:
+            self._starts = self._read()
+        i = bisect.bisect_right(self._starts, start)
+        return i > 0 and start <= self._reach[i - 1]
 
 
 def _credential_cue_before(text: str, start: int) -> bool:
     return _CREDENTIAL_CUE_BEFORE.search(text, max(0, start - 40), start) is not None
 
 
-def _kept_as_file_name(text: str, start: int, end: int) -> bool:
+def _kept_as_file_name(text: str, start: int, end: int, secrets: _SecretValues) -> bool:
     """The whole rule for leaving a token-kind run in clear as a file name. The encoded pass and the shape pass
     both ask it: if the first kept a run that the second then took, text glued before the run would stay."""
     return (
@@ -844,7 +889,7 @@ def _kept_as_file_name(text: str, start: int, end: int) -> bool:
         and _file_context(text, start, end)
         and not _credential_cue_before(text, start)
         and not _credential_in_clause(text, start, end)
-        and not _secret_key_before(text, start)
+        and not secrets.holds(start)
     )
 
 
@@ -852,6 +897,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     if not _SHAPE_HINT.search(text):
         return text
     text = _redact_encoded(text, skip_hex)
+    secrets = _SecretValues(text)
     combined, kinds = _shape_pass()
 
     def replace(m: re.Match) -> str:
@@ -864,7 +910,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
             return m.group(0)
         if kind == "hex" and _digest_key_before(text, m.start()):
             return m.group(0)
-        if kind == "token" and _kept_as_file_name(text, m.start(), m.end()):
+        if kind == "token" and _kept_as_file_name(text, m.start(), m.end(), secrets):
             return m.group(0)
         return _placeholder(kind, m.group(0))
 
