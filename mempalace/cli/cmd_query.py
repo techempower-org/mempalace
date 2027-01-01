@@ -3287,8 +3287,12 @@ def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
     exits 2 with nothing printed on stdout, so a partial listing is never shown as the whole one; that is also why
     every page is held in memory until the last one has come (O(sources)). A ``next_after`` already followed once
     stops the loop with exit 2: #506's keyset cursor only moves forward, so a repeat, at once or after a cycle, is
-    a daemon fault. ``pages`` counts the calls it took. The merged listing is ordered as the local --limit 0
-    orders it: wings by name, each wing's sources by drawer count, most first (pages come in source_file order).
+    a daemon fault. Every reply is checked before it is merged (``_mined_reply_problem``): an empty reply, an error
+    payload, a reply without the listing, or, once paging has started, one without a page block carrying
+    ``next_after`` exits 2 as well; only a valid first reply without a page block is read as a daemon that did not
+    page, whose one answer is the whole listing. ``pages`` counts the calls it took. The merged listing is ordered
+    as the local --limit 0 orders it: wings by name, each wing's sources by drawer count, most first (pages come in
+    source_file order).
     """
     by_wing: dict = {}
     wing_filter = wing
@@ -3315,6 +3319,13 @@ def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
                 )
             _mined_pages_fail(msg, want_json=want_json, source="daemon")
         pages += 1
+        problem = _mined_reply_problem(data, first=pages == 1)
+        if problem:
+            _mined_pages_fail(
+                f"{problem} (page {pages}; nothing is printed from the {pages - 1} page(s) before it)",
+                want_json=want_json,
+                source="daemon",
+            )
         if pages == 1:
             wing_filter = data.get("wing_filter", wing)
         for name, block in (data.get("sources_by_wing") or {}).items():
@@ -3329,8 +3340,8 @@ def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
                 "total_drawers", sum(s.get("drawer_count", 0) for s in sources)
             )
         page = data.get("page")
-        if not isinstance(page, dict):
-            break  # a daemon that did not page answered the whole listing at once
+        if page is None:
+            break  # only a first reply gets here: a daemon that did not page answered the whole listing at once
         next_after = page.get("next_after")
         if next_after is None:
             break
@@ -3360,6 +3371,33 @@ def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
         "total_sources": sum(slot["total_sources"] for slot in by_wing.values()),
         "pages": pages,
     }
+
+
+def _mined_reply_problem(data, *, first: bool):
+    """Why one ``mempalace_mined`` reply under --limit 0 cannot be merged, or None when it can.
+
+    ``_call_daemon_tool`` returns ``{}`` when the daemon's content was empty, and a tool that failed answers
+    ``{"error": ...}``; neither is a listing, and after a valid page neither is the end of one. A reply without a
+    page block is a whole listing only from a daemon that did not page, so only as the first reply.
+    """
+    if not isinstance(data, dict):
+        return f"the daemon's mempalace_mined reply was not an object ({type(data).__name__})"
+    if not data:
+        return "the daemon's mempalace_mined reply was empty"
+    if "error" in data:
+        return f"the daemon's mempalace_mined reply was an error: {data['error']}"
+    if not isinstance(data.get("sources_by_wing"), dict):
+        return "the daemon's mempalace_mined reply has no sources_by_wing listing"
+    page = data.get("page")
+    if page is None:
+        return (
+            None
+            if first
+            else "the daemon's mempalace_mined reply has no page block after paging had started"
+        )
+    if not isinstance(page, dict) or "next_after" not in page:
+        return "the daemon's mempalace_mined reply has a page block without next_after"
+    return None
 
 
 def _mined_pages_fail(msg: str, *, want_json: bool, source: str):
