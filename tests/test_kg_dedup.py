@@ -170,6 +170,25 @@ def test_parallel_edges_the_kept_vertex_already_had_stay(kg, db):
 
 
 @pgmark
+def test_an_edge_that_differs_only_in_its_properties_is_moved_not_dropped(kg, db):
+    """Same label and same ends, another count: not the edge the kept vertex has, so both must stay."""
+    from mempalace.kg_dedup import dedup_drawers
+
+    _cypher(db, "CREATE (:Entity {name: 'x'})")
+    _cypher(db, "CREATE (:Drawer {id: 'a'})-[:MENTIONS {count: 1}]->(:Entity {name: 'y'})")
+    for count in (1, 2):
+        _cypher(
+            db,
+            f"CREATE (:Drawer {{id: 'a'}})-[:MENTIONS {{count: {count}}}]->(:Entity {{name: 'tmp'}})",
+        )
+    x = f'(SELECT id FROM "{G}"."Entity" WHERE properties::text LIKE \'%"x"%\')'
+    db.execute(f'UPDATE "{G}"."MENTIONS" SET end_id = {x}')
+    out = dedup_drawers(POSTGRES_DSN, apply=True)
+    assert (out["edges_moved"], out["edges_dropped"]) == (1, 1)
+    assert _edges(db) == [("MENTIONS", "a", "x", "1"), ("MENTIONS", "a", "x", "2")]
+
+
+@pgmark
 def test_copies_with_different_properties_are_left_alone_and_named(kg, db):
     from mempalace.kg_dedup import dedup_drawers
 
@@ -323,6 +342,21 @@ def test_no_id_lock_is_taken_once_the_index_is_there(kg, db):
     kg.merge_drawer("d2", commit=False)
     assert db.execute(locks, (pid,)).fetchone()[0] == 0
     kg.commit()
+
+
+@pgmark
+def test_the_index_is_looked_up_once_per_connection_not_per_write(kg, db, monkeypatch):
+    from mempalace.kg_dedup import dedup_drawers
+
+    kg.merge_drawer("d0")  # a fresh graph has no Drawer table to index yet
+    assert dedup_drawers(POSTGRES_DSN, apply=True)["index"] == "built"
+    kg.merge_drawer("d1")  # this look finds the index
+
+    def _no_statement(_fn):
+        raise AssertionError("lock_drawer_id used the connection again")
+
+    monkeypatch.setattr(kg, "_with_conn_retry", _no_statement)
+    kg.lock_drawer_id("d2")
 
 
 def test_every_writer_of_a_drawer_vertex_takes_the_id_lock():
