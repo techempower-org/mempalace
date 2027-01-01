@@ -489,15 +489,42 @@ def test_names_that_stand_alone_are_kept_after_a_secrets_value(text):
 @pytest.mark.parametrize(
     "text",
     [
-        "the clientsecret has gone, see --config={}.pdf",
-        "--config={}.pdf clientsecret=3",
+        "the release has gone, see --config={}.pdf",
+        "--config={}.pdf artifact=3",
         "artifact='3' config={}.pdf",
-        "a secret plan; --config={}.pdf",
+        "a good plan; --config={}.pdf",
         "https://h/p?q=1&f={}.pdf",
     ],
 )
-def test_a_name_after_an_equals_sign_is_kept_while_no_secret_has_a_value(text):
+def test_a_name_after_an_equals_sign_is_kept_while_no_secret_is_named(text):
     assert PW in redact(text.format(PW))
+
+
+@pytest.mark.parametrize("name", ["--config={}.pdf", "config={}/notes", "--config%3D{}.pdf"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PGPASSWORD is {}",
+        "the clientsecret we use is {}",
+        "here is the new PGPASSWORD.\n{}",
+        "PG%50ASSWORD is {}",
+        "PGPASS\\u0057ORD is {}",
+        # the name first
+        "{} is the PGPASSWORD",
+        "{}\nThat is our clientsecret.",
+        "{} clientsecret=3",
+        # a plain word, out of reach of the clause rule
+        "the password is below; " + "word " * 40 + "\n{}",
+        "{}\n" + "word " * 40 + "is the password",
+    ],
+)
+def test_a_name_after_an_equals_sign_is_taken_where_a_secret_is_only_named(text, name):
+    assert PW not in redact(text.format(name.format(PW)))
+
+
+def test_naming_a_secret_costs_only_names_after_an_equals_sign():
+    for name in ("{}.pdf", "src/{}", "out={}", "config=src/{}"):
+        assert PW in redact(f"PGPASSWORD is set.\n{name.format(PW)}")
 
 
 def test_a_name_taken_in_one_place_is_taken_in_every_place():
