@@ -102,3 +102,32 @@ def test_text_no_later_rule_touches_is_unchanged(_config):
     _write(_config, [_value(8)])
     out = R.redact("your verification code 482113" + v)
     assert out.endswith(v) and GONE not in out
+
+
+def _write_context_only(cfg, value):
+    """``value`` as a context-only entry ("c <hash>"): taken only after a credential cue, or anywhere in a value
+    under a credential-named metadata key."""
+    (cfg / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    kp, lp = cfg / R.VAULT_HASH_KEY_FILE, cfg / R.VAULT_HASHES_FILE
+    kp.write_text(KEY.hex() + "\n")
+    lp.write_text(R.VAULT_HASHES_HEADER + "\n" + "c " + R.vault_hash(KEY, value) + "\n")
+    os.chmod(kp, 0o600)
+    os.chmod(lp, 0o600)
+    R._cache["key"] = None
+
+
+def test_a_context_only_value_cut_free_under_a_credential_key_is_redacted(_config):
+    """The second run keeps the call's credential context: under "password" a context-only value is taken
+    anywhere, also once the code rule has cut it free."""
+    v = _value(8)
+    _write_context_only(_config, v)
+    (meta,) = R.redact_metadatas([{"password": "sign-in code 482113" + v}])
+    assert v not in meta["password"]
+    assert R.redact("sign-in code 482113" + v, cued=True).endswith(GONE)
+
+
+def test_a_context_only_value_cut_free_in_prose_is_left(_config):
+    """Control: in plain text, with no credential cue before it, the same context-only value stays."""
+    v = _value(8)
+    _write_context_only(_config, v)
+    assert R.redact("sign-in code 482113" + v).endswith(v)

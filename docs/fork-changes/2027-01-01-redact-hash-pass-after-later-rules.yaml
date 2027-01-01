@@ -20,7 +20,9 @@ body: |
 
   Tests: `tests/test_redact_vault_hash_fixed_point.py` (five code and PIN
   shapes at two lengths: the value is redacted, the result is a fixed
-  point, a backend write's documents hold no value; a `skip_vault_hash`
-  control and an unlisted control) and a case in
+  point, a backend write's documents hold no value; a context-only entry
+  under a credential-named metadata key is still taken on the second run,
+  and left in prose with no cue; a `skip_vault_hash` control and an
+  unlisted control) and a case in
   `tests/test_mine_redaction_postgres.py`: the convos mine as the
   daemon's child runs it stores the value in no table.
