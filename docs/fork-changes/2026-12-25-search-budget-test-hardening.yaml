@@ -1,0 +1,19 @@
+seq: 274
+id: search-budget-test-hardening
+date: '2026-12-25'
+bucket: Fixed
+commit: 384542c
+area: CLI
+summary: search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter
+body: |
+  The `search --budget-ms` help now says the budget is per hybrid request, not a
+  deadline for the whole command: `--mode auto` spends time on the fast route
+  first and the deeper re-fetch gets its own budget (row ac64d158). The test's
+  stand-in daemon records every request, GETs on any route included, so "exits 2
+  before any request" means any, and closes its socket (row b11b2569). The repo
+  root comes from the test file's own path and cli.__file__ must lie under it, so
+  an installed mempalace can never stand in (row e388a509).
+tests: test_cli_search_budget.py (help text; a stray GET is recorded; socket closed; an installed copy is refused)
+files:
+- mempalace/cli/parser.py
+- tests/test_cli_search_budget.py

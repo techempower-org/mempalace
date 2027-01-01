@@ -474,6 +474,8 @@ def _looks_encoded(s: str) -> bool:
         return True
     if "/" not in s:
         return False
+    if _is_slash_names(s):
+        return False
     if upper * 100 < 15 * n or lower * 100 < 15 * n:
         return False
     return _class_changes(s) * 4 >= n
@@ -514,11 +516,18 @@ def _assignment_end(s: str) -> int:
     return m.end() if m else -1
 
 
+def _is_slash_names(s: str) -> bool:
+    """Slash-joined names ("CronCreate/CronDelete/CronList", row d703f066): every piece a word or camelCase
+    name. Not encoded, unless a credential word comes right before it (see :func:`_redact_encoded`)."""
+    pieces = s.split("/")
+    return len(pieces) >= 2 and all(len(p) >= 3 and _NAME_PART.fullmatch(p) for p in pieces)
+
+
 def _is_encoded(s: str) -> bool:
     return len(s) >= 20 and len(set(s)) >= _SHAPE_MIN_DISTINCT and _looks_encoded(s)
 
 
-def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
+def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, int]]:
     """The spans of ``s`` the combined shape pass (token, hex, quoted) replaces when run on ``s`` alone.
 
     An approximation of what that pass does in the surrounding text, not a simulation of it: without its
@@ -532,6 +541,8 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
         if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+        if kind == "token" and not cued and _is_file_name(m.group(0)) and _file_context(s, m.start(), m.end()):
+            continue
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
     return spans
@@ -580,6 +591,10 @@ def _keeps_name(s: str, eq: int) -> bool:
 def _redact_encoded(text: str, skip_hex: bool = False) -> str:
     def replace(m: re.Match) -> str:
         s = m.group(0)
+        cued = _credential_cue_before(text, m.start())
+        # a slash-joined value right after a credential word is a value, names or not
+        if cued and _is_slash_names(s):
+            return _placeholder("encoded", s)
         # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
         # run's mix, so the value is judged alone first, and only it is replaced; the name stays when
         # it has a name's shape, else it is value bytes too and the whole run goes (xreview r1 of #691).
@@ -597,7 +612,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
         # span: after the name when the left side is a name, else the whole run. A value the later
         # pass takes whole ("line%3D<hex>") is left to it, so its kind stays.
         if eq > 0:
-            spans = _shape_spans(s, skip_hex)
+            spans = _shape_spans(s, skip_hex, cued)
             if spans:
                 start = eq if _keeps_name(s, eq) else 0
                 if spans != [(start, len(s))]:
@@ -664,6 +679,112 @@ def _redact_letters(text: str) -> str:
     return _LETTERS.sub(replace, text)
 
 
+# A hex run under a key that declares a digest ("scripts_sha256": "<64 hex>", sha256=<hex>, "md5": ...) is that digest,
+# no key (row d703f066, 2026-12-30: a refile sample took a voice pipeline's scripts_sha256). A key that also names a
+# secret ("password_sha256", "api_key_digest") does not keep it. A JSON quote may be escaped in a raw JSONL line.
+_DIGEST_KEY_BEFORE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<key>(?:[A-Za-z0-9]+(?:[_.-]+|[ \t]+))*"
+    r"(?i:sha(?:1|224|256|384|512)?|md5|digest|checksum))"
+    r"(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?\Z"
+)
+# a key part naming a secret: a password, token or key word anywhere in the part, or a guessable value whose digest
+# is brute-forced in seconds (a PIN, an account, card or routing number, an SSN, a one-time code) as a whole part
+# or a whole camelCase piece of one, or a part that is a PIN name (_PIN_NAME: "pincode", "PINcode"), so
+# "spinner_sha256", "spinnerPinned_md5" and "pinball_sha256" keep their hex and "vm_pin_md5", "voicemailPin_md5" and
+# "pincode_md5" do not
+_DIGEST_KEY_SECRET = re.compile(r"(?i:pass|pwd|secret|token|key|cred|auth)")
+# the pieces of a key part split at camelCase: "voicemailPin" -> "voicemail", "Pin"; "CVVCode" -> "CVV", "Code"
+# the words of a digest key: any run of "_", ".", "-" or blanks between them ("pin__sha256", "password sha256")
+_KEY_WORD_SEP = re.compile(r"[_.\- \t]+")
+_CAMEL_PIECE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_DIGEST_KEY_GUESSABLE = frozenset(
+    ("pin", "acct", "account", "ssn", "card", "cvv", "cvc", "routing", "otp", "totp")
+)
+
+
+def _digest_key_before(text: str, start: int) -> bool:
+    m = _DIGEST_KEY_BEFORE.search(text, max(0, start - 80), start)
+    if m is None or _DIGEST_KEY_SECRET.search(m.group("key")):
+        return False
+    parts = _KEY_WORD_SEP.split(m.group("key"))
+    if any(_PIN_NAME.search(part) for part in parts):
+        return False
+    return not any(
+        piece.lower() in _DIGEST_KEY_GUESSABLE
+        for part in parts
+        for piece in _CAMEL_PIECE.findall(part)
+    )
+
+
+_CAMEL_PART = re.compile(r"[a-z][A-Z]")
+# a credential word before a run: "password Crane-...", "login saved: ...", "password is now ...", "api key ...",
+# 'secret "...'; up to two words between, then at most one ":" or "=" and an opening quote
+_CREDENTIAL_CUE_BEFORE = re.compile(
+    r"(?<![A-Za-z])(?i:password|passwd|passphrase|passcode|pass|pwd|pw|login|secret|token|api[ \t_-]?key|key"
+    r"|credentials?|auth)(?:[ \t]+[A-Za-z]+){0,2}[ \t]*[:=]?[ \t]*[\"']?\Z"
+)
+
+
+def _is_file_name(s: str) -> bool:
+    """A token-kind run that is a name joined by "_" or "-" ("LeaseRenewal2026_SignedCopy-v3", the stem of
+    "LeaseRenewal2026_SignedCopy-v3.pdf"): two or more parts, each a word, UPPER or camelCase with digits only at a
+    word's end, at least one of them camelCase, and not mixed at the rate random text is (row d703f066, 2026-12-30). A
+    random token's parts break the word shape ("Ab3x"), so it is still taken, and so is a generated passphrase:
+    plain words joined by "-" or "_" ("Crane-Sudden-Velvet7-Orbit") have no camelCase part. Such a name is kept only
+    in a file or path context (:func:`_file_context`) with no credential word in its clause: on its own in prose
+    ("CompanionApp2026_Release is out") it is taken, the cost of not keeping a credential written the same way."""
+    parts = _NAME_SEP.split(s)
+    return (
+        len(parts) >= 2
+        and all(len(p) >= 2 for p in parts)
+        and any(_CAMEL_PART.search(p) for p in parts)
+        and _is_name(s)
+    )
+
+
+# An extension after the run: dotted pieces ending in a letter-led one (".pdf", ".1.16_V20_zipaligned.apk"). A dot and
+# digits alone (".02") are not one: a version or a counter glued to a value is not a file name.
+_FILE_EXT_AFTER = re.compile(r"(?:\.[A-Za-z0-9_-]{1,64}){0,8}?\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9_-])")
+_FILE_EXT_END = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}\Z")
+# A key whose value names a file, a path or a line ("line=...", "out=...", "path=..."); any other key=value is not a
+# file context ("code=...").
+_FILE_KEY_BEFORE = re.compile(
+    r"(?<![A-Za-z0-9_])(?i:path|file|filename|fname|name|doc|document|line|out|output|in|input|src|dst|dest|dir|log)=\Z"
+)
+# A credential word in the same clause as a run (up to 120 characters before or 60 after it, with no newline, ";"
+# or "|" between): such a run is never kept as a file name, wherever the word stands. The cue words, plus the wifi
+# ones. A file name in such a clause is taken: over-redaction, the safer failure.
+_CLAUSE_CREDENTIAL_WORD = (
+    r"(?<![A-Za-z])(?i:password|passwd|passphrase|passcode|pass|pwd|pw|login|secret|token|api[ \t_-]?key|key"
+    r"|credentials?|auth|wi-?fi|psk|ssid)s?(?![A-Za-z])"
+)
+_CLAUSE_CREDENTIAL_BEFORE = re.compile(_CLAUSE_CREDENTIAL_WORD + r"[^\n;|]*\Z")
+_CLAUSE_CREDENTIAL_AFTER = re.compile(r"[^\n;|]*?" + _CLAUSE_CREDENTIAL_WORD)
+
+
+def _file_context(text: str, start: int, end: int) -> bool:
+    """A run is part of a file name or a path: it ends in an extension ("...-v3.pdf"), an extension follows it, a
+    "/" or "\\" stands right before or right after it, or it is the value of a key that names a file or a line
+    ("line=..."). Outside such a context a joined run goes through the shape rules like any other token
+    ("SunsetBeach2024_Guest" in prose is taken)."""
+    if _FILE_EXT_END.search(text, start, end) or _FILE_EXT_AFTER.match(text, end):
+        return True
+    if start > 0 and text[start - 1] == "=":
+        return _FILE_KEY_BEFORE.search(text, max(0, start - 12), start) is not None
+    return (start > 0 and text[start - 1] in "/\\") or (end < len(text) and text[end] in "/\\")
+
+
+def _credential_in_clause(text: str, start: int, end: int) -> bool:
+    return (
+        _CLAUSE_CREDENTIAL_BEFORE.search(text, max(0, start - 120), start) is not None
+        or _CLAUSE_CREDENTIAL_AFTER.match(text, end, min(len(text), end + 60)) is not None
+    )
+
+
+def _credential_cue_before(text: str, start: int) -> bool:
+    return _CREDENTIAL_CUE_BEFORE.search(text, max(0, start - 40), start) is not None
+
+
 def _redact_shapes(text: str, skip_hex: bool = False) -> str:
     if not _SHAPE_HINT.search(text):
         return text
@@ -677,6 +798,16 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
             return m.group(0)
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if skip_hex and kind == "hex":
+            return m.group(0)
+        if kind == "hex" and _digest_key_before(text, m.start()):
+            return m.group(0)
+        if (
+            kind == "token"
+            and _is_file_name(m.group(0))
+            and _file_context(text, m.start(), m.end())
+            and not _credential_cue_before(text, m.start())
+            and not _credential_in_clause(text, m.start(), m.end())
+        ):
             return m.group(0)
         return _placeholder(kind, m.group(0))
 
@@ -717,7 +848,8 @@ def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]], Tuple[Any, ...]
     )
 
 
-def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
+def _pattern_passes() -> Tuple[Any, List[Pass]]:
+    """(the config, its built-in and configured pattern passes): everything ``_load`` compiles without the vault."""
     from .config import MempalaceConfig
 
     config = MempalaceConfig()
@@ -726,8 +858,13 @@ def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
     raw = config._file_config.get("secret_patterns", [])
     if not isinstance(raw, list) or not all(isinstance(p, str) and p for p in raw):
         raise SecretPatternsUnavailable("secret_patterns must be a list of non-empty strings")
+    return config, _compile(tuple(raw))
+
+
+def _load(refetch: bool = False) -> List[Tuple[str, re.Pattern]]:
+    config, passes = _pattern_passes()
     return (
-        _compile(tuple(raw))
+        passes
         + _vault_passes(config._file_config.get("secret_vault_items", []), refetch=refetch)
         + _hash_passes(config._file_config.get("secret_vault_hashes", False))
     )
@@ -1277,13 +1414,11 @@ def _vault_fetch(item_id: str) -> str:
     return value
 
 
-def _needle_pattern(value: str) -> str:
+def _spellings(value: str) -> set:
     """The spellings of ``value`` a drawer commonly holds: as is, its whitespace-trimmed core, and
     the JSON-escaped forms (once, as in a JSON string; twice, as in a raw JSONL line holding JSON),
     each with ASCII escapes and with UTF-8 kept. Other equivalent JSON escapes (a letter written as
-    ``\\u0061``) are not generated; no JSON writer in the mining path emits them.
-    Word boundaries apply only at an alphanumeric edge, and a raw JSONL escape (``\\n`` etc.) right
-    before the value counts as a boundary, as in the shape rules."""
+    ``\\u0061``) are not generated; no JSON writer in the mining path emits them."""
     import json as _json
 
     spellings = {value, value.strip()}
@@ -1293,8 +1428,14 @@ def _needle_pattern(value: str) -> str:
             spellings.add(once)
             for ascii_twice in (True, False):
                 spellings.add(_json.dumps(once, ensure_ascii=ascii_twice)[1:-1])
+    return spellings
+
+
+def _needle_pattern(value: str) -> str:
+    """A pattern for the ``_spellings`` of ``value``. Word boundaries apply only at an alphanumeric edge, and a raw
+    JSONL escape (``\\n`` etc.) right before the value counts as a boundary, as in the shape rules."""
     alts = []
-    for v in sorted((v for v in spellings if len(v.strip()) >= 6), key=len, reverse=True):
+    for v in sorted((v for v in _spellings(value) if len(v.strip()) >= 6), key=len, reverse=True):
         head = r"(?:(?<![A-Za-z0-9%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))" if v[0].isalnum() else ""
         tail = r"(?![A-Za-z0-9])" if v[-1].isalnum() else ""
         alts.append(f"{head}{re.escape(v)}{tail}")
@@ -1954,7 +2095,20 @@ def redact(
     value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the whole text credential context for
     the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
     credential-named metadata key (``_credential_key``)."""
-    passes = patterns()
+    return _redact_with(patterns(), text, skip_hex, skip_shapes, skip_bytes, skip_vault_hash, cued)
+
+
+def _redact_with(
+    passes: List[Pass],
+    text: str,
+    skip_hex: bool = False,
+    skip_shapes: bool = False,
+    skip_bytes: bool = False,
+    skip_vault_hash: bool = False,
+    cued: bool = False,
+) -> str:
+    """:func:`redact` with the given pattern passes, for a caller that must not cause ``patterns()``'s vault
+    fetches; every other rule runs the same."""
     if not text:
         return text
     # Before anything else: a placeholder can break the JSON (one for a byte array or a bare number has no quotes), and
@@ -2627,7 +2781,19 @@ _PIN_PAIR_REACH = 200
 # is kept only where _pin_word_start agrees: "\\\\u201cPIN" and "a\\\\nPIN" are a literal backslash and a word
 _PIN_LEFT = r"(?:(?<![A-Za-z_])|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
 _PIN_END = r"(?![A-Za-z_])"
-_PIN_WORD = r"(?:(?:PIN|Pin)(?:[ \t]*#|[ \t]+(?i:number|code|no\.?))?|(?i:pin[ \t]+(?:number|code)|passcode))"
+# "Pin" before an article or an object pronoun is the verb ("Pin the fix to release 4.21.3", "Pin it", row d703f066):
+# no cue, unless a run of 4-8 digits follows within _PIN_PAIR_REACH characters on its line ("Enter the Pin the bank
+# sent: 4821"). Possessives, "to" and "that" are left out: a notice writes "Enter your Pin to access voicemail" and
+# "Use the Pin that we sent you". "PIN" in capitals is always one
+_PIN_SUFFIX = r"[ \t]*#|[ \t]+(?i:number|code|no\.?)"
+_PIN_VERB_NEXT = (
+    r"[ \t]+(?:the|a|an|it|these|those|them|down|each|every|all|both)(?![A-Za-z_])"
+    r"(?![^\n]{0,200}?(?<![0-9.])[0-9](?:[ \t,-]{0,2}[0-9]){3,7}(?![0-9]))"
+)
+_PIN_WORD = (
+    r"(?:PIN(?:" + _PIN_SUFFIX + r")?|Pin(?:" + _PIN_SUFFIX + r"|(?!" + _PIN_VERB_NEXT + r"))"
+    r"|(?i:pin[ \t]+(?:number|code)|passcode))"
+)
 # between the words of the account reverse form: spaces, real line breaks, or escaped ones
 _PIN_WS = r"(?:[ \t\r\n]|\\[nrt]){1,8}"
 # horizontal spaces: ASCII, no-break, ogham, en to hair, narrow no-break, math, ideographic (CodeRabbit on
@@ -2696,6 +2862,16 @@ _PIN_ESCAPE = r"\\u[0-9A-Fa-f]{4}"
 _PIN_HELD = re.compile(_PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
 _PIN_HELD_SCAN = re.compile(r"(?P<pairs>(?:\\\\)+)|" + _PIN_PLACEHOLDER.pattern + "|" + _PIN_ESCAPE)
 _PIN_CUE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END)
+# a PIN word and what may stand between it and its value: "PIN 4821", "PIN: 4821", "PIN is 4821", "PIN # 4821"
+_PIN_VALUE_PREFIX = (
+    _PIN_LEFT
+    + _PIN_WORD
+    + _PIN_END
+    + r"(?:[ \t\u00a0]+(?i:is|was|now|to|changed|set|reset)){0,3}(?:[ \t\u00a0]*(?:[:#=,;(]|->|-))?[ \t\u00a0]*[\"']?"
+)
+_PIN_VALUE_BEFORE = re.compile(_PIN_VALUE_PREFIX + r"\Z")
+# a later digit group of the same value ("PIN 48 21 seconds", "PIN 48:21 s")
+_PIN_VALUE_CONTINUES = re.compile(_PIN_VALUE_PREFIX + r"(?:[0-9]{1,8}[ \t\u00a0:.,-]{1,2}){1,3}\Z")
 # an account label up to its number's first digit: "Account number: ", "Acct. No. ", "(Customer No.) ",
 # "Client ID " (a customer or client number is the account number on a notice, xreview r5 on #811)
 _ACCOUNT_LABEL = re.compile(
@@ -2985,7 +3161,131 @@ def _pin_identifiers(text: str, at: "List[int] | None" = None) -> List[Tuple[int
         while out and out[-1][1] > start:
             start = min(start, out.pop()[0])
         out.append((start, m.end()))
-    return out
+    extra: List[Tuple[int, int]] = []
+    for pattern, keep in _PIN_ID_SHAPES:
+        decoded = _pin_decoded_in_order(at) if at else None
+        for m in pattern.finditer(plain):
+            if keep(plain, m) and not (decoded and decoded(*m.span())):
+                extra.append(m.span())
+    if not extra:
+        return out
+    merged: List[Tuple[int, int]] = []
+    for start, end in sorted(out + extra):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+# More identifiers and measures whose digits are never a PIN (row d703f066, 2026-12-30: a refile sample of drawers
+# the PIN pass had changed was mostly ids beside a PIN word: "PIN check done ... ask 76ab5f073bb2", "flow d703f066",
+# "claude-mythos-5-20261101", "voicemail at 41.37 s", "dev-a 0:12"). Each is a whole token, read on the same view as
+# the hashes above, and one holding a decoded escape is none:
+# - a hex id of 8+ in one case whose digits and letters alternate (2+ digit groups and 2+ letter groups: a flow,
+#   ask or row id, a short sha). A PIN glued into hex text as one block ("4821abcdefab2", "123456abcdef2") has one
+#   letter group or one digit group and is still taken. One holding a run of 4+ digits may hold a PIN glued into it
+#   ("9a4821bc") and is taken too (a kept PIN is the worse failure; an over-matched id is reobtainable from
+#   its transcript), unless an id label stands right before it ("ask 7f3a90214bc2", "commit: 1a2b3c4d5678", "%"
+#   then the id). Bound: a PIN of 3 or fewer digits between hex letters ("4a8b2c1d") stays.
+# - a dashed lower-case name with 2+ parts holding a letter ("claude-mythos-5-20261101", "gpt-6.1-sol"); a date
+#   ("2026-12-30") starts with a digit and is still taken.
+# - a measure: a number with a unit of time ("41.37 s", "250ms", "3 days"; a one-letter unit only after a space).
+# - a clock time or a duration, H:MM or H:MM:SS ("0:12", "14:05:33"); a PIN is never written with a colon inside.
+# - a tmux pane id, "%" and 1-3 digits ("%35"); a URL escape before digits ("%204821") is longer and is no pane id.
+# an id label right before a hex token: the word, then spaces and at most one ":", "#" or "=" between; or "%"
+_PIN_ID_LABEL = re.compile(
+    r"(?:(?<![A-Za-z0-9_])(?i:card|row|ask|flow|id|sha|commit|comment|pid|pane)[ \t]*[:#=]?[ \t]*|%)\Z"
+)
+
+
+def _pin_hex_id(text: str, m: "re.Match[str]") -> bool:
+    # one case: the pattern below takes only all-lower or all-upper hex
+    token = m.group()
+    digit_groups = _DIGIT_GROUP.findall(token)
+    return (
+        len(digit_groups) >= 2
+        and len(_HEX_LETTER_GROUP.findall(token)) >= 2
+        and (
+            max(len(g) for g in digit_groups) < 4
+            or _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
+        )
+    )
+
+
+def _pin_date8(part: str) -> bool:
+    return (
+        len(part) == 8
+        and part[:2] in ("19", "20")
+        and "01" <= part[4:6] <= "12"
+        and "01" <= part[6:] <= "31"
+    )
+
+
+def _pin_dashed_id(text: str, m: "re.Match[str]") -> bool:
+    parts = m.group().split("-")
+    if sum(1 for part in parts if any(c.isalpha() for c in part)) < 2:
+        return False
+    # a run of 4+ digits in a part may be a PIN or an account number ("gv-vm-4821-box", "gv-vm-4821a-box",
+    # "acme-east-482148214-box"): kept only as a YYYYMMDD date or after an id label
+    if any(len(r) >= 4 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)):
+        return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
+    # right after a PIN word, any digit group of 2+ may be the PIN written as a version ("PIN for acme-box-48.21")
+    if _pin_near_before(text, m.start()) and any(
+        len(r) >= 2 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)
+    ):
+        return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
+    return True
+
+
+# a PIN word up to 40 characters before, in the same clause ("Your PIN has been changed to 4821 s", "Your PIN, which
+# is 48:21", "PIN for acme-box-48.21"): what follows reads as the PIN's value, so a measure, clock or version shape
+# there is taken (a kept PIN is the worse failure; an over-matched value is reobtainable from its transcript). A ";",
+# a "|" or a line break ends the clause ("PIN never asked: no person; voicemail at 41.37 s" keeps its measure).
+_PIN_NEAR_BEFORE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END + r"[^\n;|]{0,40}\Z")
+
+
+def _pin_near_before(text: str, start: int) -> bool:
+    return _PIN_NEAR_BEFORE.search(text, max(0, start - 64), start) is not None
+
+
+def _pin_any(text: str, m: "re.Match[str]") -> bool:
+    return True
+
+
+def _pin_not_value(text: str, m: "re.Match[str]") -> bool:
+    """A measure or a clock time, but not the value right after a PIN word ("PIN 4821 s", "PIN: 48:21", "PIN; 4821 s",
+    "PIN -> 4821 min", any padding between), nor a later digit group of that value ("PIN 48 21 seconds")."""
+    j = m.start()
+    while j > 0 and text[j - 1] in " \t\u00a0":
+        j -= 1
+    lo = max(0, j - 60)
+    return (
+        _PIN_VALUE_BEFORE.search(text, lo, m.start()) is None
+        and _PIN_VALUE_CONTINUES.search(text, lo, m.start()) is None
+        and not _pin_near_before(text, m.start())
+    )
+
+
+_PIN_ID_SHAPES = (
+    (re.compile(r"(?<![A-Za-z0-9])(?:[0-9a-f]{8,}|[0-9A-F]{8,})(?![A-Za-z0-9])"), _pin_hex_id),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9_.%-])[a-z][a-z0-9]*(?:-[a-z0-9]+(?:\.[0-9]+)*)+(?![A-Za-z0-9_-])"
+        ),
+        _pin_dashed_id,
+    ),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9.])[0-9]+(?:\.[0-9]+)?"
+            r"(?:[ \t\u00a0]?(?:ms|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?)|[ \t\u00a0][sh])"
+            r"(?![A-Za-z0-9_])"
+        ),
+        _pin_not_value,
+    ),
+    (re.compile(r"(?<![0-9:.])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?![0-9:])"), _pin_not_value),
+    (re.compile(r"(?<![A-Za-z0-9%])%[0-9]{1,3}(?![0-9A-Za-z])"), _pin_any),
+)
 
 
 def _pin_outside(

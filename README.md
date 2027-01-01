@@ -297,12 +297,19 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure | — | [`a555863`](https://github.com/techempower-org/mempalace/commit/a555863) |
+| a failed re-mine on chroma no longer loses a drawer's triage verdict | — | [`48cdbd9`](https://github.com/techempower-org/mempalace/commit/48cdbd9) |
+| search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter | — | [`384542c`](https://github.com/techempower-org/mempalace/commit/384542c) |
 | The postgres source manifest records no row for a path the write boundary rewrites | — | [`734771d`](https://github.com/techempower-org/mempalace/commit/734771d) |
+| the conversation miner's paragraph chunker keeps breaks and indentation as written | — | [`07574b4`](https://github.com/techempower-org/mempalace/commit/07574b4) |
 | A test pins that a diary entry's metadata gets the same redaction as its text on the postgres backend | — | [`8cba5c5`](https://github.com/techempower-org/mempalace/commit/8cba5c5) |
 | a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement | — | [`52697e4`](https://github.com/techempower-org/mempalace/commit/52697e4) |
+| `vault_hashes attribute` names the vault items whose values occur in a file of drawer rows | — | [`f491cbb`](https://github.com/techempower-org/mempalace/commit/f491cbb) |
+| a drawer re-mined with changed text replaces its extracted KG edges instead of adding to them | — | [`276ccd6`](https://github.com/techempower-org/mempalace/commit/276ccd6) |
 | the project miner opens each file relative to a verified root directory fd | — | [`9d8b3c2`](https://github.com/techempower-org/mempalace/commit/9d8b3c2) |
 | the vault hash list is rebuilt within minutes of a vault edit, not on the next 3 h run | — | [`1487fca`](https://github.com/techempower-org/mempalace/commit/1487fca) |
 | The convo miner reads session transcripts compressed to `<session>.jsonl.zst`, under the original `.jsonl` identity | — | [`e2f4c84`](https://github.com/techempower-org/mempalace/commit/e2f4c84) |
+| `mempalace mined-status`: does the palace hold a complete, current mine of each transcript | — | [`854e64f`](https://github.com/techempower-org/mempalace/commit/854e64f) |
 | `mine --workers N` no longer loses text appended to a file while it is being mined | — | [`183a250`](https://github.com/techempower-org/mempalace/commit/183a250) |
 | The convo miner lists user lines that read as standing rules; `mempalace rules --since` prints them | — | [`b0f902e`](https://github.com/techempower-org/mempalace/commit/b0f902e) |
 | adding a drawer's first text again no longer undoes an encoding repair | — | [`b166b95`](https://github.com/techempower-org/mempalace/commit/b166b95) |

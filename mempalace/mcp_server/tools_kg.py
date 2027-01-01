@@ -119,6 +119,14 @@ def tool_kg_add(
             context = sanitize_kg_value(context, "context")
     except ValueError as e:
         return {"success": False, "error": str(e)}
+    source = source_drawer_id or source_file or source_closet
+    if context and context.startswith("drawer:") and source == context:
+        # the mark of the edges extracted from that drawer, which its next re-mine deletes
+        return {
+            "success": False,
+            "error": "source and context are both 'drawer:<id>', which marks extracted facts; "
+            "pass the bare drawer id as source_drawer_id",
+        }
 
     _wal_log(
         "kg_add",
@@ -150,7 +158,7 @@ def tool_kg_add(
                 object,
                 valid_from=valid_from,
                 valid_to=valid_to,
-                source=source_drawer_id or source_file or source_closet,
+                source=source,
                 context=context,
             )
         return kg.add_triple(

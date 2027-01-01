@@ -34,8 +34,14 @@ changes that path.
   (`dropped_noncanonical`).
 - **Re-queued drawers.** A drawer is re-queued when it is re-mined. If its text is unchanged
   (the runner keeps a sha per drawer in the ledger), it is skipped: no call, no spend,
-  `gw:skipped_unchanged`, and its earlier triple count is kept. Changed text is extracted again,
-  and its edges are added to the old ones (spec open question 4). If a re-mine re-queues a row
+  `gw:skipped_unchanged`, and its earlier triple count is kept. That holds only while the drawer still has
+  the edges that text left (the ledger keeps a mark of them): once another runner, the local worker or a blank
+  text has replaced or deleted them, it is extracted again. A record from before the mark was kept is not
+  trusted, so its text is sent once more when it is next re-queued. Changed text is extracted again,
+  and its edges **replace** the ones extracted from the earlier text, whichever worker wrote those: the
+  delete, the new edges and the completion are one transaction. A reply that cannot be read
+  (`gw:parse_failed`; an empty list inside prose is one: `Temporarily unavailable []`), an excluded drawer,
+  one with a blank text included, and a failed write keep the earlier edges. If a re-mine re-queues a row
   while its call is out, the stale result is not written (`claim_lost`) and the new row is
   extracted on its own claim. The skip is scoped to the extractor tag, so a new model or prompt
   extracts again. The ledger's records belong to one database: point a runner at another database
@@ -66,7 +72,11 @@ sharing a queue also cost more than one would:
   another runner; both calls are paid, each
   in its own ledger, and only the new claimer writes (`claim_lost`);
 - the unchanged-text skip is kept per ledger, so a re-queued drawer claimed by a different runner is
-  extracted again;
+  extracted again, although its text is unchanged. So is one claimed by the same runner after its
+  `STATE_DIR` was replaced. The new edges are then treated as those of a changed text (see Re-queued
+  drawers). Where that adds them to the old ones, the graph holds the same fact twice, once per ledger.
+  With the same model and prompt both carry the same `extractor` tag: nothing on an edge says which ledger
+  wrote it, and a rollback of the tag deletes both. One runner per database, with one ledger, avoids it;
 - the kill switch defaults to each runner's own `$STATE_DIR/STOP`: set one shared
   `MEMPALACE_KG_GW_STOP_FILE` for all of them, or stop each.
 

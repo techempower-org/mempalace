@@ -1,0 +1,28 @@
+seq: 275
+id: ci-runs-gateway-live-tests
+date: '2026-12-29'
+bucket: Added
+commit: a555863
+area: Tests
+summary: CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure
+body: |
+  `tests/test_kg_gateway_runner_live.py` proves the runner's claims, its
+  rollback fence and its tagged writes on a real AGE database, but CI never
+  ran it. It is now the first file of the test-postgres job. It has to be
+  first: the tests want a database with no palace tables and no graph, and
+  skip on any other, and the job's other files create both. At the end of
+  the list all five were skipped, the job was as green as before, and
+  `mempalace/kg_gateway_runner.py` stayed at 0% there; first, all five run
+  and that file reaches 58%.
+
+  The job sets `MEMPALACE_REQUIRE_GATEWAY_LIVE=1`, which turns that skip
+  into a failure, so a later reorder cannot switch the tests off unseen.
+  The same holds when the step has no `TEST_POSTGRES_DSN`: required, the
+  five tests fail instead of skipping. An empty `TEST_POSTGRES_DSN` counts
+  as unset, so it never reaches libpq's defaults. Anywhere else they skip
+  as before.
+
+  `docs/kg-gateway-runner.md` says what two ledgers on one database do to
+  the graph: a drawer claimed by the second is extracted again, and where
+  its edges are added to the first one's, each fact is there twice under
+  the same tag.

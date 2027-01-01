@@ -204,7 +204,7 @@ class _FakeCursor:
                 for r in candidates:
                     r.started_at = db.now()
                     r.worker_id = worker_id
-                    rows.append((r.drawer_id, r.wing, r.room))
+                    rows.append((r.drawer_id, r.wing, r.room, r.queued_at))
                 self._results = rows
                 self.rowcount = len(rows)
             return
@@ -221,23 +221,39 @@ class _FakeCursor:
             d = db.drawers.get(drawer_id)
             self._results = [(d.document,)] if d else []
             return
+        # A drawer's edges: no edge table, and _FakeKG's writes
+        if "to_regclass" in s and "pg_index" not in s:
+            self._results = [(False,)]
+            return
+        if s == _FakeKG.WRITE:
+            return
+        # The edge index (ensure_context_index): already there
+        if "FROM pg_index" in s:
+            self._results = [(True, True)]
+            return
         # Mark completed
         if "SET completed_at = NOW()" in s and "triples_extracted" in s:
-            triples_count, drawer_id = params
+            triples_count, error, drawer_id, queued_at = params
             with db.lock:
                 row = db.queue.get(drawer_id)
-                if row:
+                open_ = row and row.completed_at is None and queued_at in (None, row.queued_at)
+                self.rowcount = int(bool(open_))
+                if open_:
                     row.completed_at = db.now()
                     row.triples_extracted = triples_count
-                    row.error = None
+                    row.error = error
             self._results = []
             return
         # Mark error
         if "SET error = %s, started_at = NULL" in s:
-            error_msg, drawer_id = params
+            error_msg, drawer_id, *queued_at = params
             with db.lock:
                 row = db.queue.get(drawer_id)
-                if row and (row.triples_extracted or 0) == 0:
+                if (
+                    row
+                    and row.completed_at is None
+                    and (queued_at or [None])[0] in (None, row.queued_at)
+                ):
                     row.error = error_msg
                     row.started_at = None
             self._results = []
@@ -345,11 +361,15 @@ class _FakePool:
 
 
 class _FakeKG:
+    """Records each write the worker renders; what it hands back is the statement _FakeCursor ignores."""
+
+    WRITE = "SELECT 'edge'"
+
     def __init__(self):
         self.triples: list[dict] = []
         self.closed = False
 
-    async def add_triple(
+    def add_triple_sql(
         self,
         subject,
         predicate,
@@ -381,6 +401,7 @@ class _FakeKG:
                 "context": context,
             }
         )
+        return self.WRITE
 
     def close(self):
         self.closed = True
@@ -1364,7 +1385,7 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
     Probes the sem context boundary directly by counting active sem
     holders at each phase of ``_process_one``. With sem narrowing,
     the sem is released BEFORE the KG write starts — so when we
-    instrument ``add_triple`` and ``_mark_completed_async``, both
+    instrument ``add_triple_sql`` and ``_mark_completed_async``, both
     must observe zero held slots.
 
     Under the old code (sem wrapped the entire body), the KG write
@@ -1384,24 +1405,25 @@ def test_sem_narrowing_releases_llm_slot_before_db_write():
     class _ObservingKG:
         triples: list[dict] = []
 
-        async def add_triple(self, subject, predicate, object_, **kwargs):
+        def add_triple_sql(self, subject, predicate, object_, **kwargs):
             sem = sem_box.get("sem")
             # Semaphore exposes _value (free count). Sem capacity is 1
             # in this test, so held = capacity - free.
             held = 1 - sem._value if sem else -1
             observed_held.append(("kg_write", held))
             self.triples.append({"subject": subject})
+            return _FakeKG.WRITE
 
         def close(self):
             pass
 
     orig_mark = kw._mark_completed_async
 
-    async def observing_mark(conn, drawer_id, triple_count):
+    async def observing_mark(conn, drawer_id, triple_count, queued_at=None, error=None):
         sem = sem_box.get("sem")
         held = 1 - sem._value if sem else -1
         observed_held.append(("mark_completed", held))
-        await orig_mark(conn, drawer_id, triple_count)
+        return await orig_mark(conn, drawer_id, triple_count, queued_at, error)
 
     orig_extract = kw._extract_under_sem
 

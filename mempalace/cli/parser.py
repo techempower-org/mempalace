@@ -1172,6 +1172,9 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
         help=(
             "Latency budget in ms (50..600000) for the daemon's hybrid search "
             "(--mode hybrid, and the hybrid fallback of --mode auto), sent as budget_ms. "
+            "The budget is per hybrid request, not a deadline for the whole command: "
+            "--mode auto spends time on the fast route first, and the deeper re-fetch "
+            "of a page with nothing curated gets its own budget. "
             "Past it, or when the daemon is busy, the daemon answers from BM25 and "
             "marks the result degraded. The other routes do not take a budget."
         ),

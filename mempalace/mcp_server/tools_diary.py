@@ -130,6 +130,11 @@ def tool_diary_write(
                 documents=[embed_text],
                 metadatas=[{**base_metadata, "chunk_index": 0}],
             )
+            # Success only for a row that is there, as the chunked path below checks. The id is enough:
+            # it carries the entry's own digest and a microsecond timestamp.
+            row = _diary_read_back(lambda: col.get(ids=[entry_id], include=["metadatas"]))
+            if entry_id not in _get_result_ids(row):
+                raise _diary_rows_missing(col, "its row does not read back")
             logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic}")
             for _w in warnings:
                 logger.warning("room taxonomy: %s (entry=%s)", _w, entry_id)
@@ -189,11 +194,11 @@ def tool_diary_write(
         col.add(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)
         # Not every backend commits a batch whole: success only for an entry that landed whole,
         # as add_drawer and update_drawer check (xreview r3).
-        missing = _unlanded_rows(col, chunk_ids, chunk_docs)
+        missing = _diary_read_back(lambda: _unlanded_rows(col, chunk_ids, chunk_docs))
         if missing:
-            raise RuntimeError(
-                f"Diary write was acknowledged but {len(missing)} of {len(chunk_ids)} chunk rows "
-                "do not read back as written. The palace index may be stale; run reconnect or repair."
+            raise _diary_rows_missing(
+                col,
+                f"{len(missing)} of {len(chunk_ids)} chunk rows do not read back as written",
             )
         logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic} ({len(chunk_ids)} chunks)")
         for _w in warnings:
@@ -224,8 +229,45 @@ def tool_diary_write(
             "error": f"another mine is in progress: {e}",
             "error_class": LOCK_REFUSAL_ERROR_CLASS,
         }
+    except DiaryReadBackFailed as e:
+        # Acknowledged, so it may well be stored: a caller that writes it again could file it twice.
+        logger.warning("Diary write not confirmed for %s: %s", entry_id, e)
+        return {
+            "success": False,
+            "error": f"{e}; the entry may be stored: look for {entry_id} before writing it again",
+            "error_class": type(e).__name__,
+            "entry_id": entry_id,
+            "warnings": warnings,
+        }
     except Exception as e:
         return {**_embed_failure(e, success=False), "warnings": warnings}
+
+
+class DiaryReadBackFailed(RuntimeError):
+    """The backend acknowledged a diary write and the read-back settles nothing: stored or not is unknown."""
+
+
+def _diary_rows_missing(col, what: str) -> RuntimeError:
+    """The error for an acknowledged diary write whose rows a read did not find. Where reads can lag writes
+    that proves nothing, so it is the uncertain outcome; anywhere else the entry did not land."""
+    if getattr(col, "reads_may_lag_writes", False):
+        return DiaryReadBackFailed(
+            f"Diary write was acknowledged but {what}; this backend can show a new row late"
+        )
+    return RuntimeError(
+        f"Diary write was acknowledged but {what}. "
+        "The palace index may be stale; run reconnect or repair."
+    )
+
+
+def _diary_read_back(read):
+    """``read()``, the check after an acknowledged diary write; its own failure is told apart from a missing row."""
+    try:
+        return read()
+    except Exception as e:
+        raise DiaryReadBackFailed(
+            f"Diary write was acknowledged but could not be read back: {e}"
+        ) from e
 
 
 def _diary_read_response(agent_name: str, entries: list, total: int, wing: str = "") -> dict:

@@ -44,6 +44,43 @@ def snapshot(self) -> dict
 
 ## Functions
 
+### `drawer_edge_params`
+
+```python
+def drawer_edge_params(drawer_id: str) -> tuple
+```
+
+### `delete_drawer_edges`
+
+```python
+async def delete_drawer_edges(cur: Any, drawer_id: str) -> None
+```
+
+Delete the RELATION edges extracted from this drawer's earlier text, in the caller's transaction. AGE makes
+the table with the first edge, so a new graph has none to delete from.
+
+### `drawer_edges_mark`
+
+```python
+async def drawer_edges_mark(cur: Any, drawer_id: str) -> str
+```
+
+A mark of the edges :func:`delete_drawer_edges` would delete now, "" for none. AGE never gives an edge id
+twice, so the mark is the same only while they are the same edges; closing one keeps its id.
+
+### `ensure_context_index`
+
+```python
+async def ensure_context_index(pool: Any) -> bool
+```
+
+Install the index :func:`delete_drawer_edges` finds its rows by; True when it is there. The deletes are right
+without it, but each then reads the whole RELATION table, so a failure is a warning and never stops the worker.
+
+Built CONCURRENTLY: a plain CREATE INDEX blocks every write of an edge until it is done, and queues them behind
+itself while it waits (#556). The start waits for the build, and at most ``_INDEX_LOCK_TIMEOUT`` for each older
+transaction; a build cut off there leaves an invalid index, which the next start drops and builds again.
+
 ### `run_worker`
 
 ```python

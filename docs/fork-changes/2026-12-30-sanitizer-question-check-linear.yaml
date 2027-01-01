@@ -1,0 +1,18 @@
+seq: 278
+id: sanitizer-question-check-linear
+date: '2026-12-30'
+bucket: Fixed
+commit: HEAD
+area: Search
+summary: the query sanitizer is linear on long runs of spaces and of quotes
+body: |
+  The check for a query that ends in a question mark was a pattern with
+  whitespace on both sides of an optional quote. On a long run of spaces
+  after a question mark it was quadratic: 20,000 spaces took about 2 s
+  with the GIL held. It now reads from the end of the text. The answers
+  are the same: a test compares both on every short string. Removing the
+  quotes around a query copied the text once per pair, which was quadratic
+  on a long run of quotes. It now cuts the text once.
+tests: tests/test_query_sanitizer.py
+files:
+- mempalace/query_sanitizer.py
