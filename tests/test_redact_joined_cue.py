@@ -239,6 +239,72 @@ def test_the_same_values_after_an_ordinary_key_keep_the_file_name(lead, mark):
     assert PW in redact(f"artifact={lead}{mark.format(PW)}")
 
 
+def _long_key(word, n, last=True):
+    filler = ("application" * (n // 11 + 1))[: n - len(word)]
+    return filler + word if last else word + filler
+
+
+@pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes"])
+@pytest.mark.parametrize("lead", ["", "--", "?", "&", "run --"])
+@pytest.mark.parametrize("last", [True, False])
+@pytest.mark.parametrize("n", [62, 63, 64, 65, 66, 67, 159, 160, 161, 400, 1023, 1024, 1025, 3000])
+def test_a_key_is_read_whole_whatever_its_length(n, last, lead, mark):
+    key = _long_key("clientsecret", n, last)
+    assert len(key) == n
+    assert PW not in redact(f"{lead}{key}={mark.format(PW)}")
+
+
+@pytest.mark.parametrize("n", [63, 64, 65, 161, 400, 900])
+def test_a_long_ordinary_key_keeps_the_file_name(n):
+    assert PW in redact(f"run --{_long_key('config', n)}={PW}.pdf")
+
+
+# The same key and the same "=", written another way.
+ENCODED_KEYS = [
+    "PGPASSWORD%3D",
+    "PGPASSWORD%3d",
+    "PGPASSWORD%253D",
+    "PGPASSWORD%25253d",
+    "PGPASS%57ORD=",
+    "PGPASS%57ORD%3D",
+    "pgpass%77ord=",
+    "%50%47%50%41%53%53%57%4F%52%44=",
+    "PGPASS%2557ORD=",
+    "PGPASS%252557ORD=",
+    "PGPASS%25252525252557ORD=",
+    "PGPASS\\u0057ORD=",
+    "PGPASS\\x57ORD=",
+    "PGPASS\\\\u0057ORD=",
+    "db%50ass=",
+    "user%5Bdbpassword%5D=",
+    "a%3D1%26PGPASSWORD%3D",
+]
+
+
+@pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes", "src/{}", "pre%2F{}.pdf", "pre%2F{}/notes"])
+@pytest.mark.parametrize("lead", ["", "--", "?", "&", "run --"])
+@pytest.mark.parametrize("key", ENCODED_KEYS)
+def test_a_key_is_read_in_its_encoded_form(key, lead, mark):
+    assert PW not in redact(f"{lead}{key}{mark.format(PW)}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "--config%3D{}.pdf",
+        "--con%66ig={}.pdf",
+        "--con\\u0066ig={}.pdf",
+        "--100%={}.pdf",
+        "open%3Fdoc%3Dsrc%2F{}.pdf",
+        "see a%20b/{}.pdf",
+        "PGUSERTOKENS\\nline={}.pdf",
+        "PGUSERTOKENS\\tout={}.pdf",
+    ],
+)
+def test_an_ordinary_key_in_an_encoded_form_keeps_the_file_name(text):
+    assert PW in redact(text.format(PW))
+
+
 @pytest.mark.parametrize(
     "text",
     [
