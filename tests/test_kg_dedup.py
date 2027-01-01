@@ -359,6 +359,85 @@ def test_the_index_is_looked_up_once_per_connection_not_per_write(kg, db, monkey
     kg.lock_drawer_id("d2")
 
 
+class _DropsOnce:
+    """The connections of one KG instance. The first dies at ``dies_at``: after the lock, or during the MERGE."""
+
+    def __init__(self, psycopg, dies_at):
+        self.error, self.dies_at = psycopg.OperationalError, dies_at
+        self.made = []
+
+    def connect(self, _dsn):
+        conn = _DropsOnceConn(self, last=bool(self.made))
+        self.made.append(conn)
+        return conn
+
+
+class _DropsOnceConn:
+    closed = 0
+
+    def __init__(self, pool, last):
+        self.pool, self.last, self.ran, self.commits = pool, last, [], 0
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        if self.closed:
+            raise self.pool.error("the connection is closed")
+        what = (
+            "lock"
+            if "pg_advisory_xact_lock" in sql
+            else "merge"
+            if "MERGE (d:Drawer" in sql
+            else None
+        )
+        if what == "merge" and self.pool.dies_at == "merge" and not self.last:
+            self.closed = 1
+            raise self.pool.error("server closed the connection unexpectedly")
+        if what:
+            self.ran.append(what)
+        if what == "lock" and self.pool.dies_at == "lock" and not self.last:
+            self.closed = 1
+
+    def fetchone(self):
+        return (False, "")
+
+    def commit(self):
+        self.commits += 1
+
+    def close(self):
+        self.closed = 1
+
+
+@pytest.mark.parametrize("dies_at", ["lock", "merge"])
+@pytest.mark.parametrize("write", ["merge_drawer", "add_mention"])
+def test_a_reconnect_between_the_lock_and_the_merge_takes_the_lock_again(
+    monkeypatch, write, dies_at
+):
+    """The lock belongs to a transaction, so it is gone with the connection. The MERGE must not run without it."""
+    psycopg = pytest.importorskip("psycopg")
+    from mempalace import knowledge_graph_age as kga
+
+    pool = _DropsOnce(psycopg, dies_at)
+    monkeypatch.setattr(psycopg, "connect", pool.connect)
+    kg = kga.KnowledgeGraphAGE.__new__(kga.KnowledgeGraphAGE)
+    kg._dsn, kg._lock = "unused", threading.RLock()
+    kg._connect()
+    if write == "merge_drawer":
+        kg.merge_drawer("d1")
+    else:
+        kg.add_mention("d1", "x")
+    first, second = pool.made
+    assert first.ran == ["lock"] and first.commits == 0
+    assert second.ran == ["lock", "merge"] and second.commits == 1
+
+
 def test_every_writer_of_a_drawer_vertex_takes_the_id_lock():
     """A MERGE or CREATE of a Drawer outside the KG class would skip lock_drawer_id and could duplicate."""
     import re
