@@ -18,7 +18,8 @@
 #
 # The account's own logins are never used, in either mode: no GH_TOKEN or GITHUB_TOKEN from the environment, no gh
 # login, no git credential, no ssh. Fetching needs none. This script never holds the token: render_drift_gh.py, beside
-# it, checks the file and hands the token to the one gh process that needs it. main's own scripts run without it.
+# it, checks the file and hands the token to the one gh process that needs it. main's own scripts run without it, and
+# with an empty home.
 #
 # It works in a clone of its own, which it resets hard on every run: it refuses any other checkout. It fetches first
 # and uses main's literal sha, because against a stale origin/main every newer entry reads as "not an ancestor".
@@ -96,9 +97,10 @@ if [ "$MODE" = pr ]; then
 fi
 
 mkdir -p "$(dirname "$CLONE")"
+# before anything in it is opened: whoever can write it could have put a link there
+helper private "$(dirname "$CLONE")" || die "the work directory is not private"
 exec 9> "$CLONE.lock"
 flock -n 9 || { say "another run holds the lock; nothing done"; trap - EXIT; exit 0; }
-[ "$MODE" = report ] || helper private "$(dirname "$CLONE")" || die "the work directory is not private"
 run=$CLONE.run
 rm -rf "${run:?}"
 mkdir "$run" "$run/home" "$run/no-gh"
@@ -107,6 +109,8 @@ printf '#!/bin/sh\necho "gh: not available here" >&2\nexit 1\n' > "$run/no-gh/gh
 chmod 700 "$run/no-gh/gh"
 # git towards GitHub: none of the account's settings (an insteadOf can lead to ssh), helpers or netrc
 remote_git() { HOME=$run/home XDG_CONFIG_HOME=$run/home GIT_CONFIG_NOSYSTEM=1 git -c credential.helper= "$@"; }
+# main's own code: a gh or git it calls by its full path finds no login either. Not a wall: it is the same account.
+mains() { env -u RENDER_DRIFT_TOKEN_FILE HOME="$run/home" XDG_CONFIG_HOME="$run/home" "$@"; }
 
 # ── the clone, at the real main ──────────────────────────────────────────
 if [ ! -e "$CLONE" ]; then
@@ -128,14 +132,15 @@ if [ -n "${RENDER_DRIFT_BIN:-}" ]; then
     python=$RENDER_DRIFT_BIN/python
 elif [ "$MODE" = report ]; then
     python=python3
-    "$python" -c 'import yaml' || die "python3 has no yaml"
+    mains "$python" -c 'import yaml' || die "python3 has no yaml"
 else
     venv=$CLONE.venv python=$CLONE.venv/bin/python
     want=$(sha256sum < pyproject.toml)
     if [ "$(cat "$venv/render-drift-stamp" 2>/dev/null || true)" != "$want" ]; then
         say "installing the dev extra"
-        uv venv --quiet --clear "$venv"
-        uv pip install --quiet --python "$python" -e ".[dev]"
+        # a python uv fetched would be in that home, which is gone after the run
+        UV_PYTHON_DOWNLOADS=never mains uv venv --quiet --clear "$venv"
+        mains uv pip install --quiet --python "$python" -e ".[dev]"
         printf '%s\n' "$want" > "$venv/render-drift-stamp"
     fi
 fi
@@ -145,7 +150,7 @@ case $python in */*) tools=$run/no-gh:${python%/*}:$PATH ;; *) tools=$run/no-gh:
 
 # ── resolve and render ───────────────────────────────────────────────────
 for step in maintain-fork-changes render-docs render-llms-full render-api-docs; do
-    PATH=$tools "$python" "scripts/$step.py" || die "scripts/$step.py failed at ${main:0:12}"
+    PATH=$tools mains "$python" "scripts/$step.py" || die "scripts/$step.py failed at ${main:0:12}"
 done
 why="the render could not be compared"
 git add -- "${RENDERED[@]}"
@@ -210,7 +215,7 @@ else
     git -c user.useConfigOnly=true commit --quiet -m "$title"
     new=$(git rev-parse HEAD)
     say "strict check of $new"
-    PATH=$tools STRICT_RESOLVED=1 bash scripts/check-docs.sh || die "the strict docs check failed; nothing pushed" "$new"
+    PATH=$tools STRICT_RESOLVED=1 mains bash scripts/check-docs.sh || die "the strict docs check failed; nothing pushed" "$new"
     git show --format=raw "$new" > "$run/commit"
     helper absent "$run/commit" "$run/body" || die "what would be sent did not pass; nothing pushed"
     if [ "$dry" = 1 ]; then

@@ -32,8 +32,13 @@ units=$HOME/.config/systemd/user
 refuse() { echo "not installed: $*" >&2; exit 1; }
 
 [ -e "$HOME/.local/share/palace-daemon/venv/bin/python" ] || refuse "this is not the palace host"
-keep_off=$HOME/.config/mempalace-render/not-on-hosts
-if [ -e "$keep_off" ]; then
+conf=$HOME/.config/mempalace-render
+keep_off=$conf/not-on-hosts
+# a list that is there but cannot be read refuses, also when it, or the directory it is in, is a link to nowhere
+if [ -e "$conf" ] || [ -L "$conf" ]; then
+    [ -d "$conf" ] && [ -x "$conf" ] || refuse "not-on-hosts cannot be read"
+fi
+if [ -e "$keep_off" ] || [ -L "$keep_off" ]; then
     here=$(hostname -s)
     rc=0
     grep -qixF -- "${here:?no host name}" "$keep_off" || rc=$?
