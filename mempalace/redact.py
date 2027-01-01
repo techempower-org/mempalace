@@ -797,13 +797,13 @@ def _credential_in_clause(text: str, start: int, end: int) -> bool:
     )
 
 
-# The key of the "key=value" a run stands in, with what the value holds before the run ("PGPASSWORD=src/<run>"), and the
-# words that make such a key a secret's. They count anywhere in the key ("PGPASSWORD", "clientsecret"); the short ones
-# only where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=") costs a
-# file name, the safer failure.
-_VALUE_KEY_BEFORE = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z0-9_.-]{1,64})=[A-Za-z0-9_./\\-]*\Z"
-)
+# A key of the "key=value" a run stands in, and what its value may hold between the "=" and the run: anything without a
+# blank ("PGPASSWORD=src/<run>", "...=pre%2F<run>", "...=x&b=<run>"), or anything inside a quote that is still open.
+# Then the words that make such a key a secret's. They count anywhere in the key ("PGPASSWORD", "clientsecret"); the
+# short ones only where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=")
+# costs a file name, the safer failure.
+_ASSIGNED_KEY = re.compile(r"(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z0-9_.-]{1,64})=")
+_SAME_VALUE = re.compile(r"""\S*|'[^'\n]*|"[^"\n]*""")
 _VALUE_KEY_SECRET = re.compile(
     r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
     r"|(?:pw|otp|sid|sig|code|(?<![a-z])pin)(?![a-z]))"
@@ -811,8 +811,11 @@ _VALUE_KEY_SECRET = re.compile(
 
 
 def _secret_key_before(text: str, start: int) -> bool:
-    m = _VALUE_KEY_BEFORE.search(text, max(0, start - 160), start)
-    return m is not None and _VALUE_KEY_SECRET.search(m.group("key")) is not None
+    """Any such key whose value reaches the run, not only the nearest: a value can hold an "=" of its own."""
+    return any(
+        _VALUE_KEY_SECRET.search(m.group("key")) and _SAME_VALUE.fullmatch(text, m.end(), start)
+        for m in _ASSIGNED_KEY.finditer(text, max(0, start - 160), start)
+    )
 
 
 def _credential_cue_before(text: str, start: int) -> bool:

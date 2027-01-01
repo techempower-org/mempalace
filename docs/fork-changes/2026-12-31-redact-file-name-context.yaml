@@ -18,6 +18,8 @@ body: |
   - A joined credential value followed by a file extension stayed readable
     when its key held the credential word glued to other letters. Such a value
     is now taken, whatever follows it.
+  - Key detection ignores a quote, an encoded character or another pair before
+    the value.
   - A version glued to a value (`.v2`, `.v1.2`) is no longer read as a file
     extension. `Name.v2.pdf` still is a file name.
   - With random text instead of a name before the `=`, or a second `=` in the
