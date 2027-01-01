@@ -15,7 +15,8 @@ unless the result happens to equal another span of the source; it does not prove
 chunker chose. Coverage (the union of the drawers' possible places covers every character but line breaks) is checked
 on the two fixed sources only. The generated mining properties check every drawer that is filed, and allow a mine
 that files none; they check no coverage. Sources are generated at run time (hypothesis), including a fake AWS-shaped
-key so a placeholder is exercised; nothing real is read.
+key so a placeholder is exercised; nothing real is read. A generated source the redactor changes anywhere but that key
+is never mined (_mined): a value it takes only in context is out of the matcher's reach.
 """
 
 from __future__ import annotations
@@ -52,9 +53,24 @@ _para = st.lists(_line, min_size=1, max_size=12).map("\n".join)
 _doc = st.lists(_para, min_size=1, max_size=12).map("\n\n".join)
 
 
-def _mined(sources):
-    """The sources a mining property files: every draw of ``sources`` as it is."""
-    return sources
+def _plain(text: str) -> bool:
+    """The redactor changes nothing in ``text`` but the planted key."""
+    return redact(text) == text.replace(_KEY, redact(_KEY))
+
+
+def _mined(sources, *, one_text: bool = False):
+    """The sources a mining property files: the draws of ``sources`` in which the redactor takes nothing but the planted
+    key. A word that makes the text beside it a secret (a PIN word before a digit run, drawn at random or from the
+    constants hypothesis reads out of the code under test) gives a value redacted only in context, which _verbatim's
+    placeholder cannot stand for: the check would fail on the redactor's documented rule, not on the miner. So the
+    generator never hands such a source to a mining property. ``one_text``: the draw is one source (a transcript's
+    turns), judged joined, since a PIN word in one turn takes a digit run in the next."""
+
+    def plain(draw) -> bool:
+        texts = [t for item in draw for t in (item if isinstance(item, tuple) else (item,))]
+        return _plain("\n".join(texts)) if one_text else all(_plain(t) for t in texts)
+
+    return sources.filter(plain)
 
 
 # A draw that failed on main, cut to the words that fail it: hypothesis also draws the string constants of the code
@@ -217,6 +233,7 @@ def test_the_pinned_draw_is_taken_in_context():
     """Precondition of the test below: the pinned draw is one the redactor takes beyond the planted key."""
     assert "[redacted code]" in redact(_PIN_DRAW)
     assert "[redacted code]" not in redact(_PLAIN_DRAW)
+    assert not _plain(_PIN_DRAW) and _plain(_PLAIN_DRAW)
 
 
 @settings(
@@ -280,7 +297,7 @@ def test_a_transcript_draw_that_runs_large_is_not_a_failure():
 
 
 @_CONVO_SETTINGS
-@given(_TURNS)
+@given(_mined(_TURNS, one_text=True))
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     tmp = tmp_path_factory.mktemp("convo")
     convos = tmp / "convos"
