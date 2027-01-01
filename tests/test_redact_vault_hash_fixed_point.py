@@ -131,3 +131,43 @@ def test_a_context_only_value_cut_free_in_prose_is_left(_config):
     v = _value(8)
     _write_context_only(_config, v)
     assert R.redact("sign-in code 482113" + v).endswith(v)
+
+
+def _write_strong_and_context_only(cfg, strong, context_only):
+    (cfg / "config.json").write_text(json.dumps({"secret_vault_hashes": True}))
+    kp, lp = cfg / R.VAULT_HASH_KEY_FILE, cfg / R.VAULT_HASHES_FILE
+    kp.write_text(KEY.hex() + "\n")
+    lp.write_text(
+        R.VAULT_HASHES_HEADER
+        + "\n"
+        + R.vault_hash(KEY, strong)
+        + "\nc "
+        + R.vault_hash(KEY, context_only)
+        + "\n"
+    )
+    os.chmod(kp, 0o600)
+    os.chmod(lp, 0o600)
+    R._cache["key"] = None
+
+
+CUE_ACROSS = [
+    "password {s} {c}",
+    "password={s} {c}",
+    "the password is {s} {c}",
+    "token {s} | {c}",
+    "pin {s} {c}",
+    "password {s}\n{c}",
+]
+
+
+@pytest.mark.parametrize("shape", CUE_ACROSS, ids=lambda s: s.replace("\n", "NL"))
+def test_a_cue_across_a_redacted_value_is_read_in_the_same_call(_config, shape):
+    """A cue, a strong listed value, then a context-only one. The hash pass blanks placeholders before it reads
+    a cue, so once the strong value is a placeholder the cue reaches the context-only value: on main that happened
+    only on a second redact(), and the first left the value raw. The hash pass now runs again after its own hits."""
+    strong = _value(10)
+    context_only = _value(12)
+    _write_strong_and_context_only(_config, strong, context_only)
+    once = R.redact(shape.format(s=strong, c=context_only))
+    assert strong not in once and context_only not in once
+    assert R.redact(once) == once
