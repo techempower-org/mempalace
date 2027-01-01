@@ -278,6 +278,10 @@ ENCODED_KEYS = [
     "db%50ass=",
     "user%5Bdbpassword%5D=",
     "a%3D1%26PGPASSWORD%3D",
+    "foo%3DPGPASSWORD=",
+    "foo%253DPGPASSWORD=",
+    "foo%25253dPGPASSWORD=",
+    "foo%253DPGPASSWORD%253D",
 ]
 
 
@@ -303,6 +307,62 @@ def test_a_key_is_read_in_its_encoded_form(key, lead, mark):
 )
 def test_an_ordinary_key_in_an_encoded_form_keeps_the_file_name(text):
     assert PW in redact(text.format(PW))
+
+
+@pytest.mark.parametrize("sep", ["=", "%3D", "%253D", "%25253D"])
+def test_a_secret_key_after_another_pair_takes_the_value(sep):
+    assert PW not in redact(f"foo{sep}clientsecret=x&config={PW}.pdf")
+    assert PW not in redact(f"foo{sep}clientsecret{sep}x&config={PW}.pdf")
+
+
+@pytest.mark.parametrize("name", ["--config={}.pdf", "config={}/notes", "src/{}", "{}.pdf"])
+@pytest.mark.parametrize("n", [1, 50, 70, 79, 80, 81, 82, 600, 40000])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_a_quoted_value_is_a_secrets_to_its_end_however_long(quote, n, name):
+    text = f"run clientsecret={quote}{'a ' * n}{name.format(PW)}{quote} b=1"
+    assert PW not in redact(text)
+    after = f"run clientsecret={quote}{'a ' * n}{quote} {name.format(PW)}"
+    assert PW in redact(after)
+
+
+@pytest.mark.parametrize("name", ["--config={}.pdf", "&config={}/notes", "/{}", "/{}.pdf"])
+@pytest.mark.parametrize("n", [1, 30, 39, 40, 41, 300, 20000])
+def test_an_unquoted_value_is_a_secrets_to_the_next_blank_however_long(n, name):
+    assert PW not in redact(f"run clientsecret={'dir/' * n}{name.format(PW)}")
+
+
+@pytest.mark.parametrize("n", [1, 41, 300])
+def test_a_long_ordinary_value_keeps_the_file_name(n):
+    assert PW in redact(f"run artifact={'dir/' * n}{PW}.pdf")
+    assert PW in redact(f'run artifact="{"a " * n}{PW}.pdf"')
+
+
+QUOTES = [
+    *((f"{p}{q}", q) for p in ("", "$", "b", "rb") for q in ("'", '"')),
+    *((q, q) for q in ("`", '"""', "'''", '\\"', '\\\\\\"')),
+]
+
+
+@pytest.mark.parametrize("n", [1, 90])
+@pytest.mark.parametrize("opening, closing", QUOTES)
+def test_a_value_in_any_quotes_is_a_secrets_to_its_end(opening, closing, n):
+    lead = f"clientsecret={opening}{'a ' * n}"
+    assert PW not in redact(f"{lead}--config={PW}.pdf{closing}")
+    assert PW in redact(f"{lead}{closing} --config={PW}.pdf")
+
+
+@pytest.mark.parametrize("n", [1, 90])
+@pytest.mark.parametrize("inner", ['\\"', '\\" b \\"', "'", "`"])
+def test_a_quote_inside_a_quoted_value_does_not_end_it(inner, n):
+    assert PW not in redact(f'clientsecret="{"a " * n}{inner} --config={PW}.pdf"')
+
+
+def test_a_triple_quoted_value_goes_on_past_the_line():
+    assert PW not in redact(f'clientsecret="""a\nb --config={PW}.pdf"""')
+
+
+def test_a_quoted_value_ends_at_the_line():
+    assert PW in redact(f'clientsecret="{"a " * 90}\n{PW}.pdf"')
 
 
 @pytest.mark.parametrize(
