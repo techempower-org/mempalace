@@ -11,7 +11,7 @@ it is written as a duration, a clock time or a version.
 
 import pytest
 
-from mempalace.redact import _file_context, _shape_spans, redact
+from mempalace.redact import _file_context, _FileNames, _shape_spans, redact
 
 PW = "SunsetBeach2024_Guest"
 
@@ -468,7 +468,16 @@ def test_a_name_after_an_equals_sign_is_taken_once_a_secret_has_a_value(value, n
 
 
 @pytest.mark.parametrize(
-    "text", ["{}.pdf", "see src/{} now", "out={}", "line={}", "out={}.pdf", "config=src/{}"]
+    "text",
+    [
+        "{}.pdf",
+        "see src/{} now",
+        "out={}",
+        "line={}",
+        "out={}.pdf",
+        "config=src/{}",
+        "config%3D{}/notes",
+    ],
 )
 def test_names_that_stand_alone_are_kept_after_a_secrets_value(text):
     """Nothing ties such a name to the secret: no "=" stands before it, or the key names a file or a line, or the
@@ -493,6 +502,22 @@ def test_a_name_after_an_equals_sign_is_kept_while_no_secret_has_a_value(text):
 
 def test_a_name_taken_in_one_place_is_taken_in_every_place():
     assert PW not in redact(f"see {PW}.pdf\nclientsecret=src/{PW}.pdf")
+    assert PW not in redact(f"clientsecret=src/{PW}.pdf\nsee {PW}.pdf")
+
+
+def test_a_name_between_two_secrets_is_taken():
+    assert PW not in redact(f"clientsecret=3 config={PW}.pdf user_token=4")
+
+
+def test_a_run_the_text_did_not_hold_is_no_file_name():
+    names = _FileNames(f"see {PW}.pdf")
+    assert names.allow(PW)
+    assert not names.allow(PW[1:])
+
+
+def test_what_is_glued_before_a_far_name_goes_with_it():
+    out = redact(f"user_token=`{'a ' * 60}config=Zq%2F{PW}.pdf`")
+    assert PW not in out and "Zq" not in out
 
 
 @pytest.mark.parametrize("value", FAR_VALUES[::9])
