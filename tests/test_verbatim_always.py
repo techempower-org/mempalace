@@ -52,6 +52,19 @@ _para = st.lists(_line, min_size=1, max_size=12).map("\n".join)
 _doc = st.lists(_para, min_size=1, max_size=12).map("\n\n".join)
 
 
+def _mined(sources):
+    """The sources a mining property files: every draw of ``sources`` as it is."""
+    return sources
+
+
+# A draw that failed on main, cut to the words that fail it: hypothesis also draws the string constants of the code
+# under test, and "(?:PIN(?:" (a piece of a pattern in mempalace/redact.py) fits the word alphabet. The redactor reads
+# "PIN" as a PIN word and takes every digit run near it, inside a word too ("3fVE" -> "[redacted code]fVE"): a value
+# taken only in context, which a placeholder here can never stand for (see _verbatim's bound).
+_PIN_DRAW = f"tx'Nfs 3fVE (?:PIN(?: 日本語 nbGtiCFPalrF z {_KEY} emoji🙂 R(V 7p 日本語"
+_PLAIN_DRAW = f"tx'Nfs fVE (?:PIN nbGtiCFPalrF z {_KEY} emoji🙂 R(V p 日本語 café naïve tab\there"
+
+
 def _pattern(drawer: str) -> tuple[re.Pattern, list[str]]:
     """The drawer as a pattern (literal text, each placeholder one captured whitespace-free token) and its
     placeholders in order."""
@@ -177,9 +190,12 @@ def _project(root: Path, files: dict) -> None:
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
-@given(st.lists(_doc, min_size=1, max_size=3))
+@given(_mined(st.lists(_doc, min_size=1, max_size=3)))
 def test_project_mine_files_the_source_words(tmp_path_factory, docs):
-    tmp = tmp_path_factory.mktemp("proj")
+    _check_project_mine(tmp_path_factory.mktemp("proj"), docs)
+
+
+def _check_project_mine(tmp: Path, docs: list) -> None:
     files = {f"src/f{i}.md": d for i, d in enumerate(docs)}
     _project(tmp / "project", files)
     mine(str(tmp / "project"), str(tmp / "palace"))
@@ -195,6 +211,24 @@ def test_project_mine_files_the_source_words(tmp_path_factory, docs):
         assert _verbatim(doc, src), (
             f"drawer not verbatim from {Path(meta['source_file']).name}: {doc[:120]!r}"
         )
+
+
+def test_the_pinned_draw_is_taken_in_context():
+    """Precondition of the test below: the pinned draw is one the redactor takes beyond the planted key."""
+    assert "[redacted code]" in redact(_PIN_DRAW)
+    assert "[redacted code]" not in redact(_PLAIN_DRAW)
+
+
+@settings(
+    max_examples=4,
+    deadline=None,
+    database=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
+@given(_mined(st.sampled_from([[_PIN_DRAW], [_PLAIN_DRAW]])))
+def test_a_draw_the_redactor_takes_in_context_is_never_mined(tmp_path_factory, docs):
+    """The pinned draw, as the generator hands sources to the mining property: it must never get there."""
+    _check_project_mine(tmp_path_factory.mktemp("pin"), docs)
 
 
 def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
