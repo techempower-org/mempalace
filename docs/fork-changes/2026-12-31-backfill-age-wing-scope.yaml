@@ -14,14 +14,18 @@ body: |
   again. A 31-drawer probe wing ran 15+ minutes.
   `populate_from_postgres` takes `wing_filter`: it reads only that
   wing's rows and builds its Wing, its rooms and their CONTAINS edges
-  (with drawers, its drawers). It builds no tunnel, since a tunnel joins
-  two wings; an unfiltered run builds them, and the log says so. The
+  (with drawers, its drawers). Of the tunnels it draws only those that
+  include the wing: one query finds the other wings that hold its rooms,
+  and each pair gets a tunnel unless it already has one (either way
+  round); tunnels between other wings are left to an unfiltered run. The
   backfill hands its wing to the palace phase. An unfiltered run is
   unchanged.
 
   Tests: `tests/test_backfill_age_wing_scope.py` (DSN-free: a fake
   driver and a graph that records every statement) and
   `tests/test_backfill_age_wing_scope_live.py` (apache/age 1.6.0: a
-  probe-filtered pass and backfill build only the probe wing and no
-  tunnel; the unfiltered control builds three wings and three tunnels),
-  which joins the test-postgres job.
+  probe-filtered pass and backfill build only the probe wing; a new
+  probe drawer in a shared room gets its two tunnels from a filtered run,
+  once, and no second edge beside an existing one; the unfiltered control
+  builds three wings and three tunnels), which joins the test-postgres
+  job.
