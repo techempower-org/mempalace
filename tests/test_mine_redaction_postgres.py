@@ -203,6 +203,27 @@ def test_a_projects_mine_stores_no_listed_value(tmp_path, pg_db):
     _assert_clean(pg_db)
 
 
+def test_a_listed_value_a_later_rule_cuts_free_is_not_stored(tmp_path, pg_db):
+    """LISTED glued after a one-time code and after a PIN: the hash pass sees one token, the code and PIN rules
+    then cut the digits off, and LISTED stood alone in what was stored."""
+    d = tmp_path / "sessions" / "-home-user-proj"
+    d.mkdir(parents=True)
+    filler = " ".join(f"word{i}" for i in range(60))
+    turns = [
+        ("user", f"the sign-in page says: your verification code 482113{LISTED} expires. {filler}"),
+        ("assistant", f"Noted. The notice also says Your PIN 4821{LISTED} was set. {filler}"),
+        ("user", f"thanks, write it up. {filler}"),
+        ("assistant", f"Written up in the notes file. {filler}"),
+    ]
+    f = d / "session.jsonl"
+    f.write_text(
+        "".join(_turn(k, t, i, "/home/user/proj") + "\n" for i, (k, t) in enumerate(turns)),
+        encoding="utf-8",
+    )
+    _mine(tmp_path, pg_db, f, "convos")
+    _assert_clean(pg_db)
+
+
 def test_the_list_is_what_redacts_here(tmp_path, pg_db):
     """Control: with LISTED off the list, the same convos mine stores it."""
     _mine(tmp_path, pg_db, _transcript(tmp_path), "convos", listed="some" + "other" + "value")
