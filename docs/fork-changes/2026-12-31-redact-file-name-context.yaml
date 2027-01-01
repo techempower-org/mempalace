@@ -23,6 +23,12 @@ body: |
     or its equals sign is encoded.
   - The value of a secret's key is followed to its end, however long, also in
     quotes and with blanks in it.
+  - Whether a name may stay is judged on the text as it came in, before any
+    other rule replaced a part of it.
+  - After an `=`, a name that was taken before this change is kept only when
+    the text gives no secret a value before it. Where such a value ends is not
+    guessed, so `PGPASSWORD=x run --config=Name.pdf` is taken, as before.
+    `PGPASSWORD=x run Name.pdf` and `PGPASSWORD=x run out=Name` keep the name.
   - A version glued to a value (`.v2`, `.v1.2`) is no longer read as a file
     extension. `Name.v2.pdf` still is a file name.
   - With random text instead of a name before the `=`, or a second `=` in the
