@@ -11,7 +11,7 @@ body: |
   its palace phase called `populate_from_postgres` with no wing. Every
   wing's Wing and Room nodes and Wing-CONTAINS-Room edges, and every
   SHARED_VIA tunnel (a Wing-to-Wing MATCH per wing pair), were MERGEd
-  again. A 31-drawer probe wing ran 15+ minutes (Flow 68fc6e29).
+  again. A 31-drawer probe wing ran 15+ minutes.
   `populate_from_postgres` takes `wing_filter`: it reads only that
   wing's rows and builds its Wing, its rooms and their CONTAINS edges
   (with drawers, its drawers). It builds no tunnel, since a tunnel joins

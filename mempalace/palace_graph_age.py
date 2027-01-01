@@ -76,8 +76,8 @@ def populate_from_postgres(
         wing_filter: If set, read and build only this wing: its Wing node,
             its rooms, its Wing-CONTAINS-Room edges (and with drawers, its
             drawers). No SHARED_VIA tunnel is built: a tunnel joins two
-            wings, so it belongs to an unfiltered pass (Flow 68fc6e29: a
-            31-drawer wing rebuilt the whole palace's map for 15+ min).
+            wings, so it belongs to an unfiltered pass (a 31-drawer wing
+            rebuilt the whole palace's map for 15+ min).
 
     Returns a counters dict: {wings, rooms, drawers, contains_edges,
     shared_via_edges}.

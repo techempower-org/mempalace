@@ -1,4 +1,4 @@
-"""A wing-filtered AGE backfill builds only that wing's palace structure (Flow 68fc6e29).
+"""A wing-filtered AGE backfill builds only that wing's palace structure.
 
 ``backfill(wing_filter=...)`` scoped its entity phase to the wing, but its palace phase called
 ``populate_from_postgres`` with no wing: every wing's Wing and Room nodes, every Wing-CONTAINS-Room edge

@@ -1,4 +1,4 @@
-"""A wing-filtered AGE backfill on a real AGE builds only that wing's structure (Flow 68fc6e29).
+"""A wing-filtered AGE backfill on a real AGE builds only that wing's structure.
 
 Needs Postgres with Apache AGE: set ``TEST_POSTGRES_DSN`` (the test-postgres CI job does). It uses a
 drawer table of its own and clears the ``mempalace_kg`` graph before and after, as the other AGE tests
