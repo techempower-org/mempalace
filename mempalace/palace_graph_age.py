@@ -82,8 +82,13 @@ def populate_from_postgres(
             other wings are an unfiltered pass's (a 31-drawer wing rebuilt
             the whole palace's map for 15+ min).
 
+    Both passes draw a tunnel only for a pair that has none yet, either way
+    round (``_draw_tunnel``), so neither adds a twin beside one the other
+    drew through a different room.
+
     Returns a counters dict: {wings, rooms, drawers, contains_edges,
-    shared_via_edges}.
+    shared_via_edges}; ``shared_via_edges`` counts the tunnels written,
+    not the pairs tried.
     """
     from .backends.postgres import _load_psycopg2
 
@@ -232,19 +237,8 @@ def populate_from_postgres(
                     continue
                 paired.add(other)
                 wa, wb = min(wing_filter, other), max(wing_filter, other)
-                kg._run_cypher(
-                    """
-                    MATCH (a:Wing {name: $a}), (b:Wing {name: $b})
-                    WHERE NOT EXISTS((a)-[:SHARED_VIA]-(b))
-                    CREATE (a)-[:SHARED_VIA {via_room: $room}]->(b)
-                    """,
-                    {
-                        "a": sanitize_kg_value(wa, "wing_a"),
-                        "b": sanitize_kg_value(wb, "wing_b"),
-                        "room": sanitize_kg_value(room, "room"),
-                    },
-                )
-                counters["shared_via_edges"] += 1
+                if _draw_tunnel(kg, wa, wb, room):
+                    counters["shared_via_edges"] += 1
         logger.info(
             "palace_graph_age: wing=%s: tunnels to %d other wing(s) that share its rooms; "
             "tunnels between other wings are an unfiltered pass's",
@@ -262,19 +256,39 @@ def populate_from_postgres(
                     if pair in seen_pairs:
                         continue
                     seen_pairs.add(pair)
-                    wa_clean = sanitize_kg_value(wa, "wing_a")
-                    wb_clean = sanitize_kg_value(wb, "wing_b")
-                    kg._run_cypher(
-                        """
-                        MATCH (a:Wing {name: $a}), (b:Wing {name: $b})
-                        MERGE (a)-[:SHARED_VIA {via_room: $room}]->(b)
-                        """,
-                        {"a": wa_clean, "b": wb_clean, "room": sanitize_kg_value(room, "room")},
-                    )
-                    counters["shared_via_edges"] += 1
+                    if _draw_tunnel(kg, wa, wb, room):
+                        counters["shared_via_edges"] += 1
 
     logger.info("palace_graph_age: populate complete: %s", counters)
     return counters
+
+
+def _draw_tunnel(kg: KnowledgeGraphAGE, wing_a: str, wing_b: str, room: str) -> bool:
+    """Draw ``wing_a -[:SHARED_VIA {via_room: room}]-> wing_b`` unless the pair already has a tunnel.
+
+    The filtered pass picks a pair's via room in code-point order and the unfiltered pass in its SQL's
+    order, and a MERGE on ``via_room`` drew a twin whenever the two disagreed. Checking for any tunnel
+    between the two wings, either way round, keeps one per pair whichever pass drew it. Both wings must
+    already be in the graph (MATCH). Returns True when an edge was written.
+
+    The check and the CREATE are one statement but not atomic across connections: two passes drawing the
+    same pair at the same moment can both see no tunnel and both write one.
+    """
+    rows = kg._run_cypher(
+        """
+        MATCH (a:Wing {name: $a}), (b:Wing {name: $b})
+        WHERE NOT EXISTS((a)-[:SHARED_VIA]-(b))
+        CREATE (a)-[:SHARED_VIA {via_room: $room}]->(b)
+        RETURN 1 AS made
+        """,
+        {
+            "a": sanitize_kg_value(wing_a, "wing_a"),
+            "b": sanitize_kg_value(wing_b, "wing_b"),
+            "room": sanitize_kg_value(room, "room"),
+        },
+        fetch=True,
+    )
+    return bool(rows)
 
 
 # ── Read-side helpers ─────────────────────────────────────────────────

@@ -18,14 +18,18 @@ body: |
   include the wing: one query finds the other wings that hold its rooms,
   and each pair gets a tunnel unless it already has one (either way
   round); tunnels between other wings are left to an unfiltered run. The
-  backfill hands its wing to the palace phase. An unfiltered run is
-  unchanged.
+  backfill hands its wing to the palace phase. An unfiltered run reads
+  and builds as before, but it too draws a tunnel only for a pair that
+  has none: it used to MERGE on the via room, and drew a twin beside a
+  tunnel drawn through a different room. `shared_via_edges` counts the
+  tunnels written, not the pairs tried.
 
   Tests: `tests/test_backfill_age_wing_scope.py` (DSN-free: a fake
   driver and a graph that records every statement) and
   `tests/test_backfill_age_wing_scope_live.py` (apache/age 1.6.0: a
   probe-filtered pass and backfill build only the probe wing; a new
   probe drawer in a shared room gets its two tunnels from a filtered run,
-  once, and no second edge beside an existing one; the unfiltered control
-  builds three wings and three tunnels), which joins the test-postgres
+  once, and no second edge beside an existing one; a later unfiltered
+  pass adds no twin where the room orders disagree; the unfiltered
+  control builds three wings and three tunnels), which joins the test-postgres
   job.
