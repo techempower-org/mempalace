@@ -682,6 +682,17 @@ def test_a_token_in_a_temp_directory_is_refused(fx, base):
         assert _install(fx, RENDER_DRIFT_TOKEN_FILE=f"{d}/gh-token").returncode == 1
 
 
+@pytest.mark.parametrize("kind", ["SYNCED", "TEMPORARY"])
+def test_a_forbidden_directory_that_is_not_there_yet_is_refused_by_name(fx, monkeypatch, kind):
+    """Nothing to compare by inode: only the name says what it will be."""
+    helper, absent = _helper(), fx.home / "absent"
+    monkeypatch.setenv("HOME", str(fx.home))
+    helper.may_be_at(str(absent / "gh-token"))
+    monkeypatch.setattr(helper, kind, ("absent",) if kind == "SYNCED" else (str(absent),))
+    with pytest.raises(helper.Refused):
+        helper.may_be_at(str(absent / "gh-token"))
+
+
 def test_the_token_file_can_be_elsewhere(fx):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     fx.write_token()
@@ -762,6 +773,7 @@ def test_after_a_merge_the_next_drift_gets_a_new_pr(fx, deleted):
     fx.git("merge", "-q", "--ff-only", "FETCH_HEAD")
     fx.git("push", "-q", "origin", "main")
     fx.set_prs([{**fx.prs[0], "state": "closed"}])
+    assert fx.pr() == 0, fx.out  # an hourly run sees the branch before it is deleted
     if deleted:
         fx.git("push", "-q", "origin", f":refs/heads/{BRANCH}")
     assert fx.pr() == 0, fx.out
