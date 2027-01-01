@@ -134,10 +134,7 @@ def tool_diary_write(
             # it carries the entry's own digest and a microsecond timestamp.
             row = _diary_read_back(lambda: col.get(ids=[entry_id], include=["metadatas"]))
             if entry_id not in _get_result_ids(row):
-                raise RuntimeError(
-                    "Diary write was acknowledged but its row does not read back. "
-                    "The palace index may be stale; run reconnect or repair."
-                )
+                raise _diary_rows_missing(col, "its row does not read back")
             logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic}")
             for _w in warnings:
                 logger.warning("room taxonomy: %s (entry=%s)", _w, entry_id)
@@ -199,9 +196,9 @@ def tool_diary_write(
         # as add_drawer and update_drawer check (xreview r3).
         missing = _diary_read_back(lambda: _unlanded_rows(col, chunk_ids, chunk_docs))
         if missing:
-            raise RuntimeError(
-                f"Diary write was acknowledged but {len(missing)} of {len(chunk_ids)} chunk rows "
-                "do not read back as written. The palace index may be stale; run reconnect or repair."
+            raise _diary_rows_missing(
+                col,
+                f"{len(missing)} of {len(chunk_ids)} chunk rows do not read back as written",
             )
         logger.info(f"Diary entry: {entry_id} -> {wing}/diary/{topic} ({len(chunk_ids)} chunks)")
         for _w in warnings:
@@ -247,7 +244,20 @@ def tool_diary_write(
 
 
 class DiaryReadBackFailed(RuntimeError):
-    """The backend acknowledged a diary write, and reading it back raised: stored or not is unknown."""
+    """The backend acknowledged a diary write and the read-back settles nothing: stored or not is unknown."""
+
+
+def _diary_rows_missing(col, what: str) -> RuntimeError:
+    """The error for an acknowledged diary write whose rows a read did not find. Where reads can lag writes
+    that proves nothing, so it is the uncertain outcome; anywhere else the entry did not land."""
+    if getattr(col, "reads_may_lag_writes", False):
+        return DiaryReadBackFailed(
+            f"Diary write was acknowledged but {what}; this backend can show a new row late"
+        )
+    return RuntimeError(
+        f"Diary write was acknowledged but {what}. "
+        "The palace index may be stale; run reconnect or repair."
+    )
 
 
 def _diary_read_back(read):

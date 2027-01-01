@@ -377,6 +377,7 @@ class TestDiaryTools:
 
         assert r["success"] is False, r
         assert "does not read back" in r["error"]
+        assert "run reconnect or repair" in r["error"] and "error_class" not in r, r
         assert "Diary entry: " not in caplog.text
         assert col.count() == 0
 
