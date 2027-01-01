@@ -173,6 +173,36 @@ def test_a_credential_word_still_takes_the_value_after_any_key(text):
     assert PW not in redact(text)
 
 
+# A key that holds a credential word takes its value whatever file mark the value carries, also when the word is glued to
+# other letters, where the clause rule does not see it.
+SECRET_KEYS = (
+    "PGPASSWORD DBPASS dbpw DB_PW mysqlpwd clientsecret accesstoken passkey secretKey wifipass wpapsk dbcreds oauth userlogin"
+    " session sessionid cookie bearer jwt sid x_sig signature otp door_pin code access unlock"
+).split()
+FILE_KEYS = "config artifact design hotpath inside spinner build ref".split()
+KEY_MARKS = ["{}.pdf", "{}/notes", "src/{}", "a/b/{}.md"]
+
+
+@pytest.mark.parametrize("mark", KEY_MARKS)
+@pytest.mark.parametrize("key", SECRET_KEYS)
+def test_a_key_that_holds_a_credential_word_takes_its_value(key, mark):
+    for lead in ("", "--", "export "):
+        assert PW not in redact(f"{lead}{key}={mark.format(PW)}")
+
+
+@pytest.mark.parametrize("mark", KEY_MARKS)
+@pytest.mark.parametrize("key", FILE_KEYS)
+def test_a_key_that_only_looks_like_one_keeps_the_file_name(key, mark):
+    text = f"--{key}={mark.format(PW)}"
+    assert redact(text) == text
+
+
+def test_the_key_of_an_earlier_value_does_not_reach_the_next_one():
+    assert "ReleaseNotes2026_Draft-v2.md" in redact(
+        "PGUSERTOKENS=3 notes=ReleaseNotes2026_Draft-v2.md"
+    )
+
+
 def test_random_text_before_the_equals_sign_goes_with_a_value_the_clause_gives_away():
     """The encoded pass takes the whole run when its left side is no name. If it kept the value as a file name
     without looking for the credential word, the shape pass would take the value alone and leave the left side."""
