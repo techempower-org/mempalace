@@ -9,6 +9,14 @@ if __name__ != "mempalace.searcher":
 # The drawer vector query is not listed: it has its own sqlite/BM25 fallback and reports
 # through "warnings". A closet collection that does not exist yet is a normal palace, not a
 # degraded leg; only a closet leg that errors while running is.
+#
+# The "degraded" key on a search response has two writers and so a union of values:
+#   True              -- this module: an optional leg failed; "degraded_legs" lists them.
+#   "bm25-fast" (str) -- palace-daemon's /search/hybrid, when its latency budget ran out or it
+#                        was busy and it answered from BM25 (#284); there is no "degraded_legs".
+# A consumer reads any truthy "degraded" as degraded, and "degraded_legs" only when it is a list.
+# A healthy search carries neither key (not "degraded": False). One shape across the two
+# repos is still to be done on the palace-daemon side.
 _SEARCH_LEGS = {
     "fusion": True,
     "closet_boost": False,
@@ -19,11 +27,20 @@ _SEARCH_LEGS = {
 
 
 def _run_search_leg(name: str, degraded_legs: list, fn, fallback=None):
-    """Run ``fn`` as the search leg ``name``: a required leg raises, an optional one is recorded."""
+    """Run ``fn`` as the search leg ``name``: a required leg raises, an optional one is recorded.
+
+    Catch policy: an optional leg's ``Exception`` is logged, the leg is named in
+    ``degraded_legs`` and ``fallback`` stands in. ``MemoryError`` propagates even from an
+    optional leg: it is the process running out of memory, not the leg failing, and the
+    rest of the search would only run on a process that cannot be trusted to finish it.
+    ``KeyboardInterrupt`` and ``SystemExit`` are not ``Exception`` and propagate too.
+    """
     if _SEARCH_LEGS[name]:
         return fn()
     try:
         return fn()
+    except MemoryError:
+        raise
     except Exception:
         logger.warning("Search leg %s failed; continuing without it", name, exc_info=True)
         if name not in degraded_legs:
@@ -428,9 +445,17 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     closet_boost_by_source: dict = {}  # source_file -> (rank, closet_dist, preview)
     try:
         closets_col = get_closets_collection(palace_path, create=False, read_only=True)
-    except Exception:
-        # No closets yet — hybrid degrades to pure drawer search.
+    except PalaceNotFoundError:
+        # No closets yet (includes CollectionNotInitializedError): a normal palace, so hybrid
+        # is plain drawer-only search, not a degraded leg.
         logger.debug("Closet collection unavailable; using drawer-only search", exc_info=True)
+    except MemoryError:
+        raise
+    except Exception:
+        # The collection exists or may exist but could not be opened (permissions, a broken
+        # backend): drawer-only results, and the closet leg is named as degraded.
+        logger.warning("Closet collection failed to open; continuing without it", exc_info=True)
+        degraded_legs.append("closet_boost")
     else:
         closet_boost_by_source = _run_search_leg(
             "closet_boost",
@@ -546,17 +571,21 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
 
     # Drawer-grep enrichment: retain the wider pool until repeated
     # closet-rendered passages can be replaced by distinct candidates.
-    _run_search_leg(
-        "closet_enrichment",
-        degraded_legs,
-        lambda: _enrich_closet_hits(
-            hits,
+    # Enrichment edits hits in place, so it runs on copies and commits only on success: a leg
+    # that fails after editing some hits leaves every hit as it was.
+    def _enrich_atomically():
+        staged = [dict(h) for h in hits]
+        _enrich_closet_hits(
+            staged,
             drawers_col,
             query,
             stop_words=stop_words,
             tags=tags,
-        ),
-    )
+        )
+        for original, edited in zip(hits, staged):
+            original.update(edited)
+
+    _run_search_leg("closet_enrichment", degraded_legs, _enrich_atomically)
 
     # Candidate strategy hook: optionally widen the rerank pool's *source*
     # before ranking. Default ("vector") is a no-op; "union" merges top-K
@@ -607,6 +636,8 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         # The reranker works on its own deep copy: one that reorders, drops or annotates
         # candidates and then raises must leave the fused hits exactly as they were, since
         # those are the fallback (xreview r1 on #802).
+        # The whole pool is copied: 2.1 ms and 273 KiB for 500 real hits, 7.5 ms and 1.1 MiB for 2000
+        # (median of 9, 2026-12-30), too little to be worth sharing the tail with the reranker.
         import copy
 
         fused_hits = hits

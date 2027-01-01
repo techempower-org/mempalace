@@ -7,6 +7,7 @@ stored value is older than the file, and the next mine reads the appended text. 
 file is being read, on one filing path each. Fake transcripts and palaces only, built at run time.
 """
 
+import errno
 import json
 import os
 import uuid
@@ -90,7 +91,7 @@ def _restore(monkeypatch, name, real):
 def _assert_embedding_stub_kept():
     import mempalace.backends.embedding_wrapper as embedding_wrapper
 
-    assert embedding_wrapper._embed_texts.__name__ == "<lambda>", (
+    assert getattr(embedding_wrapper._embed_texts, "_mempalace_conftest_stub", False), (
         "conftest's embedding stub was undone"
     )
 
@@ -115,6 +116,23 @@ def _docs(palace, source):
     return client.get_collection("mempalace_drawers").get(
         where={"source_file": source}, include=["documents"]
     )["documents"]
+
+
+def _holds(palace, source, marker):
+    return any(marker in d for d in _docs(palace, source))
+
+
+def _assert_no_duplicates(palace, source):
+    docs = _docs(palace, source)
+    assert len(docs) == len(set(docs)), "a passage was filed twice"
+
+
+def _next_mine_reads_the_tail(convos, palace, path):
+    """The point of the older stamp: the first mine did not hold the append, the next one does, once."""
+    assert not _holds(palace, str(path), "LATETAIL"), "the append was not read by the first mine"
+    mine_convos(str(convos), palace, wing="w")
+    assert _holds(palace, str(path), "LATETAIL"), "the next mine reads the tail"
+    _assert_no_duplicates(palace, str(path))
 
 
 def test_an_append_during_the_read_is_mined_next_run(tmp_path, monkeypatch):
@@ -168,14 +186,19 @@ def test_a_sentinel_carries_the_pre_read_mtime(tmp_path, monkeypatch):
     path.write_text("hi", encoding="utf-8")
     palace = str(tmp_path / "palace")
     seen = []
-    _append_during(
+    real = _append_during(
         monkeypatch, "normalize_conversations", path, "\n" + _exchanges("LATETAIL"), seen
     )
+    real_chunks = convo_miner.chunk_exchanges
     monkeypatch.setattr(convo_miner, "chunk_exchanges", lambda *a, **k: [])
 
     mine_convos(str(convos), palace, wing="w")
     metas = _metas(palace, str(path))
     assert metas and _stamped(metas, seen[0])
+
+    _restore(monkeypatch, "normalize_conversations", real)
+    _restore(monkeypatch, "chunk_exchanges", real_chunks)
+    _next_mine_reads_the_tail(convos, palace, path)
 
 
 def test_private_drawers_carry_the_pre_read_mtime(tmp_path, monkeypatch):
@@ -192,12 +215,19 @@ def test_private_drawers_carry_the_pre_read_mtime(tmp_path, monkeypatch):
     )
     palace = str(tmp_path / "palace")
     seen = []
-    _append_during(monkeypatch, "normalize_conversations", path, _exchanges("LATETAIL", 1), seen)
+    real = _append_during(
+        monkeypatch, "normalize_conversations", path, _exchanges("LATETAIL", 1), seen
+    )
 
     mine_convos(str(convos), palace, wing="w")
     private = _metas(palace, str(path), "mempalace_private_drawers")
     assert private, "the fixture files something privately"
     assert _stamped(private, seen[0])
+
+    _restore(monkeypatch, "normalize_conversations", real)
+    _next_mine_reads_the_tail(convos, palace, path)
+    again = _metas(palace, str(path), "mempalace_private_drawers")
+    assert len(again) == len(private), "the second mine filed no private passage twice"
 
 
 def test_a_whitespace_only_sentinel_carries_the_pre_read_mtime(tmp_path, monkeypatch):
@@ -208,12 +238,17 @@ def test_a_whitespace_only_sentinel_carries_the_pre_read_mtime(tmp_path, monkeyp
     path.write_text("   \n\n", encoding="utf-8")
     palace = str(tmp_path / "palace")
     seen = []
-    _append_during(monkeypatch, "normalize_conversations", path, _exchanges("LATETAIL"), seen)
+    real = _append_during(
+        monkeypatch, "normalize_conversations", path, _exchanges("LATETAIL"), seen
+    )
 
     mine_convos(str(convos), palace, wing="w")
     metas = _metas(palace, str(path))
     assert metas and all(m.get("room") == "_registry" for m in metas), "the sentinel path ran"
     assert _stamped(metas, seen[0])
+
+    _restore(monkeypatch, "normalize_conversations", real)
+    _next_mine_reads_the_tail(convos, palace, path)
 
 
 def test_a_duplicate_sentinel_carries_the_pre_read_mtime(tmp_path, monkeypatch):
@@ -225,13 +260,18 @@ def test_a_duplicate_sentinel_carries_the_pre_read_mtime(tmp_path, monkeypatch):
     second.write_text(_exchanges("DELTA"), encoding="utf-8")
     palace = str(tmp_path / "palace")
     seen = []
-    _append_during(monkeypatch, "normalize_conversations", second, _exchanges("LATETAIL"), seen)
+    real = _append_during(
+        monkeypatch, "normalize_conversations", second, _exchanges("LATETAIL"), seen
+    )
     monkeypatch.setattr(convo_miner, "scan_convos", lambda *a, **k: [first, second])
 
     mine_convos(str(convos), palace, wing="w")
     metas = _metas(palace, str(second))
     assert metas and all(m.get("room") == "_registry" for m in metas), "the duplicate path ran"
     assert _stamped(metas, seen[0])
+
+    _restore(monkeypatch, "normalize_conversations", real)
+    _next_mine_reads_the_tail(convos, palace, second)
 
 
 def test_an_unreadable_file_sentinel_carries_the_pre_read_mtime(tmp_path, monkeypatch):
@@ -249,11 +289,16 @@ def test_an_unreadable_file_sentinel_carries_the_pre_read_mtime(tmp_path, monkey
         os.utime(path, (pre_read + 5, pre_read + 5))
         raise OSError("read failed part-way")
 
+    real = convo_miner.normalize_conversations
     monkeypatch.setattr(convo_miner, "normalize_conversations", failing_read)
     mine_convos(str(convos), palace, wing="w")
     metas = _metas(palace, str(path))
     assert metas and all(m.get("room") == "_registry" for m in metas), "the failed-read path ran"
     assert _stamped(metas, pre_read)
+
+    _restore(monkeypatch, "normalize_conversations", real)
+    _next_mine_reads_the_tail(convos, palace, path)
+    assert _holds(palace, str(path), "EPSILON"), "and the text the failed read missed"
 
 
 def test_a_file_whose_pre_read_stat_fails_is_left_for_the_next_mine(tmp_path, monkeypatch):
@@ -487,36 +532,166 @@ def test_a_partial_checkpointed_read_stamps_nothing_and_the_next_mines_finish_it
     )
 
 
+def _spy_resume_offsets(monkeypatch, jc):
+    """The offset each read starts at: the loaded checkpoint's, or 0 when there is none to load."""
+    real = jc._load
+    offsets = []
+
+    def load(dfd, source_file, *args, **kwargs):
+        loaded = real(dfd, source_file, *args, **kwargs)
+        if not kwargs.get("keep"):  # keep=True is the save's second pass over the stored pieces
+            offsets.append(loaded[3] if loaded is not None else 0)
+        return loaded
+
+    monkeypatch.setattr(jc, "_load", load)
+    return offsets
+
+
 def test_a_failed_checkpoint_save_reads_again_and_stamps_the_second_reads_fstat(
     tmp_path, monkeypatch
 ):
-    """xreview r1 on #805 #2/#4: a bounded piece that left no checkpoint is read again whole. The file grows between
-    the two reads: the stamp and the content are both the second read's."""
+    """xreview r1 on #805 #2/#4, and r2 #3: the store's write really fails (no space, part-way through the file). The
+    bounded piece left no checkpoint, so it is read again whole, from 0. The transcript grows between the two reads:
+    the stamp and the content are both the second read's."""
     jc = _checkpointed(tmp_path, monkeypatch)
     convos = tmp_path / "convos"
     convos.mkdir()
     path = convos / f"{uuid.uuid4()}.jsonl"
     path.write_text(_session_lines("FIRST", 6), encoding="utf-8")
+    first = os.path.getmtime(path)
     palace = str(tmp_path / "palace")
-    real = jc._read
-    calls = []
+    checkpoint = jc.checkpoint_path(str(path), False)
+    real_stream = jc._write_new_stream
+    left_after_failure = []
 
-    def unsaved_then_grow(source_file, verbatim, save, max_new_bytes, stat_out=None):
-        calls.append(max_new_bytes)
-        result, partial, saved = real(source_file, verbatim, save, max_new_bytes, stat_out)
-        if len(calls) == 1:
-            first = stat_out["mtime"]
+    def full_disk_once(dfd, write):
+        if left_after_failure:
+            return real_stream(dfd, write)
+
+        def write_then_fail(out):
+            out.write(b"part of a checkpoint")
+            out.flush()
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        try:
+            return real_stream(dfd, write_then_fail)
+        finally:
+            left_after_failure.append(
+                os.path.exists(checkpoint)
+                or any(n.endswith(jc._TMP_SUFFIX) for n in os.listdir(os.path.dirname(checkpoint)))
+            )
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(_session_lines("GROWN", 2, start=6))
             os.utime(path, (first + 5, first + 5))
-            return result, True, False  # a piece whose checkpoint was not saved
-        return result, partial, saved
 
-    monkeypatch.setattr(jc, "_read", unsaved_then_grow)
+    monkeypatch.setattr(jc, "_write_new_stream", full_disk_once)
+    offsets = _spy_resume_offsets(monkeypatch, jc)
     mine_convos(str(convos), palace, wing="w", max_new_bytes=600)
-    assert calls == [600, 0], "read again without the bound"
-    metas = _metas(palace, str(path))
-    assert any("GROWN" in d for d in _docs(palace, str(path))), "the second read's content is filed"
-    assert metas and _stamped(metas, os.path.getmtime(path)), (
-        "stamped with the second read's fstat mtime"
+    assert left_after_failure == [False], (
+        "the failed save left neither a checkpoint nor a part of one"
     )
+    assert offsets == [0, 0], "read again, from the start: there was no checkpoint to resume"
+    metas = _metas(palace, str(path))
+    assert _holds(palace, str(path), "FIRST")
+    assert _holds(palace, str(path), "GROWN"), "the second read's content is filed"
+    assert metas and _stamped(metas, first + 5), "stamped with the second read's fstat mtime"
+    _assert_no_duplicates(palace, str(path))
+
+
+# ── reads that resume, a record cut short, an mtime that stands still ──
+
+
+def test_an_append_during_a_read_that_resumes_is_mined_next_run(tmp_path, monkeypatch):
+    """Row d127267e: as above, on a read that starts from a saved checkpoint, not from the start of the file."""
+    jc = _checkpointed(tmp_path, monkeypatch)
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("HEAD"), encoding="utf-8")
+    head_size = os.path.getsize(path)
+    ino = os.stat(path).st_ino
+    palace = str(tmp_path / "palace")
+    mine_convos(str(convos), palace, wing="w")
+    base = os.path.getmtime(path)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(_session_lines("MIDDLE", 2, start=4))
+    os.utime(path, (base + 5, base + 5))
+    seen = []
+
+    def append_after(fd, st):
+        if not seen and st.st_ino == ino:
+            seen.append(st.st_mtime)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(_session_lines("LATETAIL", 2, start=6))
+            os.utime(path, (base + 10, base + 10))
+
+    monkeypatch.setattr(jc, "os", _OsWithFstatHook(append_after))
+    offsets = _spy_resume_offsets(monkeypatch, jc)
+    mine_convos(str(convos), palace, wing="w")
+    monkeypatch.setattr(jc, "os", os)
+    assert offsets == [head_size], "the read resumed at the checkpoint"
+    assert seen, "the append landed during it"
+    assert _holds(palace, str(path), "MIDDLE")
+    assert _stamped(_metas(palace, str(path)), base + 5), "stamped with the resumed read's fstat"
+    _next_mine_reads_the_tail(convos, palace, path)
+    assert _holds(palace, str(path), "HEAD") and _holds(palace, str(path), "MIDDLE")
+
+
+def test_a_final_record_cut_short_is_mined_whole_next_run(tmp_path, monkeypatch):
+    """Row d127267e: the writer is part-way through a record when the file is read. The checkpoint stops before that
+    record, and the mine after the writer finishes files it, once."""
+    jc = _checkpointed(tmp_path, monkeypatch)
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    head = _session_lines("HEAD")
+    tail = _session_lines("LATETAIL", 1, start=4)
+    cut = tail.index("LATETAIL")  # inside the first record's text
+    path.write_text(head + tail[:cut], encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    mine_convos(str(convos), palace, wing="w")
+    base = os.path.getmtime(path)
+    assert _stamped(_metas(palace, str(path)), base)
+
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(tail[cut:])
+    os.utime(path, (base + 5, base + 5))
+    offsets = _spy_resume_offsets(monkeypatch, jc)
+    _next_mine_reads_the_tail(convos, palace, path)
+    assert offsets == [len(head.encode("utf-8"))], "resumed at the start of the record cut short"
+    assert _holds(palace, str(path), "HEAD")
+
+
+def test_an_append_that_keeps_the_mtime_waits_for_the_next_change(tmp_path, monkeypatch):
+    """Row c1b3fe7c, the bound (see ``_source_mtime_now``): the skip check knows a file by its mtime alone, so an
+    append that leaves it where it was is not seen. It is late, not lost: the next change brings it in."""
+    convos = tmp_path / "convos"
+    convos.mkdir()
+    path = convos / f"{uuid.uuid4()}.jsonl"
+    path.write_text(_session_lines("HEAD"), encoding="utf-8")
+    palace = str(tmp_path / "palace")
+    mine_convos(str(convos), palace, wing="w")
+    st = os.stat(path)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(_session_lines("LATETAIL", 2, start=4))
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    mine_convos(str(convos), palace, wing="w")
+    assert not _holds(palace, str(path), "LATETAIL"), (
+        "the documented bound changed: update the docs"
+    )
+
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(_session_lines("NEXTTURN", 2, start=6))
+    os.utime(path, (st.st_mtime + 5, st.st_mtime + 5))
+    _next_mine_reads_the_tail(convos, palace, path)
+    assert _holds(palace, str(path), "NEXTTURN")
+
+
+def test_the_stub_check_refuses_any_lambda_that_is_not_conftests_stub(monkeypatch):
+    """The check names conftest's own stub object, not the ``<lambda>`` name any lambda shares."""
+    import mempalace.backends.embedding_wrapper as embedding_wrapper
+
+    _assert_embedding_stub_kept()  # the real stub passes
+    monkeypatch.setattr(embedding_wrapper, "_embed_texts", lambda texts, **_: [[0.0]] * len(texts))
+    with pytest.raises(AssertionError, match="embedding stub was undone"):
+        _assert_embedding_stub_kept()
