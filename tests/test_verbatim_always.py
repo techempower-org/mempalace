@@ -20,6 +20,7 @@ key so a placeholder is exercised; nothing real is read.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import random
@@ -33,6 +34,7 @@ import yaml
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
+from mempalace.backends import _inproc_sqlite, _magic, reset_backends
 from mempalace.convo_miner import mine_convos
 from mempalace.miner import chunk_text, mine
 from mempalace.normalize import normalize
@@ -114,9 +116,35 @@ def _uncovered(drawers: list[str], source: str) -> str:
 
 
 def _drawers(palace: Path) -> list[tuple[str, dict]]:
-    col = chromadb.PersistentClient(path=str(palace)).get_collection("mempalace_drawers")
-    got = col.get(include=["documents", "metadatas"])
+    client = chromadb.PersistentClient(path=str(palace))
+    try:
+        got = client.get_collection("mempalace_drawers").get(include=["documents", "metadatas"])
+    finally:
+        client.close()
     return list(zip(got["documents"], got["metadatas"]))
+
+
+def _per_example_release(test):
+    """Release what each hypothesis example's palace holds open, once the example ends.
+
+    For every palace database it touches, the process keeps an anchor connection
+    (``mempalace.backends._inproc_sqlite``) and a header-probe connection
+    (``mempalace.backends._magic``), and the backend keeps a client. The conftest releases them
+    once per test; an example of a mining property mines a fresh palace, so without this a run of
+    examples holds two more descriptors per example until the process runs out. Chroma's
+    clients close first, then the connections kept beside them, the order those modules ask for.
+    """
+
+    @functools.wraps(test)
+    def run(*args, **kwargs):
+        try:
+            return test(*args, **kwargs)
+        finally:
+            reset_backends()
+            _inproc_sqlite.release_all()
+            _magic.close_retained()
+
+    return run
 
 
 def test_the_instrument_sees_a_change():
@@ -180,6 +208,7 @@ def _project(root: Path, files: dict) -> None:
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
 @given(st.lists(_doc, min_size=1, max_size=3))
+@_per_example_release
 def test_project_mine_files_the_source_words(tmp_path_factory, docs):
     tmp = tmp_path_factory.mktemp("proj")
     files = {f"src/f{i}.md": d for i, d in enumerate(docs)}
@@ -249,6 +278,7 @@ def test_a_transcript_draw_that_runs_large_is_not_a_failure():
 
 @_CONVO_SETTINGS
 @given(_TURNS)
+@_per_example_release
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     tmp = tmp_path_factory.mktemp("convo")
     convos = tmp / "convos"
