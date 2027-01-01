@@ -20,17 +20,21 @@ key so a placeholder is exercised; nothing real is read.
 
 from __future__ import annotations
 
+import functools
 import json
+import os
 import random
 import re
 import string
 from pathlib import Path
 
 import chromadb
+import pytest
 import yaml
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
+from mempalace.backends import _inproc_sqlite, _magic, reset_backends
 from mempalace.convo_miner import mine_convos
 from mempalace.miner import chunk_text, mine
 from mempalace.normalize import normalize
@@ -112,9 +116,35 @@ def _uncovered(drawers: list[str], source: str) -> str:
 
 
 def _drawers(palace: Path) -> list[tuple[str, dict]]:
-    col = chromadb.PersistentClient(path=str(palace)).get_collection("mempalace_drawers")
-    got = col.get(include=["documents", "metadatas"])
+    client = chromadb.PersistentClient(path=str(palace))
+    try:
+        got = client.get_collection("mempalace_drawers").get(include=["documents", "metadatas"])
+    finally:
+        client.close()
     return list(zip(got["documents"], got["metadatas"]))
+
+
+def _per_example_release(test):
+    """Release what each hypothesis example's palace holds open, once the example ends.
+
+    For every palace database it touches, the process keeps an anchor connection
+    (``mempalace.backends._inproc_sqlite``) and a header-probe connection
+    (``mempalace.backends._magic``), and the backend keeps a client. The conftest releases them
+    once per test; an example of a mining property mines a fresh palace, so without this a run of
+    examples holds two more descriptors per example until the process runs out. Chroma's
+    clients close first, then the connections kept beside them, the order those modules ask for.
+    """
+
+    @functools.wraps(test)
+    def run(*args, **kwargs):
+        try:
+            return test(*args, **kwargs)
+        finally:
+            reset_backends()
+            _inproc_sqlite.release_all()
+            _magic.close_retained()
+
+    return run
 
 
 def test_the_instrument_sees_a_change():
@@ -178,6 +208,7 @@ def _project(root: Path, files: dict) -> None:
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
 @given(st.lists(_doc, min_size=1, max_size=3))
+@_per_example_release
 def test_project_mine_files_the_source_words(tmp_path_factory, docs):
     tmp = tmp_path_factory.mktemp("proj")
     files = {f"src/f{i}.md": d for i, d in enumerate(docs)}
@@ -247,6 +278,7 @@ def test_a_transcript_draw_that_runs_large_is_not_a_failure():
 
 @_CONVO_SETTINGS
 @given(_TURNS)
+@_per_example_release
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     tmp = tmp_path_factory.mktemp("convo")
     convos = tmp / "convos"
@@ -312,6 +344,32 @@ def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
         assert _verbatim(doc, source), doc[:120]
     lost = _uncovered([d for d, _m in drawers], source)
     assert not lost, f"source text in no drawer: {lost[:80]!r}"
+
+
+def _open_files() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts open files through /proc")
+def test_the_mining_examples_keep_the_open_files_bounded(tmp_path_factory):
+    """Each example of the two mining properties mines a fresh palace. Every palace a process reads keeps open files
+    until they are released, and the conftest releases them once per test, not per example: an unlucky run of
+    examples ran the suite out of descriptors ("Too many open files"). Twenty examples of each property, run one
+    after the other as hypothesis runs them, must leave the count where it was, within a small margin."""
+    turns = [
+        ("what did we decide about the bucket", "we chose the second option\n\nand wrote it down")
+    ] * 2
+    docs = ["alpha beta gamma delta\n\nsecond paragraph of the note"]
+    convo = test_convo_mine_files_the_transcript_words.hypothesis.inner_test
+    project = test_project_mine_files_the_source_words.hypothesis.inner_test
+    convo(tmp_path_factory, turns)  # the first run loads what the process keeps for good
+    project(tmp_path_factory, docs)
+    before = _open_files()
+    for _ in range(20):
+        convo(tmp_path_factory, turns)
+        project(tmp_path_factory, docs)
+    grown = _open_files() - before
+    assert grown <= 6, f"{grown} more open files after 40 mining examples"
 
 
 def test_coverage_sees_an_edge_loss():

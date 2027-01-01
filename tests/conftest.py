@@ -252,11 +252,13 @@ def _reset_loaded_mcp_writer_state(mcp_server) -> None:
 
 @pytest.fixture(autouse=True)
 def _release_palace_anchors():
-    """Close anchor connections on ``chroma.sqlite3`` after each test.
+    """Close the connections kept on palace databases after each test.
 
-    On Linux mempalace keeps one idle connection per database inode for the life
-    of the process; across thousands of temporary palaces that would run the
-    test process out of descriptors. Only acts when the module is loaded.
+    On Linux mempalace keeps, per database inode and for the life of the process, an idle anchor
+    connection (``_inproc_sqlite``) and the header probe's read-only connection (``_magic``);
+    across thousands of temporary palaces either would run the test process out of descriptors.
+    Only acts on a module that is loaded. This teardown runs after ``_reset_backend_instances``'s
+    (defined later in this file), so the backends' Chroma clients are closed first.
     """
     yield
     import sys
@@ -264,6 +266,9 @@ def _release_palace_anchors():
     inproc = sys.modules.get("mempalace.backends._inproc_sqlite")
     if inproc is not None:
         inproc.release_all()
+    magic = sys.modules.get("mempalace.backends._magic")
+    if magic is not None:
+        magic.close_retained()
 
 
 @pytest.fixture(autouse=True)
