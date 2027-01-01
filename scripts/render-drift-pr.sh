@@ -3,7 +3,8 @@
 #
 # A pull request carries only its entry in docs/fork-changes/, with `commit: HEAD`. After the merge the sha has to be
 # resolved and FORK_CHANGELOG.md, the README table and llms-full.txt rendered again. .github/workflows/
-# render-fork-docs.yml does that on main; this looks after it without Actions, from a timer.
+# render-fork-docs.yml does that on main; this looks after it without Actions, from a timer. It renders the API
+# reference pages too: a docstring that was merged without them fails the strict check.
 #
 #   scripts/render-drift-pr.sh [--dry-run]
 #
@@ -38,7 +39,7 @@ set -euo pipefail
 umask 077
 
 BRANCH=docs/generated-refresh
-RENDERED=(docs/fork-changes FORK_CHANGELOG.md README.md website/public/llms-full.txt)
+RENDERED=(docs/fork-changes FORK_CHANGELOG.md README.md website/public/llms-full.txt website/reference/python-api)
 REPO=${RENDER_DRIFT_REPO:-techempower-org/mempalace}
 REMOTE=${RENDER_DRIFT_REMOTE:-https://github.com/$REPO.git}
 CLONE=${RENDER_DRIFT_CLONE:-$HOME/.cache/mempalace-render-drift/repo}
@@ -143,7 +144,7 @@ export PYTHONPATH="$CLONE" PYTHONDONTWRITEBYTECODE=1
 case $python in */*) tools=$run/no-gh:${python%/*}:$PATH ;; *) tools=$run/no-gh:$PATH ;; esac
 
 # ── resolve and render ───────────────────────────────────────────────────
-for step in maintain-fork-changes render-docs render-llms-full; do
+for step in maintain-fork-changes render-docs render-llms-full render-api-docs; do
     PATH=$tools "$python" "scripts/$step.py" || die "scripts/$step.py failed at ${main:0:12}"
 done
 why="the render could not be compared"
@@ -190,7 +191,7 @@ fi
 # ── what would be sent ───────────────────────────────────────────────────
 title="docs(generated): resolve fork-change shas and re-render"
 cat > "$run/body" <<EOF
-First rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table and \`website/public/llms-full.txt\` rendered again.
+First rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table, \`website/public/llms-full.txt\` and the API reference pages rendered again.
 
 Only generated files change. \`scripts/check-docs.sh\` passed on this commit with \`STRICT_RESOLVED=1\`. While this pull request is open, the script updates it when main drifts further; the parent of its commit is the main it was rendered from.
 EOF
