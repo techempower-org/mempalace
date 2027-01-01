@@ -2,6 +2,12 @@
 
 Source: [`mempalace/mcp_server/tools_diary.py`](https://github.com/techempower-org/mempalace/blob/main/mempalace/mcp_server/tools_diary.py)
 
+## Classes
+
+### `class DiaryReadBackFailed(RuntimeError)`
+
+The backend acknowledged a diary write and the read-back settles nothing: stored or not is unknown.
+
 ## Functions
 
 ### `tool_diary_write`
