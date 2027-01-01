@@ -39,6 +39,8 @@ subprocess.run(["gh", "auth", "status"])
 import os
 with open(os.environ["FIX"] + "/env.log", "a") as f:
     f.write("".join(k + "\\n" for k in os.environ if k in ("GH_TOKEN", "GITHUB_TOKEN")))
+with open(os.environ["FIX"] + "/home.log", "a") as f:
+    f.write(" ".join(["render", *(os.environ.get(k, "-") for k in ("HOME", "XDG_CONFIG_HOME", "RENDER_DRIFT_TOKEN_FILE"))]) + "\\n")
 sha = subprocess.check_output(["git", "rev-parse", "--short=7", "origin/main"], text=True).strip()
 for p in pathlib.Path("docs/fork-changes").glob("*.yaml"):
     s = p.read_text()
@@ -58,6 +60,7 @@ page.write_text(pathlib.Path("mod.txt").read_text())
 """
 CHECK = """#!/bin/bash
 echo "strict=$STRICT_RESOLVED" >> "$FIX/check.log"
+echo "check $HOME ${XDG_CONFIG_HOME:--} ${RENDER_DRIFT_TOKEN_FILE:--}" >> "$FIX/home.log"
 gh auth status
 [ -z "${DURING_CHECK:-}" ] || bash -c "$DURING_CHECK"
 ! grep -rqs 'commit: HEAD' docs/fork-changes && cmp -s mod.txt website/reference/python-api/mod.md
@@ -605,13 +608,43 @@ def test_the_program_never_writes_the_token_or_beside_it(fx):
 # 6. every file beside it
 
 
+@pytest.mark.parametrize("run", ["report", "pr"])
 @pytest.mark.parametrize("mode", [0o770, 0o707])
-def test_a_work_directory_others_can_write_is_refused(fx, mode):
+def test_a_work_directory_others_can_write_is_refused(fx, mode, run):
+    """Before anything in it is opened: a lock file planted there can be a link to a file of ours."""
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     fx.clone.parent.mkdir(parents=True)
     fx.clone.parent.chmod(mode)
-    assert fx.pr() == 1
+    ours = fx.home / "ours"
+    ours.write_text("kept")
+    Path(f"{fx.clone}.lock").symlink_to(ours)
+    assert (fx.pr() if run == "pr" else fx.run()) == 1
     assert "work directory" in fx.out and fx.gh_calls == [] and fx.pushes == []
+    assert ours.read_text() == "kept" and not fx.clone.exists()
+    assert fx.line.startswith("CHECK mempalace-render-drift fail · ")
+
+
+FAKE_UV = """#!/bin/bash
+echo "uv $HOME ${XDG_CONFIG_HOME:--} ${RENDER_DRIFT_TOKEN_FILE:--}" >> "$FIX/home.log"
+[ "$1" = venv ] || exit 0
+mkdir -p "${@: -1}/bin" && ln -s "$(command -v python3)" "${@: -1}/bin/python"
+"""
+
+
+@pytest.mark.parametrize("run", ["report", "pr"])
+def test_mains_own_code_runs_without_the_accounts_home(fx, run):
+    """A gh or git called by its full path finds no login there, and nothing says where the token file is."""
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    _exe(fx.bin / "uv", FAKE_UV)
+    del fx.env["RENDER_DRIFT_BIN"]
+    fx.env.update(XDG_CONFIG_HOME=str(fx.home / ".config"), RENDER_DRIFT_TOKEN_FILE=str(fx.token))
+    assert (fx.pr() if run == "pr" else fx.run()) == 0, fx.out
+    seen = [x.split() for x in (fx.tmp / "home.log").read_text().splitlines()]
+    assert [x[0] for x in seen] == (
+        ["render"] if run == "report" else ["uv", "uv", "render", "check"]
+    )
+    private = f"{fx.clone}.run/home"
+    assert all(x[1:] == [private, private, "-"] for x in seen), seen
 
 
 def test_what_it_makes_is_private_whatever_the_umask(fx):
@@ -1022,6 +1055,39 @@ def test_install_refuses_a_host_it_is_told_to_keep_off(fx, named, rc):
     keep_off.write_text(f"other\n{named}\n")
     assert _install(fx).returncode == rc
     assert (fx.tmp / "systemctl.log").exists() == (rc == 0)
+
+
+@pytest.mark.parametrize(
+    "what", ["mode 000", "a directory", "a dangling link", "closed above", "a dangling link above"]
+)
+def test_install_refuses_a_list_of_hosts_it_cannot_read(fx, what):
+    """A list that is there and says nothing is not the same as no list."""
+    keep_off = fx.home / ".config/mempalace-render/not-on-hosts"
+    keep_off.parent.parent.mkdir(parents=True, exist_ok=True)
+    if what == "a dangling link above":
+        keep_off.parent.symlink_to(fx.home / "nowhere")
+    else:
+        keep_off.parent.mkdir()
+        if what == "a directory":
+            keep_off.mkdir()
+        elif what == "a dangling link":
+            keep_off.symlink_to(fx.home / "nowhere")
+        else:
+            keep_off.write_text("other\n")
+            (keep_off if what == "mode 000" else keep_off.parent).chmod(0)
+    try:
+        r = _install(fx)
+    finally:
+        if what == "closed above":
+            keep_off.parent.chmod(0o700)
+    assert r.returncode == 1 and "not-on-hosts cannot be read" in r.stderr
+    assert not (fx.tmp / "systemctl.log").exists() and _tree(fx.home / ".config/systemd") == []
+
+
+def test_install_needs_no_list_of_hosts(fx):
+    (fx.home / ".config/mempalace-render").mkdir(parents=True)
+    assert _install(fx).returncode == 0
+    assert (fx.tmp / "systemctl.log").exists()
 
 
 def test_install_refuses_an_unknown_argument(fx):
