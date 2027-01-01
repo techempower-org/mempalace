@@ -819,11 +819,6 @@ _KEY_AND_EQ = re.compile(
 )
 _KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|\\+(?:u00|x)([0-9A-Fa-f]{2})")
 _BLANK = re.compile(r"\s|\Z")
-# How a key gets its value other than by an "=" right after it: blanks, a closing quote or bracket (or an HTML entity)
-# and then ":", "=" or ">" (JSON, YAML, a subscript, "+=", "=>", a tag), or a blank after an option.
-_KEY_GIVES_VALUE = re.compile(
-    r"""(?:[\s\\"'`)\]}]|&\#?\w{1,8};)*[+?!|&*/^~]{0,2}[:=>]|&\#?\w{1,8};"""
-)
 # an opening quote, as it is, escaped in JSON, or with a prefix (b"...", $'...')
 _QUOTE_OPEN = re.compile(r"""(?:\$|[bBfFrRuU]{1,2})?(?P<esc>\\*)(?P<quote>\"{3}|'{3}|["'`])""")
 _VALUE_KEY_SECRET = re.compile(
@@ -848,35 +843,28 @@ def _quoted_end(text: str, at: int) -> int:
 
 
 class _SecretValues:
-    """Where a text gives a secret a value. ``first`` is the first key of a secret that gets one, in any form.
-    :meth:`holds` is narrower: how far the value of each "key=" reaches, to the next blank ("PGPASSWORD=src/<run>",
-    "...=x&b=<run>"), or, when it opens with a quote, to that quote's end if that is further.
+    """Where a text speaks of a secret. ``named`` tells whether it holds a secret's key or word at all, with a value or
+    without one. :meth:`holds` is narrower: how far the value of each "key=" reaches, to the next blank
+    ("PGPASSWORD=src/<run>", "...=x&b=<run>"), or, when it opens with a quote, to that quote's end if that is further.
 
     One pass over the whole text. A look back from each run would need a limit, and a longer key or value would then
     pass as an ordinary one."""
 
     def __init__(self, text: str) -> None:
-        self.first = len(text)
+        self.named = False
         self._starts: List[int] = []
         # for each start, the furthest end of any value that starts there or earlier
         self._reach: List[int] = []
         blank = furthest = -1
         for m in _KEY_AND_EQ.finditer(text):
             assigned = m.group("eq") is not None
-            if not assigned and self.first < m.start():
+            if self.named and not assigned:
                 continue
             key = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), m.group("key"))
             if not _VALUE_KEY_SECRET.search(key):
                 continue
             at = m.end()
-            if (
-                assigned
-                or ":" in key
-                or "=" in key
-                or _KEY_GIVES_VALUE.match(text, at)
-                or (key.startswith("-") and text[at : at + 1].isspace())
-            ):
-                self.first = min(self.first, m.start())
+            self.named = True
             if assigned:
                 if blank < at:
                     blank = _BLANK.search(text, at).start()
@@ -890,7 +878,18 @@ class _SecretValues:
 
 
 _TOKEN = re.compile(SHAPE_PATTERNS["token"])
-_ENC_RUN = re.compile(rf"{_ENC_UNIT}+")
+
+
+def _marked_as_file(text: str, start: int, end: int) -> bool:
+    """:func:`_file_context`, but a slash does not count right after the "=" of a key that names no file."""
+    if not _file_context(text, start, end):
+        return False
+    return (
+        text[start - 1 : start] != "="
+        or _FILE_KEY_BEFORE.search(text, max(0, start - 12), start) is not None
+        or _FILE_EXT_END.search(text, start, end) is not None
+        or _FILE_EXT_AFTER.match(text, end) is not None
+    )
 
 
 class _FileNames:
@@ -898,11 +897,11 @@ class _FileNames:
     text, and judges it where it stood in the text as :func:`redact` was given it: an earlier rule may have replaced a
     secret's key or the start of its value, and the rest of the value then looks as if it stood alone.
 
-    A run that is the value of a "key=" is refused once a secret got a value anywhere before it. Where that value ends
-    cannot be told for certain (a quote, a bracket, an escaped blank, a heredoc), so no end is assumed. Any other run,
-    and one with a mark of its own beside it ("out=<run>", "config=src/<run>"), is refused only inside a value
-    (:meth:`_SecretValues.holds`). A run refused in one place is refused in every place, and so is one that the text
-    did not hold."""
+    Where the text names a secret anywhere, before or after a run, the run is kept only as it was before names after
+    an option or an unknown key were: by a mark in its encoded run alone ("--out=<run>", "--config=src/<run>", not
+    "--config=<run>.pdf"), or as the whole value of a plain name ("config=<run>.pdf"), and never by a slash after an
+    unknown "key=". Whether the run is that secret cannot be told for certain (where a value ends, what a sentence
+    refers to), so it is not guessed. Inside a secret's value (:meth:`_SecretValues.holds`) no run is kept. A run refused in one place is refused in every place, and so is one that the text did not hold."""
 
     def __init__(self, text: str) -> None:
         self._text = text
@@ -911,24 +910,27 @@ class _FileNames:
     def _judge(self) -> Dict[str, bool]:
         text, verdicts = self._text, {}
         secrets = _SecretValues(text)
-        runs = _ENC_RUN.finditer(text)
-        # of the encoded run around the token: its end, and where its first "=" ends
-        end = value = -1
+        runs = _ENCODED.finditer(text)
+        # the encoded run around the token: where it stands, its text, and its value's span when it is an assignment
+        lo = hi = -1
+        alone, value = "", None
         for m in _TOKEN.finditer(text):
             start, run = m.start(), m.group(0)
-            while end <= start:
-                around = next(runs)
-                end = around.end()
-                eq = _ENC_EQ.search(text, around.start(), end)
-                value = eq.end() if eq else end
-            if text[start - 1 : start] == "=":
-                own = _FILE_KEY_BEFORE.search(text, max(0, start - 12), start) is not None
-            else:  # a slash at either side, in the same encoded run
-                own = "/" in (
-                    text[max(around.start(), start - 1) : start],
-                    text[m.end() : min(end, m.end() + 1)],
-                )
-            refused = secrets.holds(start) or (value <= start and secrets.first < start and not own)
+            while hi <= start:
+                around = next(runs, None)
+                if around is None:
+                    lo = hi = len(text) + 1
+                    break
+                lo, hi, alone = around.start(), around.end(), around.group(0)
+                eq = _assignment_end(alone)
+                value = (eq if _keeps_name(alone, eq) else 0, len(alone)) if eq > 0 else None
+            refused = secrets.holds(start)
+            if secrets.named and not refused:
+                refused = not _marked_as_file(text, start, m.end())
+                span = (start - lo, m.end() - lo)
+                # a value that is one run is left to the shape pass, which sees what follows it
+                if lo <= start and value is not None and span != value:
+                    refused = refused or not _marked_as_file(alone, *span)
             verdicts[run] = verdicts.get(run, True) and not refused
         return verdicts
 

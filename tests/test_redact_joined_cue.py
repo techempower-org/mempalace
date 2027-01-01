@@ -430,7 +430,7 @@ def test_a_name_far_into_a_secrets_value_is_taken(value, name):
         'clientsecret=x"y z"',
         "clientsecret=x' y z'",
         # the value goes on past a blank or a line
-        "clientsecret=a\\ b",
+        "clientsecret=a\\ b ",
         "clientsecret=$(cmd a b)",
         "clientsecret=(a b)",
         "clientsecret=${x:-a b}",
@@ -522,9 +522,25 @@ def test_a_name_after_an_equals_sign_is_taken_where_a_secret_is_only_named(text,
     assert PW not in redact(text.format(name.format(PW)))
 
 
-def test_naming_a_secret_costs_only_names_after_an_equals_sign():
-    for name in ("{}.pdf", "src/{}", "out={}", "config=src/{}"):
-        assert PW in redact(f"PGPASSWORD is set.\n{name.format(PW)}")
+NAMES_KEPT_BEFORE = [
+    *(
+        "{}.pdf",
+        "src/{}",
+        "out={}.pdf",
+        "--out={}.pdf",
+        "config=src/{}",
+        "--config=src/{}",
+        "config={}.pdf",
+    ),
+    *("config={}.md", "config%3D{}.pdf", "a=1 b={}.pdf", "(f={}.pdf)"),
+]
+
+
+@pytest.mark.parametrize("gap", ["\n", "\\n", "\\t", "%20", " "])
+@pytest.mark.parametrize("name", NAMES_KEPT_BEFORE)
+def test_naming_a_secret_does_not_cost_a_name_that_was_kept_before(name, gap):
+    """These never needed the keep for a name after an option, so a secret's word elsewhere does not take them."""
+    assert PW in redact(f"PGPASSWORD is set.{gap}{name.format(PW)}")
 
 
 def test_a_name_taken_in_one_place_is_taken_in_every_place():
@@ -533,7 +549,7 @@ def test_a_name_taken_in_one_place_is_taken_in_every_place():
 
 
 def test_a_name_between_two_secrets_is_taken():
-    assert PW not in redact(f"clientsecret=3 config={PW}.pdf user_token=4")
+    assert PW not in redact(f"clientsecret=3 --config={PW}.pdf\nuser_token=4")
 
 
 def test_a_run_the_text_did_not_hold_is_no_file_name():

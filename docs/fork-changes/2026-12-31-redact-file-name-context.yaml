@@ -25,10 +25,11 @@ body: |
     quotes and with blanks in it.
   - Whether a name may stay is judged on the text as it came in, before any
     other rule replaced a part of it.
-  - After an `=`, a name that was taken before this change is kept only when
-    the text gives no secret a value before it. Where such a value ends is not
+  - A name that was taken before this change is kept only when the text names
+    no secret, with a value or without one. What such a word refers to is not
     guessed, so `PGPASSWORD=x run --config=Name.pdf` is taken, as before.
-    `PGPASSWORD=x run Name.pdf` and `PGPASSWORD=x run out=Name` keep the name.
+    With `Name.pdf`, `config=Name.pdf` or `out=Name` there it keeps the name,
+    also as before.
   - A version glued to a value (`.v2`, `.v1.2`) is no longer read as a file
     extension. `Name.v2.pdf` still is a file name.
   - With random text instead of a name before the `=`, or a second `=` in the
