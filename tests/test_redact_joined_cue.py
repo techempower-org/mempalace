@@ -8,6 +8,7 @@ context the run goes through the shape rules. In a PIN window (a
 PIN word up to 40 characters before, in the same clause: no newline, ";" or "|" between) a number is taken even when
 it is written as a duration, a clock time or a version.
 """
+
 import pytest
 
 from mempalace.redact import _file_context, _shape_spans, redact
@@ -38,6 +39,9 @@ TAKEN = [
     # a joined run on its own in prose, no credential word and no file context: taken (the cost _is_file_name states)
     ("CompanionApp2026_Release is out", "CompanionApp2026_Release"),
     (f"see {PW} for the notes", PW),
+    # a version after it is no extension either
+    ("the box is HarborLights1987_Boston.v2 now", "HarborLights1987_Boston"),
+    (f"artifact={PW}.v3", PW),
 ]
 
 # controls: taken with or without the file-context rule
@@ -66,8 +70,14 @@ def test_value_is_taken(text, gone):
 @pytest.mark.parametrize(
     "text, keep",
     [
-        ("~/scripts/sign-pdf LeaseRenewal2026_SignedCopy-v3.pdf /var/tmp/out", "LeaseRenewal2026_SignedCopy-v3.pdf"),
-        ("-> CompanionApp2026_Release.1.16_V20_zipaligned.apk", "CompanionApp2026_Release.1.16_V20_zipaligned.apk"),
+        (
+            "~/scripts/sign-pdf LeaseRenewal2026_SignedCopy-v3.pdf /var/tmp/out",
+            "LeaseRenewal2026_SignedCopy-v3.pdf",
+        ),
+        (
+            "-> CompanionApp2026_Release.1.16_V20_zipaligned.apk",
+            "CompanionApp2026_Release.1.16_V20_zipaligned.apk",
+        ),
         ("open?doc=LeaseRenewal2026_SignedCopy-v3.pdf", "LeaseRenewal2026_SignedCopy-v3.pdf"),
         ("path=reports/LeaseRenewal2026_SignedCopy-v3", "reports/LeaseRenewal2026_SignedCopy-v3"),
         ("see LeaseRenewal2026_SignedCopy-v3/ for the scans", "LeaseRenewal2026_SignedCopy-v3/"),
@@ -76,7 +86,10 @@ def test_value_is_taken(text, gone):
         ("edit scripts/BackupRunner2025_Nightly.sh first", "scripts/BackupRunner2025_Nightly.sh"),
         ("out=ReleaseNotes2026_Draft-v2", "out=ReleaseNotes2026_Draft-v2"),
         # a credential word in another clause does not reach the file name
-        ("the password is in the vault; notes in ReleaseNotes2026_Draft-v2.md", "ReleaseNotes2026_Draft-v2.md"),
+        (
+            "the password is in the vault; notes in ReleaseNotes2026_Draft-v2.md",
+            "ReleaseNotes2026_Draft-v2.md",
+        ),
     ],
 )
 def test_file_names_and_paths_keep_their_stems(text, keep):
@@ -97,6 +110,19 @@ def test_file_names_and_paths_keep_their_stems(text, keep):
         # "=" keeps only after a key that names a file or a line
         ("line=LeaseRenewal2026_SignedCopy-v3", "LeaseRenewal2026_SignedCopy-v3", True),
         ("code=MorningStar2019_Lake", "MorningStar2019_Lake", False),
+        # a slash after the run is a path whatever the key; a key that names no file needs such a mark of its own
+        ("artifact=LeaseRenewal2026_SignedCopy-v3/notes", "LeaseRenewal2026_SignedCopy-v3", True),
+        ("artifact=LeaseRenewal2026_SignedCopy-v3\\notes", "LeaseRenewal2026_SignedCopy-v3", True),
+        ("artifact=LeaseRenewal2026_SignedCopy-v3 notes", "LeaseRenewal2026_SignedCopy-v3", False),
+        # a version is no extension, in either place one can stand; a file name that holds one still is a file name
+        ("HarborLights1987_Boston.v2 here", "HarborLights1987_Boston", False),
+        ("HarborLights1987_Boston.V12", "HarborLights1987_Boston", False),
+        ("HarborLights1987_Boston.v2", "HarborLights1987_Boston.v2", False),
+        ("HarborLights1987_Boston.v1.2", "HarborLights1987_Boston", False),
+        ("ReleaseNotes2026_Draft.v2.pdf", "ReleaseNotes2026_Draft", True),
+        ("ReleaseNotes2026_Draft.v2.pdf", "ReleaseNotes2026_Draft.v2.pdf", True),
+        ("ReleaseNotes2026_Draft.vcf", "ReleaseNotes2026_Draft", True),
+        ("ReleaseNotes2026_Draft.v2x", "ReleaseNotes2026_Draft", True),
     ],
 )
 def test_file_context(text, run, want):
@@ -107,6 +133,52 @@ def test_file_context(text, run, want):
 # The span pass cuts a joined run that stands alone, as the shape pass does.
 def test_shape_spans_cut_a_joined_run_outside_a_file_context():
     assert _shape_spans(PW, skip_hex=False) != []
+
+
+# The encoded pass sees a run up to its "=" and its value, not the extension after it. It must judge the value in the
+# whole text, as the shape pass does.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "--config=LeaseRenewal2026_SignedCopy-v3.pdf",
+        "run it with --config=LeaseRenewal2026_SignedCopy-v3.pdf --dry-run",
+        "config=LeaseRenewal2026_SignedCopy-v3.pdf",
+        "two: a=LeaseRenewal2026_SignedCopy-v3.pdf b=CompanionApp2026_Release.1.16_V20_zipaligned.apk",
+        "artifact=LeaseRenewal2026_SignedCopy-v3/notes",
+        "--config=LeaseRenewal2026_SignedCopy-v3/notes.md",
+    ],
+)
+def test_a_file_name_after_any_key_is_kept_whole(text):
+    assert redact(text) == text
+
+
+# The same inputs with a credential word in the clause, or as the key itself, and a value with no file mark.
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"--config={PW}",
+        f"the password is --config={PW}.pdf",
+        f"--config={PW}.pdf is the password",
+        f"the passphrase: artifact={PW}/notes",
+        f"artifact={PW}/notes is the wifi key",
+        f"--password={PW}.pdf",
+        f"password={PW}/notes",
+        f"db_pass={PW}/notes",
+        f"wifi_psk={PW}/notes",
+        f"PGPASSWORD={PW}/notes",
+        f"api_key={PW}/notes",
+    ],
+)
+def test_a_credential_word_still_takes_the_value_after_any_key(text):
+    assert PW not in redact(text)
+
+
+def test_random_text_before_the_equals_sign_goes_with_a_value_the_clause_gives_away():
+    """The encoded pass takes the whole run when its left side is no name. If it kept the value as a file name
+    without looking for the credential word, the shape pass would take the value alone and leave the left side."""
+    head = "88osxydhKYq7"
+    out = redact(f"the password we picked is {head}=LeaseRenewal2026_SignedCopy-v3.pdf")
+    assert head not in out and "LeaseRenewal2026" not in out
 
 
 # The digest-key probes stay taken.
@@ -128,11 +200,17 @@ CUES_BEFORE = [
     "ssid and secret:",
     "api token:",
 ]
-CUES_AFTER = ["is the password", "is the passphrase", "is the wifi key", "is my login", "is the api token"]
+CUES_AFTER = [
+    "is the password",
+    "is the passphrase",
+    "is the wifi key",
+    "is my login",
+    "is the api token",
+]
 # how a value carries a file or path mark: (mark, kept without a cue)
 MARKS = [
     ("{}.pdf", True),
-    ("{}.v2", True),
+    ("{}.v2", False),
     ("{}.01", False),
     ("{}/notes", True),
     ("src/{}", True),
@@ -157,7 +235,9 @@ def test_the_same_marks_with_no_cue_stay_kept(mark):
 # A shape check over every output above: no joined run the file-name keep would pass is left visible, and an output
 # that holds a PIN word has no run of 2+ digits left visible.
 _JOINED = __import__("re").compile(r"[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+")
-_PIN = __import__("re").compile(r"(?i)(?<![A-Za-z])(?:pin(?:\s*(?:number|code|no\.?|#))?|passcode)(?![A-Za-z])")
+_PIN = __import__("re").compile(
+    r"(?i)(?<![A-Za-z])(?:pin(?:\s*(?:number|code|no\.?|#))?|passcode)(?![A-Za-z])"
+)
 
 
 @pytest.mark.parametrize("text", [t for t, _ in TAKEN + STILL_TAKEN + GENERATED])
