@@ -4,7 +4,7 @@ date: '2026-12-31'
 bucket: Fixed
 commit: HEAD
 area: Redaction
-summary: a joined file name is kept after any ordinary key; a joined credential value with a file extension is taken
+summary: file names are kept after an ordinary key; a secret key's value is taken whatever follows it
 body: |
   A run such as `LeaseRenewal2026_SignedCopy-v3` is kept in clear only as part
   of a file name or a path (#873). Two cases lost a real file name, and one
@@ -19,13 +19,14 @@ body: |
     when its key held the credential word glued to other letters. Such a value
     is now taken, whatever follows it.
   - Key detection ignores a quote, an encoded character or another pair before
-    the value.
+    the value. The key is read whole, whatever its length, and decoded when it
+    or its equals sign is encoded.
   - A version glued to a value (`.v2`, `.v1.2`) is no longer read as a file
     extension. `Name.v2.pdf` still is a file name.
   - With random text instead of a name before the `=`, or a second `=` in the
     run, the whole run is taken, as before; this now holds after a slash too.
   The cost: a file name after a key that only happens to hold such a word
-  (`keyboard=Name_Two.pdf`) is taken.
+  (`keyboard=LeaseRenewal2026_SignedCopy-v3.pdf`) is taken.
 tests: new cases in test_redact_joined_cue.py
 files:
 - mempalace/redact.py

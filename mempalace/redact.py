@@ -802,7 +802,15 @@ def _credential_in_clause(text: str, start: int, end: int) -> bool:
 # Then the words that make such a key a secret's. They count anywhere in the key ("PGPASSWORD", "clientsecret"); the
 # short ones only where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=")
 # costs a file name, the safer failure.
-_ASSIGNED_KEY = re.compile(r"(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z0-9_.-]{1,64})=")
+# The key may be percent-encoded, more than once, or hold a JSON escape, and its "=" may be "%3D"; it is judged decoded.
+# It is read whole up to _KEY_MAX characters before the run; one that is longer still counts as a secret's.
+_ASSIGNED_KEY = re.compile(
+    r"(?:(?<![A-Za-z0-9_.%-])|(?<=%3[Dd]))"
+    r"(?P<key>(?:[A-Za-z0-9_.%-]|\\+(?:u00|x)[0-9A-Fa-f]{2})+?)(?:=|%(?:25)*3[Dd])"
+)
+_KEY_TAIL_REVERSED = re.compile(r"[A-Za-z0-9_.%\\-]*")
+_KEY_MAX = 1024
+_KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|\\+(?:u00|x)([0-9A-Fa-f]{2})")
 _SAME_VALUE = re.compile(r"""\S*|'[^'\n]*|"[^"\n]*""")
 _VALUE_KEY_SECRET = re.compile(
     r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
@@ -812,10 +820,16 @@ _VALUE_KEY_SECRET = re.compile(
 
 def _secret_key_before(text: str, start: int) -> bool:
     """Any such key whose value reaches the run, not only the nearest: a value can hold an "=" of its own."""
-    return any(
-        _VALUE_KEY_SECRET.search(m.group("key")) and _SAME_VALUE.fullmatch(text, m.end(), start)
-        for m in _ASSIGNED_KEY.finditer(text, max(0, start - 160), start)
-    )
+    window, limit = max(0, start - 160), max(0, start - _KEY_MAX)
+    first = window - _KEY_TAIL_REVERSED.match(text[limit:window][::-1]).end()
+    cut = 0 < first == limit
+    before = text[first:start]
+    for m in _ASSIGNED_KEY.finditer(before):
+        key = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), m.group("key"))
+        if (cut and m.start() == 0) or _VALUE_KEY_SECRET.search(key):
+            if _SAME_VALUE.fullmatch(before, m.end()):
+                return True
+    return False
 
 
 def _credential_cue_before(text: str, start: int) -> bool:
