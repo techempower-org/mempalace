@@ -497,7 +497,11 @@ def test_a_wing_block_of_the_wrong_shape_is_an_error_naming_its_page(
         if len(calls) < bad_page:
             return good(name, arguments)
         return {
-            "sources_by_wing": {"w9": json.loads(json.dumps(block))},
+            # a good wing first, so a check that stops at the first block does not pass
+            "sources_by_wing": {
+                "w0": {"sources": [_GOOD_SOURCE], "total_sources": 1, "total_drawers": 2},
+                "w9": json.loads(json.dumps(block)),
+            },
             "wing_filter": None,
             "page": {"size": 3, "returned": 1, "next_after": None},
         }
