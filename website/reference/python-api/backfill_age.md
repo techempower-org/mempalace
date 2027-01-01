@@ -88,7 +88,10 @@ Backfill AGE graph from an existing drawer table.
 Args:
     dsn: Postgres DSN — must point at a database where AGE is loaded.
     table_name: Source drawer table.
-    wing_filter: If set, only process drawers in this wing.
+    wing_filter: If set, only process this wing: its drawers, and in the
+        palace phase only its Wing/Room structure and the SHARED_VIA
+        tunnels that include it (tunnels between other wings are an
+        unfiltered run's).
     skip_palace: Skip Wing/Room/Drawer/SHARED_VIA population. Useful
         if you've already run it once and just want a fresh entity
         pass.

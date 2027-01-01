@@ -18,6 +18,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-31]
+
+
+### Fixed
+
+
+- **A wing-filtered AGE backfill builds only that wing's palace structure** ([`5f3a7f7`](https://github.com/techempower-org/mempalace/commit/5f3a7f7))
+  `mempalace-backfill-age --wing <w>` (and palace-daemon's
+  `/backfill-age` with a wing) scoped its entity phase to the wing, but
+  its palace phase called `populate_from_postgres` with no wing. Every
+  wing's Wing and Room nodes and Wing-CONTAINS-Room edges, and every
+  SHARED_VIA tunnel (a Wing-to-Wing MATCH per wing pair), were MERGEd
+  again. A 31-drawer probe wing ran 15+ minutes.
+  `populate_from_postgres` takes `wing_filter`: it reads only that
+  wing's rows and builds its Wing, its rooms and their CONTAINS edges
+  (with drawers, its drawers). Of the tunnels it draws only those that
+  include the wing: one query finds the other wings that hold its rooms,
+  and each pair gets a tunnel unless it already has one (either way
+  round); tunnels between other wings are left to an unfiltered run. The
+  backfill hands its wing to the palace phase. An unfiltered run reads
+  and builds as before, but it too draws a tunnel only for a pair that
+  has none: it used to MERGE on the via room, and drew a twin beside a
+  tunnel drawn through a different room. `shared_via_edges` counts the
+  tunnels written, not the pairs tried.
+
+  Tests: `tests/test_backfill_age_wing_scope.py` (DSN-free: a fake
+  driver and a graph that records every statement) and
+  `tests/test_backfill_age_wing_scope_live.py` (apache/age 1.6.0: a
+  probe-filtered pass and backfill build only the probe wing; a new
+  probe drawer in a shared room gets its two tunnels from a filtered run,
+  once, and no second edge beside an existing one; a later unfiltered
+  pass adds no twin where the room orders disagree; the unfiltered
+  control builds three wings and three tunnels), which joins the test-postgres
+  job.
+
+
 ## [2026-12-30]
 
 
