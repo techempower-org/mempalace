@@ -213,6 +213,13 @@ def test_random_text_before_the_equals_sign_goes_whatever_follows(left, mark):
     assert left.split("=")[-1] not in out
 
 
+@pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes", "src/{}", "--config={}.pdf", "out={}"])
+def test_random_text_in_a_file_context_is_no_file_name(mark):
+    """An extension or a slash keeps a name; it does not turn random text into one."""
+    value = "88osxydhKYq7_9RsTv4XbW2"
+    assert value not in redact(f"see {mark.format(value)}")
+
+
 def test_random_text_before_the_equals_sign_goes_with_a_value_the_clause_gives_away():
     """The encoded pass takes the whole run when its left side is no name. If it kept the value as a file name
     without looking for the credential word, the shape pass would take the value alone and leave the left side."""
