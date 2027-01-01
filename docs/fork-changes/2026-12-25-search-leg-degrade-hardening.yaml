@@ -4,30 +4,33 @@ date: '2026-12-25'
 bucket: Fixed
 commit: HEAD
 area: Search
-summary: optional search legs raise a MemoryError, edit hits atomically and name a closet open failure
+summary: optional search legs raise a MemoryError, edit hits atomically and name a closet open or rerank scorer failure
 body: |
   Follow-ups from the #800-#802 reviews of the optional search legs:
   - `_run_search_leg` lets a `MemoryError` propagate from an optional leg (it is the
-    process out of memory, not the leg failing); the catch policy is in its docstring
-    (row 05e89657). The handlers inside two legs, the enrichment's neighbor fetch and the
-    rerank scorer, let it through too;
+    process out of memory, not the leg failing); the catch policy is in its docstring.
+    The enrichment's neighbor fetch lets it through too;
+  - a reranker whose scorer fails (a GPU out of memory, a model that fails on first use)
+    raises to the leg runner. `rerank()` used to log it and return the fused order
+    itself, so the answer came back without `degraded`;
   - closet enrichment runs on copies of the hits and commits only on success, so a
-    leg that fails after editing some hits leaves every hit as it was (row 4ad5eda3);
+    leg that fails after editing some hits leaves every hit as it was;
   - only a not-found closets collection is a plain drawer-only search; an open that
     fails for another reason (a PermissionError) is named as a degraded
-    `closet_boost` leg, and a `MemoryError` there propagates (row fa53370b);
+    `closet_boost` leg, and a `MemoryError` there propagates;
   - the reranker keeps a deep copy of the whole pool. Measured on real hits: 2.1 ms and
     273 KiB at 500 hits, 7.5 ms and 1.1 MiB at 2000, too little to share the tail with
-    it (row 1a1d41df); a rerank that edits the nested `also_in` and then raises proves
-    why the copy must be deep (row fe15e3e7);
+    it; a rerank that edits the nested `also_in` and then raises proves
+    why the copy must be deep;
   - the `degraded` key's union of values is written next to the leg table: `True`
     from this module (with `degraded_legs`), `"bm25-fast"` from palace-daemon's
     /search/hybrid budget fallback; a healthy search carries no `degraded` key at
-    all, and the healthy tests now assert that (row 9ec8893f, mempalace half; one
+    all, and the healthy tests now assert that (one
     shape across both repos stays open in palace-daemon).
-tests: test_search_degraded_legs.py (MemoryError from a leg and from the closet open; an enrichment that edits two hits then raises; a PermissionError on the closet open; no closets is not degraded; nested also_in; the healthy tests assert no key)
+tests: test_search_degraded_legs.py (a scorer that fails inside the real rerank; MemoryError from a leg and from the closet open; an enrichment that edits two hits then raises; a PermissionError on the closet open; no closets is not degraded; nested also_in; the healthy tests assert no key)
 files:
 - mempalace/searcher/query.py
 - mempalace/searcher/candidates.py
 - mempalace/cross_encoder_rerank.py
 - tests/test_search_degraded_legs.py
+- tests/test_cross_encoder_rerank.py

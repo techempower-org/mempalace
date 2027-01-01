@@ -253,7 +253,7 @@ def test_rerank_handles_hits_without_text():
 def test_rerank_raises_when_the_scorer_fails():
     """The caller decides what a failed rerank means: search runs it as an optional leg, falls back to the
     fused order and marks the answer degraded. A fallback in here would hide the failure from it."""
-    hits = _make_hits(3)
+    hits = [_make_hit("a"), _make_hit("b")]
 
     def scorer(pairs):
         raise RuntimeError("CUDA out of memory")

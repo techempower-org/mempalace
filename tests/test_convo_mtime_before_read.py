@@ -598,7 +598,7 @@ def test_a_failed_checkpoint_save_reads_again_and_stamps_the_second_reads_fstat(
     _assert_no_duplicates(palace, str(path))
 
 
-# ── rows d127267e, c1b3fe7c: reads that resume, a record cut short, an mtime that stands still ──
+# ── reads that resume, a record cut short, an mtime that stands still ──
 
 
 def test_an_append_during_a_read_that_resumes_is_mined_next_run(tmp_path, monkeypatch):

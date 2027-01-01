@@ -172,7 +172,7 @@ def test_required_leg_failure_raises(palace_path, seeded_collection, monkeypatch
         search_memories("JWT authentication", palace_path)
 
 
-# --- follow-ups from the #800-#802 reviews (rows 05e89657 4ad5eda3 fa53370b fe15e3e7) ---
+# --- follow-ups from the #800-#802 reviews ---
 
 
 def test_memory_error_in_an_optional_leg_propagates(with_closets, monkeypatch):
@@ -305,7 +305,7 @@ def test_memory_error_in_the_enrichments_neighbor_fetch_propagates():
 
 
 def test_memory_error_in_the_rerank_scorer_propagates(palace_path, seeded_collection, monkeypatch):
-    """The same for the reranker, whose handler returns the fused order for any other scorer failure."""
+    """The same for the reranker: any other scorer failure is a degraded leg, this one is not."""
     import mempalace.cross_encoder_rerank as cer
 
     def _oom(_pairs):

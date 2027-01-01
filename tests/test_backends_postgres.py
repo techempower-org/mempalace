@@ -1584,7 +1584,7 @@ def test_the_kg_delete_hook_hears_only_of_rows_that_went_on_postgres(stale_tail_
 
 def test_collections_aliased_onto_one_table_set_it_up_once(monkeypatch):
     """Two palaces on one table get a PostgresCollection each, so the index-check counter and the local row estimate
-    are per object (mp#803 r2 #2, row b432abc2). What the table ends up with must not depend on that: the second
+    are per object (#803). What the table ends up with must not depend on that: the second
     alias adds no index at setup, and finds the vector index the first one built instead of building another."""
     import psycopg
 

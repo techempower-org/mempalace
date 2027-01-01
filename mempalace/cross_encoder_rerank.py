@@ -199,6 +199,10 @@ def rerank(
     they sink to the bottom of the reranked window — keeping recall
     invariant (no hit is dropped).
 
+    A scorer that fails raises out of here. Search runs the rerank as an
+    optional leg: it logs the failure, keeps the fused order and marks the
+    answer ``degraded``, which it can only do when it sees the exception.
+
     ``scorer`` is an injection seam for tests so unit tests don't need to
     load the real model.
     """
@@ -225,20 +229,7 @@ def rerank(
     if scorer is None:
         scorer = get_scorer(model_name)
 
-    try:
-        raw_scores = scorer(pairs)
-    except MemoryError:
-        # The process is out of memory, not the reranker failing: searcher's
-        # _run_search_leg lets it propagate, so it must reach there. A GPU's
-        # out-of-memory is a RuntimeError and is handled below.
-        raise
-    except Exception:
-        # Reranking is a quality lift, not a correctness invariant. If it
-        # fails (model unavailable, GPU OOM, etc.) we keep the fused ordering
-        # so the caller still gets a usable result set. Log loud so the
-        # operator sees the regression in the daemon logs.
-        logger.exception("cross_encoder_rerank: scorer failed; returning fused order")
-        return hits
+    raw_scores = scorer(pairs)
 
     NEG_INF = float("-inf")
     scored: list[tuple[float, int, dict]] = []

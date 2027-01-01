@@ -15,8 +15,8 @@ if __name__ != "mempalace.searcher":
 #   "bm25-fast" (str) -- palace-daemon's /search/hybrid, when its latency budget ran out or it
 #                        was busy and it answered from BM25 (#284); there is no "degraded_legs".
 # A consumer reads any truthy "degraded" as degraded, and "degraded_legs" only when it is a list.
-# A healthy search carries neither key (not "degraded": False). Standardising on one shape
-# across the two repos is row 9ec8893f's open half (palace-daemon).
+# A healthy search carries neither key (not "degraded": False). One shape across the two
+# repos is still to be done on the palace-daemon side.
 _SEARCH_LEGS = {
     "fusion": True,
     "closet_boost": False,
@@ -637,7 +637,7 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
         # candidates and then raises must leave the fused hits exactly as they were, since
         # those are the fallback (xreview r1 on #802).
         # The whole pool is copied: 2.1 ms and 273 KiB for 500 real hits, 7.5 ms and 1.1 MiB for 2000
-        # (median of 9, 2026-12-30), too little to be worth sharing the tail with the reranker (row 1a1d41df).
+        # (median of 9, 2026-12-30), too little to be worth sharing the tail with the reranker.
         import copy
 
         fused_hits = hits
