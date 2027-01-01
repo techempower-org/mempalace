@@ -59,6 +59,7 @@ For task-oriented overviews of the main interfaces (search, memory stack, knowle
 - [`mempalace.jsonl_checkpoint`](./jsonl_checkpoint) — Incremental read of a growing Claude Code ``.jsonl`` transcript.
 - [`mempalace.kg_canonical_vocab`](./kg_canonical_vocab) — Closed-vocabulary predicate mapping spike (issue #72).
 - [`mempalace.kg_canonical_writepass`](./kg_canonical_writepass) — Guarded post-extraction canonical-mapping write pass (issue #72, approach a).
+- [`mempalace.kg_dedup`](./kg_dedup) — One Drawer vertex per drawer id again: the repair behind ``mempalace kg dedup``.
 - [`mempalace.kg_delete_queue`](./kg_delete_queue) — Deferred AGE delete-through (#558, #610).
 - [`mempalace.kg_gateway_runner`](./kg_gateway_runner) — Paced, capped KG triple extraction through an OpenAI-compatible gateway.
 - [`mempalace.kg_llm_extractor`](./kg_llm_extractor) — LLM-based triple extractor for the async KG worker.

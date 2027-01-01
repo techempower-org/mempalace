@@ -47,7 +47,7 @@ def _cypher(db, body):
 
 
 def _vertices(db):
-    sql = f"SELECT id::text, (properties::text)::jsonb->>'id' FROM \"{G}\".\"Drawer\" ORDER BY id"
+    sql = f'SELECT id::text, (properties::text)::jsonb->>\'id\' FROM "{G}"."Drawer" ORDER BY id'
     return [tuple(r) for r in db.execute(sql).fetchall()]
 
 
@@ -85,7 +85,7 @@ def _duplicated(db):
         ("b", [("z", 3)]),
     ):
         _cypher(db, f"CREATE (:Drawer {{id: '{ident}'}})")
-        newest = f"(SELECT id FROM \"{G}\".\"Drawer\" ORDER BY id DESC LIMIT 1)"
+        newest = f'(SELECT id FROM "{G}"."Drawer" ORDER BY id DESC LIMIT 1)'
         for entity, count in edges:
             _cypher(
                 db,
@@ -94,11 +94,11 @@ def _duplicated(db):
             )
             # MATCH hits every copy: keep only the edge of the vertex just created
             db.execute(
-                f"DELETE FROM \"{G}\".\"MENTIONS\" WHERE properties::text LIKE '%fresh%'"
+                f'DELETE FROM "{G}"."MENTIONS" WHERE properties::text LIKE \'%fresh%\''
                 f" AND start_id <> {newest}"
             )
             db.execute(
-                f"UPDATE \"{G}\".\"MENTIONS\" SET properties = '{{\"count\": {count}}}'::agtype"
+                f'UPDATE "{G}"."MENTIONS" SET properties = \'{{"count": {count}}}\'::agtype'
                 " WHERE properties::text LIKE '%fresh%'"
             )
     _cypher(db, "MATCH (r:Room {name: 'room'}), (d:Drawer) CREATE (r)-[:CONTAINS]->(d)")
@@ -325,6 +325,43 @@ def test_no_id_lock_is_taken_once_the_index_is_there(kg, db):
     kg.commit()
 
 
+def test_every_writer_of_a_drawer_vertex_takes_the_id_lock():
+    """A MERGE or CREATE of a Drawer outside the KG class would skip lock_drawer_id and could duplicate."""
+    import re
+    from pathlib import Path
+
+    import mempalace
+
+    root = Path(mempalace.__file__).parent
+    found = {
+        p.relative_to(root).as_posix(): len(hits)
+        for p in root.rglob("*.py")
+        if (hits := re.findall(r"(?:MERGE|CREATE) \(\w*:Drawer \{id: \$", p.read_text("utf-8")))
+    }
+    # merge_drawer and add_mention: both call lock_drawer_id first (the two-writer test above)
+    assert found == {"knowledge_graph_age.py": 2}
+
+
+def test_the_batch_writethrough_takes_its_ids_in_order():
+    """Two batches that lock the same ids in opposite orders would deadlock."""
+    from mempalace.kg_writethrough import make_age_batch_writethrough
+
+    class _KG:
+        def __init__(self):
+            self.ids = []
+
+        def replace_mentions(self, drawer_id, mentions, **_k):
+            self.ids.append(drawer_id)
+
+        def commit(self):
+            self.ids.append("commit")
+
+    kg = _KG()
+    hook = make_age_batch_writethrough(kg, lambda _doc: [])
+    hook([{"drawer_id": i, "document": "t", "metadata": {}} for i in ("b", "c", "a")])
+    assert kg.ids == ["a", "b", "c", "commit"]
+
+
 # ── Setup that keeps finding the table busy says so ───────────────────────
 
 
@@ -338,7 +375,11 @@ def test_the_third_busy_setup_in_a_row_warns_and_a_built_index_resets_the_count(
         caplog.clear()
         with caplog.at_level("INFO", logger="mempalace.knowledge_graph_age"):
             KnowledgeGraphAGE(dsn=POSTGRES_DSN).close()
-        return [(r.levelname, r.getMessage()) for r in caplog.records if "unique index" in r.getMessage()]
+        return [
+            (r.levelname, r.getMessage())
+            for r in caplog.records
+            if "unique index" in r.getMessage()
+        ]
 
     def busy(times):
         db.execute(f'DROP INDEX IF EXISTS "{G}".drawer_id_unique')

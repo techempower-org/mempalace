@@ -167,10 +167,7 @@ def populate_from_postgres(
                     for drawer_id, _wing, room in cur:
                         d_id = sanitize_kg_value(drawer_id, "drawer_id")
                         room_clean = sanitize_kg_value(room, "room")
-                        kg._run_cypher(
-                            "MERGE (d:Drawer {id: $id})",
-                            {"id": d_id},
-                        )
+                        kg.merge_drawer(d_id)
                         kg._run_cypher(
                             """
                             MATCH (r:Room {name: $room}), (d:Drawer {id: $id})

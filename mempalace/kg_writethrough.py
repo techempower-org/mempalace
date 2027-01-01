@@ -249,7 +249,9 @@ def make_age_batch_writethrough(
     def hook(drawers) -> None:
         pending = False
         started = 0.0
-        for drawer in drawers:
+        # In id order: the transaction keeps a lock per id while the graph has no unique index
+        # (KnowledgeGraphAGE.lock_drawer_id), and two batches in opposite orders would deadlock.
+        for drawer in sorted(drawers, key=lambda d: str(d.get("drawer_id"))):
             drawer_id = drawer.get("drawer_id")
             document = drawer.get("document")
             if not document:

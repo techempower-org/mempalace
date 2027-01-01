@@ -204,6 +204,10 @@
         "link": "/reference/python-api/kg_canonical_writepass"
       },
       {
+        "text": "mempalace.kg_dedup",
+        "link": "/reference/python-api/kg_dedup"
+      },
+      {
         "text": "mempalace.kg_delete_queue",
         "link": "/reference/python-api/kg_delete_queue"
       },

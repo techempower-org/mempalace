@@ -152,7 +152,7 @@ class _BusyConn(_Conn):
 
 def _busy_kg(exc):
     kg = KnowledgeGraphAGE.__new__(KnowledgeGraphAGE)
-    kg._conn = _BusyConn({TABLE: (1,), INDEX: None, COUNT: (0,)}, exc)
+    kg._conn = _BusyConn({TABLE: (1,), INDEX: None, COUNT: (0,), "RETURNING skips": (1,)}, exc)
     return kg
 
 
@@ -188,6 +188,15 @@ def test_a_busy_drawer_table_skips_the_index_and_rolls_back():
     kg = _busy_kg(_LockTimeout("canceling statement due to lock timeout"))
     kg._ensure_drawer_unique_index()
     assert kg._conn.rollbacks == 1
+    assert kg._conn.commits == 1  # the count of skipped builds, after the rollback
+    assert "RETURNING skips" in kg._conn.cur.executed[-1]
+
+
+def test_a_skip_that_cannot_be_counted_does_not_fail_setup():
+    kg = _busy_kg(_LockTimeout("canceling statement due to lock timeout"))
+    del kg._conn.cur.answers["RETURNING skips"]
+    kg._ensure_drawer_unique_index()
+    assert kg._conn.rollbacks == 2
     assert kg._conn.commits == 0
 
 

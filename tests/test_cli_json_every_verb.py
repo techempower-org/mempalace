@@ -32,7 +32,7 @@ NATIVE = {
     "task create", "task launch", "artifact put", "artifact get",
     "drawer get", "drawer add", "drawer delete", "drawer update", "duplicate check",
     "hallway list", "hallway delete", "aaak spec", "diary write", "diary read", "diary agents",
-    "kg add", "kg invalidate", "kg timeline",
+    "kg add", "kg invalidate", "kg timeline", "kg dedup",
     "update configure", "update check", "update plan",
 }  # fmt: skip
 

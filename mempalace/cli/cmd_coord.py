@@ -1241,6 +1241,9 @@ def cmd_kg(args):
     if getattr(args, "kg_action", None) == "normalize":
         cmd_kg_maintenance(args)
         return
+    if getattr(args, "kg_action", None) == "dedup":
+        cmd_kg_dedup(args)
+        return
     fmt = _resolve_tool_format(args)
     want_json = fmt == "json"
     action = getattr(args, "kg_action", None)
