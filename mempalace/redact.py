@@ -527,13 +527,21 @@ def _is_encoded(s: str) -> bool:
     return len(s) >= 20 and len(set(s)) >= _SHAPE_MIN_DISTINCT and _looks_encoded(s)
 
 
-def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, int]]:
+def _shape_spans(
+    s: str, skip_hex: bool, cued: bool = False, text: Optional[str] = None, at: int = 0
+) -> List[Tuple[int, int]]:
     """The spans of ``s`` the combined shape pass (token, hex, quoted) replaces when run on ``s`` alone.
 
     An approximation of what that pass does in the surrounding text, not a simulation of it: without its
     context a quoted run loses the quotes the quoted kind needs. It decides only whether a run is cut,
     so a run it calls cut is taken as "encoded" even where in context the quoted kind would have taken
-    it whole: the label can differ, the bytes taken never fall short."""
+    it whole: the label can differ, the bytes taken never fall short.
+
+    Whether a run is a file name depends on what stands around it, so that question is asked of ``text``,
+    which holds ``s`` at ``at`` (``s`` alone when it is not given): an extension after ``s`` counts, and
+    so does a credential word in the clause."""
+    if text is None:
+        text, at = s, 0
     combined, kinds = _shape_pass()
     spans = []
     for m in combined.finditer(s):
@@ -541,7 +549,7 @@ def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, 
         if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-        if kind == "token" and not cued and _is_file_name(m.group(0)) and _file_context(s, m.start(), m.end()):
+        if kind == "token" and not cued and _kept_as_file_name(text, at + m.start(), at + m.end()):
             continue
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
@@ -612,7 +620,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
         # span: after the name when the left side is a name, else the whole run. A value the later
         # pass takes whole ("line%3D<hex>") is left to it, so its kind stays.
         if eq > 0:
-            spans = _shape_spans(s, skip_hex, cued)
+            spans = _shape_spans(s, skip_hex, cued, text, m.start())
             if spans:
                 start = eq if _keeps_name(s, eq) else 0
                 if spans != [(start, len(s))]:
@@ -742,12 +750,13 @@ def _is_file_name(s: str) -> bool:
     )
 
 
-# An extension after the run: dotted pieces ending in a letter-led one (".pdf", ".1.16_V20_zipaligned.apk"). A dot and
-# digits alone (".02") are not one: a version or a counter glued to a value is not a file name.
-_FILE_EXT_AFTER = re.compile(r"(?:\.[A-Za-z0-9_-]{1,64}){0,8}?\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9_-])")
-_FILE_EXT_END = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}\Z")
-# A key whose value names a file, a path or a line ("line=...", "out=...", "path=..."); any other key=value is not a
-# file context ("code=...").
+# An extension after the run: dotted pieces ending in a letter-led one (".pdf", ".1.16_V20_zipaligned.apk"). A counter
+# (".02") or a version (".v2", ".v1.2") glued to a value is not one; before an extension (".v2.pdf") it may stand.
+_FILE_EXT = r"\.(?![vV][0-9]+(?![A-Za-z0-9_-]))[A-Za-z][A-Za-z0-9]{0,7}"
+_FILE_EXT_AFTER = re.compile(rf"(?:\.[A-Za-z0-9_-]{{1,64}}){{0,8}}?{_FILE_EXT}(?![A-Za-z0-9_-])")
+_FILE_EXT_END = re.compile(rf"{_FILE_EXT}\Z")
+# A key whose value names a file, a path or a line ("line=...", "out=...", "path=..."). Any other key ("code=...") says
+# nothing: its value needs an extension or a slash of its own.
 _FILE_KEY_BEFORE = re.compile(
     r"(?<![A-Za-z0-9_])(?i:path|file|filename|fname|name|doc|document|line|out|output|in|input|src|dst|dest|dir|log)=\Z"
 )
@@ -769,8 +778,8 @@ def _file_context(text: str, start: int, end: int) -> bool:
     ("SunsetBeach2024_Guest" in prose is taken)."""
     if _FILE_EXT_END.search(text, start, end) or _FILE_EXT_AFTER.match(text, end):
         return True
-    if start > 0 and text[start - 1] == "=":
-        return _FILE_KEY_BEFORE.search(text, max(0, start - 12), start) is not None
+    if _FILE_KEY_BEFORE.search(text, max(0, start - 12), start):
+        return True
     return (start > 0 and text[start - 1] in "/\\") or (end < len(text) and text[end] in "/\\")
 
 
@@ -781,8 +790,38 @@ def _credential_in_clause(text: str, start: int, end: int) -> bool:
     )
 
 
+# The key of the "key=value" a run stands in, with what the value holds before the run ("PGPASSWORD=src/<run>"), and the
+# words that make such a key a secret's. They count anywhere in the key ("PGPASSWORD", "clientsecret"); the short ones
+# only where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=") costs a
+# file name, the safer failure.
+_VALUE_KEY_BEFORE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z0-9_.-]{1,64})=[A-Za-z0-9_./\\-]*\Z"
+)
+_VALUE_KEY_SECRET = re.compile(
+    r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
+    r"|(?:pw|otp|sid|sig|code|(?<![a-z])pin)(?![a-z]))"
+)
+
+
+def _secret_key_before(text: str, start: int) -> bool:
+    m = _VALUE_KEY_BEFORE.search(text, max(0, start - 160), start)
+    return m is not None and _VALUE_KEY_SECRET.search(m.group("key")) is not None
+
+
 def _credential_cue_before(text: str, start: int) -> bool:
     return _CREDENTIAL_CUE_BEFORE.search(text, max(0, start - 40), start) is not None
+
+
+def _kept_as_file_name(text: str, start: int, end: int) -> bool:
+    """The whole rule for leaving a token-kind run in clear as a file name. The encoded pass and the shape pass
+    both ask it: if the first kept a run that the second then took, text glued before the run would stay."""
+    return (
+        _is_file_name(text[start:end])
+        and _file_context(text, start, end)
+        and not _credential_cue_before(text, start)
+        and not _credential_in_clause(text, start, end)
+        and not _secret_key_before(text, start)
+    )
 
 
 def _redact_shapes(text: str, skip_hex: bool = False) -> str:
@@ -801,13 +840,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
             return m.group(0)
         if kind == "hex" and _digest_key_before(text, m.start()):
             return m.group(0)
-        if (
-            kind == "token"
-            and _is_file_name(m.group(0))
-            and _file_context(text, m.start(), m.end())
-            and not _credential_cue_before(text, m.start())
-            and not _credential_in_clause(text, m.start(), m.end())
-        ):
+        if kind == "token" and _kept_as_file_name(text, m.start(), m.end()):
             return m.group(0)
         return _placeholder(kind, m.group(0))
 
