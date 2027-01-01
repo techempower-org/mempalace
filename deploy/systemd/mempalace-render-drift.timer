@@ -1,0 +1,13 @@
+[Unit]
+Description=MemPalace docs: look for render drift on main every hour
+Documentation=https://github.com/techempower-org/mempalace/blob/main/scripts/render-drift-pr.sh
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+# A run missed while the host was down fires once at boot.
+Persistent=true
+Unit=mempalace-render-drift.service
+
+[Install]
+WantedBy=timers.target

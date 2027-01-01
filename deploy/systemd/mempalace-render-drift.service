@@ -1,0 +1,18 @@
+[Unit]
+Description=MemPalace docs: open or update one pull request when main's rendered docs are behind
+Documentation=https://github.com/techempower-org/mempalace/blob/main/scripts/render-drift-pr.sh
+
+# A user unit. Install or update: scripts/install-render-drift-timer.sh (--dry-run first).
+# A run that fails shows in `systemctl --user --failed`; the next run starts again from main.
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/share/mempalace-render-drift/render-drift-pr.sh
+# The strict check asks GitHub for the state of every upstream pull request the docs name; the first run also
+# installs the dev extra.
+TimeoutStartSec=45min
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=3G
+NoNewPrivileges=true
