@@ -2,7 +2,7 @@ seq: 276
 id: backfill-age-wing-scope
 date: '2026-12-31'
 bucket: Fixed
-commit: HEAD
+commit: 5f3a7f7
 area: Performance
 summary: A wing-filtered AGE backfill builds only that wing's palace structure
 body: |
