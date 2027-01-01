@@ -322,7 +322,8 @@ def test_a_quoted_value_is_a_secrets_to_its_end_however_long(quote, n, name):
     text = f"run clientsecret={quote}{'a ' * n}{name.format(PW)}{quote} b=1"
     assert PW not in redact(text)
     after = f"run clientsecret={quote}{'a ' * n}{quote} {name.format(PW)}"
-    assert PW in redact(after)
+    # after an "=" it is taken: the end of a secret's value is not trusted there
+    assert (PW in redact(after)) is ("=" not in name)
 
 
 @pytest.mark.parametrize("name", ["--config={}.pdf", "&config={}/notes", "/{}", "/{}.pdf"])
@@ -348,7 +349,7 @@ QUOTES = [
 def test_a_value_in_any_quotes_is_a_secrets_to_its_end(opening, closing, n):
     lead = f"clientsecret={opening}{'a ' * n}"
     assert PW not in redact(f"{lead}--config={PW}.pdf{closing}")
-    assert PW in redact(f"{lead}{closing} --config={PW}.pdf")
+    assert PW in redact(f"{lead}{closing} {PW}.pdf")
 
 
 @pytest.mark.parametrize("n", [1, 90])
@@ -368,8 +369,7 @@ def test_a_quoted_value_ends_at_the_line():
 @pytest.mark.parametrize(
     "text",
     [
-        "PGUSERTOKENS=3 notes={}",
-        "PGUSERTOKENS='3' notes={}",
+        "PGUSERTOKENS=3 {}",
         "PGUSERTOKENS='3' {}",
         'PGUSERTOKENS="3" {}',
         "PGUSERTOKENS=3\n{}",
@@ -380,6 +380,125 @@ def test_a_quoted_value_ends_at_the_line():
 def test_the_key_of_an_earlier_value_does_not_reach_the_next_one(text):
     name = "ReleaseNotes2026_Draft-v2.md"
     assert name in redact(text.format(name))
+
+
+# A value can end in more ways than a reader of the text can know: quotes, brackets, a backslash before the blank, a
+# heredoc. So a name after an "=" is kept only where nothing before it, however far, gives a secret a value.
+LONG_KEY = "application" * 6
+FAR_VALUES = [
+    *(
+        f"{lead}user_token={q}{fill}"
+        for lead in ("", "?", "--", "a.b_", "x\\n", "'")
+        for q in ('b"', "$'", "`", '"""')
+        for fill in ("a " * 60, "word " * 90, "x=1 " * 60, "it\\'s " * 60, "--opt=v " * 400)
+    ),
+    *(
+        f"{key}{fill}"
+        for key in (
+            f'{LONG_KEY}PGPASSWORD=\\"',
+            f"{LONG_KEY}PGPASSWORD=$'",
+            f"{LONG_KEY}user_token=`",
+            f'foo%3Drun {LONG_KEY * 3}PGPASSWORD=\\"',
+            f'foo%253D{LONG_KEY}clientsecret%3d\\"',
+        )
+        for fill in ("a " * 60, "word " * 60, "a " * 400)
+    ),
+    "x\\nuse\\u0072_token=$'" + "a " * 60,
+    "x-" * 20 + 'PGPASSWORD%3D"""',
+    LONG_KEY * 20 + 'PGPASSWORD%3D\\"word ',
+    "a%3D1%26a=1 user_token=`" + "it\\'s " * 60,
+    'https://h/p?q=1&{"cmd":"user_token=b"' + "--opt=v " * 400,
+]
+
+
+@pytest.mark.parametrize(
+    "name", ["--config={}.pdf", "&f={}/notes", "config={}.v2.md", "--config%3D{}.md", "x={}\\n"]
+)
+@pytest.mark.parametrize("value", FAR_VALUES)
+def test_a_name_far_into_a_secrets_value_is_taken(value, name):
+    assert PW not in redact(value + name.format(PW))
+
+
+@pytest.mark.parametrize("name", ["--config={}.pdf", "config={}/notes", "--config%3D{}.pdf"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        # text glued to a closing quote is part of the same value
+        'clientsecret="abc"',
+        "clientsecret='abc'",
+        "clientsecret=\"abc\"'d e'",
+        'clientsecret=x"y z"',
+        "clientsecret=x' y z'",
+        # the value goes on past a blank or a line
+        "clientsecret=a\\ b",
+        "clientsecret=$(cmd a b)",
+        "clientsecret=(a b)",
+        "clientsecret=${x:-a b}",
+        'clientsecret="a\nb ',
+        "clientsecret='a\nb ",
+        "clientsecret=a\\\n",
+        "clientsecret=$(cat <<EOF\na\n",
+        # a key that is assigned in another way
+        "clientsecret = ",
+        'clientsecret = "a b ',
+        'clientsecret: "a b ',
+        '{"clientsecret": "a b ',
+        '{\\"clientsecret\\": \\"a b ',
+        'env["clientsecret"]="a b ',
+        "clientsecret => a b ",
+        "clientsecret+=a b ",
+        "clientsecret += 'a b ",
+        "clientsecret?=a b ",
+        "clientsecret:=a b ",
+        "clientsecret||=a b ",
+        "clientsecret%3A%20a ",
+        "clientsecret\\u003da ",
+        "clientsecret&#61;a ",
+        "<clientsecret>a ",
+        "--clientsecret a b ",
+        "-clientsecret 'a b ",
+        # and a complete one earlier in the text: the name is taken as it was before this rule
+        "clientsecret='3' ",
+        "clientsecret=3 run ",
+        "clientsecret=3\n" + "word " * 2000,
+    ],
+)
+def test_a_name_after_an_equals_sign_is_taken_once_a_secret_has_a_value(value, name):
+    assert PW not in redact(f"run {value}{name.format(PW)}")
+
+
+@pytest.mark.parametrize(
+    "text", ["{}.pdf", "see src/{} now", "out={}", "line={}", "out={}.pdf", "config=src/{}"]
+)
+def test_names_that_stand_alone_are_kept_after_a_secrets_value(text):
+    """Nothing ties such a name to the secret: no "=" stands before it, or the key names a file or a line, or the
+    name has a slash of its own beside it."""
+    name = "ReleaseNotes2026_Draft-v2"
+    assert name in redact(f"clientsecret=3 run\n{text.format(name)}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the clientsecret has gone, see --config={}.pdf",
+        "--config={}.pdf clientsecret=3",
+        "artifact='3' config={}.pdf",
+        "a secret plan; --config={}.pdf",
+        "https://h/p?q=1&f={}.pdf",
+    ],
+)
+def test_a_name_after_an_equals_sign_is_kept_while_no_secret_has_a_value(text):
+    assert PW in redact(text.format(PW))
+
+
+def test_a_name_taken_in_one_place_is_taken_in_every_place():
+    assert PW not in redact(f"see {PW}.pdf\nclientsecret=src/{PW}.pdf")
+
+
+@pytest.mark.parametrize("value", FAR_VALUES[::9])
+def test_taking_a_far_name_is_settled_in_one_call(value):
+    once = redact(f"{value}--config={PW}.pdf and src/{PW}x/notes")
+    assert redact(once) == once
 
 
 @pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes", "src/{}.md", "{}"])
