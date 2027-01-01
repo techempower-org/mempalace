@@ -213,6 +213,31 @@ def test_a_cursor_that_does_not_move_stops_with_an_error(capsys):
     assert "next_after" in err
 
 
+@pytest.mark.parametrize("want_json", [False, True])
+def test_a_daemon_whose_cursor_cycles_stops_with_an_error(want_json, capsys):
+    # review 8269499997 on #874 (finding 1): a cursor that comes back to one already followed (A -> B -> A) is caught
+    # as well as one that repeats at once; without that the CLI pages for ever, holding every page in memory.
+    calls = []
+    pages = [
+        [("w", "/a.md", 1), ("w", "/b.md", 1), ("w", "/c.md", 1)],
+        [("w", "/d.md", 1), ("w", "/e.md", 1), ("w", "/f.md", 1)],
+    ]
+
+    def cycling(name, arguments):
+        calls.append(arguments)
+        if len(calls) > 6:  # without the guard the CLI loops: fail here rather than hang
+            raise AssertionError("the CLI kept following a cycling cursor")
+        return _page(pages[(len(calls) - 1) % 2], 3)
+
+    with pytest.raises(SystemExit) as exc:
+        _run(_args(json=want_json), cycling)
+    assert exc.value.code == 2
+    assert len(calls) == 3  # A, then B, then A again: stopped on the first cursor it had already followed
+    out, err = capsys.readouterr()
+    assert "/a.md" not in out
+    assert "next_after" in (out if want_json else err)
+
+
 def test_a_daemon_that_answers_without_a_page_block_is_one_whole_listing(capsys):
     calls = []
     whole = _page([("w", "/a.md", 2), ("w", "/b.md", 1)], 99)
