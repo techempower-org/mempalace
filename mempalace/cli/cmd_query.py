@@ -3281,15 +3281,19 @@ MINED_DAEMON_PAGE_SIZE = 2000
 def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
     """Every mined source from the daemon, page by page, merged into ``mempalace_mined``'s one-call shape (#620).
 
-    Each call sends ``limit: 0`` with ``page_size`` (and ``after``, the previous page's ``next_after``). A daemon
-    older than palace-daemon#506 refuses ``limit: 0`` with -32602 before it runs anything: the first page's
-    -32602 says that daemon needs --limit 1 or more, or --palace. Any failure exits 2 with nothing printed on
-    stdout, so a partial listing is never shown as the whole one. ``pages`` counts the calls it took.
+    Each call sends ``limit: 0`` with ``page_size`` (and ``after``, the previous page's ``next_after``), until a
+    page's ``next_after`` is None. A daemon older than palace-daemon#506 refuses ``limit: 0`` with -32602 before
+    it runs anything: the first page's -32602 says that daemon needs --limit 1 or more, or --palace. Any failure
+    exits 2 with nothing printed on stdout, so a partial listing is never shown as the whole one; that is also why
+    every page is held in memory until the last one has come (O(sources)). A ``next_after`` already followed once
+    stops the loop with exit 2: #506's keyset cursor only moves forward, so a repeat, at once or after a cycle, is
+    a daemon fault. ``pages`` counts the calls it took.
     """
     by_wing: dict = {}
     wing_filter = wing
     after = None
     pages = 0
+    seen: set = set()  # every next_after already followed (as JSON: a cursor is a list)
     while True:
         payload: dict = {"limit": 0, "page_size": MINED_DAEMON_PAGE_SIZE}
         if wing:
@@ -3329,12 +3333,14 @@ def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
         next_after = page.get("next_after")
         if next_after is None:
             break
-        if next_after == after:
+        key = json.dumps(next_after, sort_keys=True, default=str)
+        if key in seen:
             _mined_pages_fail(
-                f"the daemon's next_after did not move past {next_after!r} (page {pages}); stopped",
+                f"the daemon's next_after {next_after!r} was already followed (page {pages}); stopped",
                 want_json=want_json,
                 source="cli",
             )
+        seen.add(key)
         after = next_after
     return {
         "sources_by_wing": by_wing,

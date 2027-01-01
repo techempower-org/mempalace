@@ -2,7 +2,7 @@
 
 palace-daemon#506 made ``limit: 0`` mean all and added ``page_size``/``after`` keyset pages (in
 ``(source_file, wing)`` order). A single unpaged aggregation over a large palace passes the daemon's
-10 s statement timeout, so the CLI asks for pages and follows ``next_after`` until a short page.
+10 s statement timeout, so the CLI asks for pages and follows ``next_after`` until it is None.
 A daemon older than #506 refuses ``limit: 0`` with -32602 before it runs anything; the CLI then says
 what it said before (use --limit N, or --palace).
 """
@@ -98,6 +98,24 @@ def test_each_page_asks_limit_zero_and_page_size_and_follows_next_after():
     assert daemon.calls[2] == {"limit": 0, "page_size": 3, "after": [rows[5][1], rows[5][0]]}
     # A full last page needs one more (empty) page to know it was the last.
     assert len(daemon.calls) == 3
+
+
+def test_an_exact_multiple_of_the_page_size_lists_each_source_once(capsys):
+    # review 8269499997 on #874 (nit 3): 6 sources in pages of 3. The second page is full, so a third call is made;
+    # it returns nothing and next_after None, and merges as nothing.
+    daemon = _PagedDaemon(_rows(6))
+    _run(_args(json=True), daemon)
+    data = json.loads(capsys.readouterr().out)
+    assert len(daemon.calls) == 3
+    assert data["pages"] == 3
+    assert data["total_sources"] == 6
+    listed = [
+        s["source_file"] for block in data["sources_by_wing"].values() for s in block["sources"]
+    ]
+    assert sorted(listed) == [f"/src/{i:04d}.md" for i in range(6)]
+    assert sum(block["total_drawers"] for block in data["sources_by_wing"].values()) == sum(
+        range(1, 7)
+    )
 
 
 def test_wing_is_sent_on_every_page():
@@ -232,7 +250,9 @@ def test_a_daemon_whose_cursor_cycles_stops_with_an_error(want_json, capsys):
     with pytest.raises(SystemExit) as exc:
         _run(_args(json=want_json), cycling)
     assert exc.value.code == 2
-    assert len(calls) == 3  # A, then B, then A again: stopped on the first cursor it had already followed
+    assert (
+        len(calls) == 3
+    )  # A, then B, then A again: stopped on the first cursor it had already followed
     out, err = capsys.readouterr()
     assert "/a.md" not in out
     assert "next_after" in (out if want_json else err)
