@@ -430,3 +430,93 @@ def test_a_bad_first_reply_is_an_error_not_an_empty_whole_listing(kind, want_jso
         assert "error" in doc and "sources_by_wing" not in doc
     else:
         assert "0 sources" not in out and "Mined sources" not in out
+
+
+# A wing block, a source entry or a total of a shape the daemon never sends (palace-daemon's mempalace_mined: each
+# block a dict whose sources is a list of dicts, with integer totals) is an error with the page named, never a
+# traceback (AttributeError/TypeError, exit 1) and never a listing that silently disagrees with its totals.
+_GOOD_SOURCE = {"source_file": "/bad/a.md", "drawer_count": 2, "max_source_mtime": None}
+_BAD_BLOCKS = {
+    "block-not-an-object": (["bad"], "not an object"),
+    "block-null": (None, "not an object"),
+    "sources-missing": (
+        {"total_sources": 3, "total_drawers": 5, "truncated": False},
+        "no sources list",
+    ),
+    "sources-not-a-list": (
+        {"sources": "a.md", "total_sources": 1, "total_drawers": 2},
+        "no sources list",
+    ),
+    "source-not-an-object": (
+        {"sources": ["a.md"], "total_sources": 1, "total_drawers": 2},
+        "not an object",
+    ),
+    "drawer_count-not-an-integer": (
+        {
+            "sources": [{**_GOOD_SOURCE, "drawer_count": "2"}],
+            "total_sources": 1,
+            "total_drawers": 2,
+        },
+        "drawer_count is not an integer",
+    ),
+    "drawer_count-a-bool": (
+        {
+            "sources": [{**_GOOD_SOURCE, "drawer_count": True}],
+            "total_sources": 1,
+            "total_drawers": 2,
+        },
+        "drawer_count is not an integer",
+    ),
+    "total_sources-not-an-integer": (
+        {"sources": [_GOOD_SOURCE], "total_sources": "1", "total_drawers": 2},
+        "total_sources is not an integer",
+    ),
+    "total_drawers-not-an-integer": (
+        {"sources": [_GOOD_SOURCE], "total_sources": 1, "total_drawers": 2.5},
+        "total_drawers is not an integer",
+    ),
+    "total-a-bool": (
+        {"sources": [_GOOD_SOURCE], "total_sources": True, "total_drawers": 2},
+        "total_sources is not an integer",
+    ),
+}
+
+
+@pytest.mark.parametrize("want_json", [False, True])
+@pytest.mark.parametrize("bad_page", [1, 2])
+@pytest.mark.parametrize("kind", sorted(_BAD_BLOCKS))
+def test_a_wing_block_of_the_wrong_shape_is_an_error_naming_its_page(
+    kind, bad_page, want_json, capsys
+):
+    good = _PagedDaemon(_rows(7))
+    block, says = _BAD_BLOCKS[kind]
+    calls = []
+
+    def bad_block(name, arguments):
+        calls.append(arguments)
+        if len(calls) < bad_page:
+            return good(name, arguments)
+        return {
+            "sources_by_wing": {"w9": json.loads(json.dumps(block))},
+            "wing_filter": None,
+            "page": {"size": 3, "returned": 1, "next_after": None},
+        }
+
+    with pytest.raises(SystemExit) as exc:
+        _run(_args(json=want_json), bad_block)
+    assert exc.value.code == 2
+    assert len(calls) == bad_page
+    out, err = capsys.readouterr()
+    assert "/src/" not in out and "/bad/" not in out, "nothing of any page is printed"
+    text = out if want_json else err
+    assert f"page {bad_page}" in text
+    assert "'w9'" in text and says in text, text
+    if want_json:
+        doc = json.loads(out)
+        assert "error" in doc and "sources_by_wing" not in doc
+
+
+def test_the_fake_pages_have_the_shape_the_checks_accept(capsys):
+    """Control: the fake's own pages pass every block check, so a red above is the bad block."""
+    _run(_args(json=True), _PagedDaemon(_rows(7)))
+    assert json.loads(capsys.readouterr().out)["total_sources"] == 7
