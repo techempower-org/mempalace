@@ -312,6 +312,16 @@ class JsonHallwayStore:
             return False
 
 
+def _chunks(items: list, size: int):
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
+def _is_unique_violation(exc: BaseException) -> bool:
+    """A primary-key collision (sqlstate 23505), by the driver's own code."""
+    return (getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)) == "23505"
+
+
 class PostgresHallwayStore:
     """Hallways in a postgres table: wing-scoped reads, wing-scoped writes."""
 
@@ -493,11 +503,14 @@ class PostgresHallwayStore:
 
     # -- writes -----------------------------------------------------------
 
-    _INSERT = (
+    _INSERT_INTO = (
         f"INSERT INTO {HALLWAY_TABLE} "
         "(id, wing, entity_a, entity_b, co_occurrence_count, rooms, label, "
         " created_at, created_by, dynamics, extra) "
-        "VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb, %s::jsonb) "
+        "VALUES "
+    )
+    _VALUES_ROW = "(%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb, %s::jsonb)"
+    _ON_CONFLICT = (
         "ON CONFLICT (id) DO UPDATE SET "
         "wing = EXCLUDED.wing, entity_a = EXCLUDED.entity_a, "
         "entity_b = EXCLUDED.entity_b, "
@@ -506,9 +519,13 @@ class PostgresHallwayStore:
         "created_at = EXCLUDED.created_at, created_by = EXCLUDED.created_by, "
         "dynamics = EXCLUDED.dynamics, extra = EXCLUDED.extra"
     )
-    # replace_wing's upsert: a conflicting id is updated only when the stored row is of the same
-    # wing. An id stored in another wing writes nothing (rowcount 0), so it is never moved here.
-    _INSERT_SAME_WING = _INSERT + f" WHERE {HALLWAY_TABLE}.wing = EXCLUDED.wing"
+    _INSERT = f"{_INSERT_INTO}{_VALUES_ROW} {_ON_CONFLICT}"
+    # replace_wing's upsert ends with this: a conflicting id is updated only when the stored row
+    # is of the same wing. An id stored in another wing writes nothing and is not RETURNed, so it
+    # is never moved here.
+    _SAME_WING = f" WHERE {HALLWAY_TABLE}.wing = EXCLUDED.wing"
+    # postgres takes at most 65,535 parameters in one statement, whatever batch_size asks for.
+    _MAX_PARAMS = 65535
 
     @staticmethod
     def _insert_params(record: dict) -> list:
@@ -614,6 +631,15 @@ class PostgresHallwayStore:
         cursor (the caller's transaction mode may not allow a named one), so the driver may
         buffer the wing's stored rows and ``batch_size`` is not used.
 
+        Writes go ``batch_size`` rows to a statement (fewer when that would pass postgres's
+        65,535 parameters), so a wing's first recompute of 20,000 pairs is a few statements, not
+        20,000. On the store's own connection the pairs this wing does not hold go in as plain
+        multi-row INSERTs, with no primary-key lookup per row; if one meets a key already stored
+        (another wing's, or one written since the read), the whole transaction is rolled back
+        and run again with the same-wing upsert for every write. On a caller's connection every
+        write is that upsert from the start, since a collision would abort the caller's
+        transaction. Either way the result is what one upsert per pair left.
+
         Returns ``{"inserted", "updated", "deleted", "unchanged"}`` counts: what this call wrote,
         and the pairs it found equal. An unchanged row is not locked, so an ``upsert`` or
         ``delete`` that does not take the wing's lock can still change it before the commit.
@@ -642,53 +668,20 @@ class PostgresHallwayStore:
                 conn.autocommit = (
                     False  # one transaction; also lets the read be a server-side cursor
                 )
-            counts = {"inserted": 0, "updated": 0, "deleted": 0, "unchanged": 0}
-            writes, gone, seen = [], [], set()
-            with conn.cursor() as cur:
-                cur.execute(self._LOCK_WING, [f"{HALLWAY_TABLE}:{wing}"])
-            reader = conn.cursor(name="mempalace_hallways_replace_wing") if owned else conn.cursor()
-            with reader as cur:
+            # Plain INSERTs for the new pairs only on the store's own connection: a collision
+            # aborts the transaction it runs in, and only this store's transaction is its own to
+            # roll back and run again with the upsert.
+            for plain in (True, False) if owned else (False,):
+                try:
+                    counts = self._replace_wing_once(conn, wing, new_rows, owned, batch_size, plain)
+                except Exception as exc:
+                    if not (plain and _is_unique_violation(exc)):
+                        raise
+                    conn.rollback()
+                    continue
                 if owned:
-                    cur.itersize = batch_size
-                cur.execute(
-                    f"SELECT {self._SELECT_COLUMNS} FROM {HALLWAY_TABLE} WHERE wing = %s", [wing]
-                )
-                for values in cur:
-                    # A caller's connection may hand back dicts (psycopg's dict_row); zipping
-                    # one would pair the columns with its keys, not its values.
-                    if isinstance(values, Mapping):
-                        stored = {c: values[c] for c in self._ROW_COLUMNS}
-                    else:
-                        stored = dict(zip(self._ROW_COLUMNS, values))
-                    row = new_rows.get(stored["id"])
-                    if row is None:
-                        gone.append(stored["id"])
-                        continue
-                    seen.add(stored["id"])
-                    row["created_at"] = stored["created_at"]
-                    if self._same(stored, row):
-                        counts["unchanged"] += 1
-                    else:
-                        counts["updated"] += 1
-                        writes.append(row)
-            for hallway_id, row in new_rows.items():
-                if hallway_id not in seen:
-                    counts["inserted"] += 1
-                    writes.append(row)
-            counts["deleted"] = len(gone)
-            with conn.cursor() as cur:
-                if gone:
-                    cur.execute(f"DELETE FROM {HALLWAY_TABLE} WHERE id = ANY(%s)", [gone])
-                for row in writes:
-                    cur.execute(self._INSERT_SAME_WING, self._row_params(row))
-                    if cur.rowcount == 0:
-                        raise ValueError(
-                            f"hallway id {row['id']!r} is stored in another wing; "
-                            f"replace_wing({wing!r}) does not move it"
-                        )
-            if owned:
-                conn.commit()
-            return counts
+                    conn.commit()
+                return counts
         except Exception:
             if owned:
                 try:
@@ -702,6 +695,73 @@ class PostgresHallwayStore:
                     conn.close()
                 except Exception:  # noqa: BLE001 — closing a dead socket is not an error
                     logger.debug("hallways: closing connection failed", exc_info=True)
+
+    def _replace_wing_once(self, conn, wing, new_rows, owned, batch_size, plain) -> dict:
+        """One attempt at ``replace_wing`` inside the caller's open transaction: lock, diff, write.
+
+        ``plain`` sends the pairs this wing does not hold as plain multi-row INSERTs (no
+        primary-key lookup per row; a key another wing holds raises a unique violation).
+        Otherwise every write is the same-wing upsert, and an id it does not RETURN is refused.
+        """
+        counts = {"inserted": 0, "updated": 0, "deleted": 0, "unchanged": 0}
+        changed, gone, seen = [], [], set()
+        with conn.cursor() as cur:
+            cur.execute(self._LOCK_WING, [f"{HALLWAY_TABLE}:{wing}"])
+        reader = conn.cursor(name="mempalace_hallways_replace_wing") if owned else conn.cursor()
+        with reader as cur:
+            if owned:
+                cur.itersize = batch_size
+            cur.execute(
+                f"SELECT {self._SELECT_COLUMNS} FROM {HALLWAY_TABLE} WHERE wing = %s", [wing]
+            )
+            for values in cur:
+                # A caller's connection may hand back dicts (psycopg's dict_row); zipping
+                # one would pair the columns with its keys, not its values.
+                if isinstance(values, Mapping):
+                    stored = {c: values[c] for c in self._ROW_COLUMNS}
+                else:
+                    stored = dict(zip(self._ROW_COLUMNS, values))
+                row = new_rows.get(stored["id"])
+                if row is None:
+                    gone.append(stored["id"])
+                    continue
+                seen.add(stored["id"])
+                row = dict(row, created_at=stored["created_at"])  # a copy: a rerun starts clean
+                if self._same(stored, row):
+                    counts["unchanged"] += 1
+                else:
+                    counts["updated"] += 1
+                    changed.append(row)
+        fresh = [row for hallway_id, row in new_rows.items() if hallway_id not in seen]
+        counts["inserted"] = len(fresh)
+        counts["deleted"] = len(gone)
+        step = max(1, min(int(batch_size), self._MAX_PARAMS // len(self._ROW_COLUMNS)))
+        upserts = changed if plain else changed + fresh
+        with conn.cursor() as cur:
+            for chunk in _chunks(gone, step):
+                cur.execute(f"DELETE FROM {HALLWAY_TABLE} WHERE id = ANY(%s)", [chunk])
+            if plain:
+                for chunk in _chunks(fresh, step):
+                    cur.execute(self._values(chunk), self._chunk_params(chunk))
+            for chunk in _chunks(upserts, step):
+                sql = f"{self._values(chunk)} {self._ON_CONFLICT}{self._SAME_WING} RETURNING id"
+                cur.execute(sql, self._chunk_params(chunk))
+                written = {r["id"] if isinstance(r, Mapping) else r[0] for r in cur.fetchall()}
+                for row in chunk:
+                    if row["id"] not in written:
+                        raise ValueError(
+                            f"hallway id {row['id']!r} is stored in another wing; "
+                            f"replace_wing({wing!r}) does not move it"
+                        )
+        return counts
+
+    @classmethod
+    def _values(cls, chunk) -> str:
+        return cls._INSERT_INTO + ", ".join([cls._VALUES_ROW] * len(chunk))
+
+    @classmethod
+    def _chunk_params(cls, chunk) -> list:
+        return [p for row in chunk for p in cls._row_params(row)]
 
     def delete(self, hallway_id: str, conn=None) -> bool:
         row = self._run(

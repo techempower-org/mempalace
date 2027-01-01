@@ -242,6 +242,15 @@ difference, never the wing's stored rows. On a caller's connection the read is a
 cursor (the caller's transaction mode may not allow a named one), so the driver may
 buffer the wing's stored rows and ``batch_size`` is not used.
 
+Writes go ``batch_size`` rows to a statement (fewer when that would pass postgres's
+65,535 parameters), so a wing's first recompute of 20,000 pairs is a few statements, not
+20,000. On the store's own connection the pairs this wing does not hold go in as plain
+multi-row INSERTs, with no primary-key lookup per row; if one meets a key already stored
+(another wing's, or one written since the read), the whole transaction is rolled back
+and run again with the same-wing upsert for every write. On a caller's connection every
+write is that upsert from the start, since a collision would abort the caller's
+transaction. Either way the result is what one upsert per pair left.
+
 Returns ``&#123;"inserted", "updated", "deleted", "unchanged"}`` counts: what this call wrote,
 and the pairs it found equal. An unchanged row is not locked, so an ``upsert`` or
 ``delete`` that does not take the wing's lock can still change it before the commit.

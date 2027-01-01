@@ -1,0 +1,35 @@
+seq: 274
+id: hallway-batch-write
+date: '2026-12-28'
+bucket: Performance
+commit: HEAD
+fork_pr: 848
+area: Performance
+summary: replace_wing writes the changed pairs a batch at a time, new pairs with no primary-key lookup
+body: |
+  A mine's hallway recompute ends in `PostgresHallwayStore.replace_wing`,
+  which reads the wing's stored rows and writes only the pairs that changed
+  (#726). Those writes went one `INSERT ... ON CONFLICT (id)` per pair: a new
+  20,000-pair wing was 20,002 statements and 20,000 scans of
+  `mempalace_hallways_pkey`. They now go `batch_size` rows to a statement
+  (never past postgres's 65,535 parameters), and gone pairs are deleted in
+  chunks of the same size. On the store's own connection the new pairs are
+  plain multi-row INSERTs, with no lookup per row; a key already stored rolls
+  the whole transaction back and it runs again with the same-wing upsert. On a
+  caller's connection every write is that upsert from the start. An id another
+  wing holds is still refused with ValueError (the upsert RETURNs its ids), and
+  a kept or updated pair keeps its stored `created_at`.
+
+  Measured on a throwaway postgres, 20,000 pairs: a new wing went from 20,002
+  statements and 20,000 key scans to 12 statements and 0 scans (8.7-8.9 s to
+  3.6-4.0 s); every pair changed went from 20,002 statements to 12 (10.3-12.1 s
+  to 4.9-5.0 s; an update still finds its row, 20,000 scans either way); an
+  unchanged rerun is 2 statements either way.
+
+  Tests: `tests/test_hallway_replace_wing_batch_postgres.py` counts statements,
+  parameters and key scans on a throwaway postgres (with a positive control for
+  the scan counter) through `replace_wing` and `compute_hallways_for_wing`, and
+  checks created_at, the last record of a repeated id, the refusal of another
+  wing's id on both kinds of connection (the caller's earlier work survives),
+  and a failure in a later batch leaving the wing as it was. The file joins the
+  test-postgres job's list in ci.yml.
