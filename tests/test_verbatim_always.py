@@ -21,12 +21,14 @@ key so a placeholder is exercised; nothing real is read.
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import string
 from pathlib import Path
 
 import chromadb
+import pytest
 import yaml
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
@@ -312,6 +314,32 @@ def test_a_fixed_transcript_is_filed_verbatim_and_seen(tmp_path):
         assert _verbatim(doc, source), doc[:120]
     lost = _uncovered([d for d, _m in drawers], source)
     assert not lost, f"source text in no drawer: {lost[:80]!r}"
+
+
+def _open_files() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts open files through /proc")
+def test_the_mining_examples_keep_the_open_files_bounded(tmp_path_factory):
+    """Each example of the two mining properties mines a fresh palace. Every palace a process reads keeps open files
+    until they are released, and the conftest releases them once per test, not per example: an unlucky run of
+    examples ran the suite out of descriptors ("Too many open files"). Twenty examples of each property, run one
+    after the other as hypothesis runs them, must leave the count where it was, within a small margin."""
+    turns = [
+        ("what did we decide about the bucket", "we chose the second option\n\nand wrote it down")
+    ] * 2
+    docs = ["alpha beta gamma delta\n\nsecond paragraph of the note"]
+    convo = test_convo_mine_files_the_transcript_words.hypothesis.inner_test
+    project = test_project_mine_files_the_source_words.hypothesis.inner_test
+    convo(tmp_path_factory, turns)  # the first run loads what the process keeps for good
+    project(tmp_path_factory, docs)
+    before = _open_files()
+    for _ in range(20):
+        convo(tmp_path_factory, turns)
+        project(tmp_path_factory, docs)
+    grown = _open_files() - before
+    assert grown <= 6, f"{grown} more open files after 40 mining examples"
 
 
 def test_coverage_sees_an_edge_loss():
