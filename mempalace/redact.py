@@ -2115,10 +2115,26 @@ def _redact_with(
     # then the walk no longer reads the unit. Only what is under a webhook key: a text rule can stop inside a longer
     # secret (at a comma), and the passes below would not know what is left of it.
     clean = _redact_webhook_json(text, text_rules=False)
+    hashed = clean  # the text as the hash pass last read it
     for combined, kinds in passes:
-        if skip_vault_hash and isinstance(combined, _HashPass):
-            continue
+        if isinstance(combined, _HashPass):
+            if skip_vault_hash:
+                continue
+            hashed = clean
         clean = _sub_pass(combined, kinds, clean, cued)
+    # The vault-hash pass looks up whole tokens, and the rules after it can cut one: the code and PIN rules take a
+    # digit run with letters glued after it ("code 482113<value>" is one token to the hash pass, then
+    # "[redacted code]<value>"), which leaves a listed value standing alone, raw, for a second redact() to take.
+    # Its own hits count too: it blanks placeholders before it reads a cue, so once a strong listed value is a
+    # placeholder, a cue before it reaches a context-only value after it ("password <strong> <context-only>").
+    # So whenever the text changed since the hash pass last read it (by a later rule or by its own hits), it runs
+    # again, in the rounds below, until it finds nothing new; text with no hit and no later change (most writes)
+    # costs nothing more.
+    hash_passes = [
+        (combined, kinds)
+        for combined, kinds in passes
+        if isinstance(combined, _HashPass) and not skip_vault_hash
+    ]
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -2156,6 +2172,10 @@ def _redact_with(
             clean = _redact_shapes(clean, skip_hex)
         if not skip_bytes:
             clean = _redact_byte_arrays(clean)
+        if hash_passes and clean != hashed:
+            hashed = clean
+            for combined, kinds in hash_passes:
+                clean = _sub_pass(combined, kinds, clean, cued)
         if clean == settled:
             break
     return text if clean == text else clean
