@@ -2119,6 +2119,17 @@ def _redact_with(
         if skip_vault_hash and isinstance(combined, _HashPass):
             continue
         clean = _sub_pass(combined, kinds, clean, cued)
+    # The vault-hash pass looks up whole tokens, and the rules after it can cut one: the code and PIN rules take a
+    # digit run with letters glued after it ("code 482113<value>" is one token to the hash pass, then
+    # "[redacted code]<value>"), which leaves a listed value standing alone, raw, for a second redact() to take.
+    # So whenever a later rule changed the text, the hash pass runs again, in the rounds below; text no later rule
+    # touches (most writes) costs nothing more.
+    hash_passes = [
+        (combined, kinds)
+        for combined, kinds in passes
+        if isinstance(combined, _HashPass) and not skip_vault_hash
+    ]
+    hashed = clean
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -2156,6 +2167,10 @@ def _redact_with(
             clean = _redact_shapes(clean, skip_hex)
         if not skip_bytes:
             clean = _redact_byte_arrays(clean)
+        if hash_passes and clean != hashed:
+            for combined, kinds in hash_passes:
+                clean = _sub_pass(combined, kinds, clean, cued)
+            hashed = clean
         if clean == settled:
             break
     return text if clean == text else clean
