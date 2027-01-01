@@ -197,10 +197,63 @@ def test_a_key_that_only_looks_like_one_keeps_the_file_name(key, mark):
     assert redact(text) == text
 
 
-def test_the_key_of_an_earlier_value_does_not_reach_the_next_one():
-    assert "ReleaseNotes2026_Draft-v2.md" in redact(
-        "PGUSERTOKENS=3 notes=ReleaseNotes2026_Draft-v2.md"
-    )
+# What a value can hold before the run. The key is the same key whatever stands there.
+VALUE_LEADS = [
+    *(
+        "pre%2F",
+        "a%40",
+        "~",
+        "~/",
+        "u:",
+        "u@",
+        "a+",
+        "a,",
+        "a&",
+        "a?",
+        "a#",
+        "a!",
+        "a*",
+        "$",
+        "{",
+        "(",
+        "[",
+        "<",
+        "\u00e9",
+    ),
+    *("'", '"', "`", '\\"', "'src/", "'my ", '"my ', "x&b=", "x&b=src/", "ab="),
+]
+
+
+@pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes"])
+@pytest.mark.parametrize("lead", VALUE_LEADS)
+def test_a_key_is_found_whatever_the_value_holds_before_the_run(lead, mark):
+    for key in ("PGPASSWORD", "clientsecret"):
+        assert PW not in redact(f"{key}={lead}{mark.format(PW)}")
+        assert PW not in redact(f"run a=1 {key}={lead}{mark.format(PW)} b=2")
+
+
+@pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes"])
+@pytest.mark.parametrize("lead", [v for v in VALUE_LEADS[:-3] if v != "a+"])
+def test_the_same_values_after_an_ordinary_key_keep_the_file_name(lead, mark):
+    """Not "a+": with a "+" the run reads as encoded text, which is taken after any key."""
+    assert PW in redact(f"artifact={lead}{mark.format(PW)}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PGUSERTOKENS=3 notes={}",
+        "PGUSERTOKENS='3' notes={}",
+        "PGUSERTOKENS='3' {}",
+        'PGUSERTOKENS="3" {}',
+        "PGUSERTOKENS=3\n{}",
+        "PGUSERTOKENS='3\n{}",
+        'PGUSERTOKENS="3\n{}',
+    ],
+)
+def test_the_key_of_an_earlier_value_does_not_reach_the_next_one(text):
+    name = "ReleaseNotes2026_Draft-v2.md"
+    assert name in redact(text.format(name))
 
 
 @pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes", "src/{}.md", "{}"])
