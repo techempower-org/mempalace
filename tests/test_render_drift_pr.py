@@ -36,6 +36,9 @@ pytestmark = pytest.mark.skipif(
 MAINTAIN = """
 import pathlib, subprocess
 subprocess.run(["gh", "auth", "status"])
+import os
+with open(os.environ["FIX"] + "/env.log", "a") as f:
+    f.write("".join(k + "\\n" for k in os.environ if k in ("GH_TOKEN", "GITHUB_TOKEN")))
 sha = subprocess.check_output(["git", "rev-parse", "--short=7", "origin/main"], text=True).strip()
 for p in pathlib.Path("docs/fork-changes").glob("*.yaml"):
     s = p.read_text()
@@ -92,7 +95,7 @@ def _exe(path, text):
 
 
 class Fixture:
-    def __init__(self, tmp, home):
+    def __init__(self, tmp, home, template=None):
         self.tmp, self.bin, self.home = tmp, tmp / "bin", home
         self.origin, self.work, self.clone = (
             tmp / "origin.git",
@@ -119,6 +122,12 @@ class Fixture:
             "RENDER_DRIFT_CLONE": str(self.clone),
             "RENDER_DRIFT_BIN": str(Path(sys.executable).parent),
         }
+        if template:
+            shutil.copytree(template.origin, self.origin)
+            shutil.copytree(template.work, self.work)
+            config = self.work / ".git/config"
+            config.write_text(config.read_text().replace(str(template.origin), str(self.origin)))
+            return
         _sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin))
         _sh("git", "init", "-q", "-b", "main", str(self.work))
         self.git("remote", "add", "origin", str(self.origin))
@@ -135,6 +144,7 @@ class Fixture:
         for f in (
             "README.md",
             "FORK_CHANGELOG.md",
+            "docs/fork-changes/.gitkeep",
             "website/public/llms-full.txt",
             "pyproject.toml",
         ):
@@ -213,12 +223,18 @@ class Fixture:
         return [line for line in log if " push " in f" {line} "]
 
 
+@pytest.fixture(scope="module")
+def template(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("template")
+    return Fixture(tmp, tmp / "home")
+
+
 @pytest.fixture
-def fx(tmp_path):
+def fx(tmp_path, template):
     """The home is not under the temp directory: a token there is refused, and its parents may be group-writable."""
     old, home = os.umask(0o077), Path(tempfile.mkdtemp(prefix="render-drift-", dir="/dev/shm"))
     try:
-        yield Fixture(tmp_path, home)
+        yield Fixture(tmp_path, home, template)
     finally:
         os.umask(old)
         shutil.rmtree(home, ignore_errors=True)
@@ -250,6 +266,7 @@ def test_report_on_drift_writes_a_warn_line_and_touches_nothing_else(fx):
         f"CHECK mempalace-render-drift warn · main {main[:12]} drifted: 3 files · "
     )
     assert fx.gh_calls == [] and fx.pushes == [] and fx.prs == [] and fx.ref(BRANCH) is None
+    assert (fx.tmp / "env.log").read_text() == ""
     assert not (fx.tmp / "check.log").exists()  # the slow check is for a push
 
 
@@ -323,8 +340,8 @@ def test_report_dry_run_prints_the_line_and_writes_none(fx):
 
 def test_the_accounts_git_settings_do_not_reach_the_remote(fx):
     """An insteadOf to ssh, or a stored credential, would be an ambient login by another name."""
-    (fx.home / ".gitconfig").write_text(f'[url "/nowhere/"]\n\tinsteadOf = {fx.tmp}/\n')
     main = fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    (fx.home / ".gitconfig").write_text(f'[url "/nowhere/"]\n\tinsteadOf = {fx.tmp}/\n')
     assert fx.run() == 0, fx.out
     assert fx.pr() == 0, fx.out
     assert fx.ref(f"{BRANCH}^") == main
@@ -349,10 +366,14 @@ def test_pr_mode_without_a_token_file_refuses_and_never_asks_gh(fx):
 # The token is a secret at rest. Another uid is the boundary; a process of the same uid is not one.
 
 
-def _refused(fx, **env):
+def _refused(fx, why="", **env):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     assert fx.run(**{"RENDER_DRIFT_MODE": "pr", **env}) == 1, fx.out
-    assert "token file" in fx.out and " fail " in fx.line and TOKEN not in fx.out + fx.line
+    assert (
+        f"the token file is refused: {why}" in fx.out
+        and " fail " in fx.line
+        and TOKEN not in fx.out + fx.line
+    )
     assert fx.gh_calls == [] and fx.pushes == [] and fx.ref(BRANCH) is None
 
 
@@ -380,7 +401,7 @@ def test_a_token_file_that_is_no_plain_file_is_refused(fx, what):
             fx.token.mkdir(mode=0o600)
         else:
             os.mkfifo(fx.token, 0o600)
-    _refused(fx)
+    _refused(fx, "there is none" if what == "a link" else "it is no regular file")
 
 
 def _helper():
@@ -511,7 +532,7 @@ def test_only_the_files_token_is_used_and_only_for_the_pull_request(fx):
     fx.env.update(GH_DEBUG="api", GH_HOST="elsewhere.invalid", GIT_TRACE="1", GIT_TRACE_CURL="1")
     assert fx.pr() == 0, fx.out
     assert len(fx.prs) == 1 and {c[0] for c in fx.gh_calls} == {"api"}
-    assert "trace:" not in fx.out
+    assert "trace:" not in fx.out and (fx.tmp / "env.log").read_text() == ""
     assert " warn " in fx.line
 
 
@@ -573,6 +594,7 @@ def test_a_work_directory_others_can_write_is_refused(fx, mode):
 
 def test_what_it_makes_is_private_whatever_the_umask(fx):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    fx.write_token()
     os.umask(0o002)
     assert fx.pr() == 0, fx.out
     os.umask(0o077)
@@ -621,6 +643,12 @@ def test_a_synced_tree_under_another_name_is_the_same_tree(fx):
     fx.write_token()
     fx.token.rename(disk / "gh-token")
     _refused(fx, RENDER_DRIFT_TOKEN_FILE=str(disk / "gh-token"))
+    assert _install(fx, RENDER_DRIFT_TOKEN_FILE=str(disk / "gh-token")).returncode == 1
+
+
+def test_install_refuses_a_synced_tree_that_is_not_there_yet(fx):
+    r = _install(fx, RENDER_DRIFT_TOKEN_FILE=str(fx.home / "Projects/gh-token"))
+    assert r.returncode == 1 and "synced tree" in r.stderr
 
 
 @pytest.mark.parametrize("base", ["/tmp", "/var/tmp"])

@@ -1,96 +1,169 @@
 #!/usr/bin/env bash
-# render-drift-pr.sh: open or update ONE docs(generated) pull request when main's rendered docs are behind.
+# render-drift-pr.sh: are main's rendered docs behind? Say so in a CHECK line, or open one pull request that fixes it.
 #
 # A pull request carries only its entry in docs/fork-changes/, with `commit: HEAD`. After the merge the sha has to be
 # resolved and FORK_CHANGELOG.md, the README table and llms-full.txt rendered again. .github/workflows/
-# render-fork-docs.yml does that on main; this does it without Actions, from a timer, and through a pull request.
+# render-fork-docs.yml does that on main; this looks after it without Actions, from a timer.
 #
 #   scripts/render-drift-pr.sh [--dry-run]
+#
+# RENDER_DRIFT_MODE:
+#   report  (default) Render, and write one line to ~/.local/state/checks/mempalace-render-drift.line:
+#               CHECK mempalace-render-drift <ok|warn|fail> · <fact> · <next>
+#           Nothing is pushed, gh is never run, and the token file is not touched.
+#   pr      Also open or update ONE docs(generated) pull request. It needs a token that can push a branch and open a
+#           pull request on this repository and nothing else, in a file of its own (RENDER_DRIFT_TOKEN_FILE, default
+#           ~/.config/mempalace-render/gh-token). Without that file it refuses.
+#
+# The account's own logins are never used, in either mode: no GH_TOKEN or GITHUB_TOKEN from the environment, no gh
+# login, no git credential, no ssh. Fetching needs none. This script never holds the token: render_drift_gh.py, beside
+# it, checks the file and hands the token to the one gh process that needs it. main's own scripts run without it.
 #
 # It works in a clone of its own, which it resets hard on every run: it refuses any other checkout. It fetches first
 # and uses main's literal sha, because against a stale origin/main every newer entry reads as "not an ancestor".
 # All branches are fetched: the docs name commits that only other branches hold.
 #
-# It pushes only what the strict scripts/check-docs.sh passes, only the rendered files, and only with a lease on the
-# branch head it saw. It pushes nothing when the open branch already has the same content, so a main that moved for
-# other reasons does not void a review. It never merges and never writes main.
+# In pr mode it pushes only what the strict scripts/check-docs.sh passes, only the rendered files, and only with a
+# lease on the branch head it saw. It pushes nothing when the open branch already has the same content, so a main that
+# moved for other reasons does not void a review. It never merges and never writes main.
 #
-# Exit: 0 nothing to do, or the pull request is open and current; 1 something is wrong, nothing half-done is left that
-# the next run does not finish; 2 usage.
+# Exit: 0 it ran (the line says what it found; in pr mode the pull request is open and current); 1 something is wrong,
+# nothing half-done is left that the next run does not finish; 2 usage.
 #
-# Settings (environment): RENDER_DRIFT_CLONE, the clone (~/.cache/mempalace-render-drift/repo); RENDER_DRIFT_BIN, a
-# directory with a python that has the dev extra (default: a venv beside the clone, made with uv and refreshed when
-# pyproject.toml changes); RENDER_DRIFT_REPO and RENDER_DRIFT_REMOTE. GitHub is reached with the login of `gh`.
+# More settings (environment): RENDER_DRIFT_CLONE, the clone (~/.cache/mempalace-render-drift/repo); RENDER_DRIFT_BIN,
+# a directory with a python to use (default: python3 for a report, which needs yaml only; for a pull request a venv
+# beside the clone with the dev extra, made with uv and refreshed when pyproject.toml changes); RENDER_DRIFT_REPO and
+# RENDER_DRIFT_REMOTE.
 set -euo pipefail
+umask 077
 
 BRANCH=docs/generated-refresh
 RENDERED=(docs/fork-changes FORK_CHANGELOG.md README.md website/public/llms-full.txt)
 REPO=${RENDER_DRIFT_REPO:-techempower-org/mempalace}
 REMOTE=${RENDER_DRIFT_REMOTE:-https://github.com/$REPO.git}
 CLONE=${RENDER_DRIFT_CLONE:-$HOME/.cache/mempalace-render-drift/repo}
+MODE=${RENDER_DRIFT_MODE:-report}
+NAME=mempalace-render-drift
+LINES=$HOME/.local/state/checks
+export RENDER_DRIFT_TOKEN_FILE=${RENDER_DRIFT_TOKEN_FILE:-$HOME/.config/mempalace-render/gh-token}
+RENDER_DRIFT_HELPER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/render_drift_gh.py
+export RENDER_DRIFT_HELPER
 
+usage() { echo "usage: [RENDER_DRIFT_MODE=report|pr] render-drift-pr.sh [--dry-run]" >&2; exit 2; }
 dry=0
 case "${1-}" in
     "") ;;
     --dry-run) dry=1 ;;
-    *) echo "usage: render-drift-pr.sh [--dry-run]" >&2; exit 2 ;;
+    *) usage ;;
 esac
-[ $# -le 1 ] || { echo "usage: render-drift-pr.sh [--dry-run]" >&2; exit 2; }
+[ $# -le 1 ] || usage
+case $MODE in report | pr) ;; *) usage ;; esac
 
 say() { echo "render-drift: $*"; }
-die() { echo "render-drift: $*" >&2; exit 1; }
+why="it stopped early"
+# die <fact for the line> [<detail for the log>]: the line names no path
+die() { why=$1; echo "render-drift: $1${2:+: $2}" >&2; exit 1; }
+line() {
+    local text="CHECK $NAME $1 · $2 · $3"
+    echo "$text"
+    [ "$dry" = 0 ] || return 0
+    mkdir -p "$LINES"
+    printf '%s\n' "$text" > "$LINES/$NAME.line.tmp"
+    mv -fT "$LINES/$NAME.line.tmp" "$LINES/$NAME.line"
+}
+run=''
+finish() {
+    local rc=$?
+    trap - EXIT
+    [ -z "$run" ] || rm -rf "${run:?}"
+    # an old ok line must not stand for a run that saw nothing
+    [ "$rc" = 0 ] || line fail "$why" "read the journal of $NAME.service" || true
+    [ "$rc" = 0 ] || exit 1
+    exit 0
+}
+trap finish EXIT
+
+# ── no ambient login, and no trace that prints one ───────────────────────
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND
+unset GIT_CURL_VERBOSE ${!GIT_TRACE@} ${!GIT_CONFIG_@}
+export GIT_TERMINAL_PROMPT=0
+helper() { python3 -I "$RENDER_DRIFT_HELPER" "$@"; }
+if [ "$MODE" = pr ]; then
+    helper check || die "the token file cannot be used"
+    # never an identity made up from the host name: the commit is public
+    git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT > /dev/null || die "git has no user.name and user.email"
+fi
 
 mkdir -p "$(dirname "$CLONE")"
 exec 9> "$CLONE.lock"
-flock -n 9 || { say "another run holds $CLONE.lock; nothing done"; exit 0; }
+flock -n 9 || { say "another run holds the lock; nothing done"; trap - EXIT; exit 0; }
+[ "$MODE" = report ] || helper private "$(dirname "$CLONE")" || die "the work directory is not private"
+run=$CLONE.run
+rm -rf "${run:?}"
+mkdir "$run" "$run/home" "$run/no-gh"
+export GH_CONFIG_DIR=$run/home
+printf '#!/bin/sh\necho "gh: not available here" >&2\nexit 1\n' > "$run/no-gh/gh"
+chmod 700 "$run/no-gh/gh"
+# git towards GitHub: none of the account's settings (an insteadOf can lead to ssh), helpers or netrc
+remote_git() { HOME=$run/home XDG_CONFIG_HOME=$run/home GIT_CONFIG_NOSYSTEM=1 git -c credential.helper= "$@"; }
 
 # ── the clone, at the real main ──────────────────────────────────────────
 if [ ! -e "$CLONE" ]; then
     git init -q "$CLONE"
-    git -C "$CLONE" remote add origin "$REMOTE"
     touch "$CLONE/.git/render-drift-clone"
 fi
-[ -f "$CLONE/.git/render-drift-clone" ] || die "$CLONE is not a clone this script made; it would be reset hard"
+[ -f "$CLONE/.git/render-drift-clone" ] || die "the clone is not one this script made; it would be reset hard" "$CLONE"
 cd "$CLONE"
-# gh's login for github.com, whatever helper the account has
-auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
-git "${auth[@]}" fetch --quiet --prune --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+why="main could not be fetched"
+remote_git fetch --quiet --prune --no-tags "$REMOTE" '+refs/heads/*:refs/remotes/origin/*'
 main=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
 old=$(git rev-parse --quiet --verify "refs/remotes/origin/$BRANCH^{commit}" || true)
 git checkout --quiet --force --detach "$main"
 git clean -ffdq
 
-# ── a python that can render and check ───────────────────────────────────
+# ── a python that can render (and, for a pull request, check) ────────────
+why="there is no python to render with"
 if [ -n "${RENDER_DRIFT_BIN:-}" ]; then
-    bin=$RENDER_DRIFT_BIN
+    python=$RENDER_DRIFT_BIN/python
+elif [ "$MODE" = report ]; then
+    python=python3
+    "$python" -c 'import yaml' || die "python3 has no yaml"
 else
-    venv=$CLONE.venv bin=$CLONE.venv/bin
+    venv=$CLONE.venv python=$CLONE.venv/bin/python
     want=$(sha256sum < pyproject.toml)
     if [ "$(cat "$venv/render-drift-stamp" 2>/dev/null || true)" != "$want" ]; then
-        say "installing the dev extra into $venv"
+        say "installing the dev extra"
         uv venv --quiet --clear "$venv"
-        uv pip install --quiet --python "$bin/python" -e ".[dev]"
+        uv pip install --quiet --python "$python" -e ".[dev]"
         printf '%s\n' "$want" > "$venv/render-drift-stamp"
     fi
 fi
-export PATH="$bin:$PATH" PYTHONPATH="$CLONE" PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$CLONE" PYTHONDONTWRITEBYTECODE=1
+# main's own scripts try gh as a cross-check and do without it; they get none
+case $python in */*) tools=$run/no-gh:${python%/*}:$PATH ;; *) tools=$run/no-gh:$PATH ;; esac
 
 # ── resolve and render ───────────────────────────────────────────────────
 for step in maintain-fork-changes render-docs render-llms-full; do
-    python "scripts/$step.py" || die "scripts/$step.py failed at $main"
+    PATH=$tools "$python" "scripts/$step.py" || die "scripts/$step.py failed at ${main:0:12}"
 done
-if [ -z "$(git status --porcelain)" ]; then
-    say "main $main is rendered; nothing to do"
-    exit 0
-fi
+why="the render could not be compared"
 git add -- "${RENDERED[@]}"
 stray=$(git status --porcelain | grep -v '^[AMDR]  ' || true)
-[ -z "$stray" ] || die "the render touched files it should not: $stray"
+[ -z "$stray" ] || die "the render touched files it should not" "$stray"
+files=$(git diff --cached --name-only | wc -l)
+if [ "$files" = 0 ]; then
+    line ok "no drift at ${main:0:12}" "nothing to do"
+    exit 0
+fi
+if [ "$MODE" = report ]; then
+    line warn "main ${main:0:12} drifted: $files files" "render and open one docs(generated) pull request"
+    exit 0
+fi
 
 # ── is a pull request open? ──────────────────────────────────────────────
 # Only branches of this repository count: anyone can open one from a fork with the same title and branch name.
-open=$(gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100") || die "cannot list the pull requests"
-found=$(python -c '
+open=$(helper gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100") || die "cannot list the pull requests"
+found=$(python3 -I -c '
 import json, sys
 repo, branch = sys.argv[1:]
 text, at, dec = sys.stdin.read().strip(), 0, json.JSONDecoder()
@@ -110,9 +183,17 @@ while read -r kind number; do
     case $kind in mine) mine=$number ;; other) other=$number ;; esac
 done <<< "$found"
 if [ -n "$other" ]; then
-    say "main $main has drifted, but pull request #$other already renders it; waiting for that one"
+    line warn "main ${main:0:12} drifted: $files files" "pull request #$other renders it; waiting for that one"
     exit 0
 fi
+
+# ── what would be sent ───────────────────────────────────────────────────
+title="docs(generated): resolve fork-change shas and re-render"
+cat > "$run/body" <<EOF
+First rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table and \`website/public/llms-full.txt\` rendered again.
+
+Only generated files change. \`scripts/check-docs.sh\` passed on this commit with \`STRICT_RESOLVED=1\`. While this pull request is open, the script updates it when main drifts further; the parent of its commit is the main it was rendered from.
+EOF
 
 # ── push, unless the branch already has this content ─────────────────────
 if [ -n "$old" ] && git diff --cached --quiet "$old" -- "${RENDERED[@]}"; then
@@ -121,35 +202,34 @@ else
     if [ -n "$old" ]; then
         case $(git log -1 --format=%s "$old") in
             "docs(generated): "*) ;;
-            *) die "$BRANCH holds a commit this script did not make ($old); not overwriting it" ;;
+            *) die "$BRANCH holds a commit this script did not make; not overwriting it" "$old" ;;
         esac
     fi
-    # never an identity made up from the host name: the commit is public
-    git -c user.useConfigOnly=true commit --quiet -m "docs(generated): resolve fork-change shas and re-render"
+    why="the render could not be committed"
+    git -c user.useConfigOnly=true commit --quiet -m "$title"
     new=$(git rev-parse HEAD)
     say "strict check of $new"
-    STRICT_RESOLVED=1 bash scripts/check-docs.sh || die "the strict docs check failed at $new; nothing pushed"
+    PATH=$tools STRICT_RESOLVED=1 bash scripts/check-docs.sh || die "the strict docs check failed; nothing pushed" "$new"
+    git show --format=raw "$new" > "$run/commit"
+    helper absent "$run/commit" "$run/body" || die "what would be sent did not pass; nothing pushed"
     if [ "$dry" = 1 ]; then
         say "would push $new to $BRANCH (now ${old:-absent})"
     else
-        git "${auth[@]}" push --quiet --force-with-lease="refs/heads/$BRANCH:$old" origin "$new:refs/heads/$BRANCH"
+        why="the push failed"
+        # shellcheck disable=SC2016  # git's own shell expands it, in the environment set here
+        remote_git -c 'credential.helper=!python3 -I "$RENDER_DRIFT_HELPER" gh auth git-credential' push --quiet \
+            --force-with-lease="refs/heads/$BRANCH:$old" "$REMOTE" "$new:refs/heads/$BRANCH"
         say "pushed $new to $BRANCH (was ${old:-absent})"
     fi
 fi
 
 if [ -n "$mine" ]; then
-    say "pull request #$mine is open"
+    next="pull request #$mine is open"
 elif [ "$dry" = 1 ]; then
-    say "would open a pull request from $BRANCH"
+    next="would open a pull request from $BRANCH"
 else
-    body=$(mktemp)
-    trap 'rm -f "$body"' EXIT
-    cat > "$body" <<EOF
-First rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table and \`website/public/llms-full.txt\` rendered again.
-
-Only generated files change. \`scripts/check-docs.sh\` passed on this commit with \`STRICT_RESOLVED=1\`. While this pull request is open, the script updates it when main drifts further; the parent of its commit is the main it was rendered from.
-EOF
-    gh api "repos/$REPO/pulls" -X POST -f title="docs(generated): resolve fork-change shas and re-render" \
-        -f head="$BRANCH" -f base=main -F body=@"$body" > /dev/null || die "pushed, but could not open the pull request; the next run opens it"
-    say "opened the pull request from $BRANCH"
+    helper gh api "repos/$REPO/pulls" -X POST -f title="$title" -f head="$BRANCH" -f base=main -F body=@"$run/body" \
+        > /dev/null || die "pushed, but could not open the pull request; the next run opens it"
+    next="a pull request was opened from $BRANCH"
 fi
+line warn "main ${main:0:12} drifted: $files files" "$next"

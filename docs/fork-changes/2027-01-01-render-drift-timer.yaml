@@ -4,19 +4,23 @@ date: '2027-01-01'
 bucket: Added
 commit: HEAD
 area: Docs
-summary: a timer opens one pull request when the rendered docs on main are behind
+summary: a timer reports when the rendered docs on main are behind, and can open the pull request
 body: |
   The rendered docs are refreshed on main after a merge. With Actions off
-  that was done by hand. `scripts/render-drift-pr.sh` does it from a systemd
-  user timer, hourly: it fetches main, resolves the entries' commits, renders,
-  runs `check-docs.sh` strictly, and opens one `docs(generated)` pull request
-  or updates the one that is open. It does nothing when main is current, and
-  it never merges. `scripts/install-render-drift-timer.sh` installs it;
-  `--dry-run` on either script changes nothing on GitHub or in the account's
-  units.
+  that was done by hand, and nothing said when it was due.
+  `scripts/render-drift-pr.sh` runs hourly from a systemd user timer on the
+  host that runs the palace daemon: it fetches main, resolves the entries'
+  commits, renders, and writes one CHECK line that says whether main has
+  drifted. It needs no login. With `RENDER_DRIFT_MODE=pr` and a token file of
+  its own it also runs `check-docs.sh` strictly and opens one
+  `docs(generated)` pull request, or updates the open one; without that file
+  it refuses, and it never uses the account's own `gh` login. It never
+  merges. `scripts/install-render-drift-timer.sh` installs the reporting
+  timer; `--dry-run` on either script changes nothing.
 tests: tests/test_render_drift_pr.py
 files:
 - scripts/render-drift-pr.sh
+- scripts/render_drift_gh.py
 - scripts/install-render-drift-timer.sh
 - deploy/systemd/mempalace-render-drift.service
 - deploy/systemd/mempalace-render-drift.timer
