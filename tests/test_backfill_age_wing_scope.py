@@ -176,6 +176,28 @@ def test_the_tunnel_counter_counts_writes_not_attempts(wing):
     assert counters["shared_via_edges"] == 0
 
 
+# The filtered pass draws once per other wing, not once per shared room: a second room shared with the same wing
+# sends no second draw (the graph's own check would refuse it, at the cost of a query), and the info line counts
+# the other wings.
+def test_a_wing_filter_draws_each_other_wing_once_and_logs_how_many(monkeypatch, caplog):
+    rows = [
+        ("p1", "probe", "r1"),
+        ("p2", "probe", "r2"),
+        ("p3", "probe", "r3"),
+        ("a1", "alpha", "r1"),
+        ("a2", "alpha", "r2"),
+        ("b1", "beta", "r3"),
+    ]
+    monkeypatch.setitem(globals(), "DRAWERS", rows)
+    with caplog.at_level("INFO", logger="mempalace.palace_graph_age"):
+        counters, cypher, _ = _populate(wing_filter="probe", skip_drawers=True)
+    draws = [c for c, _ in cypher if "SHARED_VIA" in c]
+    assert len(draws) == 2, _tunnels(cypher)
+    assert _tunnels(cypher) == [("alpha", "probe", "r1"), ("beta", "probe", "r3")]
+    assert counters["shared_via_edges"] == 2
+    assert "tunnels to 2 other wing(s)" in caplog.text
+
+
 # review 8269522791 on #875 (nit 2): an unfiltered read passes no params, as before, so psycopg2 does no
 # %-formatting of its SQL (a table name with a % in it still works)
 def test_an_unfiltered_pass_passes_no_params():
