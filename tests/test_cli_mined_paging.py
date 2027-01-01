@@ -348,3 +348,85 @@ def test_the_page_size_is_within_the_daemon_cap():
 
     # palace-daemon#506 MINED_PAGE_MAX: a page_size above it is refused (-32602).
     assert 1 <= cli.MINED_DAEMON_PAGE_SIZE <= 5000
+
+
+# review 5112430422 on #874: a reply after a valid first page that is empty ({}: the daemon's content was empty) or an
+# error payload ended paging and printed the pages before it as the whole listing, exit 0. Every reply is checked now.
+_LATER_BAD = {
+    "empty": {},
+    "not-an-object": ["x"],
+    "error-payload": {"error": "mined failed: statement timeout"},
+    "no-listing": {"wing_filter": None, "page": {"size": 3, "returned": 0, "next_after": None}},
+    "no-page-block": {"sources_by_wing": {}, "wing_filter": None},
+    "page-without-next_after": {"sources_by_wing": {}, "wing_filter": None, "page": {"size": 3}},
+    "page-not-a-dict": {"sources_by_wing": {}, "wing_filter": None, "page": [3, 0]},
+}
+
+
+@pytest.mark.parametrize("want_json", [False, True])
+@pytest.mark.parametrize("kind", sorted(_LATER_BAD))
+def test_a_bad_reply_after_a_valid_first_page_is_an_error_not_the_end(kind, want_json, capsys):
+    good = _PagedDaemon(_rows(7))
+    calls = []
+
+    def later_bad(name, arguments):
+        calls.append(arguments)
+        if len(calls) == 1:
+            return good(name, arguments)
+        return json.loads(json.dumps(_LATER_BAD[kind]))
+
+    with pytest.raises(SystemExit) as exc:
+        _run(_args(json=want_json), later_bad)
+    assert exc.value.code == 2
+    assert len(calls) == 2
+    out, err = capsys.readouterr()
+    assert "/src/" not in out
+    text = out if want_json else err
+    assert "page 2" in text
+    if kind == "error-payload":
+        assert "statement timeout" in text
+    if kind == "empty":
+        assert "reply was empty" in text
+    if kind == "not-an-object":
+        assert "not an object" in text
+    if want_json:
+        doc = json.loads(out)
+        assert "error" in doc and "sources_by_wing" not in doc
+
+
+_FIRST_BAD = {
+    "empty": {},
+    "not-an-object": ["x"],
+    "error-payload": {"error": "mined failed: statement timeout"},
+    "no-listing": {"wing_filter": None, "total_sources": 0},
+    "page-without-next_after": {"sources_by_wing": {}, "wing_filter": None, "page": {"size": 3}},
+}
+
+
+@pytest.mark.parametrize("want_json", [False, True])
+@pytest.mark.parametrize("kind", sorted(_FIRST_BAD))
+def test_a_bad_first_reply_is_an_error_not_an_empty_whole_listing(kind, want_json, capsys):
+    calls = []
+
+    def first_bad(name, arguments):
+        calls.append(arguments)
+        return json.loads(json.dumps(_FIRST_BAD[kind]))
+
+    with pytest.raises(SystemExit) as exc:
+        _run(_args(json=want_json), first_bad)
+    assert exc.value.code == 2
+    assert len(calls) == 1
+    out, err = capsys.readouterr()
+    text = out if want_json else err
+    assert "page 1" in text
+    if kind == "error-payload":
+        assert "statement timeout" in text
+    if kind == "empty":
+        assert "reply was empty" in text
+    if kind == "not-an-object":
+        assert "not an object" in text
+    if want_json:
+        doc = json.loads(out)
+        assert "error" in doc and "sources_by_wing" not in doc
+    else:
+        assert "0 sources" not in out and "Mined sources" not in out
