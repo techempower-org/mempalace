@@ -13,7 +13,9 @@ body: |
   (`page_size`, `after`). The CLI now sends `limit: 0` with
   `page_size` 2000 and follows each page's `next_after` until it is None,
   then prints the merged listing (`--json`: the one-call shape, totals over
-  every page, and `pages`). A daemon older than #506 refuses `limit: 0`
+  every page, and `pages`), ordered as the local `--limit 0` orders it:
+  wings by name, each wing's sources by drawer count, most first (the
+  pages come in source_file order). A daemon older than #506 refuses `limit: 0`
   with -32602 before it runs anything; the CLI then says, as before, to use
   `--limit 1` or more, or `--palace`. A failure on a later page, or a
   cursor already followed (repeated at once or after a cycle), exits 2 with nothing on stdout, so a partial
@@ -23,4 +25,5 @@ body: |
   Tests: `tests/test_cli_mined_paging.py` (a fake daemon that pages as #506
   does: every call's arguments, the merged totals, the older daemon, a
   failure on page 2, a later -32602, a stuck cursor, a cycling cursor, an exact
-  multiple of the page size, an answer without a page block).
+  multiple of the page size, an answer without a page block, and the
+  output order against the local route's, text and JSON).

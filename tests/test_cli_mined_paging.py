@@ -134,7 +134,8 @@ def test_json_is_the_merged_listing_with_totals_over_every_page(capsys):
     assert data["pages"] == 3
     assert "page" not in data
     w1 = data["sources_by_wing"]["w1"]
-    expected_w1 = [r for r in _rows(7) if r[0] == "w1"]
+    # by drawer count, most first, as the local --limit 0 lists them (not the pages' source_file order)
+    expected_w1 = sorted((r for r in _rows(7) if r[0] == "w1"), key=lambda r: -r[2])
     assert [s["source_file"] for s in w1["sources"]] == [r[1] for r in expected_w1]
     assert w1["total_sources"] == len(expected_w1)
     assert w1["total_drawers"] == sum(r[2] for r in expected_w1)

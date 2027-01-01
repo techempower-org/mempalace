@@ -3287,7 +3287,8 @@ def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
     exits 2 with nothing printed on stdout, so a partial listing is never shown as the whole one; that is also why
     every page is held in memory until the last one has come (O(sources)). A ``next_after`` already followed once
     stops the loop with exit 2: #506's keyset cursor only moves forward, so a repeat, at once or after a cycle, is
-    a daemon fault. ``pages`` counts the calls it took.
+    a daemon fault. ``pages`` counts the calls it took. The merged listing is ordered as the local --limit 0
+    orders it: wings by name, each wing's sources by drawer count, most first (pages come in source_file order).
     """
     by_wing: dict = {}
     wing_filter = wing
@@ -3342,6 +3343,16 @@ def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
             )
         seen.add(key)
         after = next_after
+    # Pages come in source_file order (palace-daemon#506's keyset). The local --limit 0 and the daemon's unpaged
+    # answer list wings by name and each wing's sources by drawer count, most first: sort once every page is in
+    # (a stable sort, so equal counts keep their source_file order).
+    by_wing = {
+        name: {
+            **by_wing[name],
+            "sources": sorted(by_wing[name]["sources"], key=lambda s: -s.get("drawer_count", 0)),
+        }
+        for name in sorted(by_wing)
+    }
     return {
         "sources_by_wing": by_wing,
         "wing_filter": wing_filter,
