@@ -4,7 +4,8 @@
 ``populate_from_postgres`` with no wing: every wing's Wing and Room nodes, every Wing-CONTAINS-Room edge
 and every SHARED_VIA tunnel (a ``MATCH (a:Wing), (b:Wing)`` per wing pair) were MERGEd again. A
 31-drawer probe wing ran for 15+ minutes on the production palace. Now the structure pass reads only
-the wing's rooms, and skips the tunnels, which are cross-wing by nature; an unfiltered run builds them.
+the wing's rooms, and of the tunnels only the ones that include the wing: one query finds the other
+wings that hold its rooms. An unfiltered run builds every tunnel, as before.
 
 DSN-free: a fake driver answers the drawer-table queries from a list of rows, and a fake graph records
 every cypher statement. ``tests/test_backfill_age_wing_scope_live.py`` runs the same on a real AGE.
@@ -41,9 +42,12 @@ class _Cursor:
         return False
 
     def execute(self, sql, params=None):
-        self.log.append((" ".join(sql.split()), tuple(params or ())))
+        self.log.append((" ".join(sql.split()), params))
         rows = DRAWERS
-        if "wing = %s" in sql:
+        if "wing <> %s" in sql:  # the other wings that hold this wing's rooms
+            rooms, own = params
+            rows = [d for d in rows if d[2] in rooms and d[1] != own]
+        elif "wing = %s" in sql:
             rows = [d for d in rows if d[1] == params[-1]]
         if "array_agg" in sql:
             by_room: dict = {}
@@ -116,17 +120,47 @@ def test_a_wing_filter_builds_only_that_wings_wing_and_rooms():
     assert counters["wings"] == 1 and counters["rooms"] == 2 and counters["contains_edges"] == 2
 
 
-def test_a_wing_filter_makes_no_tunnel():
+def _tunnels(cypher):
+    return sorted((p["a"], p["b"], p["room"]) for c, p in cypher if "SHARED_VIA" in c)
+
+
+# review 8269522791 on #875 (row 1): a filtered run drew no tunnel at all, not even one its own wing makes
+def test_a_wing_filter_builds_only_the_tunnels_that_include_its_wing():
     counters, cypher, _ = _populate(wing_filter="probe", skip_drawers=True)
-    assert not [c for c, _ in cypher if "SHARED_VIA" in c]
-    assert counters["shared_via_edges"] == 0
+    # probe shares "shared" with alpha and beta; the alpha-beta tunnel is not probe's to rebuild
+    assert _tunnels(cypher) == [("alpha", "probe", "shared"), ("beta", "probe", "shared")]
+    assert counters["shared_via_edges"] == 2
+
+
+def test_a_wing_filter_looks_up_other_wings_only_in_its_own_rooms():
+    _, _, sql_log = _populate(wing_filter="probe", skip_drawers=True)
+    others = [(sql, params) for sql, params in sql_log if "wing <> %s" in sql]
+    assert len(others) == 1
+    sql, (rooms, own) = others[0]
+    assert "room = ANY(%s)" in sql
+    assert sorted(rooms) == ["probe-only", "shared"] and own == "probe"
+
+
+def test_a_wing_filter_with_skip_tunnels_looks_up_no_other_wing():
+    counters, cypher, sql_log = _populate(wing_filter="probe", skip_drawers=True, skip_tunnels=True)
+    assert not [sql for sql, _ in sql_log if "wing <> %s" in sql]
+    assert _tunnels(cypher) == [] and counters["shared_via_edges"] == 0
 
 
 def test_a_wing_filter_reads_only_that_wing_from_the_drawer_table():
     _, _, sql_log = _populate(wing_filter="probe", skip_drawers=False)
     assert sql_log, "no drawer-table query was made"
     for sql, params in sql_log:
+        if "wing <> %s" in sql:
+            continue  # the other-wings lookup: only this wing's rooms (the test above)
         assert "wing = %s" in sql and params[-1] == "probe", sql
+
+
+# review 8269522791 on #875 (nit 2): an unfiltered read passes no params, as before, so psycopg2 does no
+# %-formatting of its SQL (a table name with a % in it still works)
+def test_an_unfiltered_pass_passes_no_params():
+    _, _, sql_log = _populate(skip_drawers=False)
+    assert sql_log and all(params is None for _, params in sql_log)
 
 
 def test_a_wing_filter_with_drawers_builds_only_that_wings_drawers():
@@ -141,7 +175,7 @@ def test_without_a_filter_every_wing_room_and_tunnel_is_built():
     counters, cypher, sql_log = _populate(skip_drawers=True)
     assert _merged(cypher, "Wing") == ["alpha", "beta", "probe"]
     assert _merged(cypher, "Room") == ["alpha-only", "beta-room", "probe-only", "shared"]
-    tunnels = sorted((p["a"], p["b"], p["room"]) for c, p in cypher if "SHARED_VIA" in c)
+    tunnels = _tunnels(cypher)
     # One edge per wing pair: alpha-beta is made via alpha-only (first in room order), not again via shared.
     assert tunnels == [
         ("alpha", "beta", "alpha-only"),

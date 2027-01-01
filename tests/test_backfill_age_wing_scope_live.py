@@ -80,17 +80,73 @@ def _count(kg, pattern):
     return int(kg._unwrap_agtype(rows[0][0]))
 
 
+def _pairs(kg):
+    rows = kg._run_cypher(
+        "MATCH (a:Wing)-[e:SHARED_VIA]->(b:Wing) RETURN a.name AS a, b.name AS b", {}, fetch=True
+    )
+    return sorted((kg._unwrap_agtype(r[0]), kg._unwrap_agtype(r[1])) for r in rows)
+
+
+# review 8269522791 on #875 (row 1): a wing's new drawer in a room another wing holds makes a tunnel, and a
+# filtered run must draw it (main's full rebuild did; an unfiltered pass is skipped while palace:ALL is marked)
+def test_a_filtered_run_draws_the_tunnels_its_new_shared_room_makes(kg):
+    from mempalace.palace_graph_age import populate_from_postgres
+
+    _sql([(f'DELETE FROM "{TABLE}" WHERE id = %s', ("p1",))])  # probe holds only probe-only
+    populate_from_postgres(kg, dsn=POSTGRES_DSN, table_name=TABLE, skip_drawers=True)
+    assert _pairs(kg) == [("alpha", "beta")]
+
+    _sql(
+        [
+            (
+                f'INSERT INTO "{TABLE}" (id, document, wing, room) VALUES (%s, %s, %s, %s)',
+                ("p1", "text", "probe", "shared"),
+            )
+        ]
+    )
+    populate_from_postgres(
+        kg, dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_drawers=True
+    )
+    assert _pairs(kg) == [("alpha", "beta"), ("alpha", "probe"), ("beta", "probe")]
+
+    # a second filtered run adds nothing
+    populate_from_postgres(
+        kg, dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_drawers=True
+    )
+    assert _pairs(kg) == [("alpha", "beta"), ("alpha", "probe"), ("beta", "probe")]
+
+
+def test_a_filtered_run_adds_no_second_edge_beside_an_existing_tunnel(kg):
+    # An unfiltered pass picks a pair's via_room by its own room order; a filtered run must not add a second
+    # edge for the same pair through another room, in either direction.
+    from mempalace.palace_graph_age import populate_from_postgres
+
+    populate_from_postgres(kg, dsn=POSTGRES_DSN, table_name=TABLE, skip_drawers=True)
+    kg._run_cypher(
+        "MATCH (a:Wing {name: $a}), (b:Wing {name: $b}) MATCH (a)-[e:SHARED_VIA]->(b) DELETE e",
+        {"a": "alpha", "b": "probe"},
+    )
+    kg._run_cypher(
+        "MATCH (a:Wing {name: $a}), (b:Wing {name: $b}) CREATE (b)-[:SHARED_VIA {via_room: $room}]->(a)",
+        {"a": "alpha", "b": "probe", "room": "an-older-room"},
+    )
+    populate_from_postgres(
+        kg, dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_drawers=True
+    )
+    assert _pairs(kg) == [("alpha", "beta"), ("beta", "probe"), ("probe", "alpha")]
+
+
 def test_a_wing_filter_builds_only_that_wings_structure_and_no_tunnel(kg):
     from mempalace.palace_graph_age import populate_from_postgres
 
-    counters = populate_from_postgres(
+    populate_from_postgres(
         kg, dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_drawers=True
     )
     assert _names(kg, "Wing") == ["probe"]
     assert _names(kg, "Room") == ["probe-only", "shared"]
     assert _count(kg, "(:Wing)-[e:CONTAINS]->(:Room)") == 2
+    # alpha and beta are not in the graph: a filtered run builds no other wing, so no tunnel can be drawn to them
     assert _count(kg, "(:Wing)-[e:SHARED_VIA]->(:Wing)") == 0
-    assert counters["shared_via_edges"] == 0
 
 
 def test_an_unfiltered_pass_still_builds_every_wing_and_tunnel(kg):
