@@ -21,6 +21,12 @@ declares ``requires_explicit_embeddings`` and stores/query vectors directly.
 def __init__(self, *, backend: 'MilvusBackend', client: Any, config: _MilvusConfig, palace: PalaceRef, collection_name: str, remote_collection: str)
 ```
 
+#### `reads_may_lag_writes`
+
+```python
+def reads_may_lag_writes(self) -> bool
+```
+
 #### `get_stored_embedder_identity`
 
 ```python

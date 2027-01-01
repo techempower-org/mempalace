@@ -26,6 +26,12 @@ def __init__(self, inner: BaseCollection)
 def upsert_merges_metadata(self)
 ```
 
+#### `reads_may_lag_writes`
+
+```python
+def reads_may_lag_writes(self)
+```
+
 #### `distance_metric`
 
 ```python

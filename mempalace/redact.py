@@ -541,7 +541,7 @@ def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, 
         if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-        if kind == "token" and not cued and _is_file_name(m.group(0)):
+        if kind == "token" and not cued and _is_file_name(m.group(0)) and _file_context(s, m.start(), m.end()):
             continue
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
@@ -726,17 +726,58 @@ _CREDENTIAL_CUE_BEFORE = re.compile(
 
 
 def _is_file_name(s: str) -> bool:
-    """A token-kind run that is a name joined by "_" or "-" ("LeaseRenewal2026_SignedCopy-v3", the stem of a file
-    name; "CompanionApp2026_Release"): two or more parts, each a word, UPPER or camelCase with digits only at a
+    """A token-kind run that is a name joined by "_" or "-" ("LeaseRenewal2026_SignedCopy-v3", the stem of
+    "LeaseRenewal2026_SignedCopy-v3.pdf"): two or more parts, each a word, UPPER or camelCase with digits only at a
     word's end, at least one of them camelCase, and not mixed at the rate random text is (row d703f066, 2026-12-30). A
     random token's parts break the word shape ("Ab3x"), so it is still taken, and so is a generated passphrase:
-    plain words joined by "-" or "_" ("Crane-Sudden-Velvet7-Orbit") have no camelCase part."""
+    plain words joined by "-" or "_" ("Crane-Sudden-Velvet7-Orbit") have no camelCase part. Such a name is kept only
+    in a file or path context (:func:`_file_context`) with no credential word in its clause: on its own in prose
+    ("CompanionApp2026_Release is out") it is taken, the cost of not keeping a credential written the same way."""
     parts = _NAME_SEP.split(s)
     return (
         len(parts) >= 2
         and all(len(p) >= 2 for p in parts)
         and any(_CAMEL_PART.search(p) for p in parts)
         and _is_name(s)
+    )
+
+
+# An extension after the run: dotted pieces ending in a letter-led one (".pdf", ".1.16_V20_zipaligned.apk"). A dot and
+# digits alone (".02") are not one: a version or a counter glued to a value is not a file name.
+_FILE_EXT_AFTER = re.compile(r"(?:\.[A-Za-z0-9_-]{1,64}){0,8}?\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9_-])")
+_FILE_EXT_END = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}\Z")
+# A key whose value names a file, a path or a line ("line=...", "out=...", "path=..."); any other key=value is not a
+# file context ("code=...").
+_FILE_KEY_BEFORE = re.compile(
+    r"(?<![A-Za-z0-9_])(?i:path|file|filename|fname|name|doc|document|line|out|output|in|input|src|dst|dest|dir|log)=\Z"
+)
+# A credential word in the same clause as a run (up to 120 characters before or 60 after it, with no newline, ";"
+# or "|" between): such a run is never kept as a file name, wherever the word stands. The cue words, plus the wifi
+# ones. A file name in such a clause is taken: over-redaction, the safer failure.
+_CLAUSE_CREDENTIAL_WORD = (
+    r"(?<![A-Za-z])(?i:password|passwd|passphrase|passcode|pass|pwd|pw|login|secret|token|api[ \t_-]?key|key"
+    r"|credentials?|auth|wi-?fi|psk|ssid)s?(?![A-Za-z])"
+)
+_CLAUSE_CREDENTIAL_BEFORE = re.compile(_CLAUSE_CREDENTIAL_WORD + r"[^\n;|]*\Z")
+_CLAUSE_CREDENTIAL_AFTER = re.compile(r"[^\n;|]*?" + _CLAUSE_CREDENTIAL_WORD)
+
+
+def _file_context(text: str, start: int, end: int) -> bool:
+    """A run is part of a file name or a path: it ends in an extension ("...-v3.pdf"), an extension follows it, a
+    "/" or "\\" stands right before or right after it, or it is the value of a key that names a file or a line
+    ("line=..."). Outside such a context a joined run goes through the shape rules like any other token
+    ("SunsetBeach2024_Guest" in prose is taken)."""
+    if _FILE_EXT_END.search(text, start, end) or _FILE_EXT_AFTER.match(text, end):
+        return True
+    if start > 0 and text[start - 1] == "=":
+        return _FILE_KEY_BEFORE.search(text, max(0, start - 12), start) is not None
+    return (start > 0 and text[start - 1] in "/\\") or (end < len(text) and text[end] in "/\\")
+
+
+def _credential_in_clause(text: str, start: int, end: int) -> bool:
+    return (
+        _CLAUSE_CREDENTIAL_BEFORE.search(text, max(0, start - 120), start) is not None
+        or _CLAUSE_CREDENTIAL_AFTER.match(text, end, min(len(text), end + 60)) is not None
     )
 
 
@@ -763,7 +804,9 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
         if (
             kind == "token"
             and _is_file_name(m.group(0))
+            and _file_context(text, m.start(), m.end())
             and not _credential_cue_before(text, m.start())
+            and not _credential_in_clause(text, m.start(), m.end())
         ):
             return m.group(0)
         return _placeholder(kind, m.group(0))
@@ -3187,7 +3230,23 @@ def _pin_dashed_id(text: str, m: "re.Match[str]") -> bool:
     # "acme-east-482148214-box"): kept only as a YYYYMMDD date or after an id label
     if any(len(r) >= 4 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)):
         return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
+    # right after a PIN word, any digit group of 2+ may be the PIN written as a version ("PIN for acme-box-48.21")
+    if _pin_near_before(text, m.start()) and any(
+        len(r) >= 2 and not _pin_date8(r) for p in parts for r in _DIGIT_GROUP.findall(p)
+    ):
+        return _PIN_ID_LABEL.search(text, max(0, m.start() - 16), m.start()) is not None
     return True
+
+
+# a PIN word up to 40 characters before, in the same clause ("Your PIN has been changed to 4821 s", "Your PIN, which
+# is 48:21", "PIN for acme-box-48.21"): what follows reads as the PIN's value, so a measure, clock or version shape
+# there is taken (a kept PIN is the worse failure; an over-matched value is reobtainable from its transcript). A ";",
+# a "|" or a line break ends the clause ("PIN never asked: no person; voicemail at 41.37 s" keeps its measure).
+_PIN_NEAR_BEFORE = re.compile(_PIN_LEFT + _PIN_WORD + _PIN_END + r"[^\n;|]{0,40}\Z")
+
+
+def _pin_near_before(text: str, start: int) -> bool:
+    return _PIN_NEAR_BEFORE.search(text, max(0, start - 64), start) is not None
 
 
 def _pin_any(text: str, m: "re.Match[str]") -> bool:
@@ -3204,6 +3263,7 @@ def _pin_not_value(text: str, m: "re.Match[str]") -> bool:
     return (
         _PIN_VALUE_BEFORE.search(text, lo, m.start()) is None
         and _PIN_VALUE_CONTINUES.search(text, lo, m.start()) is None
+        and not _pin_near_before(text, m.start())
     )
 
 

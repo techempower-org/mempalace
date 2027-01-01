@@ -37,8 +37,14 @@ _SENTENCE_SPLIT = re.compile(r"[.!?。！？\n]+")
 # terminator, so a sentence that ends in a question mark can still be told apart.
 _SENTENCE_WITH_TERMINATOR = re.compile(r"[^.!?。！？\n]+[.!?。！？]*")
 
-# Question detector: ends with ? or ？ (possibly with trailing whitespace/quotes)
-_QUESTION_MARK = re.compile(r'[?？]\s*["\']?\s*$')
+
+def _ends_in_question(text: str) -> bool:
+    """``text`` ends with ? or ？, possibly with one quote and whitespace after it. Read from the end, in linear
+    time: a pattern with whitespace on both sides of the optional quote is quadratic on a long run of spaces."""
+    text = text.rstrip()
+    if text[-1:] in QUOTE_CHARS:
+        text = text[:-1].rstrip()
+    return text.endswith(("?", "？"))
 
 
 def _sanitized(
@@ -86,6 +92,34 @@ def sanitizer_report(sanitized: dict):
     }
 
 
+def _strip_wrapping_quotes(candidate: str) -> str:
+    """Drop every matching pair of quotes around ``candidate``, then one unmatched quote at either end.
+
+    The ends move inwards and the text is cut once: a copy per pair made a long run of quotes quadratic.
+    """
+    start, end = _strip_bounds(candidate, 0, len(candidate))
+    while (
+        end - start >= 2
+        and candidate[start] in QUOTE_CHARS
+        and candidate[start] == candidate[end - 1]
+    ):
+        start, end = _strip_bounds(candidate, start + 1, end - 1)
+    if start < end and candidate[start] in QUOTE_CHARS:
+        start, end = _strip_bounds(candidate, start + 1, end)
+    if start < end and candidate[end - 1] in QUOTE_CHARS:
+        start, end = _strip_bounds(candidate, start, end - 1)
+    return candidate[start:end]
+
+
+def _strip_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """The bounds of ``text[start:end].strip()``, without the copy."""
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return start, end
+
+
 def sanitize_query(raw_query: str) -> dict:
     """
     Extract the actual search intent from a potentially contaminated query.
@@ -122,20 +156,6 @@ def sanitize_query(raw_query: str) -> dict:
     raw_query = strip_lone_surrogates(stripped)
     replaced = raw_query != stripped
 
-    def _strip_wrapping_quotes(candidate: str) -> str:
-        candidate = candidate.strip()
-        while (
-            len(candidate) >= 2 and candidate[:1] in QUOTE_CHARS and candidate[:1] == candidate[-1:]
-        ):
-            candidate = candidate[1:-1].strip()
-            if not candidate:
-                return ""
-        if candidate[:1] in QUOTE_CHARS:
-            candidate = candidate[1:].strip()
-        if candidate[-1:] in QUOTE_CHARS:
-            candidate = candidate[:-1].strip()
-        return candidate
-
     def _trim_candidate(candidate: str) -> str:
         candidate = _strip_wrapping_quotes(candidate)
         if len(candidate) <= MAX_QUERY_LENGTH:
@@ -170,7 +190,7 @@ def sanitize_query(raw_query: str) -> dict:
     # Look for question marks in segments (prefer later ones = more likely the actual query)
     question_sentences = []
     for seg in reversed(all_segments):
-        if _QUESTION_MARK.search(seg):
+        if _ends_in_question(seg):
             question_sentences.append(seg)
 
     if not question_sentences:

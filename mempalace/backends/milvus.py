@@ -338,6 +338,10 @@ class MilvusCollection(BaseCollection):
         self._known_dimension: Optional[int] = None
         self._known_native_lexical: Optional[bool] = None
 
+    @property
+    def reads_may_lag_writes(self) -> bool:
+        return self._config.consistency_level != "Strong"
+
     def _ensure_open(self) -> None:
         if self._closed or self._backend._closed:
             raise BackendClosedError("MilvusCollection has been closed")
