@@ -45,6 +45,14 @@ Args:
         homelab already has the .so files baked in; bare-metal
         Postgres requires source-build of AGE first.
 
+#### `forget_index_skips`
+
+```python
+def forget_index_skips(cls, cur, graph: str) -> None
+```
+
+The index is built: the next busy spell starts counting at one again.
+
 #### `close`
 
 ```python

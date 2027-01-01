@@ -524,7 +524,11 @@ class KnowledgeGraphAGE:
             f"CREATE UNIQUE INDEX IF NOT EXISTS drawer_id_unique "
             f'ON "{graph}"."Drawer" (((properties::text)::jsonb->>\'id\'))'
         )
-        # Built: the next busy spell starts counting at one again.
+        cls.forget_index_skips(cur, graph)
+
+    @classmethod
+    def forget_index_skips(cls, cur, graph: str) -> None:
+        """The index is built: the next busy spell starts counting at one again."""
         skips = f'"{graph}".{cls.INDEX_SKIPS}'
         cur.execute("SELECT to_regclass(%s)", (skips,))
         row = cur.fetchone()

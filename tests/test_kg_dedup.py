@@ -369,6 +369,7 @@ def test_the_batch_writethrough_takes_its_ids_in_order():
 def test_the_third_busy_setup_in_a_row_warns_and_a_built_index_resets_the_count(kg, db, caplog):
     import psycopg
 
+    from mempalace.kg_dedup import dedup_drawers
     from mempalace.knowledge_graph_age import KnowledgeGraphAGE
 
     def setup():
@@ -395,6 +396,9 @@ def test_the_third_busy_setup_in_a_row_warns_and_a_built_index_resets_the_count(
     assert "3 KG setups" in third[0][1] and "mempalace kg dedup" in third[0][1]
     assert setup() == [] and _indexed(db)
     assert busy(1)[0][0][0] == "INFO"
+    busy(1)
+    assert dedup_drawers(POSTGRES_DSN, apply=True)["index"] == "built"
+    assert busy(1)[0][0][0] == "INFO"  # the command that built it resets the count too
 
 
 # ── The command ───────────────────────────────────────────────────────────

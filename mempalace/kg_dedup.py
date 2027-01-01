@@ -29,6 +29,7 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from .kg_delete_queue import GRAPH, TOMBSTONES, _long_statements
+from .knowledge_graph_age import KnowledgeGraphAGE, _load_psycopg2
 
 _LOCK_TRY = "500ms"
 _RETRY_SLEEP_S = 0.5
@@ -157,10 +158,7 @@ def dedup_drawers(
 
     Raises :class:`DedupBusy` when writers hold the tables for ``wait_s`` seconds.
     """
-    if connect is None:
-        from .knowledge_graph_age import _load_psycopg2
-
-        connect = _load_psycopg2().connect
+    connect = connect or _load_psycopg2().connect
     sql = _sql(graph)
     conn = connect(_long_statements(dsn))
     try:
@@ -183,7 +181,9 @@ def dedup_drawers(
                 cur.execute(sql[step])
             ids, vertices, moved, dropped, conflicts = cur.fetchone()
             if apply and vertices:
-                _ensure_tombstones(cur, graph)
+                # A writer running from a cached plan can still attach an edge to a removed vertex:
+                # collect_dangling_edges finds it through this table, as for delete_drawers.
+                KnowledgeGraphAGE.create_tombstones(cur, graph)
                 cur.execute(sql["drop"])
                 cur.execute(sql["move"])
                 cur.execute(sql["remove"])
@@ -191,6 +191,7 @@ def dedup_drawers(
                 index = "blocked" if conflicts else "built"
                 if not conflicts:
                     cur.execute(sql["index"])
+                    KnowledgeGraphAGE.forget_index_skips(cur, graph)
         conn.commit() if apply else conn.rollback()
     finally:
         conn.close()
@@ -209,11 +210,3 @@ def _report(apply: bool, counts, index: str) -> Dict[str, Any]:
         "conflicts": sorted(conflicts),
         "index": index,
     }
-
-
-def _ensure_tombstones(cur, graph: str) -> None:
-    """The removed vertices are recorded as ``delete_drawers`` records them: a writer running from a cached plan
-    can still attach an edge to one, and ``collect_dangling_edges`` finds such edges through this table."""
-    from .knowledge_graph_age import KnowledgeGraphAGE
-
-    KnowledgeGraphAGE.create_tombstones(cur, graph)
