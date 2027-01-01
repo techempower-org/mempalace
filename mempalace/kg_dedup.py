@@ -9,7 +9,8 @@ off for good. :func:`dedup_drawers` removes the extra vertices and builds it.
   a sequence).
 * **No edge is lost.** An edge of a later copy moves to the kept vertex, unless
   the kept vertex already has the same one (same label, same other end, same
-  properties). Parallel edges the kept vertex already had are not touched.
+  properties). Parallel edges the kept vertex already had are not touched; equal parallel edges that only
+  later copies have end up as one.
 * **Copies that differ** in any property are not merged: which one is right is not
   this tool's call. They are named, and the index stays off until they agree.
 * **All or nothing.** Everything, the index build included, is one transaction. It

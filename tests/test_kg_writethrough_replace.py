@@ -131,7 +131,7 @@ def _capturing_kg():
     kg.sent = []
     kg._drawer_index_ready = True  # the unique index is there: no per-id lock statement
 
-    def _run_cypher(cypher, params, *, commit=True, fetch=False):
+    def _run_cypher(cypher, params, *, commit=True, fetch=False, lock_drawer=None):
         kg.sent.append((" ".join(cypher.split()), dict(params), commit))
         return []
 

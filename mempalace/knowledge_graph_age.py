@@ -391,7 +391,10 @@ class KnowledgeGraphAGE:
         ``CREATE UNIQUE INDEX IF NOT EXISTS`` on an existing populated
         table only if no duplicates exist, so the migration sequence is:
         dedup first (``mempalace kg dedup``), then run setup. While the
-        index is missing, :meth:`lock_drawer_id` closes the gap.
+        index is missing, :meth:`_lock_drawer_id` closes the gap.
+
+        A setup that finds the Drawer table busy leaves the index out and counts that in a one-row table it
+        creates in the graph's schema (:meth:`_count_index_skip`).
         """
         with self._conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS age")
@@ -1126,7 +1129,6 @@ class KnowledgeGraphAGE:
         """
         drawer_id = sanitize_kg_value(drawer_id, "drawer_id")
         entity_name = sanitize_kg_value(entity_name, "entity_name")
-        self.lock_drawer_id(drawer_id)
         # MERGE the nodes (idempotent on identity), CREATE the edge
         # (one per call — no upsert on edges in AGE 1.6.0).
         self._run_cypher(
@@ -1143,6 +1145,7 @@ class KnowledgeGraphAGE:
                 "etype": entity_type,
             },
             commit=commit,
+            lock_drawer=drawer_id,
         )
 
     def replace_mentions(
@@ -1209,16 +1212,18 @@ class KnowledgeGraphAGE:
 
     def merge_drawer(self, drawer_id: str, *, commit: bool = True) -> None:
         """Make sure the Drawer vertex exists, once, whoever else is writing the same id."""
-        self.lock_drawer_id(drawer_id)
-        self._run_cypher("MERGE (d:Drawer {id: $did})", {"did": drawer_id}, commit=commit)
+        self._run_cypher(
+            "MERGE (d:Drawer {id: $did})", {"did": drawer_id}, commit=commit, lock_drawer=drawer_id
+        )
 
-    def lock_drawer_id(self, drawer_id: str) -> None:
+    def _lock_drawer_id(self, cur, drawer_id: str) -> None:
         """While the unique index is missing, hold this drawer id until the transaction ends.
 
         ``MERGE`` reads and then creates, so without the index two transactions writing one id each create a
         vertex. An advisory lock per id makes the second wait for the first to commit; its MERGE, a later
         statement, then sees the vertex. Other ids are not held up. Every writer of a Drawer vertex must come
-        through here.
+        through here, by passing ``lock_drawer`` to :meth:`_run_cypher`: the lock dies with its connection, so it is
+        taken in the same retried unit as the MERGE and a reconnect takes it again.
 
         Once the index is there the lock is not needed, and after the first look that finds it this connection's
         writes cost no extra statement. Two transactions that take the same ids in opposite orders can deadlock
@@ -1228,20 +1233,15 @@ class KnowledgeGraphAGE:
             return
         graph = self.GRAPH_NAME
 
-        def _execute() -> None:
-            with self._conn.cursor() as cur:
-                cur.execute(
-                    "SELECT i.ready, CASE WHEN NOT i.ready THEN"
-                    " pg_advisory_xact_lock(hashtextextended(%s, 0))::text END"
-                    " FROM (SELECT EXISTS (SELECT 1 FROM pg_index"
-                    " WHERE indexrelid = to_regclass(%s) AND indisvalid) AS ready) i",
-                    (f"{graph}.Drawer:{drawer_id}", f'"{graph}".drawer_id_unique'),
-                )
-                row = cur.fetchone()
-                self._drawer_index_ready = bool(row and row[0])
-
-        with self._lock:
-            self._with_conn_retry(_execute)
+        cur.execute(
+            "SELECT i.ready, CASE WHEN NOT i.ready THEN"
+            " pg_advisory_xact_lock(hashtextextended(%s, 0))::text END"
+            " FROM (SELECT EXISTS (SELECT 1 FROM pg_index"
+            " WHERE indexrelid = to_regclass(%s) AND indisvalid) AS ready) i",
+            (f"{graph}.Drawer:{drawer_id}", f'"{graph}".drawer_id_unique'),
+        )
+        row = cur.fetchone()
+        self._drawer_index_ready = bool(row and row[0])
 
     def _age_session(self, cur) -> None:
         """``LOAD 'age'`` and AGE's ``search_path`` once per connection, as :meth:`_run_cypher` does. Plain SQL on
@@ -1832,6 +1832,7 @@ class KnowledgeGraphAGE:
         params: dict,
         fetch: bool = False,
         commit: bool = True,
+        lock_drawer: Optional[str] = None,
     ) -> list:
         """Run a Cypher statement via AGE.
 
@@ -1860,6 +1861,8 @@ class KnowledgeGraphAGE:
         ``backfill_age._BulkWriter``) so the caller can batch many
         statements into one transaction; otherwise the method commits on
         success matching the original single-statement semantics.
+
+        A statement that MERGEs a Drawer vertex passes its id as ``lock_drawer``: see :meth:`_lock_drawer_id`.
         """
         aliases = self._extract_return_aliases(cypher) if fetch else []
         cols_decl = ", ".join(f"{c} agtype" for c in aliases) if aliases else "ok agtype"
@@ -1877,6 +1880,8 @@ class KnowledgeGraphAGE:
                     cur.execute("LOAD 'age'")
                     cur.execute('SET search_path = ag_catalog, "$user", public')
                     self._age_loaded = True
+                if lock_drawer is not None:
+                    self._lock_drawer_id(cur, lock_drawer)
                 cur.execute(_compose_cypher_sql(self.GRAPH_NAME, cypher_inlined, cols_decl))
                 if fetch:
                     rows = cur.fetchall()

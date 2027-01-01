@@ -264,23 +264,6 @@ def merge_drawer(self, drawer_id: str, *, commit: bool = True) -> None
 
 Make sure the Drawer vertex exists, once, whoever else is writing the same id.
 
-#### `lock_drawer_id`
-
-```python
-def lock_drawer_id(self, drawer_id: str) -> None
-```
-
-While the unique index is missing, hold this drawer id until the transaction ends.
-
-``MERGE`` reads and then creates, so without the index two transactions writing one id each create a
-vertex. An advisory lock per id makes the second wait for the first to commit; its MERGE, a later
-statement, then sees the vertex. Other ids are not held up. Every writer of a Drawer vertex must come
-through here.
-
-Once the index is there the lock is not needed, and after the first look that finds it this connection's
-writes cost no extra statement. Two transactions that take the same ids in opposite orders can deadlock
-(Postgres aborts one), as they can on the index itself; the batch write-through sorts its ids.
-
 #### `commit`
 
 ```python

@@ -345,18 +345,18 @@ def test_no_id_lock_is_taken_once_the_index_is_there(kg, db):
 
 
 @pgmark
-def test_the_index_is_looked_up_once_per_connection_not_per_write(kg, db, monkeypatch):
+def test_the_index_is_looked_up_once_per_connection_not_per_write(kg, db):
     from mempalace.kg_dedup import dedup_drawers
 
     kg.merge_drawer("d0")  # a fresh graph has no Drawer table to index yet
     assert dedup_drawers(POSTGRES_DSN, apply=True)["index"] == "built"
     kg.merge_drawer("d1")  # this look finds the index
 
-    def _no_statement(_fn):
-        raise AssertionError("lock_drawer_id used the connection again")
+    class _NoStatement:
+        def execute(self, *_a):
+            raise AssertionError("the index was looked up again")
 
-    monkeypatch.setattr(kg, "_with_conn_retry", _no_statement)
-    kg.lock_drawer_id("d2")
+    kg._lock_drawer_id(_NoStatement(), "d2")
 
 
 class _DropsOnce:
@@ -439,7 +439,7 @@ def test_a_reconnect_between_the_lock_and_the_merge_takes_the_lock_again(
 
 
 def test_every_writer_of_a_drawer_vertex_takes_the_id_lock():
-    """A MERGE or CREATE of a Drawer outside the KG class would skip lock_drawer_id and could duplicate."""
+    """A MERGE or CREATE of a Drawer outside the KG class would skip the id lock and could duplicate."""
     import re
     from pathlib import Path
 
@@ -451,7 +451,7 @@ def test_every_writer_of_a_drawer_vertex_takes_the_id_lock():
         for p in root.rglob("*.py")
         if (hits := re.findall(r"(?:MERGE|CREATE) \(\w*:Drawer \{id: \$", p.read_text("utf-8")))
     }
-    # merge_drawer and add_mention: both call lock_drawer_id first (the two-writer test above)
+    # merge_drawer and add_mention: both pass lock_drawer (the two-writer test above)
     assert found == {"knowledge_graph_age.py": 2}
 
 
