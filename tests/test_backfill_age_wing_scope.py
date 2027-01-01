@@ -82,19 +82,31 @@ class _Conn:
 
 
 class _Graph:
+    """Records every statement; a tunnel CREATE reports one written edge, as AGE returns its RETURN row."""
+
+    writes = True
+
     def __init__(self):
         self.cypher = []
 
     def _run_cypher(self, cypher, params=None, fetch=False):
         self.cypher.append((" ".join(cypher.split()), dict(params or {})))
+        if fetch and "CREATE" in cypher and self.writes:
+            return [(1,)]
         return []
 
 
-def _populate(**kw):
+class _FullGraph(_Graph):
+    """A graph where every pair already has its tunnel: the guarded CREATE writes nothing."""
+
+    writes = False
+
+
+def _populate(graph_cls=None, **kw):
     sql_log = []
     fake_pg = MagicMock()
     fake_pg.connect.side_effect = lambda dsn: _Conn(sql_log)
-    graph = _Graph()
+    graph = (graph_cls or _Graph)()
     with patch("mempalace.backends.postgres._load_psycopg2", return_value=(fake_pg, None)):
         counters = palace_graph_age.populate_from_postgres(
             graph, dsn="postgresql://fake/none", **kw
@@ -154,6 +166,14 @@ def test_a_wing_filter_reads_only_that_wing_from_the_drawer_table():
         if "wing <> %s" in sql:
             continue  # the other-wings lookup: only this wing's rooms (the test above)
         assert "wing = %s" in sql and params[-1] == "probe", sql
+
+
+# review 8269820366 on #875 (row 5): shared_via_edges counts the edges written, not the statements sent
+@pytest.mark.parametrize("wing", ["probe", None])
+def test_the_tunnel_counter_counts_writes_not_attempts(wing):
+    counters, cypher, _ = _populate(graph_cls=_FullGraph, wing_filter=wing, skip_drawers=True)
+    assert _tunnels(cypher), "no tunnel statement was sent"
+    assert counters["shared_via_edges"] == 0
 
 
 # review 8269522791 on #875 (nit 2): an unfiltered read passes no params, as before, so psycopg2 does no

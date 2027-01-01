@@ -104,16 +104,40 @@ def test_a_filtered_run_draws_the_tunnels_its_new_shared_room_makes(kg):
             )
         ]
     )
-    populate_from_postgres(
+    first = populate_from_postgres(
         kg, dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_drawers=True
     )
     assert _pairs(kg) == [("alpha", "beta"), ("alpha", "probe"), ("beta", "probe")]
+    assert first["shared_via_edges"] == 2  # review 8269820366 (row 5): edges written
 
-    # a second filtered run adds nothing
-    populate_from_postgres(
+    # a second filtered run adds nothing, and says so
+    again = populate_from_postgres(
         kg, dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_drawers=True
     )
     assert _pairs(kg) == [("alpha", "beta"), ("alpha", "probe"), ("beta", "probe")]
+    assert again["shared_via_edges"] == 0
+
+
+# review 8269820366 on #875 (row 4): the filtered pass picks its via room in code-point order, an unfiltered pass
+# in its SQL's order; an unfiltered pass that MERGEd on via_room drew a twin beside the filtered tunnel.
+# "Zeta" sorts first by code point, "alpha" first under a natural-language collation.
+def test_a_later_unfiltered_pass_adds_no_twin_beside_a_filtered_tunnel(kg):
+    from mempalace.palace_graph_age import populate_from_postgres
+
+    insert = f'INSERT INTO "{TABLE}" (id, document, wing, room) VALUES (%s, %s, %s, %s)'
+    rooms = ["Zeta", "alpha", "mu"]
+    _sql([(insert, (f"o{i}", "text", "omega", r)) for i, r in enumerate(rooms)])
+    populate_from_postgres(kg, dsn=POSTGRES_DSN, table_name=TABLE, skip_drawers=True)
+    pair = "(:Wing {name: 'omega'})-[e:SHARED_VIA]-(:Wing {name: 'probe'})"
+    assert _count(kg, pair) == 0
+
+    _sql([(insert, (f"q{i}", "text", "probe", r)) for i, r in enumerate(rooms)])
+    populate_from_postgres(
+        kg, dsn=POSTGRES_DSN, table_name=TABLE, wing_filter="probe", skip_drawers=True
+    )
+    assert _count(kg, pair) == 1
+    populate_from_postgres(kg, dsn=POSTGRES_DSN, table_name=TABLE, skip_drawers=True)
+    assert _count(kg, pair) == 1, "the unfiltered pass drew a twin through another room"
 
 
 def test_a_filtered_run_adds_no_second_edge_beside_an_existing_tunnel(kg):
