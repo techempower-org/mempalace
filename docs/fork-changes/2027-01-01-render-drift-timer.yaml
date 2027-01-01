@@ -1,0 +1,22 @@
+seq: 281
+id: render-drift-timer
+date: '2027-01-01'
+bucket: Added
+commit: HEAD
+area: Docs
+summary: a timer opens one pull request when the rendered docs on main are behind
+body: |
+  The rendered docs are refreshed on main after a merge. With Actions off
+  that was done by hand. `scripts/render-drift-pr.sh` does it from a systemd
+  user timer, hourly: it fetches main, resolves the entries' commits, renders,
+  runs `check-docs.sh` strictly, and opens one `docs(generated)` pull request
+  or updates the one that is open. It does nothing when main is current, and
+  it never merges. `scripts/install-render-drift-timer.sh` installs it;
+  `--dry-run` on either script changes nothing on GitHub or in the account's
+  units.
+tests: tests/test_render_drift_pr.py
+files:
+- scripts/render-drift-pr.sh
+- scripts/install-render-drift-timer.sh
+- deploy/systemd/mempalace-render-drift.service
+- deploy/systemd/mempalace-render-drift.timer

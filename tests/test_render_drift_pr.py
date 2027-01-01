@@ -202,6 +202,7 @@ def test_drift_opens_one_pr_from_the_literal_main_sha(fx):
     [push] = fx.pushes
     assert f"{head}:refs/heads/{BRANCH}" in push
     assert f"--force-with-lease=refs/heads/{BRANCH}:" in push
+    assert "credential.helper=!gh auth git-credential" in push
     assert (fx.tmp / "check.log").read_text() == "strict=1\n"
     assert fx.ref("main") == main
 
@@ -237,13 +238,16 @@ def test_new_drift_updates_the_same_pr_with_a_lease_on_its_head(fx):
     assert f"--force-with-lease=refs/heads/{BRANCH}:{old} " in fx.pushes[-1]
 
 
-def test_after_a_merge_the_next_drift_gets_a_new_pr(fx):
+@pytest.mark.parametrize("deleted", [False, True], ids=["branch kept", "branch deleted"])
+def test_after_a_merge_the_next_drift_gets_a_new_pr(fx, deleted):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     assert fx.run() == 0, fx.out
     fx.git("fetch", "-q", "origin", BRANCH)
     fx.git("merge", "-q", "--ff-only", "FETCH_HEAD")
     fx.git("push", "-q", "origin", "main")
     fx.set_prs([{**fx.prs[0], "state": "closed"}])
+    if deleted:
+        fx.git("push", "-q", "origin", f":refs/heads/{BRANCH}")
     assert fx.run() == 0, fx.out
     assert len(fx.prs) == 1  # main is clean now
     fx.main("merge b", b="id: b\ncommit: HEAD\n")
@@ -327,6 +331,19 @@ def test_a_render_that_is_not_right_is_never_pushed(fx, script, text):
     assert fx.pushes == [] and fx.prs == []
 
 
+def test_what_a_failed_run_left_behind_does_not_stop_the_next(fx):
+    script = fx.work / "scripts/render-docs.py"
+    good = script.read_text()
+    script.write_text("open('stray', 'w').write('x'); open('README.md', 'w').write('x')")
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    assert fx.run() == 1
+    script.write_text(good)
+    main = fx.main("fix the renderer")
+    assert fx.run() == 0, fx.out
+    assert fx.ref(f"{BRANCH}^") == main
+    assert _sh("git", "-C", str(fx.origin), "show", f"{BRANCH}:README.md") == ""
+
+
 def test_a_branch_that_moved_meanwhile_is_not_overwritten(fx):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     assert fx.run() == 0, fx.out
@@ -344,6 +361,21 @@ def test_a_branch_someone_else_committed_to_is_not_overwritten(fx):
     theirs = fx.ref(BRANCH)
     assert fx.run() == 1
     assert fx.ref(BRANCH) == theirs and fx.pushes == []
+
+
+def _no_identity(fx):
+    """git then makes one up from the account and the host name, and the commit is public."""
+    for who in ("AUTHOR", "COMMITTER"):
+        del fx.env[f"GIT_{who}_NAME"]
+        del fx.env[f"GIT_{who}_EMAIL"]
+    fx.env["EMAIL"] = "made-up@host.example.invalid"
+
+
+def test_without_a_git_identity_nothing_is_pushed(fx):
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    _no_identity(fx)
+    assert fx.run() != 0
+    assert fx.pushes == [] and fx.prs == []
 
 
 def test_dry_run_says_what_it_would_do_and_does_none_of_it(fx):
@@ -419,6 +451,13 @@ def test_install_copies_the_script_and_units_and_starts_the_timer(fx):
     assert installed.read_bytes() == SCRIPT.read_bytes() and os.access(installed, os.X_OK)
     calls = (fx.tmp / "systemctl.log").read_text().splitlines()
     assert calls[:2] == ["--user daemon-reload", "--user enable --now mempalace-render-drift.timer"]
+
+
+def test_install_refuses_an_account_without_a_git_identity(fx):
+    _no_identity(fx)
+    r = _install(fx)
+    assert r.returncode == 1 and "user.name" in r.stderr
+    assert _tree(fx.home) == []
 
 
 def test_install_refuses_an_unknown_argument(fx):

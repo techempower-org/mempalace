@@ -58,7 +58,6 @@ git "${auth[@]}" fetch --quiet --prune --no-tags origin '+refs/heads/*:refs/remo
 main=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
 old=$(git rev-parse --quiet --verify "refs/remotes/origin/$BRANCH^{commit}" || true)
 git checkout --quiet --force --detach "$main"
-git reset --quiet --hard "$main"
 git clean -ffdq
 
 # ── a python that can render and check ───────────────────────────────────
@@ -125,7 +124,8 @@ else
             *) die "$BRANCH holds a commit this script did not make ($old); not overwriting it" ;;
         esac
     fi
-    git commit --quiet -m "docs(generated): resolve fork-change shas and re-render"
+    # never an identity made up from the host name: the commit is public
+    git -c user.useConfigOnly=true commit --quiet -m "docs(generated): resolve fork-change shas and re-render"
     new=$(git rev-parse HEAD)
     say "strict check of $new"
     STRICT_RESOLVED=1 bash scripts/check-docs.sh || die "the strict docs check failed at $new; nothing pushed"
@@ -145,9 +145,9 @@ else
     body=$(mktemp)
     trap 'rm -f "$body"' EXIT
     cat > "$body" <<EOF
-Rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table and \`website/public/llms-full.txt\` rendered again.
+First rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table and \`website/public/llms-full.txt\` rendered again.
 
-Only generated files change. \`scripts/check-docs.sh\` passed on this commit with \`STRICT_RESOLVED=1\`. While this pull request is open, the script updates it when main drifts further.
+Only generated files change. \`scripts/check-docs.sh\` passed on this commit with \`STRICT_RESOLVED=1\`. While this pull request is open, the script updates it when main drifts further; the parent of its commit is the main it was rendered from.
 EOF
     gh api "repos/$REPO/pulls" -X POST -f title="docs(generated): resolve fork-change shas and re-render" \
         -f head="$BRANCH" -f base=main -F body=@"$body" > /dev/null || die "pushed, but could not open the pull request; the next run opens it"

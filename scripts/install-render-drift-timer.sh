@@ -28,7 +28,7 @@ for tool in git gh uv flock systemctl; do
     command -v "$tool" > /dev/null || { echo "missing: $tool" >&2; exit 1; }
 done
 gh auth status > /dev/null 2>&1 || { echo "gh is not logged in" >&2; exit 1; }
-git var GIT_COMMITTER_IDENT > /dev/null 2>&1 || { echo "git has no user.name and user.email" >&2; exit 1; }
+git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT > /dev/null 2>&1 || { echo "git has no user.name and user.email" >&2; exit 1; }
 
 run() {
     if [ "$dry" = 1 ]; then echo "would run: $*"; else "$@"; fi
