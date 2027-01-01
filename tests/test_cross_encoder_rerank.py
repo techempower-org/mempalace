@@ -250,16 +250,17 @@ def test_rerank_handles_hits_without_text():
     assert {h["text"] for h in reranked[1:]} == {""}
 
 
-def test_rerank_scorer_exception_returns_fused_order():
-    """If the scorer raises, the rerank degrades gracefully (returns original order)."""
-    hits = [_make_hit("a"), _make_hit("b")]
+def test_rerank_raises_when_the_scorer_fails():
+    """The caller decides what a failed rerank means: search runs it as an optional leg, falls back to the
+    fused order and marks the answer degraded. A fallback in here would hide the failure from it."""
+    hits = _make_hits(3)
 
-    def scorer(_pairs):
-        raise RuntimeError("OOM")
+    def scorer(pairs):
+        raise RuntimeError("CUDA out of memory")
 
-    reranked = cer.rerank("q", hits, scorer=scorer, top_n=10)
-    # Returns the original hits list as-is; no rerank scores attached.
-    assert reranked == hits
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        cer.rerank("q", hits, scorer=scorer, top_n=10)
+    assert all("cross_encoder_score" not in h for h in hits)
 
 
 def test_rerank_stable_for_tie_scores():

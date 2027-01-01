@@ -96,6 +96,29 @@ def test_cross_encoder_failure_degrades(palace_path, seeded_collection, monkeypa
     assert _ids(result) and _ids(result) == _ids(fused)
 
 
+@pytest.mark.parametrize(
+    "scorer",
+    [_boom, lambda pairs: [0.5] * (len(pairs) - 1), lambda pairs: [None] * len(pairs)],
+    ids=["raises", "too-few-scores", "not-a-number"],
+)
+def test_a_scorer_that_fails_inside_the_real_rerank_degrades(
+    palace_path, seeded_collection, monkeypatch, scorer
+):
+    """Only the model is stubbed: a GPU out of memory is a RuntimeError raised by the scorer, inside rerank()."""
+    import mempalace.cross_encoder_rerank as cer
+
+    fused = search_memories("JWT authentication", palace_path)  # no rerank configured
+    monkeypatch.setattr(
+        searcher, "_cross_encoder_rerank_config", lambda: {"model": "m", "top_n": 5}
+    )
+    monkeypatch.setattr(cer, "get_scorer", lambda _model: scorer)
+    result = search_memories("JWT authentication", palace_path)
+    assert result["degraded"] is True
+    assert result["degraded_legs"] == ["cross_encoder_rerank"]
+    assert _ids(result) and _ids(result) == _ids(fused)
+    assert all("cross_encoder_score" not in h for h in result["results"])
+
+
 def test_a_rerank_that_mutates_then_raises_leaves_the_fused_hits_untouched(
     palace_path, seeded_collection, monkeypatch
 ):
@@ -204,6 +227,8 @@ def test_a_closet_open_that_fails_for_a_real_reason_is_a_degraded_leg(
 
 
 def test_no_closets_collection_is_not_degraded(palace_path, seeded_collection, monkeypatch):
+    """The open is stubbed, so this proves the except clause only. What a real backend raises for a missing
+    collection is covered by test_healthy_search_is_not_degraded: its palace has no closets."""
     from mempalace.backends.base import CollectionNotInitializedError
 
     def _absent(*_a, **_k):
