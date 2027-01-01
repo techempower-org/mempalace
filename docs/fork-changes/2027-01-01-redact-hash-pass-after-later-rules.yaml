@@ -15,8 +15,12 @@ body: |
   second `redact()` took it, so the stored text was not a fixed point of
   the rules it was written under. `_redact_with` now runs the hash pass
   again in its settling rounds whenever a later rule changed the text
-  since the hash pass last saw it; text no later rule touches costs
-  nothing more. `skip_vault_hash` still skips it.
+  since the hash pass last read it, its own hits included: it blanks
+  placeholders before it reads a cue, so once a strong listed value is a
+  placeholder, a cue before it reaches a context-only value after it,
+  which only a second call took. It runs until it finds nothing new;
+  text with no hit and no later change costs nothing more.
+  `skip_vault_hash` still skips it.
 
   Tests: `tests/test_redact_vault_hash_fixed_point.py` (five code and PIN
   shapes at two lengths: the value is redacted, the result is a fixed
@@ -26,3 +30,7 @@ body: |
   unlisted control) and a case in
   `tests/test_mine_redaction_postgres.py`: the convos mine as the
   daemon's child runs it stores the value in no table.
+  `tests/test_redact_fixed_point_fuzz.py` feeds 8000 seeded synthetic
+  inputs (listed values, cues, code and PIN words, digit and hex runs,
+  separators) and asserts a second `redact()` changes none (79 changed
+  before the first part of this fix, 0 after it; about 10 s).
