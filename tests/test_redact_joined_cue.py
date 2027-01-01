@@ -203,6 +203,16 @@ def test_the_key_of_an_earlier_value_does_not_reach_the_next_one():
     )
 
 
+@pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes", "src/{}.md", "{}"])
+@pytest.mark.parametrize(
+    "left", ["88osxydhKYq7", "x=88osxydhKYq7", "--config=88osxydhKYq7", "7fGk2LmPq9RsTv4X"]
+)
+def test_random_text_before_the_equals_sign_goes_whatever_follows(left, mark):
+    """Only a name or an option before the "=" makes the value's surroundings count; random text there is a value."""
+    out = redact(f"see {left}={mark.format('LeaseRenewal2026_SignedCopy-v3')}")
+    assert left.split("=")[-1] not in out
+
+
 def test_random_text_before_the_equals_sign_goes_with_a_value_the_clause_gives_away():
     """The encoded pass takes the whole run when its left side is no name. If it kept the value as a file name
     without looking for the credential word, the shape pass would take the value alone and leave the left side."""
