@@ -150,6 +150,64 @@ def test_text_header_counts_every_page(capsys):
     assert "more (raise --limit" not in out
 
 
+# Rows whose source_file order and drawer-count order disagree, in two wings (no ties in a wing: the local
+# path's tie order is the collection's read order, which nothing fixes).
+_ORDER_ROWS = [("w", "/a", 1), ("v", "/b", 2), ("w", "/b", 9), ("w", "/c", 5), ("v", "/d", 7)]
+
+
+class _FakeCol:
+    """The local route's collection: every drawer's metadata, in one batch."""
+
+    def __init__(self, rows):
+        self.metas = [{"wing": w, "source_file": s} for w, s, n in rows for _ in range(n)]
+
+    def get(self, limit, offset, include, where=None):
+        return {"metadatas": self.metas[offset : offset + limit]}
+
+
+def _run_local(args, rows):
+    from mempalace import cli
+
+    with (
+        patch("mempalace.cli._daemon_strict", return_value=False),
+        patch("mempalace.cli._open_drawers_or_refuse", return_value=(_FakeCol(rows), "x", None)),
+    ):
+        cli.cmd_mined(args)
+
+
+@pytest.mark.parametrize("want_json", [False, True])
+def test_paged_output_orders_like_the_local_limit_zero_output(want_json, capsys):
+    # pd#506 review r1 nit a: a page comes in source_file order, not by drawer count as the local --limit 0 does
+    # (and as the daemon's unpaged answer does). The CLI holds every page, so it sorts after the last one.
+    rows = sorted(_ORDER_ROWS, key=lambda r: (r[1], r[0]))
+    _run(_args(json=want_json), _PagedDaemon(rows))
+    paged = capsys.readouterr().out
+    _run_local(_args(json=want_json, palace="/p"), rows)
+    local = capsys.readouterr().out
+    if want_json:
+        p, q = json.loads(paged), json.loads(local)
+        assert list(p["sources_by_wing"]) == list(q["sources_by_wing"]) == ["v", "w"]
+        for wing in ("v", "w"):
+            assert [
+                (s["source_file"], s["drawer_count"]) for s in p["sources_by_wing"][wing]["sources"]
+            ] == [
+                (s["source_file"], s["drawer_count"]) for s in q["sources_by_wing"][wing]["sources"]
+            ]
+        assert [s["source_file"] for s in p["sources_by_wing"]["w"]["sources"]] == [
+            "/b",
+            "/c",
+            "/a",
+        ]
+    else:
+        assert _listing(paged) == _listing(local)
+        assert _listing(paged)[-3:] == ["        9  /b", "        5  /c", "        1  /a"]
+
+
+def _listing(out: str) -> list:
+    """The wing headers and source lines of a text listing, without the banner (the daemon's names its URL)."""
+    return [ln for ln in out.splitlines() if ln.startswith("    ") or ln.startswith("  WING:")]
+
+
 @pytest.mark.parametrize("want_json", [False, True])
 def test_an_older_daemon_refusing_zero_keeps_the_old_message(want_json, capsys):
     from mempalace.cli import DaemonError
