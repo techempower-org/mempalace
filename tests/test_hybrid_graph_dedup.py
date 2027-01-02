@@ -214,8 +214,8 @@ class TestSourcelessDrawers:
         assert sorted(r["_chunk_index"] for r in ranked) == [0, 1]
 
     def test_rrf_fuses_one_sourceless_drawer_seen_as_vector_and_bm25(self):
-        # A vector hit names its row by ``_stored_drawer_id``; a BM25 or graph
-        # hit by ``id``. One sourceless drawer in both shapes is one candidate,
+        # A vector hit names its row by ``_stored_drawer_id``; a graph hit or a
+        # postgres BM25 hit by ``id``. One sourceless drawer in both shapes is one candidate,
         # its two ranks summed, not two.
         vec = _sourceless_vector_hit("d1", "alpha")
         lex = _sourceless_vector_hit("d1", "alpha")

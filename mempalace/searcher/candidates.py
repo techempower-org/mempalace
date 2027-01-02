@@ -676,12 +676,13 @@ def _finalize_candidate_hits(
         _dedupe_rendered_hits(ranked), _search_hit_source, _search_hit_ref
     )[:n_results]
 
+    # _source_file_full, _chunk_index and _stored_drawer_id stay on: the caller
+    # runs the fusion ranker next, and RRF keys each candidate on them
+    # (_candidate_identity). Popped here, a real rrf search fused distinct drawers
+    # into one (PR 896 r1). _search_memories_impl strips them after the ranking.
     for hit in hits:
         hit.pop("_sort_key", None)
-        hit.pop("_source_file_full", None)
-        hit.pop("_chunk_index", None)
         hit.pop("_parent_drawer_id", None)
-        hit.pop("_stored_drawer_id", None)
 
     return hits, None
 

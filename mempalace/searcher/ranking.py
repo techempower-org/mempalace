@@ -432,7 +432,7 @@ def _candidate_identity(r: dict):
 
     A drawer filed with no source (``tools_write`` stores ``source_file or
     ""``) has no drawer key and the display name ``"?"``, which every such
-    drawer shares, so it fuses on its stored row id instead: ``id`` on a BM25
+    drawer shares, so it fuses on its stored row id instead: ``id`` on a postgres BM25
     or graph hit, ``_stored_drawer_id`` on a vector hit (PR 769 Oracle finding
     2: three sourceless drawers fused into one). With neither, the hit is its
     own identity.
