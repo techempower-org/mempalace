@@ -30,6 +30,7 @@ LEAD_INS = [
         "**PGPASSWORD**: ",
         "**clientsecret:** ",
         "PGPASSWORD (prod): ",
+        "PGPASSWORD (production): ",
     ),
     # a sentence
     *(
@@ -70,6 +71,10 @@ def test_the_words_and_keys_known_so_far_take_it(lead, name):
         *("the session ", "the author ", "the code is ", "the session is: ", "the spin_session "),
         # the placeholder is the value
         "PGPASSWORD [redacted assignment] ",
+        # too far from the word: a remark with no sign after it, three words, a new line after an arrow
+        *("PGPASSWORD (prod) ", "PGPASSWORD is right now ", "PGPASSWORD ->\n"),
+        # an encoded sign has its value right after it
+        "PGPASSWORD%3D ",
         *("artifact -> ", "**report**: ", "report (draft): "),
     ],
 )
