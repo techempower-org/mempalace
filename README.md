@@ -297,8 +297,8 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
-| a timer reports when the rendered docs on main are behind, and can open the pull request | — | [`fb4c700`](https://github.com/techempower-org/mempalace/commit/fb4c700) |
 | A fork-change resolver refusal stops the run instead of falling through to fork_pr | — | [`7144ca1`](https://github.com/techempower-org/mempalace/commit/7144ca1) |
+| a timer reports when the rendered docs on main are behind, and can open the pull request | — | [`fb4c700`](https://github.com/techempower-org/mempalace/commit/fb4c700) |
 | file names are kept after an ordinary key; a secret key's value is taken whatever follows it | — | [`6cf6d65`](https://github.com/techempower-org/mempalace/commit/6cf6d65) |
 | A listed value that a later rule cuts free of its token is redacted in the same call | — | [`7c1073f`](https://github.com/techempower-org/mempalace/commit/7c1073f) |
 | the query sanitizer is linear on long runs of spaces and of quotes | — | [`8792b8c`](https://github.com/techempower-org/mempalace/commit/8792b8c) |
