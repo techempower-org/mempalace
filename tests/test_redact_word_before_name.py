@@ -13,7 +13,7 @@ PW = "SunsetBeach2024_Guest"
 NAMES = ["{}.pdf", "src/{}", "{}.v2.md"]
 LEAD_INS = [
     # a short word of its own
-    *("the pin ", "pin: ", "pin is ", "my PIN is ", "the new pin:\n"),
+    *("the pin ", "pin: ", "pin is ", "my PIN is ", "the new pin:\n", "pins: ", "my pins are "),
     # a key of several words in one, with blanks round its sign
     *("PGPASSWORD = ", "PGPASSWORD= ", "clientsecret = ", "export PGPASSWORD = "),
     # YAML
@@ -63,7 +63,7 @@ def test_the_words_and_keys_known_so_far_take_it(lead, name):
     [
         *("see ", "the file ", "report: ", "--config=", '{"artifact": "'),
         # "pin" inside another word
-        *("pinned ", "the spin ", "pinout: ", "shipping: "),
+        *("pinned ", "the spin ", "the spins ", "pinout: ", "shipping: "),
         # the word is there, and its sentence is over
         *("PGPASSWORD is set. See ", "PGPASSWORD is set.\n", "PGPASSWORD is set.\\nSee%20"),
         "PGPASSWORD. ",
