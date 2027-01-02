@@ -1,0 +1,59 @@
+"""A short value after a secret word glued into its key name is redacted like one after DB_PASSWORD=.
+
+The assignment pass read a key as naming a secret only when the secret word starts it, follows "_", "." or "-", or
+starts a camelCase hump, so "bypass" is not one. A name with the word glued on (an env name with no separator before
+PASSWORD) was left to the shape rules, which start at 20 characters: a shorter value after it was stored as written.
+The long secret words now count glued too. Fake values only.
+"""
+
+import pytest
+
+from mempalace.redact import ASSIGNMENT_PLACEHOLDER, redact
+
+# fake values of 8, 12 and 19 characters: below the token shape's floor of 20
+SHORT = ["hunter22", "Tulip7Harbor", "Tulip7-Harbor-Quill"]
+
+
+@pytest.mark.parametrize("value", SHORT, ids=lambda v: f"len{len(v)}")
+@pytest.mark.parametrize(
+    "key",
+    [
+        "PGPASSWORD",
+        "MYSQLPASSWORD",
+        "DBPASSWD",
+        "GPGPASSPHRASE",
+        "APPSECRET",
+        "dbpassword",
+        "Pgpassword",
+    ],
+)
+@pytest.mark.parametrize("line", ["{k}={v}", "export {k}={v}", "  {k}={v} # local", '{k}="{v}"'])
+def test_a_short_value_after_a_glued_secret_name_is_redacted(key, value, line):
+    text = line.format(k=key, v=value)
+    out = redact(text)
+    assert value not in out, out
+    assert f"{key}=" in out and ASSIGNMENT_PLACEHOLDER in out, (
+        "the name is kept, the value replaced"
+    )
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "BYPASS=yes",  # "pass" glued stays a word: bypass, compass
+        "COMPASS=north",
+        "NOPASSWORD=true",  # a boolean is not a value
+        "PASSWORD_FILE=/run/secrets/db",  # the secret word must end the name
+        "max_tokens=4096",
+        "SECRETARY=Avery",  # the secret word must end the name
+    ],
+)
+def test_a_name_that_only_holds_a_secret_word_still_keeps_its_value(text):
+    assert redact(text) == text
+
+
+def test_the_separated_forms_are_unchanged():
+    for key in ("DB_PASSWORD", "db.password", "dbPassword", "PASSWORD", "client-secret"):
+        text = f"{key}=Tulip7Harbor"
+        assert redact(text) == f"{key}={ASSIGNMENT_PLACEHOLDER}", key
