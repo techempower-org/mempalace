@@ -277,32 +277,20 @@ def test_a_source_file_filter_drops_a_graph_row_from_another_file(arm):
     assert merged("/p/a.md") == ["same-file"]
 
 
-def test_finalized_hits_do_not_carry_the_stored_id():
-    """``_finalize_candidate_hits`` strips the internal id itself, not only its caller."""
-    hit = {
-        "drawer_id": "parent",
-        "_stored_drawer_id": "parent_chunk_000001",
-        "text": "chunk text",
-        "wing": "work",
-        "room": "notes",
-        "source_file": "a.md",
-        "distance": 0.1,
-        "_source_file_full": "/p/a.md",
-        "_chunk_index": 1,
-    }
-    hits, error = searcher._finalize_candidate_hits(
-        candidate_strategy="vector",
-        hits=[hit],
-        drawers_col=_vector_collection(),
-        query="chunk",
-        wing=None,
-        room=None,
-        n_results=5,
-        max_distance=0.0,
-    )
-    assert error is None
-    assert [h["drawer_id"] for h in hits] == ["parent"]
-    assert "_stored_drawer_id" not in hits[0]
+@pytest.mark.parametrize("fusion_mode", ["convex", "rrf"])
+def test_search_results_do_not_carry_the_internal_ids(fusion_mode):
+    """The internal identity fields reach the fusion ranker (PR 896 r1: popped
+    before it, RRF fused distinct drawers) and never the caller: ``query.py``
+    strips them after the ranking."""
+    with patch("mempalace.searcher.get_collection", return_value=_vector_collection()):
+        with patch(
+            "mempalace.searcher.get_closets_collection",
+            side_effect=RuntimeError("no closets"),
+        ):
+            out = searcher.search_memories("chunk", "/unused", n_results=5, fusion_mode=fusion_mode)
+    assert sorted(h["drawer_id"] for h in out["results"]) == ["logical-parent", "single-drawer"]
+    for key in ("_stored_drawer_id", "_source_file_full", "_chunk_index", "_sort_key"):
+        assert all(key not in h for h in out["results"]), key
 
 
 def _one_drawer_sqlite(tmp_path):

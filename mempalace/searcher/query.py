@@ -593,8 +593,8 @@ def _search_memories_impl(  # noqa: C901 — fork-only fallback orchestration; c
     # ``max_distance`` is forwarded so union mode can refuse to inject
     # BM25-only (distance=None) candidates that would silently bypass the
     # caller's strict distance threshold.
-    # The helper also runs the final BM25 hybrid re-rank and strips internal
-    # dedup fields before returning.
+    # The helper also runs the final BM25 hybrid re-rank. It keeps the identity
+    # fields the fusion ranker below keys on; they are stripped after the ranking.
     hits, strategy_error = _finalize_candidate_hits(
         candidate_strategy=candidate_strategy,
         hits=hits,

@@ -323,12 +323,12 @@ def test_union_results_use_parent_or_lexical_hit_id():
     assert by_source["chunked.md"]["drawer_id"] == "union-parent"
     assert by_source["single.md"]["drawer_id"] == "union-single"
 
-    assert all(
-        "_source_file_full" not in hit
-        and "_chunk_index" not in hit
-        and "_parent_drawer_id" not in hit
-        for hit in hits
-    )
+    # The identity fields stay on for the fusion ranker, which runs after this
+    # helper (PR 896 r1); search_memories strips them after the ranking
+    # (test_search_results_do_not_carry_the_internal_ids).
+    assert all("_parent_drawer_id" not in hit for hit in hits)
+    assert by_source["single.md"]["_source_file_full"] == "/palace/single.md"
+    assert by_source["single.md"]["_chunk_index"] == 0
 
 
 def test_cli_scoped_search_uses_existing_filter_fallback(capsys, tmp_path):
