@@ -670,6 +670,25 @@ def test_random_text_before_the_equals_sign_goes_with_a_value_the_clause_gives_a
     assert head not in out and "LeaseRenewal2026" not in out
 
 
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "-----"
+        + "BEGIN "
+        + "PRIVATE KEY-----"
+        + "MIIEvQIBADANBgkq" * 6
+        + "-----END "
+        + "PRIVATE KEY-----",
+        "sk-" + "ant-api03-key" + "a1B2c3D4e5" * 4,
+    ],
+)
+def test_the_encoded_pass_judges_a_name_on_the_text_before_any_rule_changed_it(secret):
+    """An earlier rule takes the whole secret, and with it the one word that names one. Judged on what is left, the
+    encoded pass would keep the option's value, and the shape pass would then cut the name alone out of it."""
+    out = redact(f"{secret}\n--config={PW}/notes")
+    assert PW not in out and "notes" not in out
+
+
 # The digest-key probes stay taken.
 @pytest.mark.parametrize("label", ["voicemail PIN's sha256:", "PIN, sha256:", "PIN sha256:"])
 def test_pin_digest_stays_taken(label):
