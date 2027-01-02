@@ -1,0 +1,25 @@
+seq: 283
+id: redact-keyboard-key-name
+date: '2027-01-02'
+bucket: Fixed
+commit: HEAD
+area: Redaction
+summary: a file name after a `keyboard=` key is kept
+body: |
+  Since #879 the words that make a key a secret's count anywhere in the key.
+  "keyboard" holds the letters of "key", so a file name after `keyboard=` was
+  replaced. The word is now read as a separator inside a key's name.
+
+  - A `keyboard=` key follows the rule of any ordinary key, nothing more. A
+    value without a file mark after it is still taken.
+  - Every other secret word in the same key still counts, on either side of
+    the word: `keyboard_password=`, `keyboard_key=`.
+  - A file name after a real secret's key, inside such a key's value, or with
+    a version as its ending is still taken. A lost file name is the safer
+    failure.
+
+  Stored text needs no rewrite.
+tests: test_redact_keyboard_key_name.py
+files:
+- mempalace/redact.py
+- tests/test_redact_keyboard_key_name.py
