@@ -416,6 +416,18 @@ def test_a_value_in_any_quotes_is_a_secrets_to_its_end(opening, closing, n):
     assert PW in redact(f"{lead}{closing} {PW}.pdf")
 
 
+# A name with no "=" before it: only the reach of the quoted value tells that it is the secret's. (One after an "=" is
+# taken wherever a secret's key comes before it, so the test above does not show that the opening was read.)
+@pytest.mark.parametrize("name", ["{}.pdf", "see {}/notes"])
+@pytest.mark.parametrize(
+    "opening, closing", [*QUOTES, *((f"{p}'", "'") for p in ("Rb", "bR", "fr", "RF", "U"))]
+)
+def test_a_name_without_an_equals_sign_in_a_quoted_value_is_the_secrets(opening, closing, name):
+    lead = f"clientsecret={opening}a b "
+    assert PW not in redact(f"{lead}{name.format(PW)}{closing}")
+    assert PW in redact(f"{lead}{closing} {name.format(PW)}")
+
+
 @pytest.mark.parametrize("n", [1, 90])
 @pytest.mark.parametrize("inner", ['\\"', '\\" b \\"', "'", "`"])
 def test_a_quote_inside_a_quoted_value_does_not_end_it(inner, n):
