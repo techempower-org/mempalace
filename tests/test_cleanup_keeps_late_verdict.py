@@ -172,3 +172,21 @@ def test_delete_where_keys_absent_spares_a_row_holding_any_key(tmp_path):
     col.delete_where_keys_absent(["a", "b", "c", "gone"], JUDGED_KEYS)
     assert sorted(col.get(ids=["a", "b", "c"], include=[])["ids"]) == ["b", "c"]
     col.delete_where_keys_absent([], JUDGED_KEYS)  # nothing to do is no call
+
+
+def test_the_default_raises_and_deletes_nothing_when_its_read_does_not_line_up():
+    from mempalace.backends.base import BaseCollection
+
+    class ShortRead:
+        deleted = None
+
+        def get(self, ids, include):
+            return {"ids": ["a", "b"], "metadatas": [{"wing": "w"}]}  # one metadata for two ids
+
+        def delete(self, ids):
+            self.deleted = ids
+
+    col = ShortRead()
+    with pytest.raises(ValueError, match="does not line up"):
+        BaseCollection.delete_where_keys_absent(col, ["a", "b"], JUDGED_KEYS)
+    assert col.deleted is None
