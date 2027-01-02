@@ -261,3 +261,13 @@ class TestSourcelessDrawers:
         hits = [_sourceless_vector_hit("d1", "alpha")]
         searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
         assert [h["text"] for h in hits] == ["alpha", "beta", "gamma"]
+
+    def test_rrf_keeps_sourceless_hits_without_any_id_apart(self):
+        # No drawer key, no stored id, and the shared "?" name: each such hit
+        # is its own identity rather than one "?" candidate.
+        a = _sourceless_vector_hit("x", "alpha")
+        b = _sourceless_vector_hit("y", "alpha")
+        for h in (a, b):
+            del h["_stored_drawer_id"]
+        ranked = searcher._rrf_rank([a, b], "alpha")
+        assert len(ranked) == 2
