@@ -267,10 +267,17 @@ def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
 
 # turns of a transcript: up to 8 (user paragraph, assistant document) pairs; a draw can run past hypothesis's
 # entropy cap, so a few seeds in a hundred end in a data_too_large health check before the test body runs:
-# that check is suppressed here, since large transcripts are the point of this strategy
-_TURNS = st.lists(
-    st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8
+# that check is suppressed here, since large transcripts are the point of this strategy.
+# A turn is never blank: one line (or paragraph) with a word is put among the others at a drawn place, so no
+# filter throws draws away (test_transcript_turns_are_drawn_non_blank_not_filtered)
+_word_line = st.lists(_word, min_size=1, max_size=25).map(" ".join)
+_filled_para = st.tuples(st.lists(_line, max_size=11), st.integers(0, 11), _word_line).map(
+    lambda t: "\n".join(t[0][: t[1]] + [t[2]] + t[0][t[1] :])
 )
+_filled_doc = st.tuples(st.lists(_para, max_size=11), st.integers(0, 11), _filled_para).map(
+    lambda t: "\n\n".join(t[0][: t[1]] + [t[2]] + t[0][t[1] :])
+)
+_TURNS = st.lists(st.tuples(_filled_para, _filled_doc), min_size=2, max_size=8)
 _CONVO_SETTINGS = settings(
     max_examples=12,
     deadline=None,
@@ -292,6 +299,26 @@ def test_a_transcript_draw_that_runs_large_is_not_a_failure():
     @given(_TURNS)
     def draw(turns):
         assert len(turns) >= 2
+
+    draw()
+
+
+def test_transcript_turns_are_drawn_non_blank_not_filtered():
+    """A blank turn is never drawn, rather than drawn and thrown away.
+
+    The turn strategy filtered out blank paragraphs and documents (``_line`` may have no words). Under
+    --hypothesis-show-statistics at 200 examples, those filters gave up on about one draw in eleven (22 of 257;
+    the redactor filter in ``_mined`` rejected none of 400), and a run of such give-ups is what
+    Hypothesis's filter_too_much health check stops on. The rest of the invalid draws run past the entropy
+    cap (data_too_large, suppressed above). Built non-blank, the turns need no filter.
+    """
+    assert ".filter(" not in repr(_TURNS), "the turn strategy filters its draws"
+
+    @seed(0)
+    @settings(_CONVO_SETTINGS, database=None, max_examples=50)
+    @given(_TURNS)
+    def draw(turns):
+        assert all(user.strip() and reply.strip() for user, reply in turns)
 
     draw()
 
