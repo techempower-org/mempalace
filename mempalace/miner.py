@@ -2409,17 +2409,27 @@ def _report_legacy(n: int, source_file: str) -> int:
     return n
 
 
-def _purge_source(collection, source_file: str, spare=()) -> None:
+def _purge_source(collection, source_file: str, spare=(), judged=None) -> None:
     """Delete the source's rows by literal reads only: one delete where ``source_key`` is its key (always issued, so
     a backend whose delete fails fails the purge, as main's literal delete did), then the rows under its literal
     path with no key, by id, as main deletes them (Sen 02:41). A row of another file has another key and stays.
 
     With ``spare`` (ids), the rows read are deleted by id, less those: the rebuild's judged drawers that the fresh
-    chunks reuse stay until their own batch replaces them (:func:`_upsert_over_kept`, Flow 57ff65be)."""
+    chunks reuse stay until their own batch replaces them (:func:`_upsert_over_kept`, Flow 57ff65be).
+
+    With ``judged`` (the rebuild's snapshot of the source's judged rows), a row the snapshot read as unjudged is
+    deleted only while it still holds no judgment (:func:`_delete_unjudged`): a verdict triage commits after the
+    snapshot read stays with its drawer. A row the snapshot read as judged goes as before, unless spared."""
     # every read first: a failed read raises before anything is deleted (xreview r3 on #815)
     ids = source_row_ids(collection, source_file)
     legacy = legacy_stored_form_count(collection, source_file)
-    if spare:
+    if judged is not None and not ids:
+        # nothing read to spare: the one keyed delete is still issued, so a failing backend fails the purge
+        collection.delete(where={"source_key": source_key(source_file)})
+    elif judged is not None:
+        _delete_ids(collection, [i for i in ids if i in judged and i not in spare])
+        _delete_unjudged(collection, [i for i in ids if i not in judged])
+    elif spare:
         _delete_ids(collection, [i for i in ids if i not in spare])
     else:
         collection.delete(where={"source_key": source_key(source_file)})
@@ -2466,6 +2476,20 @@ def _delete_ids(collection, ids: list) -> None:
         collection.delete(ids=list(ids))
 
 
+def _delete_unjudged(collection, ids: list) -> None:
+    """Delete each of ``ids`` that still holds no judgment (none of ``JUDGED_KEYS``), tested by the delete itself
+    where the backend can (postgres: one conditional DELETE), so a verdict triage commits after the caller's read
+    is never deleted with its drawer (CodeRabbit 6513966476 on #822). A collection without the method is read,
+    then deleted by id."""
+    if not ids:
+        return
+    conditional = getattr(collection, "delete_where_keys_absent", None)
+    if conditional is not None:
+        conditional(list(ids), JUDGED_KEYS)
+    else:
+        _delete_ids(collection, _unjudged(collection, ids))
+
+
 def _unjudged(collection, ids: list) -> list:
     """The ids among ``ids`` whose stored row holds no judgment (none of ``JUDGED_KEYS``). Raises when the
     answer does not line up, so a failed read spares every row."""
@@ -2496,9 +2520,9 @@ def _purge_unjudged_source(collection, source_file: str) -> None:
     """:func:`_purge_source` for a failed write: the source's rows by the same literal reads, by id, sparing a row
     that holds a judgment (Sen 19:1x on #822). Every read first: a failed read deletes nothing (xreview r3 on
     #815)."""
-    ids = _unjudged(collection, source_row_ids(collection, source_file))
+    ids = source_row_ids(collection, source_file)
     legacy = legacy_stored_form_count(collection, source_file)
-    _delete_ids(collection, ids)
+    _delete_unjudged(collection, ids)
     _report_legacy(legacy, source_file)
 
 
@@ -2538,7 +2562,7 @@ def _purge_failed_write(
     closets go only when the file is left eligible for a retry (spec rule 7)."""
     if written_ids:
         try:
-            _delete_ids(collection, _unjudged(collection, written_ids))
+            _delete_unjudged(collection, written_ids)
         except Exception:
             logger.warning(
                 "Failed to delete this run's drawers by id after upsert error for %s",
@@ -2617,7 +2641,7 @@ def _purge_for_rebuild(collection, source_file: str, wing: str, room: str, chunk
     # a judged drawer the fresh chunks reuse stays until its batch replaces it (Flow 57ff65be): the snapshot alone
     # lived only in memory, so a write that failed first lost the verdict; one whose chunk is gone goes, as before
     reused = {make_drawer_id_from_chunk(wing, room, source_file, c["chunk_index"]) for c in chunks}
-    _purge_source(collection, source_file, spare={i for i in judged if i in reused})
+    _purge_source(collection, source_file, spare={i for i in judged if i in reused}, judged=judged)
     return judged
 
 

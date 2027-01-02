@@ -280,6 +280,10 @@ class EmbeddingCollection(BaseCollection):
     def delete(self, *, ids=None, where=None):
         return self._inner.delete(ids=ids, where=where)
 
+    def delete_where_keys_absent(self, ids, keys):
+        # the inner collection's own, so a conditional delete stays one statement where it is one
+        return self._inner.delete_where_keys_absent(ids, keys)
+
     def count(self) -> int:
         return self._inner.count()
 

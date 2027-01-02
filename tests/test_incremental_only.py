@@ -50,6 +50,12 @@ class _FaultyCollection:
             raise _Crash("injected crash inside the cleanup delete")
         return self._real.delete(*args, **kwargs)
 
+    def delete_where_keys_absent(self, *args, **kwargs):
+        # the cleanup's conditional delete is a delete too: it dies with the process the same way
+        if self._delete_fails and self.calls > self._ok:
+            raise _Crash("injected crash inside the cleanup delete")
+        return self._real.delete_where_keys_absent(*args, **kwargs)
+
     def __getattr__(self, name):
         return getattr(self._real, name)
 
