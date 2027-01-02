@@ -80,7 +80,10 @@ Two things CI gives you for free and a local or lane-host run doesn't:
   `OSError: [Errno 24] Too many open files`. Raise the soft limit first: `ulimit -n 65536`.
 
 The postgres backend's live tests (`tests/test_backends_postgres.py`) skip unless `TEST_POSTGRES_DSN` points at a
-throwaway database with the `vector` and `pg_trgm` extensions.
+throwaway database with the `vector` and `pg_trgm` extensions. With Docker, `scripts/live-pg/with-postgres.sh <command>`
+runs a command against one built like CI's (loopback only, removed with its volume afterwards), and
+`scripts/live-pg/red-green.sh <fix-ref> <base-ref> <test-path> [<test-id>...]` checks that a live test passes at a fix
+and fails at its base.
 
 ### Property-based tests (optional)
 
