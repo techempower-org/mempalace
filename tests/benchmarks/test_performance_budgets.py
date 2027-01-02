@@ -40,6 +40,42 @@ CI_MULTIPLIER = 3 if os.environ.get("CI") else 1
 
 COLD_RUNS = 15
 
+# Past the budget, an import is judged against this reference, timed the same way on the same host: stdlib modules
+# the CLI path itself pulls in, so a slower CPU raises both alike (row 53b11bef: the ratio read 1.02-1.08 on two
+# lane hosts whose CLI import read 65 and 99 ms). It passes at most REF_RATIO x the reference, and never past
+# ABS_CAP x the budget, so an eager heavy import (hundreds of ms) still fails on any host.
+REFERENCE_IMPORT = (
+    "import json, argparse, logging, sqlite3, email.message, urllib.request, decimal, asyncio, typing, "
+    "dataclasses, pathlib, subprocess, tempfile"
+)
+REF_RATIO = 1.5
+ABS_CAP = 2
+
+
+def _within_budget(elapsed_ms: float, ref_ms, budget_ms: float) -> bool:
+    """True when ``elapsed_ms`` is under ``budget_ms``, or, past it, under ``ABS_CAP`` x the budget and at most
+    ``REF_RATIO`` x the reference ``ref_ms`` (None: no reference, so past the budget fails)."""
+    if elapsed_ms < budget_ms:
+        return True
+    if ref_ms is None or ref_ms <= 0:
+        return False
+    return elapsed_ms < budget_ms * ABS_CAP and elapsed_ms <= ref_ms * REF_RATIO
+
+
+def _judge(import_line: str, budget_ms: float):
+    """Time ``import_line``; past the budget, time the reference too. Returns (elapsed, ref or None, verdict)."""
+    elapsed_ms = _measure_cold_import_ms(import_line, budget_ms)
+    ref_ms = None
+    if elapsed_ms >= budget_ms:
+        ref_ms = _measure_cold_import_ms(REFERENCE_IMPORT, 0)
+    return elapsed_ms, ref_ms, _within_budget(elapsed_ms, ref_ms, budget_ms)
+
+
+def _ref_note(ref_ms) -> str:
+    if ref_ms is None:
+        return ""
+    return f" The stdlib reference read {ref_ms:.1f}ms on this host (allowed: {REF_RATIO}x it, under {ABS_CAP}x the budget)."
+
 
 def _measure_cold_import_ms(import_line: str, budget_ms: float, runs: int = COLD_RUNS) -> float:
     """Time ``import_line`` in fresh Python interpreters; the fastest run.
@@ -101,10 +137,10 @@ class TestStartupBudget:
 
     def test_package_import_under_startup_budget(self):
         budget_ms = STARTUP_BUDGET_MS * CI_MULTIPLIER
-        elapsed_ms = _measure_cold_import_ms("import mempalace", budget_ms)
-        assert elapsed_ms < budget_ms, (
+        elapsed_ms, ref_ms, ok = _judge("import mempalace", budget_ms)
+        assert ok, (
             f"'import mempalace' took {elapsed_ms:.1f}ms at best of {COLD_RUNS} cold runs — "
-            f"budget is {budget_ms}ms ({STARTUP_BUDGET_MS}ms × {CI_MULTIPLIER}× CI). "
+            f"budget is {budget_ms}ms ({STARTUP_BUDGET_MS}ms × {CI_MULTIPLIER}× CI).{_ref_note(ref_ms)} "
             "CLAUDE.md promises startup injection under 100ms; a regression in "
             "mempalace/__init__.py (typically a new eager import) will break "
             "that claim. Lazy-import the heavy dependency or move the work "
@@ -119,10 +155,36 @@ class TestStartupBudget:
         and the 100ms startup injection budget.
         """
         budget_ms = STARTUP_BUDGET_MS * CI_MULTIPLIER
-        elapsed_ms = _measure_cold_import_ms("from mempalace import cli", budget_ms)
-        assert elapsed_ms < budget_ms, (
+        elapsed_ms, ref_ms, ok = _judge("from mempalace import cli", budget_ms)
+        assert ok, (
             f"'from mempalace import cli' took {elapsed_ms:.1f}ms at best of {COLD_RUNS} cold runs — "
-            f"budget is {budget_ms}ms. This is the import path hooks use, so "
+            f"budget is {budget_ms}ms.{_ref_note(ref_ms)} This is the import path hooks use, so "
             "any regression here adds latency to every Stop/PreCompact hook "
             "invocation before any real work begins."
         )
+
+
+class TestBudgetOnASlowHost:
+    """A slower CPU raises every import, the reference's too (row 53b11bef).
+
+    Best of 15, the CLI import read 65 ms on one lane host and 99 ms on another, and a reference set of stdlib
+    imports timed the same way read 61 ms and 93 ms: the ratio was 1.02-1.08 on both. The slower host's CLI import
+    sat on the 100 ms budget with no margin, at load 1.2, and failed with the base code too. So past the budget the
+    import is judged against that reference, timed on the same host the same way, and the absolute cap stays 2x.
+    """
+
+    def test_under_the_budget_passes_without_a_reference(self):
+        assert _within_budget(65.2, None, 100)
+        assert _within_budget(99.9, None, 100)
+
+    def test_a_slow_host_at_the_budget_passes_on_the_ratio(self):
+        assert _within_budget(100.4, 96.3, 100)  # the failing host, measured
+        assert _within_budget(140.0, 96.0, 100)  # ratio 1.46
+
+    def test_an_import_well_above_the_reference_fails(self):
+        assert not _within_budget(150.0, 96.0, 100)  # ratio 1.56
+        assert not _within_budget(400.0, 90.0, 100)  # an eager heavy import
+
+    def test_the_absolute_cap_holds_whatever_the_reference(self):
+        assert not _within_budget(205.0, 190.0, 100)
+        assert not _within_budget(101.0, None, 100)  # past the budget with no reference: fail
