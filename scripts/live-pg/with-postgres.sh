@@ -3,10 +3,10 @@
 #
 # The live postgres tests (tests/test_backends_postgres.py and the others gated on TEST_POSTGRES_DSN) skip without a
 # database. This starts CI's test-postgres recipe in Docker (.github/workflows/ci.yml): apache/age:release_PG16_1.6.0
-# with postgresql-16-pgvector installed and the vector, age and pg_trgm extensions created. It listens on 127.0.0.1
-# only, on a port the OS picks, with a random password; runs the command with TEST_POSTGRES_DSN in its environment;
-# and removes the container and its volumes on exit, whatever the result. The DSN is never printed: the command's
-# output has the password masked.
+# with postgresql-16-pgvector installed and the vector and age extensions created (pg_trgm too, when it loads). It
+# listens on 127.0.0.1 only, on a port the OS picks, with a random password; runs the command with TEST_POSTGRES_DSN in
+# its environment; and removes the container and its volumes on exit, whatever the result. The DSN is never printed:
+# the command's output has the password masked.
 #
 # Usage:
 #   scripts/live-pg/with-postgres.sh [--] <command> [args...]
@@ -76,10 +76,19 @@ done
 [ -n "$ready" ] || { echo "with-postgres: the database never answered" >&2; exit 5; }
 docker exec "$name" bash -c 'set -e; apt-get update -qq; apt-get install -y -qq --no-install-recommends postgresql-16-pgvector' \
     >/dev/null 2>&1 || { echo "with-postgres: could not install pgvector" >&2; exit 6; }
-docker exec "$name" psql -U postgres -d mempalace_test -v ON_ERROR_STOP=1 -qc \
-    'CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS pg_trgm;' \
-    >/dev/null 2>&1 || { echo "with-postgres: could not create the extensions" >&2; exit 7; }
-echo "vector, age and pg_trgm ready"
+create_ext() {
+    docker exec "$name" psql -U postgres -d mempalace_test -v ON_ERROR_STOP=1 -qc "CREATE EXTENSION IF NOT EXISTS $1;" 2>&1
+}
+for ext in vector age; do
+    err=$(create_ext "$ext") || { echo "with-postgres: could not create the $ext extension: $err" >&2; exit 7; }
+done
+# CI creates only vector and age. pg_trgm is tried too; installing pgvector can upgrade the image's server package so
+# the contrib library no longer matches the running server, and then the backend skips its trigram index, as in CI.
+if create_ext pg_trgm >/dev/null; then
+    echo "vector, age and pg_trgm ready"
+else
+    echo "vector and age ready; pg_trgm did not load in this image, so the trigram index is skipped (as in CI)"
+fi
 
 export TEST_POSTGRES_DSN="postgresql://postgres:${pw}@127.0.0.1:${port}/mempalace_test"
 set -o pipefail
