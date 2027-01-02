@@ -1,0 +1,21 @@
+seq: 281
+id: hallway-gone-delete-scoped-to-wing
+date: '2027-01-01'
+bucket: Fixed
+commit: HEAD
+area: Hallways, Postgres backend
+summary: a hallway recompute no longer deletes a row another wing took while it ran
+body: |
+  `PostgresHallwayStore.replace_wing` reads its wing's rows, then deletes
+  the ids it no longer wants. That DELETE filtered on the id alone.
+  `upsert_many` and the JSON migration take no wing lock and move a row's
+  wing on conflict, so one committed between the read and the DELETE made
+  the row another wing's, and the recompute removed it from that wing
+  until that wing was recomputed. The DELETE now also requires the
+  recompute's wing. A mine never reuses an id across wings (the id holds
+  the wing), so the case needs a record whose id does not match its wing,
+  such as a migrated one. The `deleted` count still counts what the read
+  found gone. Tests: a unit case that moves a gone id to another wing
+  between the read and the DELETE, a live case that commits the move from
+  a second connection, and the rollback test now asserts its injected
+  failure lands after an INSERT ran.
