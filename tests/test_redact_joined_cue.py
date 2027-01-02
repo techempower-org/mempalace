@@ -534,7 +534,7 @@ FAR_VALUES = [
     *(
         f"{lead}user_token={q}{fill}"
         for lead in ("", "?", "--", "a.b_", "x\\n", "'")
-        for q in ('b"', "$'", "`", '"""')
+        for q in ('b"', "$'", "`", '"""', "'''")
         for fill in ("a " * 60, "word " * 90, "x=1 " * 60, "it\\'s " * 60, "--opt=v " * 400)
     ),
     *(
