@@ -825,7 +825,7 @@ _BLANKS = re.compile(r"[ \t]*")
 _QUOTE_OPEN = re.compile(r"""(?:\$|[bBfFrRuU]{1,2})?(?P<esc>\\*)(?P<quote>\"{3}|'{3}|["'`])""")
 _VALUE_KEY_SECRET = re.compile(
     r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
-    r"|(?:pw|otp|sid|sig|code|(?<![a-z])pin)(?![a-z]))"
+    r"|(?:pw|otp|sid|sig|code|(?<![a-z])pins?)(?![a-z]))"
 )
 # What may stand between a key or word and its value when that is not a bare "=": the key's closing quote or bold mark, a remark
 # in brackets, up to two
