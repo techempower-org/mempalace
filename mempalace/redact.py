@@ -3929,11 +3929,19 @@ def _redact_pin_prose(original: str) -> str:
 # "-", or starts a camelCase hump (case-sensitive), and ends it; so "bypass", "max_tokens" and
 # "SECRET_FILE" are not secret names. An ``aesKey`` (2026-12-14: a smart-bulb library printed its
 # devices with ``'aesKey': ['<16 characters>']``, a local device key too short for the shapes; Flow
-# 8a2589a5) is one too.
+# 8a2589a5) is one too. The long words (password, passwd, passphrase, secret) also count glued to
+# what comes before them, a name with no separator before the word: a short value after a glued key
+# name was otherwise left to the shape rules, which do not take short values. A name that is the word
+# after a leading "no" is a switch, not a secret (a configuration tag that lets a command run without
+# a password), so the glued reading leaves it. "pass", "token" and the key words do not count glued:
+# bypass, compass and a max-token count are words, not secrets. The sshpass tool's own variable is a
+# secret name as a whole name.
 _SECRET_NAME = re.compile(
-    r"(?:^|(?<=[_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
+    r"(?:(?:^|(?<=[_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
     r"(?i:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|t?otp|"
-    r"(?:api|access|private|secret|encryption|signing|auth|master|client|aes)[_\-]?key)$"
+    r"(?:api|access|private|secret|encryption|signing|auth|master|client|aes)[_\-]?key)"
+    r"|(?<=[A-Za-z0-9])(?<!^[Nn][Oo])(?i:password|passwd|passphrase|secret)"
+    r"|^(?i:sshpass))$"
 )
 
 # A key and its "=" or ":": KEY=, KEY: , "key": , key=', a JSON-escaped \"key\": in a raw JSONL

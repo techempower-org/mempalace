@@ -517,7 +517,7 @@ def test_a_triple_quoted_value_goes_on_past_the_line():
 
 
 def test_a_quoted_value_ends_at_the_line():
-    assert PW in redact(f'clientsecret="{"a " * 90}\n{PW}.pdf"')
+    assert PW in redact(f'clienttoken="{"a " * 90}\n{PW}.pdf"')
 
 
 @pytest.mark.parametrize(
