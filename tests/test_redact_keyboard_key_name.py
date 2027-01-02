@@ -5,6 +5,9 @@ file name after "keyboard=". The word is left out of the question; every other w
 names and values only.
 """
 
+import hashlib
+import random
+
 import pytest
 
 from mempalace.redact import redact
@@ -51,6 +54,8 @@ def test_a_file_name_after_a_keyboard_key_is_kept(text):
         "keyboard_token",
         "keyboardpin",
         "pinkeyboard",
+        "pinkeyboards",  # the word parts its two sides: "pin" still ends where it ended
+        "usbkeyboardpin",
         "keyboard_pin",
         "keyboardsecret",
         "clientsecret",
@@ -82,3 +87,41 @@ def test_a_value_after_a_keyboard_key_is_taken_where_the_text_says_it_is_one(tex
 def test_an_encoded_keyboard_key_is_read_like_the_plain_one(key):
     line = f"{key}={NAME}.pdf"
     assert redact(line) == line
+
+
+# a text that names a secret, with its value, before the file name
+NAMED = [
+    "clientsecret={} ",
+    "api_key={}&",
+    "PGPASSWORD is {}\n",
+    "user_token='{} b ",
+    "the password is {} ",
+]
+
+
+def _texts(n):
+    """(the phrase that names the secret, the rest of the text with the file name after a keyboard key)"""
+    r = random.Random(13)
+    for _ in range(n):
+        key = r.choice(["keyboard", "Keyboard", "KEYBOARD", "keybo%61rd", "ke\\u0079board"])
+        sep = r.choice(["=", "=", "=", "%3D", "%253D"])
+        pre = r.choice(["", "", "run ", "--", "`", "- ", "# ", "x;", '{"cmd":"', "line\n"])
+        opt = r.choice(["", "", "", "a=1&f=", "'", '"'])
+        end = r.choice([".pdf", ".pdf", "/notes", ".md\n", ".txt ok"])
+        yield r.choice(NAMED), f"{pre}{key}{sep}{opt}{NAME}{end}"
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [VALUE, "Quill7-Brass-Harbor-22", hashlib.md5(b"made up").hexdigest()],
+    ids=["joined", "dashed", "hex"],
+)
+def test_the_secret_a_text_names_is_taken_where_the_file_name_is_kept(secret):
+    """The file name after a keyboard key may stay in a text that names a secret, as after any ordinary key. The secret
+    itself never does."""
+    kept = 0
+    for named, rest in _texts(1500):
+        out = redact(named.format(secret) + rest)
+        assert secret not in out, (named, rest)
+        kept += NAME in out
+    assert kept >= 100, "the texts no longer hold a kept file name, so they prove nothing"
