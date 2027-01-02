@@ -267,10 +267,17 @@ def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
 
 # turns of a transcript: up to 8 (user paragraph, assistant document) pairs; a draw can run past hypothesis's
 # entropy cap, so a few seeds in a hundred end in a data_too_large health check before the test body runs:
-# that check is suppressed here, since large transcripts are the point of this strategy
-_TURNS = st.lists(
-    st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8
+# that check is suppressed here, since large transcripts are the point of this strategy.
+# A turn is never blank: one line (or paragraph) with a word is put among the others at a drawn place, so no
+# filter throws draws away (test_transcript_turns_are_drawn_non_blank_not_filtered)
+_word_line = st.lists(_word, min_size=1, max_size=25).map(" ".join)
+_filled_para = st.tuples(st.lists(_line, max_size=11), st.integers(0, 11), _word_line).map(
+    lambda t: "\n".join(t[0][: t[1]] + [t[2]] + t[0][t[1] :])
 )
+_filled_doc = st.tuples(st.lists(_para, max_size=11), st.integers(0, 11), _filled_para).map(
+    lambda t: "\n\n".join(t[0][: t[1]] + [t[2]] + t[0][t[1] :])
+)
+_TURNS = st.lists(st.tuples(_filled_para, _filled_doc), min_size=2, max_size=8)
 _CONVO_SETTINGS = settings(
     max_examples=12,
     deadline=None,
