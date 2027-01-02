@@ -1,0 +1,28 @@
+seq: 282
+id: redact-word-before-name
+date: '2027-01-02'
+bucket: Fixed
+commit: HEAD
+area: Redaction
+summary: a value that looks like a file name is judged by the secret's word right before it
+body: |
+  A joined run with a file ending or a slash is kept as a file name unless a
+  secret's key gives it as a value. Only `KEY=value` counted as giving one.
+
+  - A colon, an arrow, blanks round the equals sign, a JSON or YAML pair, and
+    the value on the next line after a colon now count the same.
+  - So does a sentence with one of the plain words in it: `KEY is value`,
+    `set KEY to value`. There a word such as `session` or `author` says
+    nothing about what follows it. The value ends with the sentence.
+  - `pin` and `pins` count as words of their own, not inside another word.
+  The cost: more ordinary file names are taken.
+  - After a key that only happens to hold such a word, or uses it in another
+    sense (`keyboard: LeaseRenewal2026_SignedCopy-v3.pdf`, also `author:`,
+    `session:`, `code:`, `passed:`), as it was after `keyboard=`.
+  - In an ordinary sentence, up to two words after one of the plain words:
+    `please pin LeaseRenewal2026_SignedCopy-v3.pdf`, or `pin the file` before
+    the name.
+tests: test_redact_word_before_name.py
+files:
+- mempalace/redact.py
+- tests/test_redact_word_before_name.py

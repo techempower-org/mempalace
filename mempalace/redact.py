@@ -820,21 +820,37 @@ _KEY_AND_EQ = re.compile(
 _KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|(?<!\\)\\+(?:u00|x)([0-9A-Fa-f]{2})")
 _KEY_LAYERS = 8
 _BLANK = re.compile(r"\s|\Z")
+_BLANKS = re.compile(r"[ \t]*")
 # an opening quote, as it is, escaped in JSON, or with a prefix (b"...", $'...')
 _QUOTE_OPEN = re.compile(r"""(?:\$|[bBfFrRuU]{1,2})?(?P<esc>\\*)(?P<quote>\"{3}|'{3}|["'`])""")
 _VALUE_KEY_SECRET = re.compile(
     r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
-    r"|(?:pw|otp|sid|sig|code|(?<![a-z])pin)(?![a-z]))"
+    r"|(?:pw|otp|sid|sig|code|(?<![a-z])pins?)(?![a-z]))"
+)
+# What may stand between a key or word and its value when that is not a bare "=": the key's closing quote or bold mark, a remark
+# in brackets, up to two
+# words ("is", "is now", "set to"), then a sign or a blank. The value may be on the next line after a ":" ("key:\n  v",
+# "key: |\n  v", "key:\n  - v"), not after a "=": "KEY=" at the end of a line is empty.
+_LEAD_IN = re.compile(
+    r"(?:\\*[\"'`]\]?|\*\*|__)?(?:[ \t]*\([^()\n]{1,40}\)(?=[ \t]*[:=]))?(?P<words>(?:[ \t]+[A-Za-z]+(?![^\s:=])){0,2})"
+    r"(?:[ \t]*(?P<sign>(?:\|\||[+?])?[:=]{1,3}>?|->)(?:\*\*|__)?(?:(?<=:)\s*(?:[|>][+-]?[ \t]*\n\s*)?(?:-[ \t]+)?|[ \t]*)|[ \t]+)"
+)
+# The end of a sentence whose next blank is written as an escape ("is set.\nSee ...", "is set.%20See ...")
+_SENTENCE_END = re.compile(r"[.!?](?=\\+[nrt]|%(?:25)*(?:20|0[9AaDd]))")
+# The words that count in a sentence, where "code", "session" or "author" say nothing about what follows them.
+_SPOKEN_KEY_SECRET = re.compile(
+    r"(?i:(?:password|passwd|passphrase|passcode|pwd|secret|token|credential|api[_-]?key|(?<![a-z])pin)s?(?![a-z]))"
+    r"|PASS(?![A-Za-z])"
 )
 
 
-def _is_secret_key(key: str) -> bool:
+def _is_secret_key(key: str, words: "re.Pattern[str]" = _VALUE_KEY_SECRET) -> bool:
     """Whether a key names a secret once it is decoded, layer by layer ("%2570ass", "%25%37%30ass"). One that is still
     encoded after ``_KEY_LAYERS`` cannot be read, and counts as a secret's."""
     for _ in range(_KEY_LAYERS + 1):  # the last round only sees whether any encoding is left
         plain = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), key)
         if plain == key:
-            return _VALUE_KEY_SECRET.search(key) is not None
+            return words.search(key) is not None
         key = plain
     return True
 
@@ -854,10 +870,28 @@ def _quoted_end(text: str, at: int) -> int:
     return len(text)
 
 
+def _value_start(text: str, key: "re.Match[str]") -> Tuple[int, bool]:
+    """Where the value of a secret's key starts, or -1 when nothing leads in to one; and whether a sentence does."""
+    if key.group("eq") is not None:
+        blanks = _BLANKS.match(text, key.end())
+        return (blanks.end() if key.group("eq") == "=" else key.end()), False
+    lead = _LEAD_IN.match(text, key.end())
+    if lead is None:
+        return -1, False
+    spoken = lead.group("sign") is None or bool(lead.group("words"))
+    if spoken:
+        # the key must be one of the plain words, and not the end of the sentence before
+        name = key.group("key")
+        if name.endswith(".") or not _is_secret_key(name, _SPOKEN_KEY_SECRET):
+            return -1, False
+    return lead.end(), spoken
+
+
 class _SecretValues:
     """Where a text speaks of a secret. ``named`` tells whether it holds a secret's key or word at all, with a value or
     without one. :meth:`holds` is narrower: how far the value of each "key=" reaches, to the next blank
     ("PGPASSWORD=src/<run>", "...=x&b=<run>"), or, when it opens with a quote, to that quote's end if that is further.
+    A value that another sign, a word or a blank leads in to counts the same (``_LEAD_IN``: "PGPASSWORD: <run>").
 
     A placeholder that an earlier call wrote names no secret ("[redacted token ...]"): it is read as blanks, or a second
     call would take a file name that the first one kept.
@@ -871,20 +905,21 @@ class _SecretValues:
         # for each start, the furthest end of any value that starts there or earlier
         self._reach: List[int] = []
         blank = furthest = -1
+        written = text  # a placeholder is a value, not a blank that leads in to the next word
         text = _PLACEHOLDER_RX.sub(lambda m: " " * len(m.group(0)), text)
         for m in _KEY_AND_EQ.finditer(text):
-            assigned = m.group("eq") is not None
-            if self.named and not assigned:
+            key = m.group("key")
+            if not _is_secret_key(key):
                 continue
-            if not _is_secret_key(m.group("key")):
-                continue
-            at = m.end()
             self.named = True
-            if assigned:
+            at, spoken = _value_start(written, m)
+            if at >= 0:
                 if blank < at:
                     blank = _BLANK.search(text, at).start()
-                furthest = max(furthest, blank, _quoted_end(text, at))
-                self._starts.append(at)
+                over = _SENTENCE_END.search(text, at, blank) if spoken else None
+                end = blank if over is None else over.start()
+                furthest = max(furthest, end, _quoted_end(text, at))
+                self._starts.append(m.end())
                 self._reach.append(furthest)
 
     def holds(self, start: int) -> bool:
