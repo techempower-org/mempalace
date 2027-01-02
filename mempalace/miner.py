@@ -2427,8 +2427,10 @@ def _purge_source(collection, source_file: str, spare=(), judged=None) -> None:
         # nothing read to spare: the one keyed delete is still issued, so a failing backend fails the purge
         collection.delete(where={"source_key": source_key(source_file)})
     elif judged is not None:
-        _delete_ids(collection, [i for i in ids if i in judged and i not in spare])
+        # the conditional delete first: on a backend whose delete_where_keys_absent reads, then deletes, a failed
+        # read raises before any row is gone, so the judged rows are not deleted by id ahead of it
         _delete_unjudged(collection, [i for i in ids if i not in judged])
+        _delete_ids(collection, [i for i in ids if i in judged and i not in spare])
     elif spare:
         _delete_ids(collection, [i for i in ids if i not in spare])
     else:

@@ -4,7 +4,7 @@ date: '2027-01-01'
 bucket: Fixed
 commit: HEAD
 area: Mining, Postgres backend
-summary: a triage verdict written while a cleanup runs is no longer deleted with its drawer
+summary: a triage verdict written while a cleanup runs is no longer deleted with its drawer on Postgres (other backends still read, then delete by id)
 body: |
   The failed-write cleanup (the drawers the run wrote, then the source's
   older ones) and the rebuild's purge on a backend that does not carry

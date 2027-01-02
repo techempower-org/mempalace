@@ -1208,11 +1208,18 @@ class PostgresCollection(BaseCollection):
 
         The keys are tested in the DELETE itself, so a key committed after the caller read the rows still
         spares its row: under READ COMMITTED a row updated concurrently is re-checked against the condition
-        before it is deleted. The delete-through hook gets the ids the DELETE returned.
+        before it is deleted. The delete-through hook gets the ids the DELETE returned. ``wing`` and ``room``
+        live in columns, not in the metadata, so a request naming them is refused rather than judged wrongly.
         """
+        keys = [str(k) for k in keys]
+        in_columns = sorted({"wing", "room"}.intersection(keys))
+        if in_columns:
+            raise ValueError(
+                f"delete_where_keys_absent: {', '.join(in_columns)} live in columns, not in the metadata; "
+                "only metadata keys can be tested"
+            )
         if not ids:
             return
-        keys = [str(k) for k in keys]
         if not keys:
             self.delete(ids=list(ids))
             return
