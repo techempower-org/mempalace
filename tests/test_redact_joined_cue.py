@@ -413,6 +413,13 @@ def test_an_unquoted_value_is_a_secrets_to_the_next_blank_however_long(n, name):
     assert PW not in redact(f"run clientsecret={'dir/' * n}{name.format(PW)}")
 
 
+@pytest.mark.parametrize("n", [1, 30, 300])
+@pytest.mark.parametrize("first", ["dbpw=3", "clientsecret='3'"])
+def test_an_unquoted_value_reaches_to_its_own_blank_not_an_earlier_ones(first, n):
+    assert PW not in redact(f"run {first} PGPASSWORD={'dir/' * n}{PW}.pdf")
+    assert PW in redact(f"run {first} PGPASSWORD={'dir/' * n}x\n{PW}.pdf")
+
+
 @pytest.mark.parametrize("n", [1, 41, 300])
 def test_a_long_ordinary_value_keeps_the_file_name(n):
     assert PW in redact(f"run artifact={'dir/' * n}{PW}.pdf")
