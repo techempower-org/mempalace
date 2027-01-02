@@ -1,0 +1,22 @@
+seq: 283
+id: cli-daemon-503-busy
+date: '2027-01-02'
+bucket: Fixed
+commit: HEAD
+area: CLI
+summary: a daemon 503 with Retry-After is reported as busy, not as the daemon being unreachable
+body: |
+  palace-daemon answers `/search/fast` with 503 and `Retry-After: 5` when
+  postgres cancels the BM25 statement at its time cap (palace-daemon#518):
+  nothing failed, and the same search answers a few seconds later. The CLI
+  read every 5xx as a transport failure and printed "palace daemon
+  unreachable ... see mempalace status". A 503 that carries `Retry-After`
+  now raises `DaemonBusyError` with the daemon's own detail and the wait it
+  named, and is reported as `daemon_busy` (exit 2, as before) with
+  `retry_after` in the JSON and "retry in N s" in the prose. A 503 without
+  the header and every other 5xx are unchanged. The CLI does not retry and
+  does not fall back.
+tests: tests/test_cli_daemon_503_busy.py
+files:
+- mempalace/cli/__init__.py
+- mempalace/cli/cmd_coord.py
