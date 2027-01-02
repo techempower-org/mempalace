@@ -445,6 +445,13 @@ def test_a_name_without_an_equals_sign_in_a_quoted_value_is_the_secrets(opening,
     assert PW in redact(f"{lead}{closing} {name.format(PW)}")
 
 
+@pytest.mark.parametrize("name", ["{}.pdf", "see {}/notes"])
+@pytest.mark.parametrize("inner", ["PGPASSWORD=x", "PGPASSWORD='x y'", "PGPASSWORD='x y' b"])
+def test_a_second_secret_inside_a_quoted_value_does_not_end_the_first(inner, name):
+    assert PW not in redact(f'clientsecret="run {inner} {name.format(PW)}"')
+    assert PW in redact(f'clientsecret="run {inner}" {name.format(PW)}')
+
+
 @pytest.mark.parametrize("n", [1, 90])
 @pytest.mark.parametrize("inner", ['\\"', '\\" b \\"', "'", "`"])
 def test_a_quote_inside_a_quoted_value_does_not_end_it(inner, n):
