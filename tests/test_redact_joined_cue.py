@@ -290,6 +290,12 @@ ENCODED_KEYS = [
     "client%5Cu0073ecret=",
     "client%5Cx73ecret=",
     "client\\u002573ecret=",
+    # no secret's word shows before the one escape is read
+    "client\\x73ecret=",
+    "client\\u0073ecret=",
+    "clientse\\\\x63ret=",
+    "client%73ecret=",
+    "client%2573ecret=",
 ]
 
 
