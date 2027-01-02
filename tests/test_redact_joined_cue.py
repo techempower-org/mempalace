@@ -329,6 +329,13 @@ def test_an_ordinary_key_in_layers_keeps_the_name_as_long_as_it_can_be_read(n, k
     assert (PW in redact(f"run --{key}={PW}.pdf")) is kept
 
 
+@pytest.mark.parametrize("escape", ["\\u{:04x}", "\\x{:02x}"])
+def test_an_ordinary_key_with_every_letter_encoded_keeps_the_name(escape):
+    """One layer, however many escapes: they are all read in one round. Percent escapes fall to another rule."""
+    key = "".join(escape.format(ord(c)) for c in "configuration")
+    assert PW in redact(f"run --{key}={PW}.pdf")
+
+
 @pytest.mark.parametrize("unit", ["%5C", "%255C", "\\u005c", "%5Cu00"])
 def test_a_key_that_decodes_to_a_long_run_of_backslashes_is_read_in_linear_time(
     unit, scales_linearly
