@@ -801,6 +801,27 @@ class BaseCollection(ABC):
     @abstractmethod
     def count(self) -> int: ...
 
+    def delete_where_keys_absent(self, ids: list, keys) -> None:
+        """Delete each of ``ids`` whose stored metadata holds none of ``keys``; a row holding one stays.
+
+        The miner's cleanups spare a drawer that holds a judgment this way: the verdict lives only on the
+        drawer, so a retry cannot recreate it. This default reads, then deletes by id, so a key written
+        between the two is not seen: the bound of a backend without a conditional delete. A backend that can
+        test the keys in the delete itself overrides this (postgres: one DELETE). A read that does not line
+        up raises before anything is deleted. Wrappers must forward it explicitly, since this default
+        shadows ``__getattr__``.
+        """
+        if not ids:
+            return
+        got = self.get(ids=list(ids), include=["metadatas"])
+        rids = got.get("ids") or []
+        metas = got.get("metadatas") or []
+        if len(rids) != len(metas):
+            raise ValueError("delete_where_keys_absent: metadata does not line up with ids")
+        gone = [i for i, m in zip(rids, metas) if not any(k in (m or {}) for k in keys)]
+        if gone:
+            self.delete(ids=gone)
+
     # ------------------------------------------------------------------
     # Optional methods with ABC defaults (spec §1.2)
     # ------------------------------------------------------------------

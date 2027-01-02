@@ -1201,7 +1201,41 @@ class PostgresCollection(BaseCollection):
             params,
         )
         deleted_ids = [row[0] for row in cur.fetchall()] if where else list(ids)
+        self._notify_deleted(deleted_ids)
 
+    def delete_where_keys_absent(self, ids: list, keys) -> None:
+        """Delete each of ``ids`` whose metadata holds none of ``keys``, in one DELETE.
+
+        The keys are tested in the DELETE itself, so a key committed after the caller read the rows still
+        spares its row: under READ COMMITTED a row updated concurrently is re-checked against the condition
+        before it is deleted. The delete-through hook gets the ids the DELETE returned. ``wing`` and ``room``
+        live in columns, not in the metadata, so a request naming them is refused rather than judged wrongly.
+        """
+        keys = [str(k) for k in keys]
+        in_columns = sorted({"wing", "room"}.intersection(keys))
+        if in_columns:
+            raise ValueError(
+                f"delete_where_keys_absent: {', '.join(in_columns)} live in columns, not in the metadata; "
+                "only metadata keys can be tested"
+            )
+        if not ids:
+            return
+        if not keys:
+            self.delete(ids=list(ids))
+            return
+        _scrub_unstorable(ids=ids)
+        self._ensure_setup(create=True)
+        placeholders = self._sql.SQL(", ").join(self._sql.Placeholder() for _ in ids)
+        cur = self._cursor()
+        cur.execute(
+            self._sql.SQL(
+                "DELETE FROM {} WHERE id IN ({}) AND NOT (metadata ?| {}::text[]) RETURNING id"
+            ).format(self._table_id, placeholders, self._sql.Placeholder()),
+            [*ids, keys],
+        )
+        self._notify_deleted([row[0] for row in cur.fetchall()])
+
+    def _notify_deleted(self, deleted_ids: list) -> None:
         # ── KG delete-through (AGE-integration drift prevention) ──
         # Symmetric to the write-through path: if a delete hook is
         # registered, notify it of the removed ids so AGE can drop the

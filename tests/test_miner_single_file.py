@@ -178,6 +178,7 @@ class _RecordingCollection:
         self.existing_metadatas = list(existing_metadatas or [])
         self.upsert_calls = []
         self.delete_calls = []
+        self.deleted_ids = []
         self.query_calls = []
 
     def get(self, **kwargs):
@@ -196,8 +197,9 @@ class _RecordingCollection:
             {"documents": list(documents), "ids": list(ids), "metadatas": list(metadatas)}
         )
 
-    def delete(self, where=None, **_kwargs):
+    def delete(self, where=None, ids=None, **_kwargs):
         self.delete_calls.append(where)
+        self.deleted_ids.extend(ids or [])
 
     def query(self, **kwargs):
         self.query_calls.append(kwargs)
@@ -363,7 +365,8 @@ def test_mine_single_file_remines_after_the_file_changes(single_file_project):
     _mine_one(target, root, collection)
 
     assert collection.upsert_calls, "a changed file must be re-mined"
-    assert {"source_key": source_key(str(target.resolve()))} in collection.delete_calls
+    # its stale drawer goes: by id, since it holds no judgment (a keyed delete when the reads find none)
+    assert "seed_0" in collection.deleted_ids
 
 
 def test_mine_single_file_dry_run_writes_nothing(single_file_project, capsys):

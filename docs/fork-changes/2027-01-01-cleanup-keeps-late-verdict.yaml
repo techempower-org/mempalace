@@ -1,0 +1,30 @@
+seq: 280
+id: cleanup-keeps-late-verdict
+date: '2027-01-01'
+bucket: Fixed
+commit: HEAD
+area: Mining, Postgres backend
+summary: a triage verdict written while a cleanup runs is no longer deleted with its drawer on Postgres (other backends still read, then delete by id)
+body: |
+  The failed-write cleanup (the drawers the run wrote, then the source's
+  older ones) and the rebuild's purge on a backend that does not carry
+  verdicts in its upsert read which drawers hold a judgment, then deleted
+  the others by id. A verdict triage committed between the read and the
+  delete went with its drawer, and a retry could not recreate it: the
+  verdict lives only on the drawer. Collections now have
+  `delete_where_keys_absent(ids, keys)`, which deletes an id only while
+  its metadata holds none of the keys. On postgres it is one DELETE with
+  the keys in its WHERE, so a row a concurrent triage updated is checked
+  again before it goes. Other backends read, then delete by id, which is
+  their stated bound. The embedding wrapper forwards it. All three
+  cleanups delete their unjudged drawers through it. A drawer the rebuild's
+  snapshot read as judged still goes when its chunk is gone, as before.
+
+  Tests: `tests/test_cleanup_keeps_late_verdict.py` (a wrapper writes the
+  verdict just before each delete and asserts it ran: the drawer survives
+  each of the three cleanups; a control for a judged drawer whose chunk is
+  gone; the default method spares a row holding any key),
+  `tests/test_postgres_delete_keys_absent.py` (the statement postgres
+  sends, and that the delete-through hook gets only the ids it deleted)
+  and a live case in `tests/test_backends_postgres.py`.
+fork_pr: 887
