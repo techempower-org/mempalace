@@ -17,6 +17,7 @@ body: |
   the header and every other 5xx are unchanged. The CLI does not retry and
   does not fall back.
 tests: tests/test_cli_daemon_503_busy.py
+fork_pr: 899
 files:
 - mempalace/cli/__init__.py
 - mempalace/cli/cmd_coord.py
