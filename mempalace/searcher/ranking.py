@@ -429,11 +429,24 @@ def _candidate_identity(r: dict):
     same identity the union/hybrid strategies dedup on and two live-filed
     drawers of one source stay two candidates. Falls back to the drawer
     ``id`` then ``source_file`` for legacy rows missing the richer metadata.
+
+    A drawer filed with no source (``tools_write`` stores ``source_file or
+    ""``) has no drawer key and the display name ``"?"``, which every such
+    drawer shares, so it fuses on its stored row id instead: ``id`` on a BM25
+    or graph hit, ``_stored_drawer_id`` on a vector hit (PR 769 Oracle finding
+    2: three sourceless drawers fused into one). With neither, the hit is its
+    own identity.
     """
     key = _candidate_drawer_key(r)
     if key is not None:
         return key
-    return r.get("id") or r.get("source_file") or id(r)
+    stored = r.get("id") or r.get("_stored_drawer_id")
+    if stored:
+        return stored
+    name = r.get("source_file")
+    if name and name != "?":
+        return name
+    return id(r)
 
 
 def _rrf_rank(

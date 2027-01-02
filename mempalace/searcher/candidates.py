@@ -115,7 +115,11 @@ def _merge_hybrid_candidates(
         return entry.get("source_file") or entry.get("id")
 
     seen = {_dedup_key(h) for h in hits}
-    seen_ids = {h.get("id") for h in hits if h.get("id")}
+    # The stored row id: BM25 hits carry it as ``id``; vector hits carry no
+    # ``id`` and keep it as ``_stored_drawer_id``. Reading only ``id`` let the
+    # graph row of a sourceless drawer the vector arm surfaced come back
+    # (PR 769 Oracle finding 3; a drawer with a source was blocked by its key).
+    seen_ids = {sid for h in hits for sid in (h.get("id"), h.get("_stored_drawer_id")) if sid}
     # A hit that names no drawer id keys on (path, chunk); a graph row for
     # the same chunk carries a resolved id and so a different key. Its path
     # blocks the row, as on the union arm (xreview 731 r2 2).
@@ -201,7 +205,9 @@ def _merge_hybrid_candidates(
         # The row is the stored chunk; report the resolved drawer id the
         # vector arm reports, so the shared key matches a chunk the vector
         # arm already surfaced and keeps a second live-filed drawer of one
-        # source. A legacy row without a chunk index keeps its path key.
+        # source. A legacy row without a chunk index keeps its path key; a
+        # row with no source has no path, so it keys on its stored row id
+        # (two sourceless rows at chunk 0 are two drawers, not one).
         resolved_id = _result_drawer_id(metadata, drawer_id)
         entry_key = _candidate_drawer_key(
             {
@@ -209,7 +215,7 @@ def _merge_hybrid_candidates(
                 "_source_file_full": full_source,
                 "_chunk_index": chunk_index,
             }
-        ) or (full_source, chunk_index)
+        ) or ((full_source, chunk_index) if full_source else ("id", drawer_id))
         if entry_key in seen or drawer_id in seen_ids or (full_source, chunk_index) in paths_no_id:
             continue
         # Determine which graph channel surfaced this for trace purposes
