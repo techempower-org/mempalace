@@ -831,7 +831,7 @@ _VALUE_KEY_SECRET = re.compile(
 def _is_secret_key(key: str) -> bool:
     """Whether a key names a secret once it is decoded, layer by layer ("%2570ass", "%25%37%30ass"). One that is still
     encoded after ``_KEY_LAYERS`` cannot be read, and counts as a secret's."""
-    for _ in range(_KEY_LAYERS):
+    for _ in range(_KEY_LAYERS + 1):  # the last round only sees whether any encoding is left
         plain = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), key)
         if plain == key:
             return _VALUE_KEY_SECRET.search(key) is not None
