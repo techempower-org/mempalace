@@ -228,6 +228,35 @@ else
     warn "skipping entry-ancestry check (no python or no docs/fork-changes/)"
 fi
 
+# ── 2c. no fork-change seq is shared outside the baseline ────────────────
+# Concurrent pull requests each take --next-seq, so two entries sharing a seq is expected and never blocks a merge
+# (#473): on a pull request this only warns. After the merge maintain-fork-changes gives the later entry the next
+# free seq, so on main a shared seq that survives is refused. The groups already shared when this check arrived are
+# listed in docs/fork-changes-legacy-seqs.txt and pass only while exactly as listed.
+step "2c/10 no fork-change seq is shared outside the baseline"
+if [ -n "$py_entries" ] && [ -d "$REPO_ROOT/docs/fork-changes" ]; then
+    seq_rc=0
+    seq_out=$("$py_entries" "$REPO_ROOT/scripts/fork_changes.py" --check-seq \
+        --dir "$REPO_ROOT/docs/fork-changes" --seq-baseline "$REPO_ROOT/docs/fork-changes-legacy-seqs.txt" 2>&1) \
+        || seq_rc=$?
+    if (( seq_rc == 0 )); then
+        ok "no fork-change seq is shared outside the baseline"
+    elif (( seq_rc == 1 )); then
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            if [ "${FORK_DOCS_RENDER_AFTER_MERGE:-0}" = 1 ]; then
+                warn "$line"
+            else
+                fail "$line"
+            fi
+        done <<< "$seq_out"
+    else
+        fail "the seq check could not run: $seq_out"
+    fi
+else
+    warn "skipping the shared-seq check (no python or no docs/fork-changes/)"
+fi
+
 # ── 3. FORK_CHANGELOG.md is up-to-date with the canonical entries ────────
 step "3/10  FORK_CHANGELOG.md regenerates clean"
 render_bin="$REPO_ROOT/scripts/render-docs.py"

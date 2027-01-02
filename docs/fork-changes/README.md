@@ -41,6 +41,17 @@ numeric collision costs an ordering you did not choose; a textual one
 costs a merge. So ordering can stay explicit without being a coordination
 point.
 
+A collision does not stay, though. On a pull request, `check-docs.sh` only
+warns and names both files. After the merge, `maintain-fork-changes.py`
+gives the later entry (by date, then file name) the next free `seq`, and
+the renderers run in the same pass, so the new order is rendered at once. On
+main, `check-docs.sh` refuses a shared `seq` that survives, with a message
+naming both files. The groups that were already shared when this check
+arrived are listed in `docs/fork-changes-legacy-seqs.txt`. They were left
+as they are, because a new `seq` moves an entry in the rendered order. Each
+passes only while its members are exactly the files listed: one that grows
+or changes is refused like a new duplicate.
+
 Get the next number with:
 
     scripts/fork_changes.py --next-seq
