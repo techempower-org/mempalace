@@ -969,6 +969,30 @@ def test_what_a_failed_run_left_behind_does_not_stop_the_next(fx):
     assert _sh("git", "-C", str(fx.origin), "show", f"{BRANCH}:README.md") == ""
 
 
+@pytest.mark.parametrize("lock", ["index.lock", "refs/remotes/origin/main.lock"])
+def test_a_lock_a_killed_git_left_does_not_stop_the_next(fx, lock):
+    assert fx.run() == 0, fx.out
+    left = fx.clone / ".git" / lock
+    left.touch()
+    main = fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    assert fx.run() == 0, fx.out
+    assert f"main {main[:12]} drifted" in fx.line and not left.exists()
+
+
+def test_a_run_killed_while_it_makes_the_clone_does_not_stop_the_next(fx):
+    """Killed right after git init: what is there must not read as someone else's checkout for ever."""
+    wrapper = fx.bin / "git"
+    good = wrapper.read_text()
+    _exe(
+        wrapper,
+        f'#!/bin/bash\n{shutil.which("git")} "$@"\n[ "$1" != init ] || kill -KILL "$PPID"\n',
+    )
+    assert fx.run() == -signal.SIGKILL
+    _exe(wrapper, good)
+    assert fx.run() == 0, fx.out
+    assert " ok " in fx.line
+
+
 def test_a_branch_that_moved_meanwhile_is_not_overwritten(fx):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     assert fx.pr() == 0, fx.out
@@ -1044,11 +1068,13 @@ def test_a_checkout_it_did_not_make_is_refused_untouched(fx):
     fx.work = Path(shutil.move(fx.work, fx.clone))
     (fx.work / "notes.txt").write_text("mine")
     (fx.work / "README.md").write_text("edited")
+    (fx.work / ".git/index.lock").touch()
     assert fx.run() == 1
     assert "not one this script made" in fx.out
     assert (fx.work / "notes.txt").read_text() == "mine" and (
         fx.work / "README.md"
     ).read_text() == "edited"
+    assert (fx.work / ".git/index.lock").exists()
 
 
 @pytest.mark.parametrize("run", ["run", "pr"])
