@@ -296,6 +296,26 @@ def test_a_transcript_draw_that_runs_large_is_not_a_failure():
     draw()
 
 
+def test_transcript_turns_are_drawn_non_blank_not_filtered():
+    """A blank turn is never drawn, rather than drawn and thrown away.
+
+    The turn strategy filtered out blank paragraphs and documents (``_line`` may have no words). Under
+    --hypothesis-show-statistics at 200 examples, those filters gave up on about one draw in eleven (22 of 257;
+    the redactor filter in ``_mined`` rejected none of 400), and a run of such give-ups is what
+    Hypothesis's filter_too_much health check stops on. The rest of the invalid draws run past the entropy
+    cap (data_too_large, suppressed above). Built non-blank, the turns need no filter.
+    """
+    assert ".filter(" not in repr(_TURNS), "the turn strategy filters its draws"
+
+    @seed(0)
+    @settings(_CONVO_SETTINGS, database=None, max_examples=50)
+    @given(_TURNS)
+    def draw(turns):
+        assert all(user.strip() and reply.strip() for user, reply in turns)
+
+    draw()
+
+
 @_CONVO_SETTINGS
 @given(_mined(_TURNS, one_text=True))
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
