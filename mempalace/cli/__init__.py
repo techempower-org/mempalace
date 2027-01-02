@@ -226,12 +226,25 @@ class DaemonBusyError(DaemonError):
     returned the 200 error body verbatim and ``.get("results") or []`` turned
     a saturated daemon into an empty corpus. Rendered by ``_fail_daemon`` as
     ``code: "daemon_busy"``, exit 2.
+
+    The REST form is a **503 with ``Retry-After``**: palace-daemon answers
+    ``/search/fast`` that way when postgres cancels the BM25 statement at its
+    time cap (palace-daemon#518). ``retry_after`` is the wait it named, in
+    seconds, or None when it named none or a date. The CLI does not retry.
     """
 
-    def __init__(self, message: str, *, detail: str = "", route: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        detail: str = "",
+        route: str | None = None,
+        retry_after: int | None = None,
+    ):
         super().__init__(message)
         self.detail = detail or message
         self.route = route
+        self.retry_after = retry_after
 
 
 class DaemonRequestError(DaemonError):
@@ -485,6 +498,12 @@ def _exit_daemon_request_error(e, *, want_json: bool, source: str = "daemon"):
     sys.exit(64)
 
 
+def _retry_after_seconds(value: str) -> int | None:
+    """``Retry-After`` as whole seconds, or None for an HTTP date or junk."""
+    text = value.strip()
+    return int(text) if text.isdigit() else None
+
+
 def _call_daemon_rest(path: str, params: dict | None = None) -> dict:
     """GET a daemon REST endpoint directly — no MCP envelope, no AGE locks.
 
@@ -535,6 +554,19 @@ def _call_daemon_rest(path: str, params: dict | None = None) -> dict:
             # that coupling.
             raise DaemonRequestError(
                 detail or e.reason or f"HTTP {e.code}", status=e.code, detail=detail
+            ) from e
+        retry_after = e.headers.get("Retry-After") if e.headers is not None else None
+        if e.code == 503 and retry_after is not None:
+            # The daemon answered and asked for a retry: busy, not an outage.
+            # /search/fast says this when postgres cancels its statement at the
+            # cap (palace-daemon#518). Without the header nothing says it will
+            # recover, so a bare 503 stays a DaemonError below.
+            detail = _daemon_error_detail(e) or f"HTTP 503: {e.reason}"
+            raise DaemonBusyError(
+                f"daemon busy on {path}: {detail}",
+                detail=detail,
+                route=path,
+                retry_after=_retry_after_seconds(retry_after),
             ) from e
         raise DaemonError(f"daemon REST {path} failed ({e.code}): {e.reason}") from e
     except (urllib.error.URLError, ConnectionError, OSError) as e:
