@@ -329,6 +329,13 @@ def test_an_ordinary_key_in_layers_keeps_the_name_as_long_as_it_can_be_read(n, k
     assert (PW in redact(f"run --{key}={PW}.pdf")) is kept
 
 
+@pytest.mark.parametrize("unit", ["%5C", "%255C", "\\u005c", "%5Cu00"])
+def test_a_key_that_decodes_to_a_long_run_of_backslashes_is_read_in_linear_time(
+    unit, scales_linearly
+):
+    scales_linearly(lambda n: "run --" + unit * n + f"config={PW}.pdf", redact, n=2_000)
+
+
 WRITTEN = [
     "[redacted token sha256:74881d43]",
     "[redacted jwt sha256:74881d43]",
