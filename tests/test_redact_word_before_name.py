@@ -18,6 +18,9 @@ LEAD_INS = [
     *("PGPASSWORD = ", "PGPASSWORD= ", "clientsecret = ", "export PGPASSWORD = "),
     # YAML
     *("PGPASSWORD: ", "clientsecret: ", "db_pin: ", "PGPASSWORD:\n  ", "env:\n  PGPASSWORD: "),
+    *("PGPASSWORD: |\n  ", "db_pin: >-\n  ", "PGPASSWORD:\n  - "),
+    # a pair's value does not end with a sentence
+    "PGPASSWORD: a.\\n",
     # JSON
     *('{"PGPASSWORD": "', '{"clientsecret":"', '{\n  "PGPASSWORD": "'),
     # an arrow, bold text, a remark in brackets
@@ -32,6 +35,8 @@ LEAD_INS = [
     *(
         "PGPASSWORD ",
         "PGPASSWORD is ",
+        "PGPASSWORD is now ",
+        "DBPASS is ",
         "set PGPASSWORD to ",
         "the clientsecret is ",
         "clientsecret ",
@@ -60,8 +65,17 @@ def test_the_words_and_keys_known_so_far_take_it(lead, name):
         *("pinned ", "the spin ", "pinout: ", "shipping: "),
         # the word is there, and its sentence is over
         *("PGPASSWORD is set. See ", "PGPASSWORD is set.\n", "PGPASSWORD is set.\\nSee%20"),
+        "PGPASSWORD. ",
+        # words that name a secret as a key, not in a sentence
+        *("the session ", "the author ", "the code is ", "the session is: ", "the spin_session "),
+        # the placeholder is the value
+        "PGPASSWORD [redacted assignment] ",
         *("artifact -> ", "**report**: ", "report (draft): "),
     ],
 )
 def test_a_file_name_that_nothing_ties_to_a_secret_is_kept(lead, name):
     assert PW in redact(lead + name.format(PW))
+
+
+def test_a_name_in_the_remark_between_a_key_and_its_value_is_taken():
+    assert PW not in redact(f"PGPASSWORD ({PW}.pdf): x")
