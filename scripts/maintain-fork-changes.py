@@ -74,6 +74,15 @@ REPO = "techempower-org/mempalace"
 #: A squash-merge subject ends with one or more ``(#N)`` markers.
 PR_TAIL_RE = re.compile(r"(?:\s*\(#\d+\))+$")
 
+#: The file-add resolver's one reason for having NO answer: no commit added the entry file. Only that goes on to
+#: the fork_pr fallback in main(). Its other reasons stop: a refusal (file-add and the PR's merge sha disagree, or
+#: the sha is not on main) is an answer, which a fallback must not overrule with the API's sha; and an entry with
+#: no file path could not be written back anyway. (A PR merged with a merge commit is no disagreement: file-add's
+#: branch commit, brought onto main by the API's merge commit, resolves to that merge in resolve_head_by_file_add.)
+NO_PATH = "no file path on the loaded entry"
+NO_ADDING_COMMIT = "could not find the commit that added the entry file"
+UNANSWERED = (NO_ADDING_COMMIT,)
+
 
 def _run(args: list[str]) -> str:
     return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL)
@@ -188,9 +197,16 @@ def resolve_head_by_file_add(
     resolved, because two independent mechanisms disagreeing is exactly
     the case where guessing is least defensible.
 
+    One disagreement is no refusal: a PR merged with a MERGE COMMIT.
+    file-add finds the branch commit; the API names the merge commit that
+    brought it onto main (it holds the branch commit, its first parent
+    does not -- which only a merge commit can -- and it is on
+    ``verify_ref``). The merge commit is written.
+
     A WRONG ``fork_pr`` therefore cannot produce a wrong sha. It either
     points at another merged PR, whose different answer triggers the
-    refusal above, or it is unverifiable (nonexistent or unmerged), in
+    refusal above (a later merge commit holds the branch commit only
+    through its first parent), or it is unverifiable (nonexistent or unmerged), in
     which case file-add stands alone and already has the right answer.
     The second case is still wrong *documentation*, so it is surfaced as
     a note rather than ignored -- a guessed number is how an entry
@@ -218,11 +234,11 @@ def resolve_head_by_file_add(
             continue  # HARD BOUNDARY — see the docstring.
         path = entry.get("_path")
         if not path:
-            unresolved.append((entry, "no file path on the loaded entry"))
+            unresolved.append((entry, NO_PATH))
             continue
         sha = adding_commit(str(path), branch)
         if not sha:
-            unresolved.append((entry, "could not find the commit that added the entry file"))
+            unresolved.append((entry, NO_ADDING_COMMIT))
             continue
         pr = entry.get("fork_pr")
         # Bound unconditionally: the advisory below reads `via_api`, and under
@@ -237,6 +253,20 @@ def resolve_head_by_file_add(
             except (TypeError, ValueError):
                 via_api = None
             if via_api and not (via_api.startswith(sha) or sha.startswith(via_api)):
+                if (
+                    is_ancestor(sha, via_api)
+                    and not is_ancestor(sha, f"{via_api}^1")
+                    and is_ancestor(via_api, verify_ref)
+                ):
+                    # A PR merged with a merge commit: file-add found the branch commit, which that merge brought
+                    # onto main (it holds the commit, its first parent does not: only a merge commit can, since a
+                    # single-parent commit that holds it has a first parent that holds it too); the API names the
+                    # merge commit.
+                    # The two agree on what happened, and the merge commit is written, as the fork_pr fallback
+                    # wrote it before a refusal stopped the run. A later merge holds the commit too, but through
+                    # its first parent: a wrong fork_pr naming one is still refused.
+                    changes.append((entry, via_api))
+                    continue
                 unresolved.append(
                     (
                         entry,
@@ -416,8 +446,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ~ {entry['id']}: {why}", file=sys.stderr)
         # FALLBACK: anything file-add could not answer, try fork_pr via the API.
         # Looked up on the module at call time (not bound as a default) so a
-        # test can substitute it and never touch the network.
-        still_head = [e for e, _ in u]
+        # test can substitute it and never touch the network. A REFUSAL is an
+        # answer and stops here: handed on, it was written with the API's sha,
+        # past the cross-check or the ancestry gate that refused it.
+        still_head = [e for e, why in u if why in UNANSWERED]
         if still_head:
             c2, u2 = resolve_head_entries(still_head, fetch=gh_merge_commit_sha)
             changes += c2
