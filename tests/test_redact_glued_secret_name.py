@@ -46,7 +46,9 @@ def test_a_short_value_after_a_glued_secret_name_is_redacted(key, value, line):
         "NOPASSWORD=true",  # a boolean is not a value
         "PASSWORD_FILE=/run/secrets/db",  # the secret word must end the name
         "max_tokens=4096",
+        "MAXTOKEN=4096",  # "token" glued stays a word: a max-token count
         "SECRETARY=Avery",  # the secret word must end the name
+        "UNDERSECRETARY=Avery",  # glued, and still not at the end
     ],
 )
 def test_a_name_that_only_holds_a_secret_word_still_keeps_its_value(text):
