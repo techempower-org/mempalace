@@ -2030,16 +2030,22 @@ def _run_end(text: str, pos: int) -> int:
     return p
 
 
-def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) -> str:
+def _sub_pass(
+    combined: Any, kinds: List[str], text: str, cued: bool = False, seen: Optional[set] = None
+) -> str:
     """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
     run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
-    quacks ``sub``: it keeps that call, unchanged. ``cued`` (see ``redact``) reaches the vault-hash pass only."""
+    quacks ``sub``: it keeps that call, unchanged. ``cued`` (see ``redact``) reaches the vault-hash pass only. With
+    ``seen``, the kind of every match this pass REPLACES (never a placeholder it keeps; a whole-run take by its kind
+    before the "cut" mark) is added to it."""
     if not isinstance(combined, re.Pattern):
 
         def replace(m: Any) -> str:
             if m.group("_mprkeep") is not None:
                 return m.group(0)
             kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            if seen is not None:
+                seen.add(kind)
             return _placeholder(kind, m.group(0))
 
         if cued and isinstance(combined, _HashPass):
@@ -2057,6 +2063,8 @@ def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) ->
             # character, so no take walks into it from either side.
             continue
         kind = next(k for j, k in enumerate(kinds) if m.group(f"_mpr{j}") is not None)
+        if seen is not None:
+            seen.add(kind)
         start, end = m.start(), m.end()
         if kind in _WHOLE_RUN_KINDS:
             start = _run_start(text, start, last)
@@ -2067,6 +2075,15 @@ def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) ->
             # run already walked, and re-walking it for every glued match was quadratic (Oracle H1 on #782).
             while i < len(matches) and matches[i].start() < end:
                 end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
+                if seen is not None and matches[i].group("_mprkeep") is None:
+                    # replaced as part of the take, so recorded (Oracle N2 on #817)
+                    seen.add(
+                        next(
+                            k
+                            for j, k in enumerate(kinds)
+                            if matches[i].group(f"_mpr{j}") is not None
+                        )
+                    )
                 i += 1
             if (start, end) != (m.start(), m.end()):
                 kind += "cut"
@@ -2106,9 +2123,11 @@ def _redact_with(
     skip_bytes: bool = False,
     skip_vault_hash: bool = False,
     cued: bool = False,
+    seen: Optional[set] = None,
 ) -> str:
     """:func:`redact` with the given pattern passes, for a caller that must not cause ``patterns()``'s vault
-    fetches; every other rule runs the same."""
+    fetches; every other rule runs the same. With ``seen``, the kind of every match a pass replaces is added to it
+    (see ``_sub_pass``): the run's own record, which ``vault_hits`` reads."""
     if not text:
         return text
     # Before anything else: a placeholder can break the JSON (one for a byte array or a bare number has no quotes), and
@@ -2121,7 +2140,7 @@ def _redact_with(
             if skip_vault_hash:
                 continue
             hashed = clean
-        clean = _sub_pass(combined, kinds, clean, cued)
+        clean = _sub_pass(combined, kinds, clean, cued, seen)
     # The vault-hash pass looks up whole tokens, and the rules after it can cut one: the code and PIN rules take a
     # digit run with letters glued after it ("code 482113<value>" is one token to the hash pass, then
     # "[redacted code]<value>"), which leaves a listed value standing alone, raw, for a second redact() to take.
@@ -2175,7 +2194,7 @@ def _redact_with(
         if hash_passes and clean != hashed:
             hashed = clean
             for combined, kinds in hash_passes:
-                clean = _sub_pass(combined, kinds, clean, cued)
+                clean = _sub_pass(combined, kinds, clean, cued, seen)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -2183,6 +2202,24 @@ def _redact_with(
 
 _ASSIGNMENT_PASSES = 8
 _LATE_ROUNDS = 4
+
+
+def vault_hits(text: str) -> List[str]:
+    """The labels of the vault kinds (``vault <label>``) that ``redact(text)`` replaces, sorted and unique: the
+    answer to "does this text hold a vault value", from the same passes in the same order as ``redact()``, and
+    never a value. A caller used to count ``[redacted vault …]`` markers before and after ``redact()``; that held
+    only while no pass matched inside or across an existing placeholder, and "the text changed" cannot tell a vault
+    value from a credential shape (claude-config#160). Raises as ``redact()`` does when the vault cannot be read.
+    Only these passes can produce a vault label: the later rules (codes, assignments, shapes, byte arrays) write
+    placeholders of their own kinds. A vault value an earlier pass already took (a vendor-shaped token, a webhook
+    id) is no hit, because ``redact()`` files it under that pass's kind, not the vault's."""
+    passes = patterns()
+    if not text:
+        return []
+    seen: set = set()
+    _redact_with(passes, text, seen=seen)
+    return sorted({k[len("vault ") :] for k in seen if k.startswith("vault ")})
+
 
 # A bare ``key`` or ``access`` name is too common to be a secret name (``sort(key=…)``, ``key: value``
 # in prose), so _SECRET_NAME leaves it; but a long random-looking value right after one is a
