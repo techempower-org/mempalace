@@ -2,7 +2,7 @@ seq: 280
 id: fork-changes-refusal-stops
 date: '2027-01-01'
 bucket: Fixed
-commit: HEAD
+commit: 7144ca1
 area: Docs
 summary: A fork-change resolver refusal stops the run instead of falling through to fork_pr
 body: |
