@@ -321,7 +321,9 @@ def test_a_secret_key_is_read_through_every_layer_of_encoding(n, mark):
     assert PW not in redact(f"run --{key}={mark.format(PW)}")
 
 
-@pytest.mark.parametrize("n, kept", [(1, True), (2, True), (3, True), (40, False)])
+@pytest.mark.parametrize(
+    "n, kept", [(1, True), (2, True), (3, True), (7, True), (8, True), (9, False), (40, False)]
+)
 def test_an_ordinary_key_in_layers_keeps_the_name_as_long_as_it_can_be_read(n, kept):
     key = _in_layers("con", "f", "ig", n)
     assert (PW in redact(f"run --{key}={PW}.pdf")) is kept
