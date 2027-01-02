@@ -17,7 +17,9 @@
 #           Nothing is pushed, gh is never run, and the token file is not touched.
 #   pr      Also open or update ONE docs(generated) pull request. It needs a token that can push a branch and open a
 #           pull request on this repository and nothing else, in a file of its own (RENDER_DRIFT_TOKEN_FILE, default
-#           ~/.config/mempalace-render/gh-token). Without that file it refuses.
+#           ~/.config/mempalace-render/gh-token). Without that file it refuses. It also needs uv, and on PATH the
+#           python that .python-version names (python3.12): uv may not fetch one here, and does not see those it keeps
+#           in the account's home.
 #
 # The account's own logins are never used, in either mode: no GH_TOKEN or GITHUB_TOKEN from the environment, no gh
 # login, no git credential, no ssh. Fetching needs none. This script never holds the token: render_drift_gh.py, beside
@@ -64,7 +66,6 @@ case "${1-}" in
     *) usage ;;
 esac
 [ $# -le 1 ] || usage
-case $MODE in report | pr) ;; *) usage ;; esac
 
 say() { echo "render-drift: $*"; }
 why="it stopped early"
@@ -91,6 +92,7 @@ finish() {
 trap finish EXIT
 # without these bash leaves with the status of the last command, which may be 0
 trap 'why="it was stopped"; exit 1' HUP INT TERM
+case $MODE in report | pr) ;; *) die "RENDER_DRIFT_MODE is neither report nor pr" ;; esac
 
 # ── no ambient login, no trace that prints one, no other repository ──────
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SSH_ASKPASS
