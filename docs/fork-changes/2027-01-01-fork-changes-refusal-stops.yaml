@@ -1,0 +1,21 @@
+seq: 280
+id: fork-changes-refusal-stops
+date: '2027-01-01'
+bucket: Fixed
+commit: 7144ca1
+area: Docs
+summary: A fork-change resolver refusal stops the run instead of falling through to fork_pr
+body: |
+  scripts/maintain-fork-changes.py resolves an entry's `commit: HEAD` from the
+  commit that added its file, and refuses when the PR's merge sha disagrees
+  ("refusing to choose") or when that sha is not on main. main() then handed
+  every entry it had left unresolved to the fork_pr fallback, refusals
+  included, so the API's sha was written anyway: past the cross-check in the
+  first case, and in the second the branch commit itself, which the ancestry
+  gate exists to stop. Only an entry that no commit added now goes on to
+  fork_pr; a refusal stays unresolved and the run exits 1. One disagreement
+  is no refusal: a PR merged with a merge commit, where file-add finds the
+  branch commit and the API names the merge commit that brought it onto main
+  (the merge holds it, its first parent does not). That merge commit is
+  written, as the fallback wrote it before. Tests drive main() against a
+  temporary repository with the API stubbed.

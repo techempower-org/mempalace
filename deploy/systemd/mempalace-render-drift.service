@@ -1,0 +1,21 @@
+[Unit]
+Description=MemPalace docs: report when main's rendered docs are behind
+Documentation=https://github.com/techempower-org/mempalace/blob/main/scripts/render-drift-pr.sh
+# only on the host that runs the palace daemon
+ConditionPathExists=%h/.local/share/palace-daemon/venv/bin/python
+
+# A user unit. Install or update: scripts/install-render-drift-timer.sh (--dry-run first).
+# It writes one line to ~/.local/state/checks/mempalace-render-drift.line. A run that could not look writes a fail line
+# and shows in `systemctl --user --failed`. "pr" mode needs a token file of its own: see the script's header.
+
+[Service]
+Type=oneshot
+Environment=RENDER_DRIFT_MODE=report
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/share/mempalace-render-drift/render-drift-pr.sh
+# In pr mode the strict check takes minutes, and the first run installs the dev extra.
+TimeoutStartSec=45min
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=3G
+NoNewPrivileges=true

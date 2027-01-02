@@ -1,0 +1,36 @@
+seq: 279
+id: redact-hash-pass-after-later-rules
+date: '2027-01-01'
+bucket: Fixed
+commit: 7c1073f
+area: Security
+summary: A listed value that a later rule cuts free of its token is redacted in the same call
+body: |
+  The vault-hash pass looks up whole tokens, and it ran once, before the
+  one-time-code and PIN rules. Both of those take a digit run even when
+  letters follow it with no separator, so "code 482113<value>" was one
+  token to the hash pass (a value under ten characters has no prefix
+  entry to find it inside one), and "[redacted code]<value>" after the
+  code rule: the listed value then stood alone and was stored raw. A
+  second `redact()` took it, so the stored text was not a fixed point of
+  the rules it was written under. `_redact_with` now runs the hash pass
+  again in its settling rounds whenever a later rule changed the text
+  since the hash pass last read it, its own hits included: it blanks
+  placeholders before it reads a cue, so once a strong listed value is a
+  placeholder, a cue before it reaches a context-only value after it,
+  which only a second call took. It runs until it finds nothing new;
+  text with no hit and no later change costs nothing more.
+  `skip_vault_hash` still skips it.
+
+  Tests: `tests/test_redact_vault_hash_fixed_point.py` (five code and PIN
+  shapes at two lengths: the value is redacted, the result is a fixed
+  point, a backend write's documents hold no value; a context-only entry
+  under a credential-named metadata key is still taken on the second run,
+  and left in prose with no cue; a `skip_vault_hash` control and an
+  unlisted control) and a case in
+  `tests/test_mine_redaction_postgres.py`: the convos mine as the
+  daemon's child runs it stores the value in no table.
+  `tests/test_redact_fixed_point_fuzz.py` feeds 8000 seeded synthetic
+  inputs (listed values, cues, code and PIN words, digit and hex runs,
+  separators) and asserts a second `redact()` changes none (79 changed
+  before the first part of this fix, 0 after it; about 10 s).

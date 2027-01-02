@@ -42,7 +42,7 @@ KnowledgeGraphAGE._run_cypher with arbitrary Cypher.
 ### `populate_from_postgres`
 
 ```python
-def populate_from_postgres(kg: KnowledgeGraphAGE, *, dsn: str, table_name: str = 'mempalace_drawers', skip_drawers: bool = False, skip_tunnels: bool = False, batch_log_every: int = 500) -> dict
+def populate_from_postgres(kg: KnowledgeGraphAGE, *, dsn: str, table_name: str = 'mempalace_drawers', skip_drawers: bool = False, skip_tunnels: bool = False, batch_log_every: int = 500, wing_filter: Optional[str] = None) -> dict
 ```
 
 Populate palace structure into AGE from the drawer table.
@@ -64,9 +64,22 @@ Args:
     skip_tunnels: If True, skip SHARED_VIA edges (room→wing
         adjacency). Useful for first-pass population on huge
         palaces where you want CONTAINS first.
+    wing_filter: If set, read and build only this wing: its Wing node,
+        its rooms, its Wing-CONTAINS-Room edges (and with drawers, its
+        drawers), and of the SHARED_VIA tunnels only those that include
+        it: one query finds the other wings that hold its rooms, and a
+        tunnel is drawn to each of them already in the graph, unless
+        that pair already has one either way round. Tunnels between
+        other wings are an unfiltered pass's (a 31-drawer wing rebuilt
+        the whole palace's map for 15+ min).
+
+Both passes draw a tunnel only for a pair that has none yet, either way
+round (``_draw_tunnel``), so neither adds a twin beside one the other
+drew through a different room.
 
 Returns a counters dict: &#123;wings, rooms, drawers, contains_edges,
-shared_via_edges}.
+shared_via_edges}; ``shared_via_edges`` counts the tunnels written,
+not the pairs tried.
 
 ### `walk_wing`
 

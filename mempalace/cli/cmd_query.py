@@ -3274,6 +3274,172 @@ def cmd_reconcile_docs(args):
     sys.exit(0 if queued else 1)
 
 
+# (source_file, wing) groups per mempalace_mined page on the daemon route; palace-daemon#506 caps it at 5000.
+MINED_DAEMON_PAGE_SIZE = 2000
+
+
+def _daemon_mined_all_pages(wing, *, want_json: bool) -> dict:
+    """Every mined source from the daemon, page by page, merged into ``mempalace_mined``'s one-call shape (#620).
+
+    Each call sends ``limit: 0`` with ``page_size`` (and ``after``, the previous page's ``next_after``), until a
+    page's ``next_after`` is None. A daemon older than palace-daemon#506 refuses ``limit: 0`` with -32602 before
+    it runs anything: the first page's -32602 says that daemon needs --limit 1 or more, or --palace. Any failure
+    exits 2 with nothing printed on stdout, so a partial listing is never shown as the whole one; that is also why
+    every page is held in memory until the last one has come (O(sources)). A ``next_after`` already followed once
+    stops the loop with exit 2: #506's keyset cursor only moves forward, so a repeat, at once or after a cycle, is
+    a daemon fault. Every reply is checked before it is merged (``_mined_reply_problem``): an empty reply, an error
+    payload, a reply without the listing, or, once paging has started, one without a page block carrying
+    ``next_after`` exits 2 as well; only a valid first reply without a page block is read as a daemon that did not
+    page, whose one answer is the whole listing. ``pages`` counts the calls it took. The merged listing is ordered
+    as the local --limit 0 orders it: wings by name, each wing's sources by drawer count, most first (pages come in
+    source_file order).
+    """
+    by_wing: dict = {}
+    wing_filter = wing
+    after = None
+    pages = 0
+    seen: set = set()  # every next_after already followed (as JSON: a cursor is a list)
+    while True:
+        payload: dict = {"limit": 0, "page_size": MINED_DAEMON_PAGE_SIZE}
+        if wing:
+            payload["wing"] = wing
+        if after is not None:
+            payload["after"] = after
+        try:
+            data = _call_daemon_tool("mempalace_mined", payload)
+        except DaemonError as e:
+            if pages == 0 and "-32602" in str(e):
+                msg = (
+                    f"{e}: this daemon is older than palace-daemon#506 and refuses --limit 0 (show all); "
+                    "use --limit 1 or more, or --palace"
+                )
+            else:
+                msg = (
+                    f"{e} (page {pages + 1}; nothing is printed from the {pages} page(s) before it)"
+                )
+            _mined_pages_fail(msg, want_json=want_json, source="daemon")
+        pages += 1
+        problem = _mined_reply_problem(data, first=pages == 1)
+        if problem:
+            _mined_pages_fail(
+                f"{problem} (page {pages}; nothing is printed from the {pages - 1} page(s) before it)",
+                want_json=want_json,
+                source="daemon",
+            )
+        if pages == 1:
+            wing_filter = data.get("wing_filter", wing)
+        for name, block in (data.get("sources_by_wing") or {}).items():
+            block = block or {}
+            sources = block.get("sources") or []
+            slot = by_wing.setdefault(
+                name, {"sources": [], "total_sources": 0, "total_drawers": 0, "truncated": False}
+            )
+            slot["sources"].extend(sources)
+            slot["total_sources"] += block.get("total_sources", len(sources))
+            slot["total_drawers"] += block.get(
+                "total_drawers", sum(s.get("drawer_count", 0) for s in sources)
+            )
+        page = data.get("page")
+        if page is None:
+            break  # only a first reply gets here: a daemon that did not page answered the whole listing at once
+        next_after = page.get("next_after")
+        if next_after is None:
+            break
+        key = json.dumps(next_after, sort_keys=True, default=str)
+        if key in seen:
+            _mined_pages_fail(
+                f"the daemon's next_after {next_after!r} was already followed (page {pages}); stopped",
+                want_json=want_json,
+                source="cli",
+            )
+        seen.add(key)
+        after = next_after
+    # Pages come in source_file order (palace-daemon#506's keyset). The local --limit 0 and the daemon's unpaged
+    # answer list wings by name and each wing's sources by drawer count, most first: sort once every page is in
+    # (a stable sort, so equal counts keep their source_file order).
+    by_wing = {
+        name: {
+            **by_wing[name],
+            "sources": sorted(by_wing[name]["sources"], key=lambda s: -s.get("drawer_count", 0)),
+        }
+        for name in sorted(by_wing)
+    }
+    return {
+        "sources_by_wing": by_wing,
+        "wing_filter": wing_filter,
+        "total_wings": len(by_wing),
+        "total_sources": sum(slot["total_sources"] for slot in by_wing.values()),
+        "pages": pages,
+    }
+
+
+def _mined_reply_problem(data, *, first: bool):
+    """Why one ``mempalace_mined`` reply under --limit 0 cannot be merged, or None when it can.
+
+    ``_call_daemon_tool`` returns ``{}`` when the daemon's content was empty, and a tool that failed answers
+    ``{"error": ...}``; neither is a listing, and after a valid page neither is the end of one. A reply without a
+    page block is a whole listing only from a daemon that did not page, so only as the first reply. Every wing
+    block is checked too (``_mined_block_problem``), since the merge trusts its shape.
+    """
+    if not isinstance(data, dict):
+        return f"the daemon's mempalace_mined reply was not an object ({type(data).__name__})"
+    if not data:
+        return "the daemon's mempalace_mined reply was empty"
+    if "error" in data:
+        return f"the daemon's mempalace_mined reply was an error: {data['error']}"
+    if not isinstance(data.get("sources_by_wing"), dict):
+        return "the daemon's mempalace_mined reply has no sources_by_wing listing"
+    for name, block in data["sources_by_wing"].items():
+        problem = _mined_block_problem(block)
+        if problem:
+            return f"the daemon's mempalace_mined reply: wing {name!r} {problem}"
+    page = data.get("page")
+    if page is None:
+        return (
+            None
+            if first
+            else "the daemon's mempalace_mined reply has no page block after paging had started"
+        )
+    if not isinstance(page, dict) or "next_after" not in page:
+        return "the daemon's mempalace_mined reply has a page block without next_after"
+    return None
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _mined_block_problem(block):
+    """What is wrong with one wing block of a ``mempalace_mined`` reply, or None.
+
+    The daemon sends each block as an object whose ``sources`` is a list of objects, with integer totals and
+    counts. The merge adds and sorts those numbers, so any other shape would raise there (a traceback, exit 1)
+    or merge a listing that disagrees with its totals.
+    """
+    if not isinstance(block, dict):
+        return f"is not an object ({type(block).__name__})"
+    sources = block.get("sources")
+    if not isinstance(sources, list):
+        return f"has no sources list ({type(sources).__name__})"
+    for key in ("total_sources", "total_drawers"):
+        if key in block and not _is_int(block[key]):
+            return f"{key} is not an integer ({type(block[key]).__name__})"
+    for entry in sources:
+        if not isinstance(entry, dict):
+            return f"has a source that is not an object ({type(entry).__name__})"
+        if "drawer_count" in entry and not _is_int(entry["drawer_count"]):
+            return f"drawer_count is not an integer ({type(entry['drawer_count']).__name__})"
+    return None
+
+
+def _mined_pages_fail(msg: str, *, want_json: bool, source: str):
+    if want_json:
+        _emit_json({"error": msg, "source": source})
+    else:
+        print(f"\n  ERROR: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
 def cmd_mined(args):
     """List mined source files grouped by wing.
 
@@ -3293,16 +3459,11 @@ def cmd_mined(args):
 
     if _daemon_strict() and not args.palace:
         if getattr(args, "limit", None) == 0:
-            # The daemon refuses 0 ("limit must be positive", #620): say so here, before any call. With
-            # --palace the CLI reads the palace itself, where 0 still means show all.
-            msg = (
-                "--limit 0 (show all) works only with --palace; the daemon needs --limit 1 or more"
-            )
-            if want_json_early:
-                _emit_json({"error": msg, "source": "cli"})
-            else:
-                print(f"\n  ERROR: {msg}", file=sys.stderr)
-            sys.exit(2)
+            # 0 means all (#620). One unpaged aggregation over a large palace passes the daemon's statement
+            # timeout, so ask for pages (palace-daemon#506) and print only once every page is in.
+            data = _daemon_mined_all_pages(getattr(args, "wing", None), want_json=want_json_early)
+            _print_daemon_mined(data, want_json=want_json_early, limit=0)
+            return
         try:
             payload: dict = {}
             if getattr(args, "wing", None):

@@ -527,13 +527,28 @@ def _is_encoded(s: str) -> bool:
     return len(s) >= 20 and len(set(s)) >= _SHAPE_MIN_DISTINCT and _looks_encoded(s)
 
 
-def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, int]]:
+def _shape_spans(
+    s: str,
+    skip_hex: bool,
+    text: Optional[str] = None,
+    at: int = 0,
+    keep_files: bool = True,
+    names: "Optional[_FileNames]" = None,
+) -> List[Tuple[int, int]]:
     """The spans of ``s`` the combined shape pass (token, hex, quoted) replaces when run on ``s`` alone.
 
     An approximation of what that pass does in the surrounding text, not a simulation of it: without its
     context a quoted run loses the quotes the quoted kind needs. It decides only whether a run is cut,
     so a run it calls cut is taken as "encoded" even where in context the quoted kind would have taken
-    it whole: the label can differ, the bytes taken never fall short."""
+    it whole: the label can differ, the bytes taken never fall short.
+
+    Whether a run is a file name depends on what stands around it, so that question is asked of ``text``,
+    which holds ``s`` at ``at`` (``s`` alone when it is not given): an extension after ``s`` counts, and
+    so does a credential word in the clause. Without ``keep_files`` no run is one."""
+    if text is None:
+        text, at = s, 0
+    if names is None:
+        names = _FileNames(text)
     combined, kinds = _shape_pass()
     spans = []
     for m in combined.finditer(s):
@@ -541,7 +556,11 @@ def _shape_spans(s: str, skip_hex: bool, cued: bool = False) -> List[Tuple[int, 
         if m.group("_mprkeep") is not None or _shape_kept_for_few_distinct(m.group(0)):
             continue
         kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-        if kind == "token" and not cued and _is_file_name(m.group(0)) and _file_context(s, m.start(), m.end()):
+        if (
+            kind == "token"
+            and keep_files
+            and _kept_as_file_name(text, at + m.start(), at + m.end(), names)
+        ):
             continue
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
@@ -588,7 +607,10 @@ def _keeps_name(s: str, eq: int) -> bool:
     return _is_name(_name_of(s, eq)) and not _is_encoded(s[:eq])
 
 
-def _redact_encoded(text: str, skip_hex: bool = False) -> str:
+def _redact_encoded(text: str, skip_hex: bool = False, names: "Optional[_FileNames]" = None) -> str:
+    if names is None:
+        names = _FileNames(text)
+
     def replace(m: re.Match) -> str:
         s = m.group(0)
         cued = _credential_cue_before(text, m.start())
@@ -612,7 +634,12 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
         # span: after the name when the left side is a name, else the whole run. A value the later
         # pass takes whole ("line%3D<hex>") is left to it, so its kind stays.
         if eq > 0:
-            spans = _shape_spans(s, skip_hex, cued)
+            # A file name is kept only as the one value of a name or an option. After anything else, or with a second
+            # "=", it goes with the rest of the run: what stands before it is no name, so it may be a value.
+            named = _is_name(_name_of(s, eq).lstrip("-")) and _ENC_EQ.search(s, eq) is None
+            spans = _shape_spans(
+                s, skip_hex, text, m.start(), keep_files=named and not cued, names=names
+            )
             if spans:
                 start = eq if _keeps_name(s, eq) else 0
                 if spans != [(start, len(s))]:
@@ -742,12 +769,13 @@ def _is_file_name(s: str) -> bool:
     )
 
 
-# An extension after the run: dotted pieces ending in a letter-led one (".pdf", ".1.16_V20_zipaligned.apk"). A dot and
-# digits alone (".02") are not one: a version or a counter glued to a value is not a file name.
-_FILE_EXT_AFTER = re.compile(r"(?:\.[A-Za-z0-9_-]{1,64}){0,8}?\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9_-])")
-_FILE_EXT_END = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}\Z")
-# A key whose value names a file, a path or a line ("line=...", "out=...", "path=..."); any other key=value is not a
-# file context ("code=...").
+# An extension after the run: dotted pieces ending in a letter-led one (".pdf", ".1.16_V20_zipaligned.apk"). A counter
+# (".02") or a version (".v2", ".v1.2") glued to a value is not one; before an extension (".v2.pdf") it may stand.
+_FILE_EXT = r"\.(?![vV][0-9]+(?![A-Za-z0-9_-]))[A-Za-z][A-Za-z0-9]{0,7}"
+_FILE_EXT_AFTER = re.compile(rf"(?:\.[A-Za-z0-9_-]{{1,64}}){{0,8}}?{_FILE_EXT}(?![A-Za-z0-9_-])")
+_FILE_EXT_END = re.compile(rf"{_FILE_EXT}\Z")
+# A key whose value names a file, a path or a line ("line=...", "out=...", "path=..."). Any other key ("code=...") says
+# nothing: its value needs an extension or a slash of its own.
 _FILE_KEY_BEFORE = re.compile(
     r"(?<![A-Za-z0-9_])(?i:path|file|filename|fname|name|doc|document|line|out|output|in|input|src|dst|dest|dir|log)=\Z"
 )
@@ -769,8 +797,8 @@ def _file_context(text: str, start: int, end: int) -> bool:
     ("SunsetBeach2024_Guest" in prose is taken)."""
     if _FILE_EXT_END.search(text, start, end) or _FILE_EXT_AFTER.match(text, end):
         return True
-    if start > 0 and text[start - 1] == "=":
-        return _FILE_KEY_BEFORE.search(text, max(0, start - 12), start) is not None
+    if _FILE_KEY_BEFORE.search(text, max(0, start - 12), start):
+        return True
     return (start > 0 and text[start - 1] in "/\\") or (end < len(text) and text[end] in "/\\")
 
 
@@ -781,14 +809,174 @@ def _credential_in_clause(text: str, start: int, end: int) -> bool:
     )
 
 
+# A key and its "=". Either may be percent-encoded, more than once, and the key may hold a JSON escape; it is judged
+# decoded. The words that make a key a secret's count anywhere in it ("PGPASSWORD", "clientsecret"); the short ones only
+# where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=") costs a file name,
+# the safer failure.
+_KEY_AND_EQ = re.compile(
+    r"(?P<key>(?:(?!%(?:25)*3[Dd])[A-Za-z0-9_.%-]|(?<!\\)\\+(?:u00|x)[0-9A-Fa-f]{2})+)"
+    r"(?P<eq>=|%(?:25)*3[Dd])?"
+)
+_KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|(?<!\\)\\+(?:u00|x)([0-9A-Fa-f]{2})")
+_KEY_LAYERS = 8
+_BLANK = re.compile(r"\s|\Z")
+# an opening quote, as it is, escaped in JSON, or with a prefix (b"...", $'...')
+_QUOTE_OPEN = re.compile(r"""(?:\$|[bBfFrRuU]{1,2})?(?P<esc>\\*)(?P<quote>\"{3}|'{3}|["'`])""")
+_VALUE_KEY_SECRET = re.compile(
+    r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
+    r"|(?:pw|otp|sid|sig|code|(?<![a-z])pin)(?![a-z]))"
+)
+
+
+def _is_secret_key(key: str) -> bool:
+    """Whether a key names a secret once it is decoded, layer by layer ("%2570ass", "%25%37%30ass"). One that is still
+    encoded after ``_KEY_LAYERS`` cannot be read, and counts as a secret's."""
+    for _ in range(_KEY_LAYERS + 1):  # the last round only sees whether any encoding is left
+        plain = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), key)
+        if plain == key:
+            return _VALUE_KEY_SECRET.search(key) is not None
+        key = plain
+    return True
+
+
+def _quoted_end(text: str, at: int) -> int:
+    """Where the quote that opens at ``at`` ends, or -1 when none opens there. A quote with more backslashes before it
+    than the opening one has is part of the value. Only a triple quote goes on past the line."""
+    m = _QUOTE_OPEN.match(text, at)
+    if m is None:
+        return -1
+    quote = m.group("quote")
+    line_end = "" if len(quote) == 3 else r"|\n"
+    closing = re.compile(rf"(?<!\\)(\\*){quote}{line_end}")
+    for e in closing.finditer(text, m.end()):
+        if len(e.group(1) or "") <= len(m.group("esc")):
+            return e.start()
+    return len(text)
+
+
+class _SecretValues:
+    """Where a text speaks of a secret. ``named`` tells whether it holds a secret's key or word at all, with a value or
+    without one. :meth:`holds` is narrower: how far the value of each "key=" reaches, to the next blank
+    ("PGPASSWORD=src/<run>", "...=x&b=<run>"), or, when it opens with a quote, to that quote's end if that is further.
+
+    A placeholder that an earlier call wrote names no secret ("[redacted token ...]"): it is read as blanks, or a second
+    call would take a file name that the first one kept.
+
+    One pass over the whole text. A look back from each run would need a limit, and a longer key or value would then
+    pass as an ordinary one."""
+
+    def __init__(self, text: str) -> None:
+        self.named = False
+        self._starts: List[int] = []
+        # for each start, the furthest end of any value that starts there or earlier
+        self._reach: List[int] = []
+        blank = furthest = -1
+        text = _PLACEHOLDER_RX.sub(lambda m: " " * len(m.group(0)), text)
+        for m in _KEY_AND_EQ.finditer(text):
+            assigned = m.group("eq") is not None
+            if self.named and not assigned:
+                continue
+            if not _is_secret_key(m.group("key")):
+                continue
+            at = m.end()
+            self.named = True
+            if assigned:
+                if blank < at:
+                    blank = _BLANK.search(text, at).start()
+                furthest = max(furthest, blank, _quoted_end(text, at))
+                self._starts.append(at)
+                self._reach.append(furthest)
+
+    def holds(self, start: int) -> bool:
+        i = bisect.bisect_right(self._starts, start)
+        return i > 0 and start <= self._reach[i - 1]
+
+
+_TOKEN = re.compile(SHAPE_PATTERNS["token"])
+
+
+def _marked_as_file(text: str, start: int, end: int) -> bool:
+    """:func:`_file_context`, but a slash does not count right after the "=" of a key that names no file."""
+    if not _file_context(text, start, end):
+        return False
+    return (
+        text[start - 1 : start] != "="
+        or _FILE_KEY_BEFORE.search(text, max(0, start - 12), start) is not None
+        or _FILE_EXT_END.search(text, start, end) is not None
+        or _FILE_EXT_AFTER.match(text, end) is not None
+    )
+
+
+class _FileNames:
+    """Which runs of a text may be kept as file names, as far as the secrets in it go. It is asked about a run by its
+    text, and judges it where it stood in the text as :func:`redact` was given it: an earlier rule may have replaced a
+    secret's key or the start of its value, and the rest of the value then looks as if it stood alone.
+
+    Where the text names a secret anywhere, before or after a run, the run is kept only as it was before names after
+    an option or an unknown key were: by a mark in its encoded run alone ("--out=<run>", "--config=src/<run>", not
+    "--config=<run>.pdf"), or as the whole value of a plain name ("config=<run>.pdf"), and never by a slash after an
+    unknown "key=". Whether the run is that secret cannot be told for certain (where a value ends, what a sentence
+    refers to), so it is not guessed. Inside a secret's value (:meth:`_SecretValues.holds`) no run is kept. A run refused in one place is refused in every place, and so is one that the text did not hold."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._verdicts: Optional[Dict[str, bool]] = None
+
+    def _judge(self) -> Dict[str, bool]:
+        text, verdicts = self._text, {}
+        secrets = _SecretValues(text)
+        runs = _ENCODED.finditer(text)
+        # the encoded run around the token: where it stands, its text, and its value's span when it is an assignment
+        lo = hi = -1
+        alone, value = "", None
+        for m in _TOKEN.finditer(text):
+            start, run = m.start(), m.group(0)
+            while hi <= start:
+                around = next(runs, None)
+                if around is None:
+                    lo = hi = len(text) + 1
+                    break
+                lo, hi, alone = around.start(), around.end(), around.group(0)
+                eq = _assignment_end(alone)
+                value = (eq if _keeps_name(alone, eq) else 0, len(alone)) if eq > 0 else None
+            refused = secrets.holds(start)
+            if secrets.named and not refused:
+                refused = not _marked_as_file(text, start, m.end())
+                span = (start - lo, m.end() - lo)
+                # a value that is one run is left to the shape pass, which sees what follows it
+                if lo <= start and value is not None and span != value:
+                    refused = refused or not _marked_as_file(alone, *span)
+            verdicts[run] = verdicts.get(run, True) and not refused
+        return verdicts
+
+    def allow(self, run: str) -> bool:
+        if self._verdicts is None:
+            self._verdicts = self._judge()
+        return self._verdicts.get(run, False)
+
+
 def _credential_cue_before(text: str, start: int) -> bool:
     return _CREDENTIAL_CUE_BEFORE.search(text, max(0, start - 40), start) is not None
 
 
-def _redact_shapes(text: str, skip_hex: bool = False) -> str:
+def _kept_as_file_name(text: str, start: int, end: int, names: _FileNames) -> bool:
+    """The whole rule for leaving a token-kind run in clear as a file name. The encoded pass and the shape pass
+    both ask it: if the first kept a run that the second then took, text glued before the run would stay."""
+    return (
+        _is_file_name(text[start:end])
+        and _file_context(text, start, end)
+        and not _credential_cue_before(text, start)
+        and not _credential_in_clause(text, start, end)
+        and names.allow(text[start:end])
+    )
+
+
+def _redact_shapes(text: str, skip_hex: bool = False, names: "Optional[_FileNames]" = None) -> str:
     if not _SHAPE_HINT.search(text):
         return text
-    text = _redact_encoded(text, skip_hex)
+    if names is None:
+        names = _FileNames(text)
+    text = _redact_encoded(text, skip_hex, names)
     combined, kinds = _shape_pass()
 
     def replace(m: re.Match) -> str:
@@ -801,13 +989,7 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
             return m.group(0)
         if kind == "hex" and _digest_key_before(text, m.start()):
             return m.group(0)
-        if (
-            kind == "token"
-            and _is_file_name(m.group(0))
-            and _file_context(text, m.start(), m.end())
-            and not _credential_cue_before(text, m.start())
-            and not _credential_in_clause(text, m.start(), m.end())
-        ):
+        if kind == "token" and _kept_as_file_name(text, m.start(), m.end(), names):
             return m.group(0)
         return _placeholder(kind, m.group(0))
 
@@ -2030,16 +2212,22 @@ def _run_end(text: str, pos: int) -> int:
     return p
 
 
-def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) -> str:
+def _sub_pass(
+    combined: Any, kinds: List[str], text: str, cued: bool = False, seen: Optional[set] = None
+) -> str:
     """One pattern pass: each match becomes its placeholder; a kept placeholder stays; a whole-run kind takes the
     run it starts inside (see ``_WHOLE_RUN_KINDS``). A pass that is not a compiled pattern (``_HashPass``) only
-    quacks ``sub``: it keeps that call, unchanged. ``cued`` (see ``redact``) reaches the vault-hash pass only."""
+    quacks ``sub``: it keeps that call, unchanged. ``cued`` (see ``redact``) reaches the vault-hash pass only. With
+    ``seen``, the kind of every match this pass REPLACES (never a placeholder it keeps; a whole-run take by its kind
+    before the "cut" mark) is added to it."""
     if not isinstance(combined, re.Pattern):
 
         def replace(m: Any) -> str:
             if m.group("_mprkeep") is not None:
                 return m.group(0)
             kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            if seen is not None:
+                seen.add(kind)
             return _placeholder(kind, m.group(0))
 
         if cued and isinstance(combined, _HashPass):
@@ -2057,6 +2245,8 @@ def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) ->
             # character, so no take walks into it from either side.
             continue
         kind = next(k for j, k in enumerate(kinds) if m.group(f"_mpr{j}") is not None)
+        if seen is not None:
+            seen.add(kind)
         start, end = m.start(), m.end()
         if kind in _WHOLE_RUN_KINDS:
             start = _run_start(text, start, last)
@@ -2067,6 +2257,15 @@ def _sub_pass(combined: Any, kinds: List[str], text: str, cued: bool = False) ->
             # run already walked, and re-walking it for every glued match was quadratic (Oracle H1 on #782).
             while i < len(matches) and matches[i].start() < end:
                 end = max(end, _run_end(text, matches[i].end()) if matches[i].end() > end else end)
+                if seen is not None and matches[i].group("_mprkeep") is None:
+                    # replaced as part of the take, so recorded (Oracle N2 on #817)
+                    seen.add(
+                        next(
+                            k
+                            for j, k in enumerate(kinds)
+                            if matches[i].group(f"_mpr{j}") is not None
+                        )
+                    )
                 i += 1
             if (start, end) != (m.start(), m.end()):
                 kind += "cut"
@@ -2106,19 +2305,38 @@ def _redact_with(
     skip_bytes: bool = False,
     skip_vault_hash: bool = False,
     cued: bool = False,
+    seen: Optional[set] = None,
 ) -> str:
     """:func:`redact` with the given pattern passes, for a caller that must not cause ``patterns()``'s vault
-    fetches; every other rule runs the same."""
+    fetches; every other rule runs the same. With ``seen``, the kind of every match a pass replaces is added to it
+    (see ``_sub_pass``): the run's own record, which ``vault_hits`` reads."""
     if not text:
         return text
+    names = _FileNames(text)  # of the text before any rule changes it
     # Before anything else: a placeholder can break the JSON (one for a byte array or a bare number has no quotes), and
     # then the walk no longer reads the unit. Only what is under a webhook key: a text rule can stop inside a longer
     # secret (at a comma), and the passes below would not know what is left of it.
     clean = _redact_webhook_json(text, text_rules=False)
+    hashed = clean  # the text as the hash pass last read it
     for combined, kinds in passes:
-        if skip_vault_hash and isinstance(combined, _HashPass):
-            continue
-        clean = _sub_pass(combined, kinds, clean, cued)
+        if isinstance(combined, _HashPass):
+            if skip_vault_hash:
+                continue
+            hashed = clean
+        clean = _sub_pass(combined, kinds, clean, cued, seen)
+    # The vault-hash pass looks up whole tokens, and the rules after it can cut one: the code and PIN rules take a
+    # digit run with letters glued after it ("code 482113<value>" is one token to the hash pass, then
+    # "[redacted code]<value>"), which leaves a listed value standing alone, raw, for a second redact() to take.
+    # Its own hits count too: it blanks placeholders before it reads a cue, so once a strong listed value is a
+    # placeholder, a cue before it reaches a context-only value after it ("password <strong> <context-only>").
+    # So whenever the text changed since the hash pass last read it (by a later rule or by its own hits), it runs
+    # again, in the rounds below, until it finds nothing new; text with no hit and no later change (most writes)
+    # costs nothing more.
+    hash_passes = [
+        (combined, kinds)
+        for combined, kinds in passes
+        if isinstance(combined, _HashPass) and not skip_vault_hash
+    ]
     clean = _redact_codes(clean)
     if not skip_bytes:
         clean = _redact_byte_arrays(clean)
@@ -2153,9 +2371,13 @@ def _redact_with(
         clean = _redact_webhook_json(clean)
         clean = _redact_pin_prose(clean)
         if not skip_shapes:
-            clean = _redact_shapes(clean, skip_hex)
+            clean = _redact_shapes(clean, skip_hex, names)
         if not skip_bytes:
             clean = _redact_byte_arrays(clean)
+        if hash_passes and clean != hashed:
+            hashed = clean
+            for combined, kinds in hash_passes:
+                clean = _sub_pass(combined, kinds, clean, cued, seen)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -2163,6 +2385,24 @@ def _redact_with(
 
 _ASSIGNMENT_PASSES = 8
 _LATE_ROUNDS = 4
+
+
+def vault_hits(text: str) -> List[str]:
+    """The labels of the vault kinds (``vault <label>``) that ``redact(text)`` replaces, sorted and unique: the
+    answer to "does this text hold a vault value", from the same passes in the same order as ``redact()``, and
+    never a value. A caller used to count ``[redacted vault …]`` markers before and after ``redact()``; that held
+    only while no pass matched inside or across an existing placeholder, and "the text changed" cannot tell a vault
+    value from a credential shape (claude-config#160). Raises as ``redact()`` does when the vault cannot be read.
+    Only these passes can produce a vault label: the later rules (codes, assignments, shapes, byte arrays) write
+    placeholders of their own kinds. A vault value an earlier pass already took (a vendor-shaped token, a webhook
+    id) is no hit, because ``redact()`` files it under that pass's kind, not the vault's."""
+    passes = patterns()
+    if not text:
+        return []
+    seen: set = set()
+    _redact_with(passes, text, seen=seen)
+    return sorted({k[len("vault ") :] for k in seen if k.startswith("vault ")})
+
 
 # A bare ``key`` or ``access`` name is too common to be a secret name (``sort(key=…)``, ``key: value``
 # in prose), so _SECRET_NAME leaves it; but a long random-looking value right after one is a

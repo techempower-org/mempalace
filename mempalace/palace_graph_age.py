@@ -52,6 +52,7 @@ def populate_from_postgres(
     skip_drawers: bool = False,
     skip_tunnels: bool = False,
     batch_log_every: int = 500,
+    wing_filter: Optional[str] = None,
 ) -> dict:
     """Populate palace structure into AGE from the drawer table.
 
@@ -72,9 +73,22 @@ def populate_from_postgres(
         skip_tunnels: If True, skip SHARED_VIA edges (room→wing
             adjacency). Useful for first-pass population on huge
             palaces where you want CONTAINS first.
+        wing_filter: If set, read and build only this wing: its Wing node,
+            its rooms, its Wing-CONTAINS-Room edges (and with drawers, its
+            drawers), and of the SHARED_VIA tunnels only those that include
+            it: one query finds the other wings that hold its rooms, and a
+            tunnel is drawn to each of them already in the graph, unless
+            that pair already has one either way round. Tunnels between
+            other wings are an unfiltered pass's (a 31-drawer wing rebuilt
+            the whole palace's map for 15+ min).
+
+    Both passes draw a tunnel only for a pair that has none yet, either way
+    round (``_draw_tunnel``), so neither adds a twin beside one the other
+    drew through a different room.
 
     Returns a counters dict: {wings, rooms, drawers, contains_edges,
-    shared_via_edges}.
+    shared_via_edges}; ``shared_via_edges`` counts the tunnels written,
+    not the pairs tried.
     """
     from .backends.postgres import _load_psycopg2
 
@@ -90,18 +104,20 @@ def populate_from_postgres(
 
     # Pass 1: aggregate wing → set of rooms; room → set of wings.
     # Single SQL scan, same approach as palace_graph._build_graph_postgres.
+    wing_sql, wing_params = ("AND wing = %s", (wing_filter,)) if wing_filter else ("", ())
     sql_rooms = f"""
         SELECT room, array_agg(DISTINCT wing ORDER BY wing) AS wings
         FROM "{table_name}"
         WHERE wing IS NOT NULL AND wing <> ''
           AND room IS NOT NULL AND room <> ''
+          {wing_sql}
         GROUP BY room
     """
     conn = psycopg2.connect(dsn)
     try:
         with conn:
             with conn.cursor() as cur:
-                cur.execute(sql_rooms)
+                cur.execute(sql_rooms, wing_params or None)
                 rooms_by_wings: list[tuple[str, list[str]]] = [
                     (r[0], list(r[1] or [])) for r in cur.fetchall()
                 ]
@@ -157,13 +173,14 @@ def populate_from_postgres(
             SELECT id, wing, room FROM "{table_name}"
             WHERE wing IS NOT NULL AND wing <> ''
               AND room IS NOT NULL AND room <> ''
+              {wing_sql}
         """
         conn = psycopg2.connect(dsn)
         try:
             with conn:
                 with conn.cursor(name="palace_drawers_cur") as cur:
                     cur.itersize = 1000
-                    cur.execute(sql_drawers)
+                    cur.execute(sql_drawers, wing_params or None)
                     for drawer_id, _wing, room in cur:
                         d_id = sanitize_kg_value(drawer_id, "drawer_id")
                         room_clean = sanitize_kg_value(room, "room")
@@ -187,7 +204,45 @@ def populate_from_postgres(
 
     # Pass 3 (optional): SHARED_VIA tunnels — Wing ↔ Wing where they
     # share a Room. One bidirectional edge per (wing_a, wing_b) pair.
-    if not skip_tunnels:
+    if wing_filter and not skip_tunnels:
+        # A filtered pass read one wing, so no pair forms from its own rows. One lookup finds the other
+        # wings that hold its rooms; only the pairs that include this wing are drawn (in the unfiltered
+        # pass's a < b direction, via the first shared room by name), and a pair that already has a tunnel,
+        # either way round, gets no second edge through another room.
+        own_rooms = sorted(room for room, _ in rooms_by_wings)
+        others_by_room: list[tuple[str, list[str]]] = []
+        if own_rooms:
+            sql_others = f"""
+                SELECT room, array_agg(DISTINCT wing ORDER BY wing) AS wings
+                FROM "{table_name}"
+                WHERE wing IS NOT NULL AND wing <> ''
+                  AND room = ANY(%s) AND wing <> %s
+                GROUP BY room
+            """
+            conn = psycopg2.connect(dsn)
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute(sql_others, (own_rooms, wing_filter))
+                        others_by_room = sorted((r[0], list(r[1] or [])) for r in cur.fetchall())
+            finally:
+                conn.close()
+        paired: set[str] = set()
+        for room, others in others_by_room:
+            for other in others:
+                if other in paired:
+                    continue
+                paired.add(other)
+                wa, wb = min(wing_filter, other), max(wing_filter, other)
+                if _draw_tunnel(kg, wa, wb, room):
+                    counters["shared_via_edges"] += 1
+        logger.info(
+            "palace_graph_age: wing=%s: tunnels to %d other wing(s) that share its rooms; "
+            "tunnels between other wings are an unfiltered pass's",
+            wing_filter,
+            len(paired),
+        )
+    elif not skip_tunnels:
         seen_pairs: set[tuple[str, str]] = set()
         for room, wings in rooms_by_wings:
             if len(wings) < 2:
@@ -198,19 +253,39 @@ def populate_from_postgres(
                     if pair in seen_pairs:
                         continue
                     seen_pairs.add(pair)
-                    wa_clean = sanitize_kg_value(wa, "wing_a")
-                    wb_clean = sanitize_kg_value(wb, "wing_b")
-                    kg._run_cypher(
-                        """
-                        MATCH (a:Wing {name: $a}), (b:Wing {name: $b})
-                        MERGE (a)-[:SHARED_VIA {via_room: $room}]->(b)
-                        """,
-                        {"a": wa_clean, "b": wb_clean, "room": sanitize_kg_value(room, "room")},
-                    )
-                    counters["shared_via_edges"] += 1
+                    if _draw_tunnel(kg, wa, wb, room):
+                        counters["shared_via_edges"] += 1
 
     logger.info("palace_graph_age: populate complete: %s", counters)
     return counters
+
+
+def _draw_tunnel(kg: KnowledgeGraphAGE, wing_a: str, wing_b: str, room: str) -> bool:
+    """Draw ``wing_a -[:SHARED_VIA {via_room: room}]-> wing_b`` unless the pair already has a tunnel.
+
+    The filtered pass picks a pair's via room in code-point order and the unfiltered pass in its SQL's
+    order, and a MERGE on ``via_room`` drew a twin whenever the two disagreed. Checking for any tunnel
+    between the two wings, either way round, keeps one per pair whichever pass drew it. Both wings must
+    already be in the graph (MATCH). Returns True when an edge was written.
+
+    The check and the CREATE are one statement but not atomic across connections: two passes drawing the
+    same pair at the same moment can both see no tunnel and both write one.
+    """
+    rows = kg._run_cypher(
+        """
+        MATCH (a:Wing {name: $a}), (b:Wing {name: $b})
+        WHERE NOT EXISTS((a)-[:SHARED_VIA]-(b))
+        CREATE (a)-[:SHARED_VIA {via_room: $room}]->(b)
+        RETURN 1 AS made
+        """,
+        {
+            "a": sanitize_kg_value(wing_a, "wing_a"),
+            "b": sanitize_kg_value(wing_b, "wing_b"),
+            "room": sanitize_kg_value(room, "room"),
+        },
+        fetch=True,
+    )
+    return bool(rows)
 
 
 # ── Read-side helpers ─────────────────────────────────────────────────

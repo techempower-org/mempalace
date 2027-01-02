@@ -250,16 +250,30 @@ def test_rerank_handles_hits_without_text():
     assert {h["text"] for h in reranked[1:]} == {""}
 
 
-def test_rerank_scorer_exception_returns_fused_order():
-    """If the scorer raises, the rerank degrades gracefully (returns original order)."""
+def test_rerank_raises_when_the_scorer_fails():
+    """The caller decides what a failed rerank means: search runs it as an optional leg, falls back to the
+    fused order and marks the answer degraded. A fallback in here would hide the failure from it."""
     hits = [_make_hit("a"), _make_hit("b")]
 
-    def scorer(_pairs):
-        raise RuntimeError("OOM")
+    def scorer(pairs):
+        raise RuntimeError("CUDA out of memory")
 
-    reranked = cer.rerank("q", hits, scorer=scorer, top_n=10)
-    # Returns the original hits list as-is; no rerank scores attached.
-    assert reranked == hits
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        cer.rerank("q", hits, scorer=scorer, top_n=10)
+    assert all("cross_encoder_score" not in h for h in hits)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("at", [0, 1])
+def test_a_score_that_is_no_finite_number_raises(bad, at):
+    """A NaN makes the order arbitrary and is not JSON: the rerank failed, it did not answer."""
+    hits = [_make_hit("a"), _make_hit("b")]
+    scores = [0.5, 0.5]
+    scores[at] = bad
+
+    with pytest.raises(ValueError, match="1 of 2 scores"):
+        cer.rerank("q", hits, scorer=lambda _pairs: scores, top_n=10)
+    assert all("cross_encoder_score" not in h for h in hits)
 
 
 def test_rerank_stable_for_tie_scores():

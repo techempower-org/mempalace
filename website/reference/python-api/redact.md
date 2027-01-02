@@ -231,6 +231,21 @@ value (``_typed_value``: a timestamp, a content hash). ``cued=True`` makes the w
 the vault-hash pass (a context-only value is taken anywhere in it); it is used only for a value under a
 credential-named metadata key (``_credential_key``).
 
+### `vault_hits`
+
+```python
+def vault_hits(text: str) -> List[str]
+```
+
+The labels of the vault kinds (``vault &lt;label>``) that ``redact(text)`` replaces, sorted and unique: the
+answer to "does this text hold a vault value", from the same passes in the same order as ``redact()``, and
+never a value. A caller used to count ``[redacted vault …]`` markers before and after ``redact()``; that held
+only while no pass matched inside or across an existing placeholder, and "the text changed" cannot tell a vault
+value from a credential shape (claude-config#160). Raises as ``redact()`` does when the vault cannot be read.
+Only these passes can produce a vault label: the later rules (codes, assignments, shapes, byte arrays) write
+placeholders of their own kinds. A vault value an earlier pass already took (a vendor-shaped token, a webhook
+id) is no hit, because ``redact()`` files it under that pass's kind, not the vault's.
+
 ### `holds_redaction`
 
 ```python

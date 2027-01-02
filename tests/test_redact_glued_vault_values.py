@@ -489,12 +489,14 @@ def test_a_token_over_the_cache_limit_is_probed_at_every_occurrence(probes):
     _write([v])
     tok = "Q" * 30 + v + "Q" * 30
     R.redact(tok)
-    once = len(probes)
+    # Probes of the long token only: after its hit the hash pass runs again over the text with the placeholder in
+    # it, and probes the short runs left on either side (cached within the call, so once each); those are not this
+    # test's point.
+    once = probes.count(tok)
     del probes[:]
     assert R.redact(" ".join([tok] * 50)).count(GONE) == 50
-    assert (
-        len(probes) == 50 * once
-    )  # bounded memoization: no once-only promise past the token limit
+    # bounded memoization: no once-only promise past the token limit
+    assert probes.count(tok) == 50 * once
 
 
 def test_full_caches_are_emptied_stay_bounded_and_the_answer_does_not_change(monkeypatch):

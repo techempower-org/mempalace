@@ -15,7 +15,8 @@ unless the result happens to equal another span of the source; it does not prove
 chunker chose. Coverage (the union of the drawers' possible places covers every character but line breaks) is checked
 on the two fixed sources only. The generated mining properties check every drawer that is filed, and allow a mine
 that files none; they check no coverage. Sources are generated at run time (hypothesis), including a fake AWS-shaped
-key so a placeholder is exercised; nothing real is read.
+key so a placeholder is exercised; nothing real is read. A generated source the redactor changes anywhere but that key
+is never mined (_mined): a value it takes only in context is out of the matcher's reach.
 """
 
 from __future__ import annotations
@@ -50,6 +51,34 @@ _word = st.one_of(
 _line = st.lists(_word, min_size=0, max_size=25).map(" ".join)
 _para = st.lists(_line, min_size=1, max_size=12).map("\n".join)
 _doc = st.lists(_para, min_size=1, max_size=12).map("\n\n".join)
+
+
+def _plain(text: str) -> bool:
+    """The redactor changes nothing in ``text`` but the planted key."""
+    return redact(text) == text.replace(_KEY, redact(_KEY))
+
+
+def _mined(sources, *, one_text: bool = False):
+    """The sources a mining property files: the draws of ``sources`` in which the redactor takes nothing but the planted
+    key. A word that makes the text beside it a secret (a PIN word before a digit run, drawn at random or from the
+    constants hypothesis reads out of the code under test) gives a value redacted only in context, which _verbatim's
+    placeholder cannot stand for: the check would fail on the redactor's documented rule, not on the miner. So the
+    generator never hands such a source to a mining property. ``one_text``: the draw is one source (a transcript's
+    turns), judged joined, since a PIN word in one turn takes a digit run in the next."""
+
+    def plain(draw) -> bool:
+        texts = [t for item in draw for t in (item if isinstance(item, tuple) else (item,))]
+        return _plain("\n".join(texts)) if one_text else all(_plain(t) for t in texts)
+
+    return sources.filter(plain)
+
+
+# A draw that failed on main, cut to the words that fail it: hypothesis also draws the string constants of the code
+# under test, and "(?:PIN(?:" (a piece of a pattern in mempalace/redact.py) fits the word alphabet. The redactor reads
+# "PIN" as a PIN word and takes every digit run near it, inside a word too ("3fVE" -> "[redacted code]fVE"): a value
+# taken only in context, which a placeholder here can never stand for (see _verbatim's bound).
+_PIN_DRAW = f"tx'Nfs 3fVE (?:PIN(?: 日本語 nbGtiCFPalrF z {_KEY} emoji🙂 R(V 7p 日本語"
+_PLAIN_DRAW = f"tx'Nfs fVE (?:PIN nbGtiCFPalrF z {_KEY} emoji🙂 R(V p 日本語 café naïve tab\there"
 
 
 def _pattern(drawer: str) -> tuple[re.Pattern, list[str]]:
@@ -177,9 +206,12 @@ def _project(root: Path, files: dict) -> None:
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
-@given(st.lists(_doc, min_size=1, max_size=3))
+@given(_mined(st.lists(_doc, min_size=1, max_size=3)))
 def test_project_mine_files_the_source_words(tmp_path_factory, docs):
-    tmp = tmp_path_factory.mktemp("proj")
+    _check_project_mine(tmp_path_factory.mktemp("proj"), docs)
+
+
+def _check_project_mine(tmp: Path, docs: list) -> None:
     files = {f"src/f{i}.md": d for i, d in enumerate(docs)}
     _project(tmp / "project", files)
     mine(str(tmp / "project"), str(tmp / "palace"))
@@ -195,6 +227,25 @@ def test_project_mine_files_the_source_words(tmp_path_factory, docs):
         assert _verbatim(doc, src), (
             f"drawer not verbatim from {Path(meta['source_file']).name}: {doc[:120]!r}"
         )
+
+
+def test_the_pinned_draw_is_taken_in_context():
+    """Precondition of the test below: the pinned draw is one the redactor takes beyond the planted key."""
+    assert "[redacted code]" in redact(_PIN_DRAW)
+    assert "[redacted code]" not in redact(_PLAIN_DRAW)
+    assert not _plain(_PIN_DRAW) and _plain(_PLAIN_DRAW)
+
+
+@settings(
+    max_examples=4,
+    deadline=None,
+    database=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
+@given(_mined(st.sampled_from([[_PIN_DRAW], [_PLAIN_DRAW]])))
+def test_a_draw_the_redactor_takes_in_context_is_never_mined(tmp_path_factory, docs):
+    """The pinned draw, as the generator hands sources to the mining property: it must never get there."""
+    _check_project_mine(tmp_path_factory.mktemp("pin"), docs)
 
 
 def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
@@ -216,10 +267,17 @@ def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
 
 # turns of a transcript: up to 8 (user paragraph, assistant document) pairs; a draw can run past hypothesis's
 # entropy cap, so a few seeds in a hundred end in a data_too_large health check before the test body runs:
-# that check is suppressed here, since large transcripts are the point of this strategy
-_TURNS = st.lists(
-    st.tuples(_para.filter(str.strip), _doc.filter(str.strip)), min_size=2, max_size=8
+# that check is suppressed here, since large transcripts are the point of this strategy.
+# A turn is never blank: one line (or paragraph) with a word is put among the others at a drawn place, so no
+# filter throws draws away (test_transcript_turns_are_drawn_non_blank_not_filtered)
+_word_line = st.lists(_word, min_size=1, max_size=25).map(" ".join)
+_filled_para = st.tuples(st.lists(_line, max_size=11), st.integers(0, 11), _word_line).map(
+    lambda t: "\n".join(t[0][: t[1]] + [t[2]] + t[0][t[1] :])
 )
+_filled_doc = st.tuples(st.lists(_para, max_size=11), st.integers(0, 11), _filled_para).map(
+    lambda t: "\n\n".join(t[0][: t[1]] + [t[2]] + t[0][t[1] :])
+)
+_TURNS = st.lists(st.tuples(_filled_para, _filled_doc), min_size=2, max_size=8)
 _CONVO_SETTINGS = settings(
     max_examples=12,
     deadline=None,
@@ -245,8 +303,28 @@ def test_a_transcript_draw_that_runs_large_is_not_a_failure():
     draw()
 
 
+def test_transcript_turns_are_drawn_non_blank_not_filtered():
+    """A blank turn is never drawn, rather than drawn and thrown away.
+
+    The turn strategy filtered out blank paragraphs and documents (``_line`` may have no words). Under
+    --hypothesis-show-statistics at 200 examples, those filters gave up on about one draw in eleven (22 of 257;
+    the redactor filter in ``_mined`` rejected none of 400), and a run of such give-ups is what
+    Hypothesis's filter_too_much health check stops on. The rest of the invalid draws run past the entropy
+    cap (data_too_large, suppressed above). Built non-blank, the turns need no filter.
+    """
+    assert ".filter(" not in repr(_TURNS), "the turn strategy filters its draws"
+
+    @seed(0)
+    @settings(_CONVO_SETTINGS, database=None, max_examples=50)
+    @given(_TURNS)
+    def draw(turns):
+        assert all(user.strip() and reply.strip() for user, reply in turns)
+
+    draw()
+
+
 @_CONVO_SETTINGS
-@given(_TURNS)
+@given(_mined(_TURNS, one_text=True))
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     tmp = tmp_path_factory.mktemp("convo")
     convos = tmp / "convos"

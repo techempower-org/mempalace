@@ -316,8 +316,18 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 
 | Description | Upstream PR | Fork commit |
 |---|---|---|
+| a timer reports when the rendered docs on main are behind, and can open the pull request | — | [`fb4c700`](https://github.com/techempower-org/mempalace/commit/fb4c700) |
+| A fork-change resolver refusal stops the run instead of falling through to fork_pr | — | [`7144ca1`](https://github.com/techempower-org/mempalace/commit/7144ca1) |
+| file names are kept after an ordinary key; a secret key's value is taken whatever follows it | — | [`6cf6d65`](https://github.com/techempower-org/mempalace/commit/6cf6d65) |
+| A listed value that a later rule cuts free of its token is redacted in the same call | — | [`7c1073f`](https://github.com/techempower-org/mempalace/commit/7c1073f) |
+| the query sanitizer is linear on long runs of spaces and of quotes | — | [`8792b8c`](https://github.com/techempower-org/mempalace/commit/8792b8c) |
+| diary_write reads a one-row entry back before it reports success | — | [`4e92ebb`](https://github.com/techempower-org/mempalace/commit/4e92ebb) |
+| A wing-filtered AGE backfill builds only that wing's palace structure | — | [`5f3a7f7`](https://github.com/techempower-org/mempalace/commit/5f3a7f7) |
+| mempalace mined --limit 0 lists every source on the daemon route, in pages | — | [`f9052b0`](https://github.com/techempower-org/mempalace/commit/f9052b0) |
+| regression tests for late appends, failed checkpoint saves and shared-table aliases | — | [`f28769a`](https://github.com/techempower-org/mempalace/commit/f28769a) |
 | CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure | — | [`a555863`](https://github.com/techempower-org/mempalace/commit/a555863) |
 | a failed re-mine on chroma no longer loses a drawer's triage verdict | — | [`48cdbd9`](https://github.com/techempower-org/mempalace/commit/48cdbd9) |
+| replace_wing writes the changed pairs a batch at a time, new pairs with no primary-key lookup | — | [`dd9f414`](https://github.com/techempower-org/mempalace/commit/dd9f414) |
 | search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter | — | [`384542c`](https://github.com/techempower-org/mempalace/commit/384542c) |
 | The postgres source manifest records no row for a path the write boundary rewrites | — | [`734771d`](https://github.com/techempower-org/mempalace/commit/734771d) |
 | the conversation miner's paragraph chunker keeps breaks and indentation as written | — | [`07574b4`](https://github.com/techempower-org/mempalace/commit/07574b4) |
@@ -350,6 +360,7 @@ The full enumeration of fork-ahead changes. The canonical source is [`docs/fork-
 | the mine phase file names the step inside a file (lock, reconcile, refresh, write, purge), so a one-transcript mine that waits for hours says where | — | [`1a2e44d`](https://github.com/techempower-org/mempalace/commit/1a2e44d) |
 | a listed vault value of 6-9 characters glued to a word by "-" is redacted | — | [`a5d0136`](https://github.com/techempower-org/mempalace/commit/a5d0136) |
 | escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder | — | [`683546e`](https://github.com/techempower-org/mempalace/commit/683546e) |
+| optional search legs raise a MemoryError, edit hits atomically and name a closet open or rerank scorer failure | — | [`3560c61`](https://github.com/techempower-org/mempalace/commit/3560c61) |
 | a PIN word takes every digit group on both sides of it, through the next paragraph | — | [`4a64a51`](https://github.com/techempower-org/mempalace/commit/4a64a51) |
 | each drawer keeps the sha256 of its source path; mining reaches only that file's rows | — | [`a5b2c0e`](https://github.com/techempower-org/mempalace/commit/a5b2c0e) |
 | The hybrid graph arm and RRF fusion no longer collapse live-filed drawers of one source | — | [`3262584`](https://github.com/techempower-org/mempalace/commit/3262584) |

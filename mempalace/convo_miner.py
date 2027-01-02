@@ -307,6 +307,11 @@ def _source_mtime_now(source_file: str) -> Optional[float]:
     other way: an append in that window leaves the stored mtime older than
     the file, so the next mine reads it again. The project miner does the
     same with its read's own fstat (#22).
+
+    The bound: an append that leaves the mtime where it was (inside one tick
+    of the filesystem's clock, or a tool that puts the old mtime back) is not
+    seen, because the skip check compares nothing but the mtime. The text is
+    late, not lost: the next change to the file brings it in.
     """
     try:
         return _source_mtime(source_file)

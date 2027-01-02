@@ -2,7 +2,7 @@ seq: 277
 id: diary-short-entry-reads-back
 date: '2026-12-30'
 bucket: Fixed
-commit: HEAD
+commit: 4e92ebb
 area: Diary
 summary: diary_write reads a one-row entry back before it reports success
 body: |
