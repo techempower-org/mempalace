@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import sys
 import types
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from mempalace import searcher
 
@@ -282,3 +285,58 @@ class TestSourcelessDrawers:
             del h["_stored_drawer_id"]
         ranked = searcher._rrf_rank([a, b], "alpha")
         assert len(ranked) == 2
+
+
+def _four_drawer_collection(metadatas):
+    """A drawers collection whose vector query returns four distinct stored rows."""
+    col = MagicMock()
+    col.distance_metric = "cosine"
+    col.query.return_value = {
+        "ids": [[f"row-{i}" for i in range(4)]],
+        "documents": [[f"alpha text {i}" for i in range(4)]],
+        "metadatas": [metadatas],
+        "distances": [[0.1, 0.2, 0.3, 0.4]],
+    }
+    return col
+
+
+_RRF_CASES = {
+    "no source": [{"wing": "w", "room": "r", "source_file": ""} for _ in range(4)],
+    "one file, chunks 0 to 3": [
+        {"wing": "w", "room": "r", "source_file": "/p/one.md", "chunk_index": i} for i in range(4)
+    ],
+    "one file, no chunk index": [
+        {"wing": "w", "room": "r", "source_file": "/p/one.md"} for _ in range(4)
+    ],
+    "four files, one basename": [
+        {"wing": "w", "room": "r", "source_file": f"/p/{i}/notes.md", "chunk_index": 0}
+        for i in range(4)
+    ],
+}
+
+
+class TestRrfSearchKeepsDrawersApart:
+    """PR 896 r1 (the reader's table): in search_memories(fusion_mode="rrf") the
+    identity fields were popped before the ranker ran, so four distinct drawers
+    came out of RRF as one and the keyword refill hid it on the final page. The
+    check is on what the ranker returns, not on the page."""
+
+    @pytest.mark.parametrize("case", sorted(_RRF_CASES))
+    def test_rrf_returns_four_distinct_drawers(self, case, monkeypatch):
+        seen = []
+        real = searcher._FUSION_RANKERS["rrf"]
+
+        def spy(hits, query):
+            out = real(hits, query)
+            seen.append(len(out))
+            return out
+
+        monkeypatch.setitem(searcher._FUSION_RANKERS, "rrf", spy)
+        col = _four_drawer_collection(_RRF_CASES[case])
+        with patch("mempalace.searcher.get_collection", return_value=col):
+            with patch(
+                "mempalace.searcher.get_closets_collection",
+                side_effect=RuntimeError("no closets"),
+            ):
+                searcher.search_memories("alpha", "/unused", n_results=4, fusion_mode="rrf")
+        assert seen and seen[0] == 4, (case, seen)
