@@ -862,6 +862,22 @@ def test_after_a_merge_the_next_drift_gets_a_new_pr(fx, deleted):
     assert [p["state"] for p in fx.prs] == ["closed", "open"]
 
 
+def test_a_merged_branch_that_was_kept_is_no_render_to_reuse(fx):
+    """Main took the render back, sources untouched: the kept branch has it, but nothing more to merge."""
+    fx.main("merge a", a="id: a\ncommit: 1234567\n")
+    assert fx.pr() == 0, fx.out
+    fx.git("fetch", "-q", "origin", BRANCH)
+    fx.git("merge", "-q", "--ff-only", "FETCH_HEAD")
+    fx.set_prs([{**fx.prs[0], "state": "closed"}])
+    old = fx.ref(BRANCH)
+    (fx.work / "FORK_CHANGELOG.md").write_text("")
+    main = fx.main("take the render back")
+    assert fx.pr() == 0, fx.out
+    assert fx.ref(f"{BRANCH}^") == main and len(fx.pushes) == 2
+    assert f"--force-with-lease=refs/heads/{BRANCH}:{old} " in fx.pushes[-1]
+    assert [p["state"] for p in fx.prs] == ["closed", "open"]
+
+
 def test_an_open_generated_pr_from_another_branch_is_left_to_finish(fx):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     by_hand = {
