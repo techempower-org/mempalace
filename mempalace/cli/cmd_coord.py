@@ -755,13 +755,16 @@ def _fail_daemon(
             }
             if err.route:
                 payload["route"] = err.route
+            if err.retry_after is not None:
+                payload["retry_after"] = err.retry_after
             if tool is not None:
                 payload["tool"] = tool
             payload.update(extra)
             _emit_json(payload)
         else:
+            when = f"retry in {err.retry_after} s" if err.retry_after else "retry shortly"
             print(
-                f"palace daemon at {_daemon_url()} is busy — {err.detail}; retry shortly",
+                f"palace daemon at {_daemon_url()} is busy — {err.detail}; {when}",
                 file=sys.stderr,
             )
         sys.exit(2)
