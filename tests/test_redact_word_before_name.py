@@ -20,6 +20,14 @@ LEAD_INS = [
     *("PGPASSWORD: ", "clientsecret: ", "db_pin: ", "PGPASSWORD:\n  ", "env:\n  PGPASSWORD: "),
     # JSON
     *('{"PGPASSWORD": "', '{"clientsecret":"', '{\n  "PGPASSWORD": "'),
+    # an arrow, bold text, a remark in brackets
+    *(
+        "PGPASSWORD -> ",
+        "db_pin -> ",
+        "**PGPASSWORD**: ",
+        "**clientsecret:** ",
+        "PGPASSWORD (prod): ",
+    ),
     # a sentence
     *(
         "PGPASSWORD ",
@@ -51,7 +59,8 @@ def test_the_words_and_keys_known_so_far_take_it(lead, name):
         # "pin" inside another word
         *("pinned ", "the spin ", "pinout: ", "shipping: "),
         # the word is there, and its sentence is over
-        *("PGPASSWORD is set. See ", "PGPASSWORD is set.\n"),
+        *("PGPASSWORD is set. See ", "PGPASSWORD is set.\n", "PGPASSWORD is set.\\nSee%20"),
+        *("artifact -> ", "**report**: ", "report (draft): "),
     ],
 )
 def test_a_file_name_that_nothing_ties_to_a_secret_is_kept(lead, name):
