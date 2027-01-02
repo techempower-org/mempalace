@@ -481,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--branch", default="origin/main")
     ap.add_argument("--dir", default=str(fork_changes.ENTRIES_DIR))
     ap.add_argument("--legacy-file", default="docs/fork-changes-legacy-shas.txt")
+    ap.add_argument("--seq-baseline", default=str(fork_changes.SEQ_BASELINE))
     args = ap.parse_args(argv)
 
     try:
@@ -491,7 +492,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         legacy = load_legacy_ids(pathlib.Path(args.legacy_file))
-    except ValueError as exc:
+        seq_baseline = fork_changes.load_seq_baseline(args.seq_baseline)
+    except (ValueError, fork_changes.ManifestError) as exc:
         print(f"✗ {exc}", file=sys.stderr)
         return 2
     changes: list[tuple[dict, str]] = []
@@ -526,30 +528,45 @@ def main(argv: list[str] | None = None) -> int:
         changes += c
         unresolved += u
 
+    # A seq two entries share after a merge: the later one (by date, then file name) takes the next free seq.
+    # Concurrent pull requests each take --next-seq, so this is expected and never blocks a merge (#473); the
+    # renderers run after this step, so the new order is rendered in the same pass.
+    renumbers = fork_changes.renumber_plan(entries, seq_baseline)
+
     for entry, sha in changes:
         old = entry.get("commit")
         print(f"  {entry['id']}: commit {old} → {sha}")
+    for entry, seq in renumbers:
+        print(f"  {entry['id']}: seq {entry.get('seq')} → {seq} (shared with an earlier entry)")
     for entry, why in unresolved:
         print(f"  ! {entry['id']}: {why}", file=sys.stderr)
 
     if args.check:
-        if changes or unresolved:
+        if changes or unresolved or renumbers:
             print(
-                f"✗ {len(changes)} entry sha(s) to resolve, {len(unresolved)} unresolved",
+                f"✗ {len(changes)} entry sha(s) to resolve, {len(unresolved)} unresolved, "
+                f"{len(renumbers)} shared seq(s) to renumber",
                 file=sys.stderr,
             )
             return 1
         print("✦ fork-change entry shas are clean")
         return 0
 
+    updates: dict[str, dict] = {}
     for entry, sha in changes:
-        path = pathlib.Path(entry["_path"])
-        payload = {k: v for k, v in entry.items() if k != "_path"}
-        payload["commit"] = sha
-        path.write_text(fork_changes.dump_entry(payload))
+        updates.setdefault(entry["_path"], {"entry": entry})["commit"] = sha
+    for entry, seq in renumbers:
+        updates.setdefault(entry["_path"], {"entry": entry})["seq"] = seq
+    for path_str, update in updates.items():
+        payload = {k: v for k, v in update.pop("entry").items() if k != "_path"}
+        payload.update(update)
+        pathlib.Path(path_str).write_text(fork_changes.dump_entry(payload))
 
-    if changes:
-        print(f"✦ resolved {len(changes)} entry sha(s) — re-run the renderers")
+    if changes or renumbers:
+        print(
+            f"✦ resolved {len(changes)} entry sha(s), renumbered {len(renumbers)} shared seq(s) "
+            "— re-run the renderers"
+        )
     else:
         print("✦ fork-change entry shas are clean")
     return 1 if unresolved else 0

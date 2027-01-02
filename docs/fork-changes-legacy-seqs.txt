@@ -1,0 +1,30 @@
+# Fork-change seq groups that two or more entries already shared when check-docs began refusing a shared seq.
+# Concurrent pull requests each take --next-seq, so a collision is expected; after a merge
+# maintain-fork-changes gives the later entry the next free seq, and check-docs on main refuses one that
+# survives. These older groups were left as they are rather than renumbered, because a new seq moves an entry
+# in the rendered order. Each passes only while its members are exactly these files: a group that grows or
+# changes is refused like a new one. Remove a line when its group no longer shares a seq.
+#
+# <seq>  <file> <file>...
+276  2026-12-30-convo-mtime-and-alias-tests.yaml 2026-12-31-backfill-age-wing-scope.yaml 2026-12-31-mined-limit-zero-pages.yaml
+275  2026-12-29-ci-runs-gateway-live-tests.yaml 2026-12-29-rebuild-keeps-judged-drawers.yaml
+274  2026-12-25-search-budget-test-hardening.yaml 2026-12-28-hallway-batch-write.yaml
+272  2026-12-28-convo-keeps-paragraph-breaks.yaml 2026-12-28-diary-metadata-redaction-postgres.yaml 2026-12-28-statement-cancel-is-not-a-dead-connection.yaml 2026-12-28-vault-hashes-attribute.yaml
+270  2026-12-27-read-relative-to-root-fd.yaml 2026-12-27-vault-hashes-refresh-on-revision.yaml
+259  2026-12-20-hybrid-vector-seed-graph.yaml 2026-12-27-redact-64-hex-floor.yaml
+256  2026-12-20-auto-route-curated-fallback.yaml 2026-12-20-kg-writethrough-short-transactions.yaml
+255  2026-12-18-ci-platform-jobs-continue-on-error.yaml 2026-12-20-mine-stack-on-sigusr1.yaml
+252  2026-11-23-mine-phase-file-steps.yaml 2026-12-26-plugin-hooks-sessionend-once.yaml
+250  2026-12-25-redact-pin-escaped-letters.yaml 2026-12-25-search-leg-degrade-hardening.yaml
+249  2026-12-20-hybrid-graph-dedup-key.yaml 2026-12-24-redact-pin-every-digit.yaml 2026-12-24-redacted-source-path-ops.yaml
+238  2026-12-19-mine-resume-parse-holds-tail.yaml 2026-12-19-no-phone-home-guard.yaml
+235  2026-12-18-kg-stats-no-walk.yaml 2026-12-18-redact-byte-array-keys.yaml
+234  2026-12-18-search-drops-exhaust.yaml 2026-12-18-vault-hashes-public-hidden-fields.yaml
+233  2026-12-18-convo-mtime-before-read.yaml 2026-12-18-no-tests-namespace-imports.yaml
+232  2026-12-18-failure-shape-rank-by-source.yaml 2026-12-19-dream-redetect-accepted.yaml 2026-12-19-judged-keys-survive-upsert.yaml
+231  2026-12-16-kg-gateway-runner.yaml 2026-12-18-auto-query-design-signal.yaml 2026-12-18-redact-before-chunk-split.yaml
+229  2026-12-16-hallways-replace-wing-diff.yaml 2026-12-17-backfill-age-failure-line-hardening.yaml
+228  2026-12-16-backfill-age-dsn-from-env.yaml 2026-12-16-cli-json-every-verb.yaml
+206  2026-11-15-mask-endpoint-credentials.yaml 2026-11-15-search-all-classes.yaml 2026-11-15-sync-c-review-fixes.yaml
+186  2026-10-25-kg-delete-drawers-list-literal.yaml 2026-10-27-postgres-source-file-index.yaml
+147  2026-09-11-entry-sha-resolution-hardening.yaml 2026-09-11-kg-writethrough-batch-commit.yaml

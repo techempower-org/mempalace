@@ -247,7 +247,9 @@ def _check_docs_repo(tmp_path: Path, entries, baseline_lines=()) -> Path:
     (root / "bin" / "pytest").write_text("#!/usr/bin/env bash\necho '0 tests collected'\n")
     for stub in ("gh", "pytest"):
         (root / "bin" / stub).chmod(0o755)
-    os.symlink(sys.executable, root / "bin" / "python3")
+    # a wrapper, not a symlink: a venv's python found through a link elsewhere loses the venv
+    (root / "bin" / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (root / "bin" / "python3").chmod(0o755)
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     return root
 

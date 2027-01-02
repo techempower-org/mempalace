@@ -20,6 +20,14 @@ is what keeps ``FORK_CHANGELOG.md`` in the hand-curated narrative order
 it has always been in, instead of re-sorting 112 of 137 entries the first
 time the layout changed.
 
+A collision never blocks a merge, and it does not stay either. On a pull
+request check-docs only warns. After the merge, maintain-fork-changes gives
+the later entry (by date, then file name) the next free ``seq``, and the
+renderers run in the same pass; check-docs on main refuses a shared ``seq``
+that survives. The groups already shared when that check arrived are listed
+in ``docs/fork-changes-legacy-seqs.txt`` and pass only while exactly as
+listed (``load_seq_baseline``, ``seq_problems``, ``renumber_plan``).
+
 Adding an entry:
 
     docs/fork-changes/2026-09-11-my-change.yaml
@@ -58,6 +66,8 @@ except ImportError as exc:  # pragma: no cover - dependency guard
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ENTRIES_DIR = REPO_ROOT / "docs" / "fork-changes"
+# seq groups already shared when the duplicate check arrived; each passes only while exactly as listed
+SEQ_BASELINE = REPO_ROOT / "docs" / "fork-changes-legacy-seqs.txt"
 
 #: Field order used when writing an entry, so hand-edits and generated
 #: files look the same in review.
@@ -237,6 +247,101 @@ class _BlockDumper(yaml.SafeDumper):
     """Emit multi-line strings as ``|`` blocks so diffs stay readable."""
 
 
+def _seq(entry: dict) -> int:
+    try:
+        return int(entry.get("seq", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _file_name(entry: dict) -> str:
+    return Path(entry["_path"]).name if entry.get("_path") else entry_filename(entry)
+
+
+def duplicate_seq_groups(entries: Iterable[dict]) -> dict[int, list[dict]]:
+    """``{seq: entries}`` for every seq two or more entries share, each group earliest first (date, then file name)."""
+    by_seq: dict[int, list[dict]] = {}
+    for e in entries:
+        by_seq.setdefault(_seq(e), []).append(e)
+    return {
+        seq: sorted(group, key=lambda e: (_date_str(e.get("date")), _file_name(e)))
+        for seq, group in sorted(by_seq.items())
+        if len(group) > 1
+    }
+
+
+def load_seq_baseline(path: Path | str = SEQ_BASELINE) -> dict[int, frozenset[str]]:
+    """``{seq: file names}`` from the baseline: one ``<seq>  <file> <file>...`` line per group, ``#`` comments.
+
+    A missing file is an empty baseline. A line that is not a number and two or more file names, or a seq listed
+    twice, is refused by line: a loose line would let a group pass that nobody listed."""
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    out: dict[int, frozenset[str]] = {}
+    for lineno, raw in enumerate(p.read_text().splitlines(), start=1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].isdigit():
+            raise ManifestError(f"{p.name}:{lineno}: needs '<seq> <file> <file>...', got {line!r}")
+        seq = int(parts[0])
+        if seq in out:
+            raise ManifestError(f"{p.name}:{lineno}: seq {seq} is listed twice")
+        out[seq] = frozenset(parts[1:])
+    return out
+
+
+def seq_problems(entries: Iterable[dict], baseline: dict[int, frozenset[str]]) -> list[str]:
+    """One line per shared seq the baseline does not list exactly, and per baseline line that no longer matches."""
+    entries = list(entries)
+    groups = duplicate_seq_groups(entries)
+    problems = []
+    for seq, group in groups.items():
+        names = [_file_name(e) for e in group]
+        listed = baseline.get(seq)
+        if frozenset(names) == listed:
+            continue
+        was = f" ({SEQ_BASELINE.name} lists {', '.join(sorted(listed))})" if listed else ""
+        problems.append(
+            f"duplicate seq {seq}: {', '.join(names)}{was}; maintain-fork-changes renumbers the later one"
+        )
+    for seq, listed in sorted(baseline.items()):
+        if seq in groups:
+            continue  # reported above when it differs
+        now = sorted(_file_name(e) for e in entries if _seq(e) == seq)
+        problems.append(
+            f"seq {seq} in {SEQ_BASELINE.name} lists {', '.join(sorted(listed))}, but the entries now hold "
+            f"{', '.join(now) or 'none'} there; update {SEQ_BASELINE.name}"
+        )
+    return problems
+
+
+def renumber_plan(
+    entries: Iterable[dict], baseline: dict[int, frozenset[str]]
+) -> list[tuple[dict, int]]:
+    """``[(entry, new_seq)]`` that leaves no shared seq outside the baseline.
+
+    In each group the baseline's own members keep their seq; of the rest, the earliest (date, then file name)
+    keeps it when the baseline lists none of the group, and every later one takes the next free seq, in
+    group order (lowest seq first). Deterministic; once applied, the plan is empty."""
+    entries = list(entries)
+    nxt = max((_seq(e) for e in entries), default=0) + 1
+    plan = []
+    for seq, group in duplicate_seq_groups(entries).items():
+        listed = baseline.get(seq, frozenset())
+        if frozenset(_file_name(e) for e in group) == listed:
+            continue
+        others = [e for e in group if _file_name(e) not in listed]
+        if not any(_file_name(e) in listed for e in group):
+            others = others[1:]
+        for e in others:
+            plan.append((e, nxt))
+            nxt += 1
+    return plan
+
+
 def _str_representer(dumper: yaml.SafeDumper, data: str):
     if "\n" in data:
         return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
@@ -317,6 +422,12 @@ if __name__ == "__main__":  # small CLI so shell callers need no inline python
         help="with --commit-refs, also emit entries whose commit is the literal HEAD",
     )
     ap.add_argument("--json", action="store_true", help="dump all entries as JSON")
+    ap.add_argument(
+        "--check-seq",
+        action="store_true",
+        help="print one line per seq shared outside the baseline; exit 1 if any",
+    )
+    ap.add_argument("--seq-baseline", default=str(SEQ_BASELINE))
     ap.add_argument("--dir", default=str(ENTRIES_DIR))
     args = ap.parse_args()
 
@@ -331,6 +442,15 @@ if __name__ == "__main__":  # small CLI so shell callers need no inline python
     elif args.commit_refs:
         for entry_id, sha in iter_commit_refs(load_entries(args.dir), args.include_head):
             print(f"{entry_id}\t{sha}")
+    elif args.check_seq:
+        try:
+            found = seq_problems(load_entries(args.dir), load_seq_baseline(args.seq_baseline))
+        except ManifestError as exc:
+            print(f"fork_changes: {exc}", file=sys.stderr)
+            sys.exit(2)
+        for problem in found:
+            print(problem)
+        sys.exit(1 if found else 0)
     elif args.json:
         print(json.dumps(load_entries(args.dir), indent=2, default=str))
     else:
