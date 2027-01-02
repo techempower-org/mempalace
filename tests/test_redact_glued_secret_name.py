@@ -59,3 +59,33 @@ def test_the_separated_forms_are_unchanged():
     for key in ("DB_PASSWORD", "db.password", "dbPassword", "PASSWORD", "client-secret"):
         text = f"{key}=Tulip7Harbor"
         assert redact(text) == f"{key}={ASSIGNMENT_PLACEHOLDER}", key
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "deploy ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart app",
+        "deploy ALL=(ALL) NOPASSWD:/usr/bin/apt-get",
+        "deploy ALL=(root) NOPASSWD:SETENV: /opt/app/bin/deploy-release",
+        "deploy ALL=(ALL) nopasswd: /usr/local/bin/backup-database",
+        "%admin ALL=(ALL) NOPASSWD: SERVICES",
+        "deploy ALL=(ALL) NOPASSWD: ALL",
+    ],
+)
+def test_a_sudoers_rule_keeps_its_command(line):
+    """The sudoers tag that lets a command run without a password names no secret: the command after it stays."""
+    assert redact(line) == line
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "db2password",  # a digit before the glued word
+        "CASINOPASSWORD",  # a longer word that holds the tag's letters is still a glued name
+        "SSHPASS",  # the sshpass tool's own variable, as an exact name
+        "sshpass",
+    ],
+)
+def test_more_names_that_take_their_value(key):
+    out = redact(f"{key}=Tulip7Harbor")
+    assert out == f"{key}={ASSIGNMENT_PLACEHOLDER}", out
