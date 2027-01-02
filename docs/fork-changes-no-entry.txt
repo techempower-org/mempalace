@@ -27,4 +27,3 @@
 677  repo hygiene: untracks scratch/ files and moves one unit file under deploy/systemd/, with a test that nothing under scratch/ is tracked; no package change. Nothing a FORK_CHANGELOG reader needs.
 678  tests only: pytest keeps tmp_path dirs of failed tests only (tmp_path_retention_policy); no package change. Nothing a FORK_CHANGELOG reader needs.
 679  docs only: docs/CHECKS.md lists the repo's systemd timers, with a test that keeps it complete; no behaviour change. Nothing a FORK_CHANGELOG reader needs.
-895  tooling only: check-docs and maintain-fork-changes handle two entries sharing a seq (warn on a pull request, renumber after the merge, refuse on main), with a baseline of the groups already shared; no package change. Nothing a FORK_CHANGELOG reader needs.
