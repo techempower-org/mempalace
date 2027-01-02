@@ -148,6 +148,17 @@ class TestRenumber:
         plan = fork_changes.renumber_plan(fork_changes.load_entries(tmp_path / "e"), {})
         assert [(e["id"], n) for e, n in plan] == [("late", 8)]
 
+    def test_the_date_decides_before_the_file_name(self, tmp_path):
+        # a file whose name no longer starts with its date (the date was edited): the date inside counts first
+        d = tmp_path / "e"
+        names = _write(
+            d, _entry("early", 5, date="2026-09-10"), _entry("late", 5, date="2026-09-11")
+        )
+        (d / names["early"]).rename(d / "zz-early.yaml")
+        (d / names["late"]).rename(d / "aa-late.yaml")
+        plan = fork_changes.renumber_plan(fork_changes.load_entries(d), {})
+        assert [(e["id"], n) for e, n in plan] == [("late", 6)]
+
     def test_on_the_same_date_the_later_file_name_moves(self, tmp_path):
         _write(tmp_path / "e", _entry("zeta", 5), _entry("alpha", 5))
         plan = fork_changes.renumber_plan(fork_changes.load_entries(tmp_path / "e"), {})
