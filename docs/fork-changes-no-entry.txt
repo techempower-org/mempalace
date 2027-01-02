@@ -27,3 +27,4 @@
 677  repo hygiene: untracks scratch/ files and moves one unit file under deploy/systemd/, with a test that nothing under scratch/ is tracked; no package change. Nothing a FORK_CHANGELOG reader needs.
 678  tests only: pytest keeps tmp_path dirs of failed tests only (tmp_path_retention_policy); no package change. Nothing a FORK_CHANGELOG reader needs.
 679  docs only: docs/CHECKS.md lists the repo's systemd timers, with a test that keeps it complete; no behaviour change. Nothing a FORK_CHANGELOG reader needs.
+892  tooling only: scripts/live-pg/ runs the live postgres tests against a throwaway Docker database and checks a red/green pair; no package change. Nothing a FORK_CHANGELOG reader needs.
