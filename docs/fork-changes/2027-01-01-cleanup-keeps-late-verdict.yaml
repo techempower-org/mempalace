@@ -27,3 +27,4 @@ body: |
   `tests/test_postgres_delete_keys_absent.py` (the statement postgres
   sends, and that the delete-through hook gets only the ids it deleted)
   and a live case in `tests/test_backends_postgres.py`.
+fork_pr: 887
