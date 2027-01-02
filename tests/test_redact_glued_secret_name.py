@@ -1,16 +1,16 @@
-"""A short value after a secret word glued into its key name is redacted like one after DB_PASSWORD=.
+"""A short value after a glued key name is redacted like one after a separated name.
 
 The assignment pass read a key as naming a secret only when the secret word starts it, follows "_", "." or "-", or
-starts a camelCase hump, so "bypass" is not one. A name with the word glued on (an env name with no separator before
-PASSWORD) was left to the shape rules, which start at 20 characters: a shorter value after it was stored as written.
-The long secret words now count glued too. Fake values only.
+starts a camelCase hump, so "bypass" is not one. A name with the word glued on, with no separator before it, was left
+to the shape rules, which do not take short values, so such a value was stored as written. The long secret words now
+count glued too; a "no" before the word makes a switch, not a secret. Fake values only.
 """
 
 import pytest
 
 from mempalace.redact import ASSIGNMENT_PLACEHOLDER, redact
 
-# fake values of 8, 12 and 19 characters: below the token shape's floor of 20
+# short fake values, of lengths the shape rules do not take
 SHORT = ["hunter22", "Tulip7Harbor", "Tulip7-Harbor-Quill"]
 
 
@@ -72,8 +72,8 @@ def test_the_separated_forms_are_unchanged():
         "deploy ALL=(ALL) NOPASSWD: ALL",
     ],
 )
-def test_a_sudoers_rule_keeps_its_command(line):
-    """The sudoers tag that lets a command run without a password names no secret: the command after it stays."""
+def test_a_no_password_switch_keeps_what_follows(line):
+    """A tag that lets a command run without a password names no secret: the command after it stays."""
     assert redact(line) == line
 
 
