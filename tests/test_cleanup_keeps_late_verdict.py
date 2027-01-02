@@ -190,3 +190,37 @@ def test_the_default_raises_and_deletes_nothing_when_its_read_does_not_line_up()
     with pytest.raises(ValueError, match="does not line up"):
         BaseCollection.delete_where_keys_absent(col, ["a", "b"], JUDGED_KEYS)
     assert col.deleted is None
+
+
+class ConditionalDeleteFails:
+    """The real collection, but its conditional delete fails the way the base default does when its metadata
+    read fails: it raises before it deletes anything."""
+
+    def __init__(self, col):
+        self._col = col
+
+    def delete_where_keys_absent(self, ids, keys):
+        raise RuntimeError("metadata read failed")
+
+    def __getattr__(self, name):
+        return getattr(self._col, name)
+
+
+def test_a_failed_conditional_delete_in_the_rebuild_purge_deletes_nothing(tmp_path, two_per_batch):
+    # the purge deletes the judged rows by id and the unjudged ones conditionally; the conditional delete goes
+    # first, so when it fails no row of the source is gone yet and the rebuild can be retried whole
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    src = _source(tmp_path)
+    miner._write_prepared(_prepared(src, 3, "old"), col, "wing", "agent")
+    rid = _id_of(col, src, 0)
+    got = col.get(ids=[rid], include=["documents", "metadatas"])
+    col.update(ids=[rid], metadatas=[{**got["metadatas"][0], **JUDGED}])
+    judged = {rid: (got["documents"][0], {**got["metadatas"][0], **JUDGED})}
+    key = {"source_key": source_key(str(src))}
+    before = sorted(col.get(where=key, include=[])["ids"])
+    assert len(before) == 3 and rid in before
+    with pytest.raises(RuntimeError, match="metadata read failed"):
+        miner._purge_source(ConditionalDeleteFails(col), str(src), judged=judged)
+    assert sorted(col.get(where=key, include=[])["ids"]) == before, (
+        "a judged drawer was deleted before the conditional delete failed"
+    )

@@ -93,3 +93,26 @@ def test_the_embedding_wrapper_hands_it_to_the_inner_collection():
 
     ew.EmbeddingCollection(_Inner()).delete_where_keys_absent(["a"], ("judged_at",))
     assert calls == [(["a"], ("judged_at",))]
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "keys, named",
+    [
+        (("wing",), ["wing"]),
+        (("judged_at", "room"), ["room"]),
+        (("room", "wing"), ["room", "wing"]),
+    ],
+)
+def test_wing_or_room_is_refused_and_named(monkeypatch, keys, named):
+    # wing and room live in columns, not in the metadata JSON: a DELETE testing them there would read every row
+    # as lacking them and delete it
+    cur = _Cur(returned=["a"])
+    col = _collection(monkeypatch, cur)
+    with pytest.raises(ValueError) as err:
+        col.delete_where_keys_absent(["a"], keys)
+    for name in named:
+        assert name in str(err.value)
+    assert cur.sent == [], "nothing may be sent when the keys are refused"
