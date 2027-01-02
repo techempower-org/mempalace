@@ -74,6 +74,15 @@ REPO = "techempower-org/mempalace"
 #: A squash-merge subject ends with one or more ``(#N)`` markers.
 PR_TAIL_RE = re.compile(r"(?:\s*\(#\d+\))+$")
 
+#: The file-add resolver's one reason for having NO answer: no commit added the entry file. Only that goes on to
+#: the fork_pr fallback in main(). Its other reasons stop: a refusal (file-add and the PR's merge sha disagree, or
+#: the sha is not on main) is an answer, which a fallback must not overrule with the API's sha; and an entry with
+#: no file path could not be written back anyway. (A PR merged with a merge commit is no disagreement: file-add's
+#: branch commit, brought onto main by the API's merge commit, resolves to that merge in resolve_head_by_file_add.)
+NO_PATH = "no file path on the loaded entry"
+NO_ADDING_COMMIT = "could not find the commit that added the entry file"
+UNANSWERED = (NO_ADDING_COMMIT,)
+
 
 def _run(args: list[str]) -> str:
     return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL)
@@ -87,18 +96,31 @@ def git_subject(sha: str) -> str | None:
         return None
 
 
+class GitError(RuntimeError):
+    """git could not answer (a rev it cannot read, a shallow clone): never read as a "no"."""
+
+
 def git_is_ancestor(sha: str, branch: str) -> bool:
     """True when ``sha`` is reachable from ``branch``.
 
     This — not ``git cat-file -e`` — is the honest test for "the commit
     this entry names is on the branch we are documenting".
+
+    Only exit 1 means "not an ancestor". Any other exit (128: a rev git
+    cannot read, a shallow clone missing the history) raises GitError: a
+    "no" from a git that could not answer would lean toward writing in the
+    merge-commit check (``not is_ancestor(sha, merge^1)``).
     """
-    return (
-        subprocess.run(
-            ["git", "merge-base", "--is-ancestor", sha, branch],
-            capture_output=True,
-        ).returncode
-        == 0
+    r = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", sha, branch],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode in (0, 1):
+        return r.returncode == 0
+    raise GitError(
+        f"git merge-base --is-ancestor {sha} {branch} exited {r.returncode}: "
+        f"{r.stderr.strip()[:200]}"
     )
 
 
@@ -132,6 +154,22 @@ def gh_merge_commit_sha(pr: int, repo: str = REPO) -> str | None:
         return None
     sha = data.get("merge_commit_sha")
     return sha[:7] if isinstance(sha, str) and sha else None
+
+
+def gh_pr_commits(pr: int, repo: str = REPO) -> list[str] | None:
+    """The shas of the pull request's OWN commits, or None when they cannot be read.
+
+    GitHub lists at most 250 commits for a pull request; a longer one is
+    incomplete, and the caller then refuses rather than writes.
+    """
+    try:
+        raw = _run(
+            ["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr}/commits", "--jq", ".[].sha"]
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    shas = [ln.strip() for ln in raw.split("\n") if ln.strip()]
+    return shas or None
 
 
 def git_file_add_commit(path: str, branch: str = "HEAD") -> str | None:
@@ -170,6 +208,7 @@ def resolve_head_by_file_add(
     fetch: Callable[[int], str | None] | None = None,
     is_ancestor: Callable[[str, str], bool] = git_is_ancestor,
     verify_ref: str = "origin/main",
+    pr_commits: Callable[[int], list[str] | None] | None = None,
 ) -> tuple[list[tuple[dict, str]], list[tuple[dict, str]], list[tuple[dict, str]]]:
     """Resolve ``commit: HEAD`` from the commit that added the entry file.
 
@@ -188,9 +227,22 @@ def resolve_head_by_file_add(
     resolved, because two independent mechanisms disagreeing is exactly
     the case where guessing is least defensible.
 
+    One disagreement is no refusal: a PR merged with a MERGE COMMIT.
+    file-add finds the branch commit; the API names the merge commit that
+    brought it onto main. Written only when the branch commit is one of
+    that PR's OWN commits (``pr_commits``: GitHub's list for the PR), the
+    merge holds it and its first parent does not (which only a merge
+    commit can), and the merge is on ``verify_ref``. The own-commits
+    condition is what tells it from a merge of main into ANOTHER branch
+    that main then fast-forwarded to: that merge holds the commit in the
+    same way, but did not bring it. Commits that cannot be listed, or a
+    git that cannot answer (GitError), refuse.
+
     A WRONG ``fork_pr`` therefore cannot produce a wrong sha. It either
     points at another merged PR, whose different answer triggers the
-    refusal above, or it is unverifiable (nonexistent or unmerged), in
+    refusal above (a later merge commit holds the branch commit only
+    through its first parent; another PR's merge lists none of it among
+    its own commits), or it is unverifiable (nonexistent or unmerged), in
     which case file-add stands alone and already has the right answer.
     The second case is still wrong *documentation*, so it is surfaced as
     a note rather than ignored -- a guessed number is how an entry
@@ -218,11 +270,11 @@ def resolve_head_by_file_add(
             continue  # HARD BOUNDARY — see the docstring.
         path = entry.get("_path")
         if not path:
-            unresolved.append((entry, "no file path on the loaded entry"))
+            unresolved.append((entry, NO_PATH))
             continue
         sha = adding_commit(str(path), branch)
         if not sha:
-            unresolved.append((entry, "could not find the commit that added the entry file"))
+            unresolved.append((entry, NO_ADDING_COMMIT))
             continue
         pr = entry.get("fork_pr")
         # Bound unconditionally: the advisory below reads `via_api`, and under
@@ -237,6 +289,35 @@ def resolve_head_by_file_add(
             except (TypeError, ValueError):
                 via_api = None
             if via_api and not (via_api.startswith(sha) or sha.startswith(via_api)):
+                own = pr_commits(int(pr)) if pr_commits is not None else None
+                try:
+                    merged_in = (
+                        own is not None
+                        and any(c.startswith(sha) or sha.startswith(c) for c in own)
+                        and is_ancestor(sha, via_api)
+                        and not is_ancestor(sha, f"{via_api}^1")
+                        and is_ancestor(via_api, verify_ref)
+                    )
+                except GitError as exc:
+                    unresolved.append(
+                        (
+                            entry,
+                            f"file-add says {sha} but PR #{pr} merge_commit_sha says "
+                            f"{via_api} — refusing to choose ({exc})",
+                        )
+                    )
+                    continue
+                if merged_in:
+                    # A PR merged with a merge commit: file-add found one of the PR's OWN commits, which that
+                    # merge brought onto main (it holds the commit, its first parent does not: only a merge commit
+                    # can, since a single-parent commit that holds it has a first parent that holds it too); the
+                    # API names the merge commit. Own commits, because a merge of main INTO another branch, which
+                    # main then fast-forwards to, brings the commit onto main's line the same way.
+                    # The two agree on what happened, and the merge commit is written, as the fork_pr fallback
+                    # wrote it before a refusal stopped the run. A later merge holds the commit too, but through
+                    # its first parent: a wrong fork_pr naming one is still refused.
+                    changes.append((entry, via_api))
+                    continue
                 unresolved.append(
                     (
                         entry,
@@ -245,7 +326,12 @@ def resolve_head_by_file_add(
                     )
                 )
                 continue
-        if not is_ancestor(sha, verify_ref):
+        try:
+            on_main = is_ancestor(sha, verify_ref)
+        except GitError as exc:
+            unresolved.append((entry, f"{sha}: refusing to write it ({exc})"))
+            continue
+        if not on_main:
             # Refuse, never write. A sha that is not on main is either a
             # branch commit (about to be orphaned by the squash) or a
             # typo; both are the failure this mechanism exists to end.
@@ -336,11 +422,18 @@ def repair_dangling(
         # Exempt only for the exact sha recorded beside the id.
         if legacy_ids.get(str(entry.get("id"))) == sha:
             continue
-        if is_ancestor(sha, branch):
-            continue
+        try:
+            if is_ancestor(sha, branch):
+                continue
+            failed = None
+        except GitError as exc:
+            failed = exc
         subject = subject_of(sha)
         if subject is None:
             unresolved.append((entry, f"{sha} is not an ancestor and the object is gone"))
+            continue
+        if failed is not None:
+            unresolved.append((entry, f"{sha}: not guessing ({failed})"))
             continue
         hits = squash_subject_match(subject, subjects)
         if len(hits) != 1:
@@ -409,15 +502,19 @@ def main(argv: list[str] | None = None) -> int:
         # offline, and needs nothing from the author — a lane cannot know its
         # PR number when it writes the entry, which is the same chicken-and-egg
         # as the sha itself. `fork_pr` is a cross-check here, not the key.
-        c, u, notes = resolve_head_by_file_add(entries, args.branch, fetch=gh_merge_commit_sha)
+        c, u, notes = resolve_head_by_file_add(
+            entries, args.branch, fetch=gh_merge_commit_sha, pr_commits=gh_pr_commits
+        )
         changes += c
         unresolved += u
         for entry, why in notes:
             print(f"  ~ {entry['id']}: {why}", file=sys.stderr)
         # FALLBACK: anything file-add could not answer, try fork_pr via the API.
         # Looked up on the module at call time (not bound as a default) so a
-        # test can substitute it and never touch the network.
-        still_head = [e for e, _ in u]
+        # test can substitute it and never touch the network. A REFUSAL is an
+        # answer and stops here: handed on, it was written with the API's sha,
+        # past the cross-check or the ancestry gate that refused it.
+        still_head = [e for e, why in u if why in UNANSWERED]
         if still_head:
             c2, u2 = resolve_head_entries(still_head, fetch=gh_merge_commit_sha)
             changes += c2
