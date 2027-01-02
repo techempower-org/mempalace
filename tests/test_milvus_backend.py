@@ -368,3 +368,25 @@ def test_milvus_zilliz_cloud_roundtrip_when_enabled(tmp_path):
         except Exception:
             pass
         backend.close()
+
+
+@pytest.mark.parametrize(
+    "level, lags", [("Strong", False), ("Session", True), ("Bounded", True), ("Eventually", True)]
+)
+def test_reads_may_lag_writes_below_strong_and_through_the_embedding_wrapper(level, lags):
+    """What a write's read-back may conclude from a missing row; no server or client library is needed."""
+    from types import SimpleNamespace
+
+    from mempalace.backends.embedding_wrapper import EmbeddingCollection
+    from mempalace.backends.milvus import MilvusCollection
+
+    inner = MilvusCollection(
+        backend=None,
+        client=None,
+        config=SimpleNamespace(consistency_level=level),
+        palace=None,
+        collection_name="drawers",
+        remote_collection="drawers",
+    )
+    assert inner.reads_may_lag_writes is lags
+    assert EmbeddingCollection(inner).reads_may_lag_writes is lags

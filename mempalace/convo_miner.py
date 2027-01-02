@@ -46,7 +46,12 @@ from .normalize import (
 from .rule_candidates import flag_chunks as flag_rule_candidates
 from .source_identity import identity_metadata, source_directory_identity
 from .entities import entities_metadata
-from .sensitive import configured_markers, sensitive_chunk_flags
+from .sensitive import (
+    _holds,
+    configured_markers,
+    displaced_private_flags,
+    sensitive_chunk_flags,
+)
 from .palace import (
     CONVO_CHUNKER_VERSION,
     NORMALIZE_VERSION,
@@ -302,6 +307,11 @@ def _source_mtime_now(source_file: str) -> Optional[float]:
     other way: an append in that window leaves the stored mtime older than
     the file, so the next mine reads it again. The project miner does the
     same with its read's own fstat (#22).
+
+    The bound: an append that leaves the mtime where it was (inside one tick
+    of the filesystem's clock, or a tool that puts the old mtime back) is not
+    seen, because the skip check compares nothing but the mtime. The text is
+    late, not lost: the next change to the file brings it in.
     """
     try:
         return _source_mtime(source_file)
@@ -602,22 +612,44 @@ def _split_bounded(content: str, chunk_size: int) -> list:
 
 
 def _chunk_by_paragraph(content: str, chunk_size: int, min_chunk_size: int) -> list:
-    """Fallback: chunk by paragraph breaks."""
-    chunks = []
-    paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
+    """Fallback: chunk by paragraph breaks.
+
+    Every unit is a span of ``content`` less the blank lines at its edges, so
+    a paragraph keeps its indentation and trailing spaces. A small one joins
+    the previous drawer with the text that stood between the two, however
+    many blank lines that is.
+    """
+    separator, units = "\n\n", content.split("\n\n")
 
     # If no paragraph breaks and long content, chunk by line groups
-    if len(paragraphs) <= 1 and content.count("\n") > _LINE_FALLBACK_MIN_NEWLINES:
+    if (
+        sum(1 for u in units if u.strip()) <= 1
+        and content.count("\n") > _LINE_FALLBACK_MIN_NEWLINES
+    ):
         lines = content.split("\n")
-        for i in range(0, len(lines), _LINE_GROUP_SIZE):
-            group = "\n".join(lines[i : i + _LINE_GROUP_SIZE]).strip()
-            _emit_bounded(chunks, group, chunk_size, min_chunk_size)
-        return chunks
+        separator = "\n"
+        units = [
+            "\n".join(lines[i : i + _LINE_GROUP_SIZE])
+            for i in range(0, len(lines), _LINE_GROUP_SIZE)
+        ]
 
-    for para in paragraphs:
-        _emit_bounded(chunks, para, chunk_size, min_chunk_size, joiner="\n\n")
-
+    chunks: list = []
+    pos = filed_to = 0
+    for unit in units:
+        if unit.strip():
+            start, end = _blank_edges(unit)
+            gap = content[filed_to : pos + start]
+            _emit_bounded(chunks, unit[start:end], chunk_size, min_chunk_size, joiner=gap)
+            filed_to = pos + end
+        pos += len(unit) + len(separator)
     return chunks
+
+
+def _blank_edges(text: str) -> tuple:
+    """``(start, end)`` of ``text`` without the blank lines at its edges; it has a line that is not blank."""
+    start = text.rfind("\n", 0, len(text) - len(text.lstrip())) + 1
+    end = text.find("\n", len(text.rstrip()))
+    return start, len(text) if end == -1 else end
 
 
 # =============================================================================
@@ -1017,11 +1049,17 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
                 [chunk["content"] for chunk, _room, _id in planned], configured_markers()
             )
             # A chunk once filed privately stays private, marker or not: ids are positional, so a
-            # drawer moved by hand (a call relayed without a marker, #588) keeps its place.
-            already_private = _private_ids(palace_path, source_file, extract_mode)
+            # drawer moved by hand (a call relayed without a marker, #588) keeps its place. When
+            # the chunk boundaries have moved since, its text is followed to the chunks it is in.
+            already_private = _private_documents(palace_path, source_file, extract_mode)
+            displaced = displaced_private_flags(
+                already_private,
+                [drawer_id for _chunk, _room, drawer_id in planned],
+                [chunk["content"] for chunk, _room, _id in planned],
+            )
             flags = [
-                flag or drawer_id in already_private
-                for flag, (_chunk, _room, drawer_id) in zip(flags, planned)
+                flag or moved or drawer_id in already_private
+                for flag, moved, (_chunk, _room, drawer_id) in zip(flags, displaced, planned)
             ]
             sensitive = [item for item, flag in zip(planned, flags) if flag]
             planned = [item for item, flag in zip(planned, flags) if not flag]
@@ -1034,6 +1072,7 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
                 extract_mode,
                 authored_at,
                 read_mtime=read_mtime,
+                partial=partial,
             )
         except Exception as exc:
             # Leave this collection untouched: its copies of the sensitive chunks are purged only
@@ -1351,31 +1390,45 @@ def _file_chunks_locked(  # noqa: C901 — fork #414 incremental re-mine + upstr
     return drawers_added, room_counts_delta, False
 
 
-def _private_ids(palace_path, source_file, extract_mode) -> set:
-    """Ids the private collection already holds for ``source_file``; none without a palace path
+def _private_documents(palace_path, source_file, extract_mode) -> dict:
+    """``id -> text`` the private collection already holds for ``source_file``; none without a palace path
     or a private collection. Any other failure raises, so the caller leaves the shared drawers
     as they were."""
     from .backends import PalaceNotFoundError
     from .palace import PRIVATE_COLLECTION_NAME, get_collection
 
     if palace_path is None:
-        return set()
+        return {}
     try:
         private = get_collection(palace_path, collection_name=PRIVATE_COLLECTION_NAME, create=False)
     except PalaceNotFoundError:
-        return set()
-    return set(_source_file_stored_documents(private, source_file, extract_mode))
+        return {}
+    return _source_file_stored_documents(private, source_file, extract_mode)
 
 
 def _file_sensitive_chunks(
-    palace_path, source_file, items, wing, agent, extract_mode, authored_at, read_mtime=None
-) -> None:
+    palace_path,
+    source_file,
+    items,
+    wing,
+    agent,
+    extract_mode,
+    authored_at,
+    read_mtime=None,
+    partial=False,
+) -> list:
     """File ``items`` (planned ``(chunk, room, drawer_id)``) verbatim into the private collection,
     and return that collection's ids for ``source_file`` the pass no longer plans there (the
     caller deletes them once the shared write has succeeded).
 
     The private collection is created only when there is something to file. Raises on any
     failure, so the caller leaves the shared drawers as they were.
+
+    A stored private text is what the next pass follows when chunk boundaries move
+    (:func:`~mempalace.sensitive.displaced_private_flags`), so it is replaced last. New ids are
+    written first: when a later batch fails, every chunk the text moved to is already private by
+    its id. A ``partial`` pass, which read the file only up to a cut, replaces a stored text only
+    by one that holds all of it.
     """
     from .palace import PRIVATE_COLLECTION_NAME, get_collection
 
@@ -1401,6 +1454,11 @@ def _file_sensitive_chunks(
     changed = [
         item for item in items if not _chunk_matches_stored(item[0]["content"], stored.get(item[2]))
     ]
+    if partial:
+        changed = [
+            item for item in changed if _holds(item[0]["content"], stored.get(item[2]) or "")
+        ]
+    changed.sort(key=lambda item: item[2] in stored)
     if changed:
         filed_at = datetime.now().isoformat()
         source_mtime = read_mtime if read_mtime is not None else _source_mtime_now(source_file)

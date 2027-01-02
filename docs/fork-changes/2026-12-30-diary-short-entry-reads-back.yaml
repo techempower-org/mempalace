@@ -1,0 +1,24 @@
+seq: 277
+id: diary-short-entry-reads-back
+date: '2026-12-30'
+bucket: Fixed
+commit: 4e92ebb
+area: Diary
+summary: diary_write reads a one-row entry back before it reports success
+body: |
+  A long diary entry was read back after the write, a short one was not: a
+  backend that acknowledged the write and stored nothing still ended in
+  success and a "Diary entry" log line. The one-row path now checks that
+  its row is there and otherwise returns success false. When the check
+  itself fails (a timeout, a lost connection), or a Milvus level below
+  Strong may not show the row yet, the entry may be stored: the
+  result then carries error_class DiaryReadBackFailed and the entry id, so
+  a caller can look before it writes the entry again. New postgres tests
+  hold the rest of the rule: a statement timeout fails the write once, on
+  the same connection, and a dead connection reconnects and stores it.
+tests: tests/mcp/test_diary.py, tests/test_diary_store_or_raise_postgres.py
+files:
+- mempalace/mcp_server/tools_diary.py
+- mempalace/backends/base.py
+- mempalace/backends/milvus.py
+- mempalace/backends/embedding_wrapper.py

@@ -8,6 +8,31 @@ Build the vault hash list that ``mempalace.redact`` checks every write against.
     python -m mempalace.vault_hashes refresh   # a ``sync``, then a build only if a vault item is newer than the list
     python -m mempalace.vault_hashes diff      # report-only: the same fetch, counts of what a build would change
     python -m mempalace.vault_hashes status [--max-age HOURS]   # the list's age and size; exit 1 past HOURS
+    python -m mempalace.vault_hashes attribute ROWS.jsonl   # name the vault items whose values occur in the rows
+
+``attribute`` reads a file of drawer rows, one ``&#123;"id", "document", "metadata", ...}`` JSON object per line, and prints
+one line per vault item with a value in them: item id, TAB, item name, TAB, number of rows. It makes the same fetch as
+``build``, takes the same fields of each item and matches with the redactor's own hash pass under the list's key; it
+writes nothing. No value, hash, field name or row text is printed; counts go to stderr. A name is printed as
+``&lt;name withheld>`` when ``redact()`` would change it, or when it holds any vault secret of any length: as it is,
+percent-, HTML- or backslash-encoded (more than once too), in other letter case, or split by spaces or invisible
+characters. "Percent-encoded" is UTF-8, with no "+" for a space; "backslash-encoded" is ``\uXXXX``, ``\u&#123;X}``,
+``\UXXXXXXXX``, ``\xXX``, octal, or a backslash before a character. A listed value the vault no longer has
+(replaced, deleted, retired since the build) is known by its hash alone: where the hash pass finds it (6+ characters, no space or quote in it), it withholds a name in
+all those ways but other letter case. Not recognised in a name: base64,
+and what ``build`` leaves out (a declared-public value, a RETIRED- or REVOKED- item, an SSH key item's key, a note's
+unlabelled value that is not token-shaped), unless the list still has it. Every row is judged before the first item
+line is printed, so a failure prints none, unless it is the writing of the output that fails (exit 5): part of it may
+be out by then. Exit codes:
+
+    0   done: the matching items, or none
+    2   the vault did not answer: no session, a failed sync or listing, or an answer with no secret field
+    3   the rows file is unreadable or malformed
+    4   the list, its key or its prefix file is missing or unusable, or they are not of one build; or no vault value is
+        on a list that has no prefix file, so the key cannot be told from a wrong one (a list that has only fallen
+        behind is no error: the vault's own values are matched, and stderr counts those the list lacks)
+    5   anything else (an unusable palace config, output nobody reads, an unforeseen error, named by its type)
+    22  a wrong command line
 
 The list goes stale as the vault changes; ``deploy/systemd/mempalace-vault-hashes.&#123;service,timer}`` run ``diff``
 (report-only) or ``build`` every 3 h, or ``refresh`` every 10 min with their ``zz-refresh.conf`` drop-ins. The
@@ -29,7 +54,7 @@ The config dir must be a directory only this user can write. The key, 32 random 
 published with ``link()``, which never replaces an existing key, so a concurrent builder sees no key or a whole
 one; an existing key is reused only if it is a regular 0600 file of this user holding exactly 32 bytes as hex.
 A key is made only after the vault has answered, and never beside a list whose key is gone (that list is
-refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
+refused: remove it to start over), so no list is ever paired with a key it was not hashed under. No value, no item name (but by ``attribute``) and no hash is printed or logged; the CLI's stdout is parsed in memory and dropped. The
 list is replaced atomically (a 0600 temp file in the same directory, then a rename), so a reader sees the old list
 or the new one. A build killed between those steps (SIGKILL, power loss) can leave ``vault-hashes.tmp.&lt;pid>``
 (0600, hashes only) beside the list; the next build removes such leftovers. A failed build (the vault, the disk,
@@ -41,6 +66,16 @@ in place and exits 4. It needs a POSIX system (no-follow open, a uid); elsewhere
 ### `class BuildFailed(Exception)`
 
 A build that cannot finish; its message is a fixed line holding no value, name or hash.
+
+### `class AttributeFailed(Exception)`
+
+An ``attribute`` run that cannot finish: an exit code and a fixed line holding no value, name or path.
+
+#### `__init__`
+
+```python
+def __init__(self, code: int, line: str)
+```
 
 ## Functions
 
@@ -80,13 +115,16 @@ Every secret string in a ``bw list items`` answer (parsed JSON), as is and trimm
 ### `secret_fields`
 
 ```python
-def secret_fields(items: Iterable[Any]) -> List[Tuple[str, str]]
+def secret_fields(items: Iterable[Any], words: Optional[frozenset] = None, any_length: bool = False) -> List[Tuple[str, str]]
 ```
 
 (value, kind) for every secret string. FREE: a login password, current or in its history, a hidden field, a
 text field under a secret label or a note's labelled value (a person chose it, so it can be an ordinary word);
 FIXED: a TOTP seed, a card or an identity number, a token-shaped string in a note (never demoted to context-only). A
 field's label never demotes its value: a label cannot show that a value is public (xreview 2026-12-10).
+``words``: ``dictionary_words()``, for a caller that has read them (the slug rule of token_shaped); by default they
+are read once, at the first note. ``any_length``: every value that is not blank, also one too short or too long for
+the list.
 
 ### `dictionary_words`
 
@@ -136,6 +174,16 @@ def refresh() -> int
 Build when the list may lack a vault item: an item revised since the list's fetch began, revisions that cannot
 be read, no list, or a list older than ``_REFRESH_BACKSTOP``. Otherwise only the CLI's ``sync`` runs, and nothing
 is decrypted or written.
+
+### `attribute`
+
+```python
+def attribute(path: str) -> int
+```
+
+Print the vault items whose values occur in the rows of the JSONL file ``path``, one line each: id, TAB, name,
+TAB, number of rows (most first). The exit codes are in the module docstring; nothing is printed on stdout until
+every row has been judged, but output that fails part way may be partly out.
 
 ### `diff`
 

@@ -178,15 +178,23 @@ jobs:
       - name: Run postgres-backed tests (backends + AGE knowledge graph)
         env:
           TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/mempalace_test
+          MEMPALACE_REQUIRE_GATEWAY_LIVE: "1"
+        # test_kg_gateway_runner_live.py stays first: it needs a database with no palace tables or graph,
+        # which the files after it create. It drops what it made.
         run: |
           python -m pytest \
+            tests/test_kg_gateway_runner_live.py \
             tests/test_backends_postgres.py \
             tests/test_knowledge_graph_age.py \
             tests/test_mine_redaction_postgres.py \
             tests/test_palace_graph.py \
             tests/test_kg_deletethrough_attach.py \
             tests/test_diary_metadata_redaction_postgres.py \
+            tests/test_diary_store_or_raise_postgres.py \
             tests/test_hallway_replace_wing_diff.py \
+            tests/test_hallway_replace_wing_batch_postgres.py \
+            tests/test_kg_remine_replaces_edges.py \
+            tests/test_backfill_age_wing_scope_live.py \
             -v --cov=mempalace --cov-report=xml --cov-report=term-missing --cov-fail-under=0
       - uses: actions/upload-artifact@v4
         with:

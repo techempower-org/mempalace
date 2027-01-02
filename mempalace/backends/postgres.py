@@ -429,7 +429,8 @@ STATEMENT_CANCEL_SQLSTATES = frozenset({"57014", "55P03"})
 
 
 def is_statement_cancel(exc: BaseException) -> bool:
-    """True for a statement the server cancelled (statement or lock timeout): the connection is fine."""
+    """True for a statement the server cancelled (statement or lock timeout): the connection is fine, though a
+    transaction it was in must be rolled back before the next statement."""
     return getattr(exc, "sqlstate", None) in STATEMENT_CANCEL_SQLSTATES
 
 

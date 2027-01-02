@@ -727,6 +727,8 @@ class BaseCollection(ABC):
 
     # Chroma retains omitted metadata fields on upsert; replacing backends do not.
     upsert_merges_metadata = False
+    # True when a read can miss a row this process just wrote: a missing row is then no proof it was not stored.
+    reads_may_lag_writes = False
     # True when upsert itself carries the judged keys stored at write time (#639; postgres does it
     # in its INSERT statement). The default update() then copies none of them from its earlier read.
     _upsert_carries_judged = False

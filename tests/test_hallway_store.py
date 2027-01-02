@@ -395,10 +395,11 @@ def test_replace_wing_is_one_transaction(tx_store):
 def test_replace_wing_rolls_back_when_an_insert_fails(tx_store):
     """A failing insert must leave the wing as it was, not emptied."""
     # statements: advisory lock, read, INSERT, INSERT -> fail on the second INSERT
+    # (batch_size=1: one row per statement, so the first INSERT has gone through when it fails)
     store, conn = tx_store(fail_on=4)
 
     with pytest.raises(RuntimeError):
-        store.replace_wing("kiyo", [KIYO_RECORD, dict(KIYO_RECORD, id="second")])
+        store.replace_wing("kiyo", [KIYO_RECORD, dict(KIYO_RECORD, id="second")], batch_size=1)
 
     assert conn.rollbacks == 1, "the DELETE must be rolled back with the inserts"
     assert conn.commits == 0
@@ -511,9 +512,11 @@ class _RowStoreCursor:
             ]
         elif text.startswith("DELETE") and "ANY(" in text:
             self.conn.pending = [r for r in self.conn.pending if r[0] not in params[0]]
-        elif text.startswith("INSERT"):
-            self.conn.pending = [r for r in self.conn.pending if r[0] != params[0]]
-            self.conn.pending.append((params[0], params[1]))
+        elif text.startswith("INSERT"):  # one or more VALUES rows of 11 parameters
+            for at in range(0, len(params), 11):
+                self.conn.pending = [r for r in self.conn.pending if r[0] != params[at]]
+                self.conn.pending.append((params[at], params[at + 1]))
+            self.result = [(params[at],) for at in range(0, len(params), 11)]
         if self.conn.autocommit:
             self.conn.committed = list(self.conn.pending)
 
@@ -541,8 +544,9 @@ def test_a_failing_insert_leaves_the_wings_previous_rows_intact(monkeypatch):
     observed either entirely before or entirely after — never mid-swap.
     """
     initial = [("old_a", "kiyo"), ("old_b", "kiyo"), ("keep", "other")]
-    # statements: advisory lock, read, DELETE old_a+old_b, INSERT new_1, INSERT new_2 -> die on the second insert
-    conn = _RowStoreConn(initial, fail_on=5)
+    # statements (batch_size=1, one row each): advisory lock, read, DELETE old_a, DELETE old_b, INSERT new_1,
+    # INSERT new_2 -> die on the 6th, the second insert, so new_1 is pending when it dies (CodeRabbit 5089584863)
+    conn = _RowStoreConn(initial, fail_on=6)
     store = hs.PostgresHallwayStore(dsn="postgresql://fake/db")
     monkeypatch.setattr(store, "_connect", lambda: conn)
 
@@ -553,6 +557,7 @@ def test_a_failing_insert_leaves_the_wings_previous_rows_intact(monkeypatch):
                 dict(FULL_RECORD, id="new_1", wing="kiyo"),
                 dict(FULL_RECORD, id="new_2", wing="kiyo"),
             ],
+            batch_size=1,
         )
 
     assert sorted(conn.committed) == sorted(initial), (

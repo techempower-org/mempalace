@@ -87,7 +87,7 @@ TOOLS = {
                 },
                 "source_drawer_id": {
                     "type": "string",
-                    "description": "Drawer ID the fact was extracted from (optional, RFC 002 provenance)",
+                    "description": "Bare drawer ID the fact was extracted from, without 'drawer:' (optional, RFC 002 provenance)",
                 },
                 "context": {
                     "type": "string",

@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import logging
 import re
+from bisect import bisect_right
 from functools import lru_cache
-from typing import Iterable, List, Sequence, Tuple
+from itertools import accumulate
+from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -130,4 +132,131 @@ def sensitive_chunk_flags(contents: Iterable[str], extra: Sequence[str] = ()) ->
                 flags.append(False)
                 carrying = False
         previous = text
+    return flags
+
+
+# A line this long (whitespace not counted) of a private text that is no longer in the source
+# whole is still followed on its own. Shorter ones ("ok", "```") are in too many chunks.
+_LINE_FOLLOWED = 30
+
+# A redaction placeholder in a stored text stands for a value that may lie across two chunks,
+# where neither half is redacted the same way. The text is then known by what stands around the
+# value, at most this many characters apart (a private key is the longest value there is).
+_PLACEHOLDER = re.compile(r"\[redacted [^\[\]\n]*\]")
+_VALUE_REACH = 8192
+# A last piece shorter than _LINE_FOLLOWED may also stand inside the value, so the farthest one
+# this near is taken. A value at a text's end that is this near the chunk's edge may cross it.
+_VALUE_NEAR = 200
+
+
+def _squeeze(text: str) -> str:
+    """``text`` without whitespace and NUL: the form two chunkings of one source agree on."""
+    return "".join(text.replace("\x00", "").split())
+
+
+def _stream(contents: Sequence[str]) -> Tuple[str, List[int]]:
+    """The chunks squeezed and joined, and where each one starts in that."""
+    squeezed = [_squeeze(text) for text in contents]
+    return "".join(squeezed), [0, *accumulate(len(text) for text in squeezed)][:-1]
+
+
+def _mark(needle: str, stream: str, starts: Sequence[int], flags: List[bool]) -> bool:
+    """Flag every chunk holding part of an occurrence of ``needle``; True when there is one."""
+    at = stream.find(needle)
+    found = at != -1
+    while at != -1:
+        first = bisect_right(starts, at) - 1
+        last = bisect_right(starts, at + len(needle) - 1) - 1
+        flags[first : last + 1] = [True] * (last + 1 - first)
+        at = stream.find(needle, at + 1)
+    return found
+
+
+def _mark_around_values(text: str, stream: str, starts: Sequence[int], flags: List[bool]) -> bool:
+    """:func:`_mark` for a ``text`` with redaction placeholders, on the unredacted ``stream``.
+
+    Its pieces between the placeholders are looked for in order, and all from the first to the
+    last is marked. A text that begins or ends with a placeholder marks the chunk next to it too
+    when the value may reach into that one. Pieces shorter than ``_LINE_FOLLOWED`` in all prove
+    nothing.
+    """
+    pieces = [_squeeze(piece) for piece in _PLACEHOLDER.split(text)]
+    known = [piece for piece in pieces if piece]
+    if len(pieces) < 2 or sum(map(len, known)) < _LINE_FOLLOWED:
+        return False
+    found = False
+    at = stream.find(known[0])
+    while at != -1:
+        end = at + len(known[0])
+        for n, piece in enumerate(known[1:], 2):
+            here = -1
+            if n == len(known) and len(piece) < _LINE_FOLLOWED:
+                here = stream.rfind(piece, end, end + _VALUE_NEAR + len(piece))
+            if here == -1:
+                here = stream.find(piece, end, end + _VALUE_REACH + len(piece))
+            if here == -1:
+                break
+            end = here + len(piece)
+        else:
+            found = True
+            first, after = bisect_right(starts, at) - 1, bisect_right(starts, end - 1)
+            if not pieces[0] and first and at - starts[first] <= _VALUE_NEAR:
+                first -= 1
+            if not pieces[-1] and after < len(starts) and starts[after] - end <= _VALUE_NEAR:
+                after += 1
+            flags[first:after] = [True] * (after - first)
+        at = stream.find(known[0], at + 1)
+    return found
+
+
+def _holds(content: str, stored: str) -> bool:
+    """Whether ``content``, as it is or as a write would redact it, holds all of ``stored``."""
+    from .redact import redact
+
+    needle = _squeeze(stored)
+    return needle in _squeeze(content) or needle in _squeeze(redact(content))
+
+
+def displaced_private_flags(
+    private: Mapping[str, Optional[str]], ids: Sequence[str], contents: Sequence[str]
+) -> List[bool]:
+    """One flag per chunk: True where it holds text of a stored private drawer that has moved.
+
+    ``private`` maps drawer id to stored text, ``ids`` are the chunks' own ids. Ids are
+    positional, so when a chunk boundary moves, text filed privately can fall into a chunk whose
+    id was never private. A private text still whole in the chunk of its own id marks nothing
+    else. Any other is looked up in the chunks read in order, whitespace ignored, both as they
+    are and as a write would redact them, and marks every chunk that holds part of it. A redacted
+    text whose value a boundary now splits is in neither: it is found by the text around the value
+    (:func:`_mark_around_values`). One that is not there whole (the source was edited, or read
+    only up to a cut) is followed line by line, for lines of ``_LINE_FOLLOWED`` characters or
+    more; its shorter lines are not.
+    """
+    from .redact import redact
+
+    flags = [False] * len(contents)
+    at_id = dict(zip(ids, contents))
+
+    moved = [
+        text
+        for drawer_id, text in private.items()
+        if text and not _holds(at_id.get(drawer_id, ""), text)
+    ]
+    if not moved:
+        return flags
+
+    as_is = _stream(contents)
+    moved = [text for text in moved if not _mark(_squeeze(text), *as_is, flags)]
+    if not moved:
+        return flags
+    redacted = _stream([redact(text) for text in contents])
+    for text in moved:
+        if _mark(_squeeze(text), *redacted, flags) or _mark_around_values(text, *as_is, flags):
+            continue
+        for line in text.split("\n"):
+            squeezed = _squeeze(line)
+            if len(squeezed) >= _LINE_FOLLOWED:
+                _mark(squeezed, *as_is, flags)
+                if not _mark(squeezed, *redacted, flags):
+                    _mark_around_values(line, *as_is, flags)
     return flags

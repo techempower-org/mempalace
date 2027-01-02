@@ -147,6 +147,10 @@ class EmbeddingCollection(BaseCollection):
         return self._inner.upsert_merges_metadata
 
     @property
+    def reads_may_lag_writes(self):
+        return getattr(self._inner, "reads_may_lag_writes", False)
+
+    @property
     def _upsert_carries_judged(self):
         # A class attribute on BaseCollection would shadow __getattr__: the inner collection decides.
         return getattr(self._inner, "_upsert_carries_judged", False)

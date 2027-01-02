@@ -319,7 +319,7 @@ def test_spent_lookup_budget_skips_parent_resolution(seeded_collection, palace_p
 
 
 def test_a_full_page_on_one_parent_key_stops_the_other_key_hiding_it(
-    seeded_collection, palace_path, monkeypatch
+    seeded_collection, palace_path, monkeypatch, unhurried_lookup
 ):
     """xreview r3: parent_drawer_id=P overflows (an unflagged chunk unread); parent_entry_id=P has one flagged chunk."""
     import mempalace.searcher as S
@@ -336,3 +336,17 @@ def test_a_full_page_on_one_parent_key_stops_the_other_key_hiding_it(
     )
     monkeypatch.setitem(S.__dict__, "_JUDGED_PARENT_ROW_LIMIT", 2)
     assert _judged_hidden_ids(palace_path, None, ["P"]) == set()
+    # Control: set() is also what a spent lookup budget returns. Q's one flagged chunk is under the limit,
+    # so Q is hidden only when the lookup really ran.
+    _add_chunks(seeded_collection, "Q", ["chatter"])
+    assert _judged_hidden_ids(palace_path, None, ["Q"]) == {"Q"}
+
+
+def test_the_parent_key_overflow_test_is_not_satisfied_by_a_spent_budget():
+    """set() is also what a spent lookup budget returns, so the overflow test must pin the budget out of the way."""
+    import inspect
+
+    params = inspect.signature(
+        test_a_full_page_on_one_parent_key_stops_the_other_key_hiding_it
+    ).parameters
+    assert "unhurried_lookup" in params

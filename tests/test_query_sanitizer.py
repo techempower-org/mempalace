@@ -8,12 +8,19 @@ Tests cover all 4 pipeline stages:
   Step 4: tail truncation (fallback)
 """
 
+import itertools
+import re
+import time
+
 import pytest
 
 from mempalace.query_sanitizer import (
+    QUOTE_CHARS,
     MAX_QUERY_LENGTH,
     MIN_QUERY_LENGTH,
     SAFE_QUERY_LENGTH,
+    _ends_in_question,
+    _strip_wrapping_quotes,
     sanitize_query,
     sanitizer_report,
 )
@@ -321,3 +328,59 @@ def test_dropped_content_is_counted_even_with_edge_whitespace():
     result = sanitize_query("  " + "You are a helpful assistant. " * 40 + "Where is the config?  ")
     assert result["clean_query"] == "Where is the config"
     assert result["truncated"] is True and result["was_sanitized"] is True
+
+
+@pytest.mark.parametrize("gap", [" ", "\t", "\u3000", " ' "], ids=["space", "tab", "wide", "quote"])
+def test_a_long_run_of_whitespace_after_a_question_mark_is_read_in_linear_time(gap):
+    """The question pattern tried every split of the run between its two ``\\s*``: 20,000 spaces took
+    2 s with the GIL held, 40,000 four times that. Linear, 40,000 take milliseconds: the bound is far from both."""
+    run = gap.center(40_000)
+    start = time.perf_counter()
+    result = sanitize_query("what is it?" + run + "x")
+    took = time.perf_counter() - start
+    assert took < 2.0, f"{took:.1f} s"
+    assert result["clean_query"] == "what is it?"
+
+
+def test_question_ending_answers_as_the_pattern_did():
+    """Every string of up to five of these characters: the linear check and the pattern it replaced agree."""
+    pattern = re.compile(r"[?？]\s*[\"']?\s*$")
+    for n in range(6):
+        for chars in itertools.product("?？ \t\u3000\x85'\"a", repeat=n):
+            text = "".join(chars)
+            assert _ends_in_question(text) is bool(pattern.search(text)), repr(text)
+
+
+@pytest.mark.parametrize("run", ["'", "' ", '"\u3000'], ids=["quotes", "spaced", "wide"])
+def test_a_long_run_of_wrapping_quotes_is_stripped_in_linear_time(run):
+    """Each pair cost a copy of what was left, so a run of quotes was quadratic: seconds at this size."""
+    query = run * (400_000 // len(run)) + "what is it" + run[::-1] * (400_000 // len(run))
+    start = time.perf_counter()
+    result = sanitize_query(query)
+    took = time.perf_counter() - start
+    assert took < 2.0, f"{took:.1f} s"
+    assert result["clean_query"] == "what is it"
+
+
+def _strip_wrapping_quotes_by_slices(candidate: str) -> str:
+    """The loop this replaced: one slice of the whole text for every pair."""
+    candidate = candidate.strip()
+    while len(candidate) >= 2 and candidate[:1] in QUOTE_CHARS and candidate[:1] == candidate[-1:]:
+        candidate = candidate[1:-1].strip()
+        if not candidate:
+            return ""
+    if candidate[:1] in QUOTE_CHARS:
+        candidate = candidate[1:].strip()
+    if candidate[-1:] in QUOTE_CHARS:
+        candidate = candidate[:-1].strip()
+    return candidate
+
+
+def test_wrapping_quotes_are_stripped_as_the_loop_did():
+    """Every string of up to seven of these characters: one pass over the ends and the old loop agree."""
+    for n in range(8):
+        for chars in itertools.product("'\" \u3000a", repeat=n):
+            text = "".join(chars)
+            assert _strip_wrapping_quotes(text) == _strip_wrapping_quotes_by_slices(text), repr(
+                text
+            )

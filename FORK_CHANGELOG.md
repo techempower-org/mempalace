@@ -18,6 +18,124 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2026-12-31]
+
+
+### Fixed
+
+
+- **A wing-filtered AGE backfill builds only that wing's palace structure** ([`5f3a7f7`](https://github.com/techempower-org/mempalace/commit/5f3a7f7))
+  `mempalace-backfill-age --wing <w>` (and palace-daemon's
+  `/backfill-age` with a wing) scoped its entity phase to the wing, but
+  its palace phase called `populate_from_postgres` with no wing. Every
+  wing's Wing and Room nodes and Wing-CONTAINS-Room edges, and every
+  SHARED_VIA tunnel (a Wing-to-Wing MATCH per wing pair), were MERGEd
+  again. A 31-drawer probe wing ran 15+ minutes.
+  `populate_from_postgres` takes `wing_filter`: it reads only that
+  wing's rows and builds its Wing, its rooms and their CONTAINS edges
+  (with drawers, its drawers). Of the tunnels it draws only those that
+  include the wing: one query finds the other wings that hold its rooms,
+  and each pair gets a tunnel unless it already has one (either way
+  round); tunnels between other wings are left to an unfiltered run. The
+  backfill hands its wing to the palace phase. An unfiltered run reads
+  and builds as before, but it too draws a tunnel only for a pair that
+  has none: it used to MERGE on the via room, and drew a twin beside a
+  tunnel drawn through a different room. `shared_via_edges` counts the
+  tunnels written, not the pairs tried.
+
+  Tests: `tests/test_backfill_age_wing_scope.py` (DSN-free: a fake
+  driver and a graph that records every statement) and
+  `tests/test_backfill_age_wing_scope_live.py` (apache/age 1.6.0: a
+  probe-filtered pass and backfill build only the probe wing; a new
+  probe drawer in a shared room gets its two tunnels from a filtered run,
+  once, and no second edge beside an existing one; a later unfiltered
+  pass adds no twin where the room orders disagree; the unfiltered
+  control builds three wings and three tunnels), which joins the test-postgres
+  job.
+
+
+## [2026-12-30]
+
+
+### Fixed
+
+
+- **the query sanitizer is linear on long runs of spaces and of quotes** ([`8792b8c`](https://github.com/techempower-org/mempalace/commit/8792b8c))
+  The check for a query that ends in a question mark was a pattern with
+  whitespace on both sides of an optional quote. On a long run of spaces
+  after a question mark it was quadratic: 20,000 spaces took about 2 s
+  with the GIL held. It now reads from the end of the text. The answers
+  are the same: a test compares both on every short string. Removing the
+  quotes around a query copied the text once per pair, which was quadratic
+  on a long run of quotes. It now cuts the text once.
+
+  *Tests:* tests/test_query_sanitizer.py
+  *Files:* `mempalace/query_sanitizer.py`
+
+
+- **diary_write reads a one-row entry back before it reports success** ([`4e92ebb`](https://github.com/techempower-org/mempalace/commit/4e92ebb))
+  A long diary entry was read back after the write, a short one was not: a
+  backend that acknowledged the write and stored nothing still ended in
+  success and a "Diary entry" log line. The one-row path now checks that
+  its row is there and otherwise returns success false. When the check
+  itself fails (a timeout, a lost connection), or a Milvus level below
+  Strong may not show the row yet, the entry may be stored: the
+  result then carries error_class DiaryReadBackFailed and the entry id, so
+  a caller can look before it writes the entry again. New postgres tests
+  hold the rest of the rule: a statement timeout fails the write once, on
+  the same connection, and a dead connection reconnects and stores it.
+
+  *Tests:* tests/mcp/test_diary.py, tests/test_diary_store_or_raise_postgres.py
+  *Files:* `mempalace/mcp_server/tools_diary.py`, `mempalace/backends/base.py`, `mempalace/backends/milvus.py`, `mempalace/backends/embedding_wrapper.py`
+
+
+## [2026-12-29]
+
+
+### Added
+
+
+- **CI's postgres job runs the gateway runner's live tests, and a skip of them there is a failure** ([`a555863`](https://github.com/techempower-org/mempalace/commit/a555863))
+  `tests/test_kg_gateway_runner_live.py` proves the runner's claims, its
+  rollback fence and its tagged writes on a real AGE database, but CI never
+  ran it. It is now the first file of the test-postgres job. It has to be
+  first: the tests want a database with no palace tables and no graph, and
+  skip on any other, and the job's other files create both. At the end of
+  the list all five were skipped, the job was as green as before, and
+  `mempalace/kg_gateway_runner.py` stayed at 0% there; first, all five run
+  and that file reaches 58%.
+
+  The job sets `MEMPALACE_REQUIRE_GATEWAY_LIVE=1`, which turns that skip
+  into a failure, so a later reorder cannot switch the tests off unseen.
+  The same holds when the step has no `TEST_POSTGRES_DSN`: required, the
+  five tests fail instead of skipping. An empty `TEST_POSTGRES_DSN` counts
+  as unset, so it never reaches libpq's defaults. Anywhere else they skip
+  as before.
+
+  `docs/kg-gateway-runner.md` says what two ledgers on one database do to
+  the graph: a drawer claimed by the second is extracted again, and where
+  its edges are added to the first one's, each fact is there twice under
+  the same tag.
+
+
+### Fixed
+
+
+- **a failed re-mine on chroma no longer loses a drawer's triage verdict** ([`48cdbd9`](https://github.com/techempower-org/mempalace/commit/48cdbd9))
+  On a backend that does not carry verdicts in place (chroma), the project
+  miner re-filed a changed source by deleting all its drawers and holding
+  their verdicts only in memory until the write put them back. A write
+  that failed before the judged drawer's batch lost the verdict for good,
+  and so did a retry after an earlier failure had restored it. The purge
+  now keeps a judged drawer whose chunk comes back; it is deleted just
+  before the batch that replaces it (so no key of the old row survives
+  chroma's merging upsert) and put back from the snapshot if that batch
+  fails. A judged drawer whose chunk is gone is deleted, as before.
+
+  *Tests:* tests/test_rebuild_keeps_judged_drawers.py
+  *Files:* `mempalace/miner.py`
+
+
 ## [2026-12-28]
 
 
@@ -38,6 +156,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the per-value redaction, or the hash pass each turns it red. It runs in
   CI's test-postgres job (added to its file list) and wherever
   TEST_POSTGRES_DSN names a throwaway database; it skips elsewhere.
+
+
+- **`vault_hashes attribute` names the vault items whose values occur in a file of drawer rows** ([`f491cbb`](https://github.com/techempower-org/mempalace/commit/f491cbb))
+  `python -m mempalace.vault_hashes attribute ROWS.jsonl` reads drawer rows,
+  one JSON object per line, and prints one line per matching vault item: item
+  id, item name, number of rows. It takes the same fields of each item as
+  `build` and matches with the redactor's own hash pass, under the list's key.
+
+  No value, hash, field name or row text is printed. A name is printed as
+  `<name withheld>` when `redact()` would change it, or when it holds any
+  vault secret of any length: as it is, percent-, HTML- or backslash-encoded,
+  in other letter case, in compatibility characters, or split by spaces,
+  accents or characters that do not show, in any mix of these. A value that is
+  still on the list but no longer in the vault (replaced, deleted, retired) is
+  known by its hash alone, so it is not recognised in other letter case.
+  Percent-encoding is read as UTF-8, with no "+" for a space, and backslash
+  escapes as `\uXXXX`, `\u{X}`, `\UXXXXXXXX`, `\xXX`, octal, or a backslash
+  before a character. Base64 and
+  look-alike letters of another script are not recognised. Nothing is written. Each kind of failure has its own exit
+  code (2 the vault, 3 the file, 4 the list, key or prefix file, 5 anything
+  else), and prints no item line, except that output failing part way (a
+  closed pipe, exit 5) may be partly out. A rows file with a JSON key given
+  twice is refused, and one that other users can open is said on stderr.
+
+  Limits:
+
+  - It matches what the hash pass matches. A value with a space, a quote or a
+    comma in it, or one spelled another way (URL-encoded, base64), is not
+    found.
+  - It reads the vault as it is now: a value that was replaced is found only
+    while the item's password history holds it.
+
+  *Tests:* tests/test_vault_hashes_attribute.py
+  *Files:* `mempalace/vault_hashes.py`, `mempalace/redact.py`
 
 
 ### Fixed
@@ -65,6 +217,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   was. The file joins the test-postgres job's list in ci.yml.
 
 
+- **the conversation miner's paragraph chunker keeps breaks and indentation as written** ([`07574b4`](https://github.com/techempower-org/mempalace/commit/07574b4))
+  A conversation with fewer than three `>` lines is chunked by paragraph.
+  That chunker stripped each paragraph and rejoined short ones with one blank
+  line, so longer breaks, indentation at a paragraph's start and trailing
+  spaces were not stored as written (every word was). The line-group fallback
+  for text without blank lines stripped its groups the same way.
+  - A paragraph is now a span of the text less the blank lines at its edges,
+    and a short one joins the drawer before it with the text that stood
+    between them.
+  - Text whose breaks are one blank line, without indentation or trailing
+    spaces, is chunked byte for byte as before.
+  - `CONVO_CHUNKER_VERSION` is not raised: that would mine every stored
+    conversation again. A stored file keeps its drawers until it is next
+    mined, and only the chunks that differ are filed again.
+  - Drawer ids are positional, so a drawer moved to the private collection by
+    hand kept its place only while the boundaries did. Its text is now followed:
+    when it is no longer whole in the chunk of its own id, every chunk that
+    holds part of it is filed privately. If the source was edited since, only
+    its unchanged lines of 30 characters or more are followed. A redacted text
+    whose value a boundary now splits is found by the text around the value.
+  - The stored private text is what the next pass follows, so it is replaced
+    last, after the chunks it moved to are filed, and a pass that read the
+    file only up to a cut never replaces it with less.
+  The strict xfail in `tests/test_verbatim_always.py` is gone, and its
+  generated conversation property now compares paragraph breaks exactly.
+  Not changed: the exchange chunker trims the spaces at both ends of a `>`
+  line, and `normalize()` shortens four or more line breaks to three.
+
+  *Tests:* 3 new cases in test_convo_miner_unit.py, 13 in test_sensitive_chunks.py; the xfail in test_verbatim_always.py is now a plain test
+  *Files:* `mempalace/convo_miner.py`, `mempalace/sensitive.py`, `tests/test_convo_miner_unit.py`, `tests/test_sensitive_chunks.py`, `tests/test_verbatim_always.py`, `CLAUDE.md`
+
+
 - **a statement or lock timeout raises to the caller; it no longer drops the connection and re-runs the statement** ([`52697e4`](https://github.com/techempower-org/mempalace/commit/52697e4))
   psycopg's QueryCanceled (a statement_timeout or a cancel, SQLSTATE 57014)
   and LockNotAvailable (a lock_timeout, 55P03) subclass OperationalError,
@@ -78,6 +262,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* tests/test_postgres_reconnect.py, tests/test_kg_age_reconnect.py
   *Files:* `mempalace/backends/postgres.py`, `mempalace/knowledge_graph_age.py`
+
+
+- **a drawer re-mined with changed text replaces its extracted KG edges instead of adding to them** ([`276ccd6`](https://github.com/techempower-org/mempalace/commit/276ccd6))
+  Triple extraction MERGEs the two entities and CREATEs the edge, so each
+  re-mine of a changed drawer added a further full set of RELATION edges and
+  the facts of the old text stayed (open question 4 of
+  docs/specs/kg-triple-extraction.md).
+  - Both the local worker and the gateway runner now delete the edges
+    extracted from the drawer's earlier text before they write the new ones.
+    Only edges whose source and context are both "drawer:<id>" go, the pair the
+    extractors write; an edge added by hand is never touched, and kg_add now
+    refuses that pair.
+  - Both delete inside the transaction that writes and completes, so a lost
+    claim or a failed write leaves the old edges as they were. The local worker
+    claims a row whose write failed again, and completes it with the error
+    after the third time. It wrote the other edges and completed the row before.
+  - The local worker does not start with PALACE_KG_ADD_TRIPLE_MAX_ATTEMPTS below
+    1, which would send no write at all.
+  - The gateway runner skips a text it has extracted only while the drawer still
+    has the edges that text left. A ledger record from before this change does
+    not say which those are, so its text is sent once more when it is next
+    re-queued.
+  - A model call that fails, or a reply that holds no whole JSON answer (one that
+    is cut off, say), keeps the old edges. The local worker could not tell that from "no facts" before; it
+    now completes such a row with an error text that says so, so the drawers
+    left with their old text's edges can be listed.
+  - An empty list counts as "no facts" only when it is the whole reply, all a
+    code fence holds, or under "triples" or "facts" with no error beside it.
+    One inside prose ("Temporarily unavailable []") keeps the old edges.
+  - A drawer re-mined to a blank text loses its extracted edges, unless the
+    gateway runner excludes the drawer: then it keeps them.
+  - A drawer re-mined while the local worker's call was out is no longer
+    completed with the old text's triples: nothing is written, and its queue
+    row stays open for the new text.
+  - An index on the edge's context (idx_relation_context), installed by either
+    worker when it starts, with CREATE INDEX CONCURRENTLY, so edges are written
+    while it is built. One start builds it at a time, and an invalid index left
+    by a build that was cut off is dropped and built again. Without it the
+    delete is still right, but reads the whole RELATION table.
+  - Edges appended before this change stay until their drawer is next re-mined
+    with changed text. An edge with no context at all is never matched and stays.
+
+  *Tests:* 44 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a database of its own; run by CI's test-postgres job. The reply shapes are in test_kg_extractor.py
+  *Files:* `.github/workflows/ci.yml`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `mempalace/kg_gateway_runner.py`, `mempalace/kg_llm_extractor.py`, `mempalace/kg_triple_worker.py`, `mempalace/mcp_server/schemas.py`, `mempalace/mcp_server/tools_kg.py`, `tests/mcp/test_kg.py`, `tests/test_kg_extractor.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `tests/test_kg_remine_replaces_edges.py`, `tests/test_kg_triple_worker.py`, `website/reference/python-api/kg_gateway_runner.md`, `website/reference/python-api/kg_llm_extractor.md`, `website/reference/python-api/kg_triple_worker.md`
 
 
 ## [2026-12-27]
@@ -378,6 +606,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **search --budget-ms help says the budget is per hybrid request; its test stand-in is stricter** ([`384542c`](https://github.com/techempower-org/mempalace/commit/384542c))
+  The `search --budget-ms` help now says the budget is per hybrid request, not a
+  deadline for the whole command: `--mode auto` spends time on the fast route
+  first and the deeper re-fetch gets its own budget (row ac64d158). The test's
+  stand-in daemon records every request, GETs on any route included, so "exits 2
+  before any request" means any, and closes its socket (row b11b2569). The repo
+  root comes from the test file's own path and cli.__file__ must lie under it, so
+  an installed mempalace can never stand in (row e388a509).
+
+  *Tests:* test_cli_search_budget.py (help text; a stray GET is recorded; socket closed; an installed copy is refused)
+  *Files:* `mempalace/cli/parser.py`, `tests/test_cli_search_budget.py`
 
 
 - **escaped letters in a JSONL PIN word or account label are read; decoded escapes forge no placeholder** ([`683546e`](https://github.com/techempower-org/mempalace/commit/683546e))

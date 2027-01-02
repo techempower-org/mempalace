@@ -7,19 +7,16 @@ miner and is the only change allowed:
 - project files: the text as the miner reads it, stripped at both ends, NUL characters removed (the backends refuse
   NUL; mempalace.convo_miner._chunk_matches_stored names the same rule);
 - conversations: ``mempalace.normalize.normalize(path)`` (the transcript rendered as ``> user`` / reply text), NUL
-  characters removed, and on both sides every paragraph break (a run of line breaks with at least one blank line,
-  with the spaces and tabs around it) read as one blank line (``_paragraph_breaks``). That last one is a stated
-  bound, not the promise: the paragraph chunker (convo_miner._chunk_by_paragraph) splits on blank lines, strips each
-  paragraph and rejoins with one blank line, so a longer run of blank lines, or indentation at a paragraph's start,
-  is not stored as written. ``test_paragraph_breaks_are_kept_exactly`` pins the exact form as a strict xfail, so it
-  turns red (XPASS) the day the chunker keeps them and the bound can go.
+  characters removed. Bound: the exchange chunker trims the spaces at both ends of a ``>`` line; the generated turns
+  have none there, so no test here sees it.
 
 This is a membership check: a drawer that summarizes, reorders, joins non-adjacent text or adds words of its own fails
 unless the result happens to equal another span of the source; it does not prove a drawer came from the place the
 chunker chose. Coverage (the union of the drawers' possible places covers every character but line breaks) is checked
 on the two fixed sources only. The generated mining properties check every drawer that is filed, and allow a mine
 that files none; they check no coverage. Sources are generated at run time (hypothesis), including a fake AWS-shaped
-key so a placeholder is exercised; nothing real is read.
+key so a placeholder is exercised; nothing real is read. A generated source the redactor changes anywhere but that key
+is never mined (_mined): a value it takes only in context is out of the matcher's reach.
 """
 
 from __future__ import annotations
@@ -31,7 +28,6 @@ import string
 from pathlib import Path
 
 import chromadb
-import pytest
 import yaml
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
@@ -55,6 +51,34 @@ _word = st.one_of(
 _line = st.lists(_word, min_size=0, max_size=25).map(" ".join)
 _para = st.lists(_line, min_size=1, max_size=12).map("\n".join)
 _doc = st.lists(_para, min_size=1, max_size=12).map("\n\n".join)
+
+
+def _plain(text: str) -> bool:
+    """The redactor changes nothing in ``text`` but the planted key."""
+    return redact(text) == text.replace(_KEY, redact(_KEY))
+
+
+def _mined(sources, *, one_text: bool = False):
+    """The sources a mining property files: the draws of ``sources`` in which the redactor takes nothing but the planted
+    key. A word that makes the text beside it a secret (a PIN word before a digit run, drawn at random or from the
+    constants hypothesis reads out of the code under test) gives a value redacted only in context, which _verbatim's
+    placeholder cannot stand for: the check would fail on the redactor's documented rule, not on the miner. So the
+    generator never hands such a source to a mining property. ``one_text``: the draw is one source (a transcript's
+    turns), judged joined, since a PIN word in one turn takes a digit run in the next."""
+
+    def plain(draw) -> bool:
+        texts = [t for item in draw for t in (item if isinstance(item, tuple) else (item,))]
+        return _plain("\n".join(texts)) if one_text else all(_plain(t) for t in texts)
+
+    return sources.filter(plain)
+
+
+# A draw that failed on main, cut to the words that fail it: hypothesis also draws the string constants of the code
+# under test, and "(?:PIN(?:" (a piece of a pattern in mempalace/redact.py) fits the word alphabet. The redactor reads
+# "PIN" as a PIN word and takes every digit run near it, inside a word too ("3fVE" -> "[redacted code]fVE"): a value
+# taken only in context, which a placeholder here can never stand for (see _verbatim's bound).
+_PIN_DRAW = f"tx'Nfs 3fVE (?:PIN(?: 日本語 nbGtiCFPalrF z {_KEY} emoji🙂 R(V 7p 日本語"
+_PLAIN_DRAW = f"tx'Nfs fVE (?:PIN nbGtiCFPalrF z {_KEY} emoji🙂 R(V p 日本語 café naïve tab\there"
 
 
 def _pattern(drawer: str) -> tuple[re.Pattern, list[str]]:
@@ -114,15 +138,6 @@ def _uncovered(drawers: list[str], source: str) -> str:
         for a, b in _spans(d, source):
             seen[a:b] = b"\x01" * (b - a)
     return "".join(ch for i, ch in enumerate(source) if not seen[i] and ch != "\n")
-
-
-_BREAK = re.compile(r"[ \t]*\n(?:[ \t]*\n)+[ \t]*")
-
-
-def _paragraph_breaks(text: str) -> str:
-    """Every paragraph break (line breaks with a blank line among them, and the spaces and tabs around them) as one
-    blank line: the conversation miner's stated bound, see the module docstring."""
-    return _BREAK.sub("\n\n", text)
 
 
 def _drawers(palace: Path) -> list[tuple[str, dict]]:
@@ -191,9 +206,12 @@ def _project(root: Path, files: dict) -> None:
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
-@given(st.lists(_doc, min_size=1, max_size=3))
+@given(_mined(st.lists(_doc, min_size=1, max_size=3)))
 def test_project_mine_files_the_source_words(tmp_path_factory, docs):
-    tmp = tmp_path_factory.mktemp("proj")
+    _check_project_mine(tmp_path_factory.mktemp("proj"), docs)
+
+
+def _check_project_mine(tmp: Path, docs: list) -> None:
     files = {f"src/f{i}.md": d for i, d in enumerate(docs)}
     _project(tmp / "project", files)
     mine(str(tmp / "project"), str(tmp / "palace"))
@@ -209,6 +227,25 @@ def test_project_mine_files_the_source_words(tmp_path_factory, docs):
         assert _verbatim(doc, src), (
             f"drawer not verbatim from {Path(meta['source_file']).name}: {doc[:120]!r}"
         )
+
+
+def test_the_pinned_draw_is_taken_in_context():
+    """Precondition of the test below: the pinned draw is one the redactor takes beyond the planted key."""
+    assert "[redacted code]" in redact(_PIN_DRAW)
+    assert "[redacted code]" not in redact(_PLAIN_DRAW)
+    assert not _plain(_PIN_DRAW) and _plain(_PLAIN_DRAW)
+
+
+@settings(
+    max_examples=4,
+    deadline=None,
+    database=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
+@given(_mined(st.sampled_from([[_PIN_DRAW], [_PLAIN_DRAW]])))
+def test_a_draw_the_redactor_takes_in_context_is_never_mined(tmp_path_factory, docs):
+    """The pinned draw, as the generator hands sources to the mining property: it must never get there."""
+    _check_project_mine(tmp_path_factory.mktemp("pin"), docs)
 
 
 def _transcript(path: Path, turns: list[tuple[str, str]]) -> None:
@@ -260,22 +297,20 @@ def test_a_transcript_draw_that_runs_large_is_not_a_failure():
 
 
 @_CONVO_SETTINGS
-@given(_TURNS)
+@given(_mined(_TURNS, one_text=True))
 def test_convo_mine_files_the_transcript_words(tmp_path_factory, turns):
     tmp = tmp_path_factory.mktemp("convo")
     convos = tmp / "convos"
     convos.mkdir()
     path = convos / "session.jsonl"
     _transcript(path, turns)
-    source = _paragraph_breaks(normalize(str(path)).replace("\x00", ""))
+    source = normalize(str(path)).replace("\x00", "")
     mine_convos(str(convos), str(tmp / "palace"), wing="verbatim")
     palace = tmp / "palace"
     if not (palace.exists() and any(palace.iterdir())):
         return
     for doc, _meta in _drawers(palace):
-        assert _verbatim(_paragraph_breaks(doc), source), (
-            f"drawer not verbatim from the transcript: {doc[:120]!r}"
-        )
+        assert _verbatim(doc, source), f"drawer not verbatim from the transcript: {doc[:120]!r}"
 
 
 _FIXED = (
@@ -339,42 +374,22 @@ def test_coverage_sees_an_edge_loss():
     assert _uncovered(["> q1\nalpha", "beta", "> q2\ngamma"], src) == " ", "a lost space at a cut"
 
 
-def test_paragraph_breaks_bound_is_only_whitespace():
-    """The bound's reader changes whitespace at paragraph breaks and nothing else."""
-    assert _paragraph_breaks("a\n\n\n\n  b") == "a\n\nb"
-    assert _paragraph_breaks("a\nb\tc  d") == "a\nb\tc  d", (
-        "single line breaks and inner spaces stay"
-    )
-    assert not _verbatim(_paragraph_breaks("a\n\nc"), _paragraph_breaks("a\n\n\nb\n\nc")), (
-        "a dropped paragraph still fails"
-    )
-
-
-class _ParagraphBreakLost(AssertionError):
-    """Raised only by the final check of the bound test, so its xfail cannot hide a setup failure (CodeRabbit)."""
-
-
-@pytest.mark.xfail(
-    raises=_ParagraphBreakLost,
-    strict=True,
-    reason="stated bound: the paragraph chunker rejoins paragraphs with one blank line",
-)
 def test_paragraph_breaks_are_kept_exactly(tmp_path):
     convos = tmp_path / "convos"
     convos.mkdir()
     path = convos / "session.jsonl"
     # two user turns: fewer than three quoted lines, so the paragraph chunker runs; short paragraphs are merged into
-    # the drawer before them, where the break between them is rewritten
-    reply = "\n\n\n".join(f"p{j}" for j in range(40)) + "\n\n" + "word " * 60
+    # the drawer before them, with the break between them as it stood
+    gaps = ("\n\n", "\n\n\n", "\n \n\n", "\n\n    ", "  \n\n\t", "\n\n\n- ")
+    reply = "".join(f"p{j}{gaps[j % len(gaps)]}" for j in range(40)) + "end\n\n" + "word " * 60
     _transcript(path, [("q", reply), ("q2", "short answer")])
     source = normalize(str(path)).replace("\x00", "")
-    assert "\n\n\n" in source, "precondition: the rendered transcript keeps the longer breaks"
+    assert all(gap in source for gap in gaps), (
+        "precondition: the rendered transcript keeps the breaks"
+    )
     mine_convos(str(convos), str(tmp_path / "palace"), wing="verbatim")
     drawers = _drawers(tmp_path / "palace")
     assert len(drawers) >= 1, "the mine filed drawers"
-    assert all(_verbatim(_paragraph_breaks(d), _paragraph_breaks(source)) for d, _m in drawers), (
-        "every drawer is verbatim apart from paragraph breaks"
-    )
     lost = [d for d, _m in drawers if not _verbatim(d, source)]
-    if lost:
-        raise _ParagraphBreakLost(lost[0][:120])
+    assert not lost, f"a paragraph break was rewritten: {lost[0][:120]!r}"
+    assert _uncovered([d for d, _m in drawers], source).strip(" \t") == ""
