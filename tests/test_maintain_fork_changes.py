@@ -544,3 +544,213 @@ class TestAncestryGateBeforeWrite:
         )
 
         assert (changes, unresolved) == ([(e, "abc1234")], [])
+
+
+class TestARefusalStopsTheRun:
+    """A refusal from the file-add resolver is an answer, not a gap: main() must not hand the entry to the fork_pr
+    fallback, which would write the API's sha without the cross-check or the ancestry gate that refused it.
+
+    The fallback is for entries file-add could not answer at all (no commit added the file); that case still
+    resolves through fork_pr, as documented beside it in main(). Driven end to end against a real temporary
+    repository, with the API stubbed: nothing here touches the network.
+    """
+
+    @staticmethod
+    def _git(repo, *args):
+        import subprocess as sp
+
+        return sp.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def _repo(self, tmp_path, monkeypatch):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        for k, v in (("user.email", "t@example.com"), ("user.name", "t")):
+            self._git(repo, "config", k, v)
+        (repo / "README.md").write_text("x\n")
+        self._git(repo, "add", "README.md")
+        self._git(repo, "commit", "-q", "-m", "chore: init")
+        monkeypatch.chdir(repo)
+        return repo
+
+    def _add_entry(self, repo, **kw):
+        path = fork_changes.write_entry(_entry(**kw), repo / "entries")
+        self._git(repo, "add", str(path.relative_to(repo)))
+        self._git(repo, "commit", "-q", "-m", "feat: the change")
+        return path, self._git(repo, "rev-parse", "--short=7", "HEAD")
+
+    def _main(self, repo, monkeypatch, api_sha):
+        monkeypatch.setattr(mfc, "gh_merge_commit_sha", lambda pr, repo=None: api_sha)
+        return mfc.main(
+            [
+                "--dir",
+                str(repo / "entries"),
+                "--no-repair",
+                "--branch",
+                "HEAD",
+                "--legacy-file",
+                str(repo / "none.txt"),
+            ]
+        )
+
+    def test_a_refusal_to_choose_stops_and_writes_nothing(self, tmp_path, monkeypatch, capsys):
+        repo = self._repo(tmp_path, monkeypatch)
+        path, _adding = self._add_entry(repo, fork_pr=900)
+        # the adding commit is on "main"
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, "b0b0b0b")  # the PR's merge sha disagrees with file-add
+
+        assert rc != 0, "a refusal to choose must not read as success"
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "the fork_pr fallback wrote its sha"
+        )
+        assert "refusing to choose" in capsys.readouterr().err
+
+    def test_a_sha_refused_as_off_main_is_not_written_through_fork_pr(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = self._repo(tmp_path, monkeypatch)
+        # "main" stops before the entry's commit
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        path, adding = self._add_entry(repo, fork_pr=901)
+
+        # the PR's merge sha AGREES with file-add, so the cross-check passes and the ancestry gate is what refuses;
+        # handed to the fallback, the branch commit itself would be written
+        rc = self._main(repo, monkeypatch, adding)
+
+        assert rc != 0
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "the fork_pr fallback wrote its sha"
+        )
+        assert "refusing to write it" in capsys.readouterr().err
+
+    def _merge(self, repo, branch, subject):
+        """A commit on main, then ``branch`` merged with a merge commit (two parents); returns the merge's short sha."""
+        self._git(repo, "checkout", "-q", "main")
+        (repo / f"{branch}.txt").write_text("main moved on\n")
+        self._git(repo, "add", f"{branch}.txt")
+        self._git(repo, "commit", "-q", "-m", f"chore: main before {branch}")
+        self._git(repo, "merge", "-q", "--no-ff", branch, "-m", subject)
+        return self._git(repo, "rev-parse", "--short=7", "HEAD")
+
+    def test_a_merge_commit_that_holds_the_adding_commit_is_written(self, tmp_path, monkeypatch):
+        # the shape of a PR merged with a merge commit: file-add finds the branch commit (on main through the
+        # merge's second parent), the API gives the merge commit. Both are on main; the merge commit is written.
+        repo = self._repo(tmp_path, monkeypatch)
+        self._git(repo, "branch", "-M", "main")
+        self._git(repo, "checkout", "-q", "-b", "feature")
+        path, adding = self._add_entry(repo, fork_pr=904)
+        merge = self._merge(repo, "feature", "perf: the change (#904)")
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        assert merge != adding
+
+        rc = self._main(repo, monkeypatch, merge)
+
+        assert rc == 0
+        assert yaml.safe_load(path.read_text())["commit"] == merge
+
+    def test_a_merge_commit_not_on_main_is_refused(self, tmp_path, monkeypatch, capsys):
+        # the merge-commit shape, but "main" stops before the merge: the merge commit is not on main
+        repo = self._repo(tmp_path, monkeypatch)
+        self._git(repo, "branch", "-M", "main")
+        self._git(repo, "checkout", "-q", "-b", "feature")
+        path, _adding = self._add_entry(repo, fork_pr=910)
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        merge = self._merge(repo, "feature", "perf: the change (#910)")
+
+        rc = self._main(repo, monkeypatch, merge)
+
+        assert rc != 0
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "a merge commit off main was written"
+        )
+        assert "refusing to choose" in capsys.readouterr().err
+
+    def test_another_prs_merge_commit_is_a_real_disagreement(self, tmp_path, monkeypatch, capsys):
+        # the API's sha is a merge commit on main, but not one that holds the commit that added the entry
+        repo = self._repo(tmp_path, monkeypatch)
+        self._git(repo, "branch", "-M", "main")
+        self._git(repo, "checkout", "-q", "-b", "other")
+        (repo / "other-change.txt").write_text("y\n")
+        self._git(repo, "add", "other-change.txt")
+        self._git(repo, "commit", "-q", "-m", "feat: another change")
+        other_merge = self._merge(repo, "other", "feat: another change (#905)")
+        self._git(repo, "checkout", "-q", "-b", "feature")
+        path, _adding = self._add_entry(repo, fork_pr=906)
+        self._merge(repo, "feature", "feat: the change (#906)")
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, other_merge)
+
+        assert rc != 0
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "another PR's merge sha was written"
+        )
+        assert "refusing to choose" in capsys.readouterr().err
+
+    def test_a_later_prs_merge_commit_is_a_real_disagreement(self, tmp_path, monkeypatch, capsys):
+        # a wrong fork_pr naming a LATER PR merged with a merge commit: that merge holds every earlier commit on
+        # main, the adding one too, but it did not bring it in (its first parent already had it)
+        repo = self._repo(tmp_path, monkeypatch)
+        self._git(repo, "branch", "-M", "main")
+        self._git(repo, "checkout", "-q", "-b", "feature")
+        path, _adding = self._add_entry(repo, fork_pr=908)
+        self._merge(repo, "feature", "feat: the change (#908)")
+        self._git(repo, "checkout", "-q", "-b", "later")
+        (repo / "later-change.txt").write_text("w\n")
+        self._git(repo, "add", "later-change.txt")
+        self._git(repo, "commit", "-q", "-m", "feat: a later change")
+        later_merge = self._merge(repo, "later", "feat: a later change (#909)")
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, later_merge)
+
+        assert rc != 0
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "a later PR's merge sha was written"
+        )
+        assert "refusing to choose" in capsys.readouterr().err
+
+    def test_a_later_single_parent_commit_is_a_real_disagreement(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # the API's sha holds the adding commit and is on main, but it is no merge commit: nothing says it is
+        # this PR's merge, so the two answers disagree
+        repo = self._repo(tmp_path, monkeypatch)
+        path, _adding = self._add_entry(repo, fork_pr=907)
+        (repo / "later.txt").write_text("z\n")
+        self._git(repo, "add", "later.txt")
+        self._git(repo, "commit", "-q", "-m", "chore: a later commit")
+        later = self._git(repo, "rev-parse", "--short=7", "HEAD")
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, later)
+
+        assert rc != 0
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "a later commit's sha was written"
+        )
+        assert "refusing to choose" in capsys.readouterr().err
+
+    def test_one_agreeing_candidate_resolves(self, tmp_path, monkeypatch):
+        repo = self._repo(tmp_path, monkeypatch)
+        path, adding = self._add_entry(repo, fork_pr=902)
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, adding)
+
+        assert rc == 0
+        assert yaml.safe_load(path.read_text())["commit"] == adding
+
+    def test_no_file_add_answer_still_falls_back_to_fork_pr(self, tmp_path, monkeypatch):
+        repo = self._repo(tmp_path, monkeypatch)
+        # never committed: no commit added the file, so file-add has no answer
+        path = fork_changes.write_entry(_entry(fork_pr=903), repo / "entries")
+
+        rc = self._main(repo, monkeypatch, "fedcba9")
+
+        assert rc == 0
+        assert yaml.safe_load(path.read_text())["commit"] == "fedcba9"
