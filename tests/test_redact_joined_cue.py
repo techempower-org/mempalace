@@ -348,6 +348,15 @@ def test_a_placeholder_does_not_name_a_secret(other, gap, name):
         assert redact(once) == once
 
 
+@pytest.mark.parametrize("name", ["config={}\\n", "x={}\\n", "https://h/p?x={}\\n"])
+@pytest.mark.parametrize("secret", ["PGPASSWORD is set", "clientsecret=3"])
+def test_a_written_line_break_after_a_whole_value_is_no_mark_beside_a_secret(secret, name):
+    """The backslash counts as a file's mark, but not right after the "=" of a key that names no file."""
+    for text in (f"{secret}\n{name}", f"{name}\n{secret}"):
+        assert PW not in redact(text.format(PW))
+    assert PW in redact(name.format(PW))
+
+
 @pytest.mark.parametrize("text", ["[redacted token]", "[redacted token sha256:", "redacted token"])
 def test_what_only_looks_like_a_placeholder_still_names_one(text):
     assert PW not in redact(f"{text} --config={PW}.pdf")
