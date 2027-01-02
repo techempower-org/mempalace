@@ -643,6 +643,8 @@ class PostgresHallwayStore:
         Returns ``{"inserted", "updated", "deleted", "unchanged"}`` counts: what this call wrote,
         and the pairs it found equal. An unchanged row is not locked, so an ``upsert`` or
         ``delete`` that does not take the wing's lock can still change it before the commit.
+        ``deleted`` counts the pairs the read found gone; one that another wing took before the
+        DELETE stays in that wing and is still counted.
         """
         new_rows: dict = {}
         for record in records:
@@ -739,7 +741,11 @@ class PostgresHallwayStore:
         upserts = changed if plain else changed + fresh
         with conn.cursor() as cur:
             for chunk in _chunks(gone, step):
-                cur.execute(f"DELETE FROM {HALLWAY_TABLE} WHERE id = ANY(%s)", [chunk])
+                # Still in this wing: upsert_many and the migration take no wing lock and move a
+                # row's wing on conflict, so an id read as gone here may be another wing's by now.
+                cur.execute(
+                    f"DELETE FROM {HALLWAY_TABLE} WHERE id = ANY(%s) AND wing = %s", [chunk, wing]
+                )
             if plain:
                 for chunk in _chunks(fresh, step):
                     cur.execute(self._values(chunk), self._chunk_params(chunk))

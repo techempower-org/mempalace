@@ -254,6 +254,8 @@ transaction. Either way the result is what one upsert per pair left.
 Returns ``&#123;"inserted", "updated", "deleted", "unchanged"}`` counts: what this call wrote,
 and the pairs it found equal. An unchanged row is not locked, so an ``upsert`` or
 ``delete`` that does not take the wing's lock can still change it before the commit.
+``deleted`` counts the pairs the read found gone; one that another wing took before the
+DELETE stays in that wing and is still counted.
 
 #### `delete`
 

@@ -375,3 +375,47 @@ def test_a_mine_recompute_writes_its_wing_a_batch_at_a_time(pg_db, tmp_path, mon
         assert again == stamped
     finally:
         raw.close()
+
+
+def test_a_gone_row_another_wing_took_before_the_delete_stays_in_that_wing(counted, pg_db):
+    """The recompute's DELETE of the ids it read as gone keeps to its own wing, on a real server.
+
+    Between the recompute's read and its DELETE, a second connection commits an ``upsert_many`` that
+    moves one of those ids to another wing (no wing lock is taken there, and its upsert moves the wing
+    on conflict). Under READ COMMITTED the DELETE sees that committed row; an id-only DELETE removes it.
+    """
+    store, kept = counted
+    store.replace_wing("w", [_record("w", i) for i in range(3)])
+    moved = _record("w", 1)["id"]
+    other = hs.PostgresHallwayStore(pg_db)  # its own connection, committed on return
+    fired = []
+    real_cursor = kept.cursor
+
+    class _MoveBeforeDelete:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def execute(self, sql, params=None):
+            if str(sql).lstrip().startswith("DELETE") and not fired:
+                fired.append(other.upsert_many([_record("v", 1, id=moved)]))
+            return self._cur.execute(sql, params)
+
+        def __enter__(self):
+            self._cur.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._cur.__exit__(*exc)
+
+        def __iter__(self):
+            return iter(self._cur)
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+    object.__setattr__(kept, "cursor", lambda *a, **k: _MoveBeforeDelete(real_cursor(*a, **k)))
+    store.replace_wing("w", [_record("w", 0)])
+
+    assert fired == [1], "the move committed before the DELETE ran"
+    assert set(_rows(store, "v")) == {moved}, "the row the other wing took stays there"
+    assert set(_rows(store, "w")) == {_record("w", 0)["id"]}, "the rest of the gone rows went"
