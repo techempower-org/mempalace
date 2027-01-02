@@ -8,6 +8,9 @@
 #
 #   scripts/render-drift-pr.sh [--dry-run]
 #
+# --dry-run pushes nothing, opens no pull request and writes no CHECK line. It still fetches, renders and (in pr mode)
+# checks and commits, in its own clone.
+#
 # RENDER_DRIFT_MODE:
 #   report  (default) Render, and write one line to ~/.local/state/checks/mempalace-render-drift.line:
 #               CHECK mempalace-render-drift <ok|warn|fail> · <fact> · <next>
@@ -26,7 +29,8 @@
 # All branches are fetched: the docs name commits that only other branches hold.
 #
 # In pr mode it pushes only what the strict scripts/check-docs.sh passes, only the rendered files, and only with a
-# lease on the branch head it saw. It pushes nothing when the open branch already has the same content, so a main that
+# lease on the branch head it saw, which must be a commit it noted before it pushed it ($CLONE.pushed): a title
+# proves nothing. It pushes nothing when the open branch already has the same content, so a main that
 # moved for other reasons does not void a review. It never merges and never writes main.
 #
 # Exit: 0 it ran (the line says what it found; in pr mode the pull request is open and current); 1 something is wrong,
@@ -40,7 +44,8 @@ set -euo pipefail
 umask 077
 
 BRANCH=docs/generated-refresh
-RENDERED=(docs/fork-changes FORK_CHANGELOG.md README.md website/public/llms-full.txt website/reference/python-api)
+RENDERED=(docs/fork-changes FORK_CHANGELOG.md README.md website/public/llms-full.txt website/reference/python-api
+    website/.vitepress/api-sidebar.json)
 REPO=${RENDER_DRIFT_REPO:-techempower-org/mempalace}
 REMOTE=${RENDER_DRIFT_REMOTE:-https://github.com/$REPO.git}
 CLONE=${RENDER_DRIFT_CLONE:-$HOME/.cache/mempalace-render-drift/repo}
@@ -84,10 +89,15 @@ finish() {
     exit 0
 }
 trap finish EXIT
+# without these bash leaves with the status of the last command, which may be 0
+trap 'why="it was stopped"; exit 1' HUP INT TERM
 
-# ── no ambient login, and no trace that prints one ───────────────────────
-unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND
-unset GIT_CURL_VERBOSE ${!GIT_TRACE@} ${!GIT_CONFIG_@}
+# ── no ambient login, no trace that prints one, no other repository ──────
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SSH_ASKPASS
+# GIT_DIR and its like would have the hard reset below done in someone's checkout
+for name in ${!GIT_@}; do
+    case $name in GIT_AUTHOR_* | GIT_COMMITTER_*) ;; *) unset "$name" ;; esac
+done
 export GIT_TERMINAL_PROMPT=0
 helper() { python3 -I "$RENDER_DRIFT_HELPER" "$@"; }
 if [ "$MODE" = pr ]; then
@@ -196,21 +206,18 @@ fi
 # ── what would be sent ───────────────────────────────────────────────────
 title="docs(generated): resolve fork-change shas and re-render"
 cat > "$run/body" <<EOF
-First rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table, \`website/public/llms-full.txt\` and the API reference pages rendered again.
+First rendered from main $main by \`scripts/render-drift-pr.sh\`: the entries' \`commit: HEAD\` resolved to the merged commits, then \`FORK_CHANGELOG.md\`, the README table, \`website/public/llms-full.txt\` and the API reference pages with their sidebar rendered again.
 
 Only generated files change. \`scripts/check-docs.sh\` passed on this commit with \`STRICT_RESOLVED=1\`. While this pull request is open, the script updates it when main drifts further; the parent of its commit is the main it was rendered from.
 EOF
 
 # ── push, unless the branch already has this content ─────────────────────
+if [ -n "$old" ] && ! grep -qxF -- "$old" "$CLONE.pushed" 2> /dev/null; then
+    die "$BRANCH holds a commit this script did not make; leaving it alone" "$old"
+fi
 if [ -n "$old" ] && git diff --cached --quiet "$old" -- "${RENDERED[@]}"; then
     say "the branch $BRANCH already has this render"
 else
-    if [ -n "$old" ]; then
-        case $(git log -1 --format=%s "$old") in
-            "docs(generated): "*) ;;
-            *) die "$BRANCH holds a commit this script did not make; not overwriting it" "$old" ;;
-        esac
-    fi
     why="the render could not be committed"
     git -c user.useConfigOnly=true commit --quiet -m "$title"
     new=$(git rev-parse HEAD)
@@ -222,6 +229,8 @@ else
         say "would push $new to $BRANCH (now ${old:-absent})"
     else
         why="the push failed"
+        # before the push: a run that is cut right after it must know its own commit again
+        printf '%s\n' "$new" >> "$CLONE.pushed"
         # shellcheck disable=SC2016  # git's own shell expands it, in the environment set here
         remote_git -c 'credential.helper=!python3 -I "$RENDER_DRIFT_HELPER" gh auth git-credential' push --quiet \
             --force-with-lease="refs/heads/$BRANCH:$old" "$REMOTE" "$new:refs/heads/$BRANCH"

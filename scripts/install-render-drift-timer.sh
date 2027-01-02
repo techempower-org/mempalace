@@ -51,6 +51,9 @@ fi
 for tool in git flock systemctl python3; do
     command -v "$tool" > /dev/null || refuse "missing: $tool"
 done
+# as the unit will: on its PATH, and without what is installed in the account's home
+env HOME=/nonexistent PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" python3 -c 'import yaml' 2> /dev/null \
+    || refuse "the unit's python3 has no yaml"
 python3 -I "$root/scripts/render_drift_gh.py" where "${RENDER_DRIFT_TOKEN_FILE:-$HOME/.config/mempalace-render/gh-token}" \
     || refuse "the token's place"
 

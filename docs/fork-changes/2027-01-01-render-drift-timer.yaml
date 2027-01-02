@@ -16,7 +16,9 @@ body: |
   `docs(generated)` pull request, or updates the open one; without that file
   it refuses, and it never uses the account's own `gh` login. It never
   merges. `scripts/install-render-drift-timer.sh` installs the reporting
-  timer; `--dry-run` on either script changes nothing.
+  timer, and its `--dry-run` writes nothing. The render script's `--dry-run`
+  works in its own clone, but pushes nothing, opens no pull request and
+  writes no CHECK line.
 tests: tests/test_render_drift_pr.py
 files:
 - scripts/render-drift-pr.sh
