@@ -126,15 +126,23 @@ mains() { env -u RENDER_DRIFT_TOKEN_FILE HOME="$run/home" XDG_CONFIG_HOME="$run/
 
 # ── the clone, at the real main ──────────────────────────────────────────
 if [ ! -e "$CLONE" ]; then
-    git init -q "$CLONE"
-    touch "$CLONE/.git/render-drift-clone"
+    # marked before it has its name: a run killed in between leaves nothing that reads as someone else's checkout
+    rm -rf "${CLONE:?}.new"
+    git init -q "$CLONE.new"
+    touch "$CLONE.new/.git/render-drift-clone"
+    mv -T "$CLONE.new" "$CLONE"
 fi
 [ -f "$CLONE/.git/render-drift-clone" ] || die "the clone is not one this script made; it would be reset hard" "$CLONE"
 cd "$CLONE"
+why="the locks of a killed run could not be removed"
+# a git that was killed leaves them, and the next one stops at them. None is in use: this run holds the clone's lock,
+# and a git an earlier run started would hold it still.
+find .git -name '*.lock' -type f -delete
 why="main could not be fetched"
 remote_git fetch --quiet --prune --no-tags "$REMOTE" '+refs/heads/*:refs/remotes/origin/*'
 main=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
 old=$(git rev-parse --quiet --verify "refs/remotes/origin/$BRANCH^{commit}" || true)
+why="main could not be checked out"
 git checkout --quiet --force --detach "$main"
 git clean -ffdq
 
