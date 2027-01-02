@@ -1642,3 +1642,32 @@ def test_collections_aliased_onto_one_table_set_it_up_once(monkeypatch):
         finally:
             backend.close()
             conn.execute(f'DROP TABLE IF EXISTS "{table}"')
+
+
+def test_delete_where_keys_absent_spares_a_judged_row_in_one_delete():
+    """The keys are tested in the DELETE itself: a row holding one stays, the others go."""
+    backend = get_backend("postgres")
+    col = backend.get_collection(
+        palace=_palace_ref("smoke_test_palace"),
+        collection_name="smoke_test_keys_absent",
+        create=True,
+        options={"dsn": POSTGRES_DSN},
+    )
+    ids = ["ka_plain", "ka_judged", "ka_judges"]
+    try:
+        col.delete(ids=ids)
+    except Exception:
+        pass
+    col.add(
+        ids=ids,
+        documents=["plain", "judged", "judges"],
+        embeddings=[[0.1] * 384] * 3,
+        metadatas=[
+            {"wing": "test"},
+            {"wing": "test", "judged_at": "t"},
+            {"wing": "test", "judges": "j"},
+        ],
+    )
+    col.delete_where_keys_absent(ids + ["ka_gone"], ("judged_class", "judged_at", "judges"))
+    assert sorted(col.get(ids=ids, include=[])["ids"]) == ["ka_judged", "ka_judges"]
+    col.delete(ids=ids)
