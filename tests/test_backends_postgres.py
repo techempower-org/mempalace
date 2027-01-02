@@ -1671,3 +1671,88 @@ def test_delete_where_keys_absent_spares_a_judged_row_in_one_delete():
     col.delete_where_keys_absent(ids + ["ka_gone"], ("judged_class", "judged_at", "judges"))
     assert sorted(col.get(ids=ids, include=[])["ids"]) == ["ka_judged", "ka_judges"]
     col.delete(ids=ids)
+
+
+def _race_a_verdict_against(delete, col, rid, keys):
+    """A second session writes a verdict on ``rid`` and holds it uncommitted; ``delete([rid], keys)`` runs in a thread
+    until the server shows it waiting on that row's lock; then the verdict commits. Returns (waited, still_there)."""
+    import threading
+    import time
+
+    import psycopg
+
+    col.add(ids=[rid], documents=["x"], embeddings=[[0.1] * 384], metadatas=[{"wing": "test"}])
+    errors = []
+
+    def run():
+        try:
+            delete([rid], keys)
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assert below
+            errors.append(repr(exc))
+
+    watch = psycopg.connect(
+        POSTGRES_DSN, autocommit=True
+    )  # its own view of pg_stat_activity, outside any txn
+    with watch, psycopg.connect(POSTGRES_DSN) as triage:
+        triage.execute(
+            col._sql.SQL("UPDATE {} SET metadata = metadata || %s::jsonb WHERE id = %s").format(
+                col._table_id
+            ),
+            ['{"judged_at": "2026-11-16T03:32:00Z"}', rid],
+        )
+        triage_pid = triage.info.backend_pid
+        worker = threading.Thread(target=run)
+        worker.start()
+        waited = False
+        for _ in range(100):  # up to 10 s for the DELETE to queue behind the verdict's row lock
+            row = watch.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid <> %s "
+                "AND %s = ANY(pg_blocking_pids(pid))",
+                [triage_pid, triage_pid],
+            ).fetchone()
+            if row[0]:
+                waited = True
+                break
+            time.sleep(0.1)
+        triage.commit()
+        worker.join(15)
+    assert not worker.is_alive() and not errors, errors
+    still_there = rid in (col.get(ids=[rid], include=[])["ids"] or [])
+    col.delete(ids=[rid])
+    return waited, still_there
+
+
+def test_a_verdict_committed_while_the_delete_waits_on_its_row_is_kept():
+    """The race the conditional delete is for, on a real server.
+
+    Triage writes a verdict and has not committed; the cleanup's DELETE reaches the row and waits on its lock; the
+    verdict commits. Under READ COMMITTED the DELETE re-checks its condition against the committed row, so the keys
+    test in the DELETE sees the verdict and keeps the row. The control is the base read-then-delete form on the same
+    collection: its read saw no verdict, its DELETE is by id alone, and the verdict goes with the row.
+    """
+    backend = get_backend("postgres")
+    col = backend.get_collection(
+        palace=_palace_ref("smoke_test_palace"),
+        collection_name="smoke_test_keys_race",
+        create=True,
+        options={"dsn": POSTGRES_DSN},
+    )
+    keys = ("judged_class", "judged_at", "judges")
+    try:
+        col.delete(ids=["race_control", "race_conditional"])
+    except Exception:
+        pass
+
+    waited, kept = _race_a_verdict_against(
+        lambda i, k: BaseCollection.delete_where_keys_absent(col, i, k), col, "race_control", keys
+    )
+    assert waited, "control: the read-then-delete DELETE never waited on the verdict's row lock"
+    assert not kept, (
+        "control: the read-then-delete form is expected to lose the verdict (the race is real)"
+    )
+
+    waited, kept = _race_a_verdict_against(
+        col.delete_where_keys_absent, col, "race_conditional", keys
+    )
+    assert waited, "the conditional DELETE never waited on the verdict's row lock"
+    assert kept, "a verdict committed while the DELETE waited was deleted with its drawer"
