@@ -78,3 +78,18 @@ def test_no_ids_sends_nothing(monkeypatch):
     cur = _Cur(returned=[])
     _collection(monkeypatch, cur).delete_where_keys_absent([], ("judged_at",))
     assert cur.sent == []
+
+
+def test_the_embedding_wrapper_hands_it_to_the_inner_collection():
+    # without the forward, BaseCollection's read-then-delete default would run on the wrapper instead, and a
+    # postgres collection behind it would lose the one-statement delete
+    from mempalace.backends import embedding_wrapper as ew
+
+    calls = []
+
+    class _Inner:
+        def delete_where_keys_absent(self, ids, keys):
+            calls.append((ids, keys))
+
+    ew.EmbeddingCollection(_Inner()).delete_where_keys_absent(["a"], ("judged_at",))
+    assert calls == [(["a"], ("judged_at",))]
