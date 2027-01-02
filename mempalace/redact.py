@@ -818,6 +818,7 @@ _KEY_AND_EQ = re.compile(
     r"(?P<eq>=|%(?:25)*3[Dd])?"
 )
 _KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|\\+(?:u00|x)([0-9A-Fa-f]{2})")
+_KEY_LAYERS = 8
 _BLANK = re.compile(r"\s|\Z")
 # an opening quote, as it is, escaped in JSON, or with a prefix (b"...", $'...')
 _QUOTE_OPEN = re.compile(r"""(?:\$|[bBfFrRuU]{1,2})?(?P<esc>\\*)(?P<quote>\"{3}|'{3}|["'`])""")
@@ -825,6 +826,17 @@ _VALUE_KEY_SECRET = re.compile(
     r"(?i:pass|pwd|secret|token|key|cred|auth|login|psk|ssid|cookie|session|bearer|jwt|access|unlock|signature"
     r"|(?:pw|otp|sid|sig|code|(?<![a-z])pin)(?![a-z]))"
 )
+
+
+def _is_secret_key(key: str) -> bool:
+    """Whether a key names a secret once it is decoded, layer by layer ("%2570ass", "%25%37%30ass"). One that is still
+    encoded after ``_KEY_LAYERS`` cannot be read, and counts as a secret's."""
+    for _ in range(_KEY_LAYERS):
+        plain = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), key)
+        if plain == key:
+            return _VALUE_KEY_SECRET.search(key) is not None
+        key = plain
+    return True
 
 
 def _quoted_end(text: str, at: int) -> int:
@@ -847,6 +859,9 @@ class _SecretValues:
     without one. :meth:`holds` is narrower: how far the value of each "key=" reaches, to the next blank
     ("PGPASSWORD=src/<run>", "...=x&b=<run>"), or, when it opens with a quote, to that quote's end if that is further.
 
+    A placeholder that an earlier call wrote names no secret ("[redacted token ...]"): it is read as blanks, or a second
+    call would take a file name that the first one kept.
+
     One pass over the whole text. A look back from each run would need a limit, and a longer key or value would then
     pass as an ordinary one."""
 
@@ -856,12 +871,12 @@ class _SecretValues:
         # for each start, the furthest end of any value that starts there or earlier
         self._reach: List[int] = []
         blank = furthest = -1
+        text = _PLACEHOLDER_RX.sub(lambda m: " " * len(m.group(0)), text)
         for m in _KEY_AND_EQ.finditer(text):
             assigned = m.group("eq") is not None
             if self.named and not assigned:
                 continue
-            key = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), m.group("key"))
-            if not _VALUE_KEY_SECRET.search(key):
+            if not _is_secret_key(m.group("key")):
                 continue
             at = m.end()
             self.named = True

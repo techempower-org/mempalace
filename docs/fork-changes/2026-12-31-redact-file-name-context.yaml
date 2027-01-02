@@ -20,7 +20,7 @@ body: |
     is now taken, whatever follows it.
   - Key detection ignores a quote, an encoded character or another pair before
     the value. The key is read whole, whatever its length, and decoded when it
-    or its equals sign is encoded.
+    or its equals sign is encoded, in several layers too.
   - The value of a secret's key is followed to its end, however long, also in
     quotes and with blanks in it.
   - Whether a name may stay is judged on the text as it came in, before any
@@ -30,6 +30,8 @@ body: |
     guessed, so `PGPASSWORD=x run --config=Name.pdf` is taken, as before.
     With `Name.pdf`, `config=Name.pdf` or `out=Name` there it keeps the name,
     also as before.
+  - A placeholder that an earlier call wrote names no secret, so a second call
+    changes nothing.
   - A version glued to a value (`.v2`, `.v1.2`) is no longer read as a file
     extension. `Name.v2.pdf` still is a file name.
   - With random text instead of a name before the `=`, or a second `=` in the
