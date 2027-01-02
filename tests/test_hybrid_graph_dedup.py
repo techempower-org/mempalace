@@ -163,3 +163,101 @@ class TestRrfIdentity:
         # The drawer key needs a chunk index, as on the union arm.
         r = {"drawer_id": "d1", "id": "the-id", "source_file": "f.md"}
         assert searcher._candidate_identity(r) == "the-id"
+
+
+def _sourceless_vector_hit(stored_id, text, chunk_index=0, parent=None):
+    """Shaped like a vector-arm hit on a drawer filed with no source:
+    ``tools_write`` stores ``source_file or ""``, so the path is empty and the
+    display name is ``"?"``. ``_stored_drawer_id`` is the stored row's id."""
+    return {
+        "drawer_id": parent or stored_id,
+        "text": text,
+        "wing": "w",
+        "room": "r",
+        "source_file": "?",
+        "source_path": "",
+        "distance": 0.2,
+        "effective_distance": 0.2,
+        "closet_boost": 0.0,
+        "matched_via": "drawer",
+        "_source_file_full": "",
+        "_chunk_index": chunk_index,
+        "_stored_drawer_id": stored_id,
+    }
+
+
+class TestSourcelessDrawers:
+    """Flow 1799b336 (Oracle comment 8085634741 on PR 769, findings 2-4)."""
+
+    def test_rrf_keeps_distinct_sourceless_drawers(self):
+        # Finding 2: every sourceless drawer used to key on the "?" display
+        # name, so three distinct drawers fused into one.
+        cands = [
+            _sourceless_vector_hit("d1", "alpha"),
+            _sourceless_vector_hit("d2", "alpha"),
+            _sourceless_vector_hit("d3", "alpha"),
+        ]
+        ranked = searcher._rrf_rank(cands, "alpha")
+        assert sorted(r["drawer_id"] for r in ranked) == ["d1", "d2", "d3"]
+
+    def test_rrf_keeps_chunks_of_one_sourceless_drawer(self):
+        # The stored row id names the chunk; the parent id alone would fuse
+        # a sourceless chunked drawer's chunks.
+        cands = [
+            _sourceless_vector_hit("P_c0", "alpha", 0, parent="P"),
+            _sourceless_vector_hit("P_c1", "alpha", 1, parent="P"),
+        ]
+        ranked = searcher._rrf_rank(cands, "alpha")
+        assert sorted(r["_chunk_index"] for r in ranked) == [0, 1]
+
+    def test_graph_arm_does_not_re_add_a_sourceless_vector_hit(self, monkeypatch):
+        # Finding 3: seen_ids read only ``id``, which vector hits lack, so
+        # the graph row for a drawer the vector arm surfaced came back twice.
+        _graph(monkeypatch, [("d1", "w", "r", "alpha", {"source_file": "", "chunk_index": 0})])
+        hits = [_sourceless_vector_hit("d1", "alpha")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["alpha"]
+
+    def test_graph_arm_does_not_re_add_a_sourceless_chunk(self, monkeypatch):
+        meta = {"source_file": "", "chunk_index": 1, "parent_drawer_id": "P"}
+        _graph(monkeypatch, [("P_c1", "w", "r", "chunk one", meta)])
+        hits = [_sourceless_vector_hit("P_c1", "chunk one", 1, parent="P")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["chunk one"]
+
+    def test_graph_arm_adds_a_different_sourceless_drawer(self, monkeypatch):
+        # Control: the seen check blocks only the same stored row.
+        _graph(monkeypatch, [("d2", "w", "r", "beta", {"source_file": "", "chunk_index": 0})])
+        hits = [_sourceless_vector_hit("d1", "alpha")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["alpha", "beta"]
+
+    def test_graph_arm_keeps_two_legacy_rows_on_two_paths(self, monkeypatch):
+        # Finding 4 pins the ``or (full_source, chunk_index)`` fallback: a
+        # row without a chunk index has no drawer key, and without the
+        # fallback its key is None, which the first such row puts in ``seen``
+        # and so blocks every later one.
+        _graph(
+            monkeypatch,
+            [
+                ("old_1", "w", "r", "legacy one", {"source_file": "/old/a.md"}),
+                ("old_2", "w", "r", "legacy two", {"source_file": "/old/b.md"}),
+            ],
+        )
+        hits = [_vector_hit("drawer_A", "alpha one", LIVE, 0)]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["alpha one", "legacy one", "legacy two"]
+
+    def test_graph_arm_adds_two_different_sourceless_drawers(self, monkeypatch):
+        # Two sourceless graph rows at chunk 0 shared the fallback key
+        # ("", 0), so the second was dropped as a repeat of the first.
+        _graph(
+            monkeypatch,
+            [
+                ("d2", "w", "r", "beta", {"source_file": "", "chunk_index": 0}),
+                ("d3", "w", "r", "gamma", {"source_file": "", "chunk_index": 0}),
+            ],
+        )
+        hits = [_sourceless_vector_hit("d1", "alpha")]
+        searcher._merge_hybrid_candidates(hits, None, "Entity", None, None, 5)
+        assert [h["text"] for h in hits] == ["alpha", "beta", "gamma"]
