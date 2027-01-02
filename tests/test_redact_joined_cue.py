@@ -362,6 +362,8 @@ def test_a_secret_beside_a_placeholder_still_counts(other):
         "--config%3D{}.pdf",
         "--con%66ig={}.pdf",
         "--con\\u0066ig={}.pdf",
+        # more "25"s than the layers a key is read through: they are read at once
+        "run --con%" + "25" * 13 + "%36%36ig={}.pdf",
         "--100%={}.pdf",
         "open%3Fdoc%3Dsrc%2F{}.pdf",
         "see a%20b/{}.pdf",
