@@ -2,7 +2,7 @@ seq: 279
 id: redact-hash-pass-after-later-rules
 date: '2027-01-01'
 bucket: Fixed
-commit: HEAD
+commit: 7c1073f
 area: Security
 summary: A listed value that a later rule cuts free of its token is redacted in the same call
 body: |

@@ -18,6 +18,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ---
 
 
+## [2027-01-01]
+
+
+### Fixed
+
+
+- **A listed value that a later rule cuts free of its token is redacted in the same call** ([`7c1073f`](https://github.com/techempower-org/mempalace/commit/7c1073f))
+  The vault-hash pass looks up whole tokens, and it ran once, before the
+  one-time-code and PIN rules. Both of those take a digit run even when
+  letters follow it with no separator, so "code 482113<value>" was one
+  token to the hash pass (a value under ten characters has no prefix
+  entry to find it inside one), and "[redacted code]<value>" after the
+  code rule: the listed value then stood alone and was stored raw. A
+  second `redact()` took it, so the stored text was not a fixed point of
+  the rules it was written under. `_redact_with` now runs the hash pass
+  again in its settling rounds whenever a later rule changed the text
+  since the hash pass last read it, its own hits included: it blanks
+  placeholders before it reads a cue, so once a strong listed value is a
+  placeholder, a cue before it reaches a context-only value after it,
+  which only a second call took. It runs until it finds nothing new;
+  text with no hit and no later change costs nothing more.
+  `skip_vault_hash` still skips it.
+
+  Tests: `tests/test_redact_vault_hash_fixed_point.py` (five code and PIN
+  shapes at two lengths: the value is redacted, the result is a fixed
+  point, a backend write's documents hold no value; a context-only entry
+  under a credential-named metadata key is still taken on the second run,
+  and left in prose with no cue; a `skip_vault_hash` control and an
+  unlisted control) and a case in
+  `tests/test_mine_redaction_postgres.py`: the convos mine as the
+  daemon's child runs it stores the value in no table.
+  `tests/test_redact_fixed_point_fuzz.py` feeds 8000 seeded synthetic
+  inputs (listed values, cues, code and PIN words, digit and hex runs,
+  separators) and asserts a second `redact()` changes none (79 changed
+  before the first part of this fix, 0 after it; about 10 s).
+
+
 ## [2026-12-31]
 
 
@@ -54,7 +91,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   job.
 
 
+- **mempalace mined --limit 0 lists every source on the daemon route, in pages** ([`f9052b0`](https://github.com/techempower-org/mempalace/commit/f9052b0))
+  `mempalace mined --limit 0` is documented as "show all", but on the
+  daemon route the CLI refused it, because the daemon refused 0 and one
+  unpaged aggregation over a large palace passes its 10 s statement timeout
+  (#620). palace-daemon#506 made `limit: 0` mean all and added keyset pages
+  (`page_size`, `after`). The CLI now sends `limit: 0` with
+  `page_size` 2000 and follows each page's `next_after` until it is None,
+  then prints the merged listing (`--json`: the one-call shape, totals over
+  every page, and `pages`), ordered as the local `--limit 0` orders it:
+  wings by name, each wing's sources by drawer count, most first (the
+  pages come in source_file order). A daemon older than #506 refuses `limit: 0`
+  with -32602 before it runs anything; the CLI then says, as before, to use
+  `--limit 1` or more, or `--palace`. A failure on a later page, or a
+  cursor already followed (repeated at once or after a cycle), exits 2 with nothing on stdout, so a partial
+  listing is never shown as the whole one. So does a reply that is not a
+  page: empty, an error payload, one without the listing, or, once paging
+  has started, one without a page block carrying `next_after`; only a valid
+  first reply without a page block is read as a daemon that did not page.
+  Each wing block is checked before the merge: an object whose `sources` is
+  a list of objects, with integer totals and drawer counts. Any other shape
+  exits 2 with the wing and page named, not with a traceback, and never as a
+  listing that disagrees with its totals.
+  A positive limit is sent as before, with no `page_size`.
+
+  Tests: `tests/test_cli_mined_paging.py` (a fake daemon that pages as #506
+  does: every call's arguments, the merged totals, the older daemon, a
+  failure on page 2, a later -32602, a stuck cursor, a cycling cursor, an exact
+  multiple of the page size, an answer without a page block, an empty,
+  error or malformed reply on the first page and after it, each malformed
+  wing block shape on either page, and the output
+  order against the local route's, text and JSON).
+
+
 ## [2026-12-30]
+
+
+### Changed
+
+
+- **regression tests for late appends, failed checkpoint saves and shared-table aliases** ([`f28769a`](https://github.com/techempower-org/mempalace/commit/f28769a))
+  Follow-ups from the #734, #803 and #805 reviews. Tests, and one docstring:
+  - every pre-read mtime test now mines a second time: the tail is absent after the first
+    mine, present after the second, and no passage is filed twice;
+  - an append during a read that resumes from a checkpoint, and a final record cut short,
+    are each mined by the next run;
+  - an append that leaves the mtime unchanged is not seen until the file changes again.
+    That bound is written in `_source_mtime_now` and pinned by a test;
+  - the failed-save test makes the checkpoint store's write fail part-way, and shows the
+    second read starts at 0 with no checkpoint left;
+  - the embedding-stub check looks for conftest's own stub, not any lambda;
+  - two palaces on one Postgres table set it up once and build one vector index, though
+    the index-check counters are per object.
+
+  *Tests:* test_convo_mtime_before_read.py, test_backends_postgres.py
+  *Files:* `mempalace/convo_miner.py`, `tests/conftest.py`, `tests/test_convo_mtime_before_read.py`, `tests/test_backends_postgres.py`
 
 
 ### Fixed
@@ -306,6 +397,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* 44 cases in test_kg_remine_replaces_edges.py on Postgres with AGE, each in a database of its own; run by CI's test-postgres job. The reply shapes are in test_kg_extractor.py
   *Files:* `.github/workflows/ci.yml`, `docs/kg-gateway-runner.md`, `docs/specs/kg-triple-extraction.md`, `mempalace/kg_gateway_runner.py`, `mempalace/kg_llm_extractor.py`, `mempalace/kg_triple_worker.py`, `mempalace/mcp_server/schemas.py`, `mempalace/mcp_server/tools_kg.py`, `tests/mcp/test_kg.py`, `tests/test_kg_extractor.py`, `tests/test_kg_gateway_runner.py`, `tests/test_kg_gateway_runner_live.py`, `tests/test_kg_remine_replaces_edges.py`, `tests/test_kg_triple_worker.py`, `website/reference/python-api/kg_gateway_runner.md`, `website/reference/python-api/kg_llm_extractor.md`, `website/reference/python-api/kg_triple_worker.md`
+
+
+### Performance
+
+
+- **replace_wing writes the changed pairs a batch at a time, new pairs with no primary-key lookup** ([`dd9f414`](https://github.com/techempower-org/mempalace/commit/dd9f414))
+  A mine's hallway recompute ends in `PostgresHallwayStore.replace_wing`,
+  which reads the wing's stored rows and writes only the pairs that changed
+  (#726). Those writes went one `INSERT ... ON CONFLICT (id)` per pair: a new
+  20,000-pair wing was 20,002 statements and 20,000 scans of
+  `mempalace_hallways_pkey`. They now go `batch_size` rows to a statement
+  (never past postgres's 65,535 parameters), and gone pairs are deleted in
+  chunks of the same size. On the store's own connection the new pairs are
+  plain multi-row INSERTs, with no lookup per row; a key already stored rolls
+  the whole transaction back and it runs again with the same-wing upsert. On a
+  caller's connection every write is that upsert from the start. An id another
+  wing holds is still refused with ValueError (the upsert RETURNs its ids), and
+  a kept or updated pair keeps its stored `created_at`.
+
+  Measured on a throwaway postgres, 20,000 pairs: a new wing went from 20,002
+  statements and 20,000 key scans to 12 statements and 0 scans (8.7-8.9 s to
+  3.6-4.0 s); every pair changed went from 20,002 statements to 12 (10.3-12.1 s
+  to 4.9-5.0 s; an update still finds its row, 20,000 scans either way); an
+  unchanged rerun is 2 statements either way.
+
+  Tests: `tests/test_hallway_replace_wing_batch_postgres.py` counts statements,
+  parameters and key scans on a throwaway postgres (with a positive control for
+  the scan counter) through `replace_wing` and `compute_hallways_for_wing`, and
+  checks created_at, the last record of a repeated id, the refusal of another
+  wing's id on both kinds of connection (the caller's earlier work survives),
+  and a failure in a later batch leaving the wing as it was. The file joins the
+  test-postgres job's list in ci.yml.
 
 
 ## [2026-12-27]
@@ -660,6 +783,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   *Tests:* test_redact.py (red first at
   *Files:* `mempalace/redact.py`, `tests/test_redact.py`
+
+
+- **optional search legs raise a MemoryError, edit hits atomically and name a closet open or rerank scorer failure** ([`3560c61`](https://github.com/techempower-org/mempalace/commit/3560c61))
+  Follow-ups from the #800-#802 reviews of the optional search legs:
+  - `_run_search_leg` lets a `MemoryError` propagate from an optional leg (it is the
+    process out of memory, not the leg failing); the catch policy is in its docstring.
+    The enrichment's neighbor fetch lets it through too;
+  - a reranker whose scorer fails (a GPU out of memory, a model that fails on first use)
+    raises to the leg runner. `rerank()` used to log it and return the fused order
+    itself, so the answer came back without `degraded`. A NaN or infinite score
+    raises too: it made the order arbitrary and is not valid JSON;
+  - closet enrichment runs on copies of the hits and commits only on success, so a
+    leg that fails after editing some hits leaves every hit as it was;
+  - only a not-found closets collection is a plain drawer-only search; an open that
+    fails for another reason (a PermissionError) is named as a degraded
+    `closet_boost` leg, and a `MemoryError` there propagates;
+  - the reranker keeps a deep copy of the whole pool. Measured on real hits: 2.1 ms and
+    273 KiB at 500 hits, 7.5 ms and 1.1 MiB at 2000, too little to share the tail with
+    it; a rerank that edits the nested `also_in` and then raises proves
+    why the copy must be deep;
+  - the `degraded` key's union of values is written next to the leg table: `True`
+    from this module (with `degraded_legs`), `"bm25-fast"` from palace-daemon's
+    /search/hybrid budget fallback; a healthy search carries no `degraded` key at
+    all, and the healthy tests now assert that (one
+    shape across both repos stays open in palace-daemon).
+
+  *Tests:* test_search_degraded_legs.py (a scorer that fails inside the real rerank; MemoryError from a leg and from the closet open; an enrichment that edits two hits then raises; a PermissionError on the closet open; no closets is not degraded; nested also_in; the healthy tests assert no key)
+  *Files:* `mempalace/searcher/query.py`, `mempalace/searcher/candidates.py`, `mempalace/cross_encoder_rerank.py`, `tests/test_search_degraded_legs.py`, `tests/test_cross_encoder_rerank.py`
 
 
 ## [2026-12-24]
