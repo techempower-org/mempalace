@@ -581,8 +581,12 @@ class TestARefusalStopsTheRun:
         self._git(repo, "commit", "-q", "-m", "feat: the change")
         return path, self._git(repo, "rev-parse", "--short=7", "HEAD")
 
-    def _main(self, repo, monkeypatch, api_sha):
+    def _main(self, repo, monkeypatch, api_sha, commits=()):
+        """main() with the API stubbed: ``api_sha`` is every PR's merge sha, ``commits`` its own commits (None: the
+        list could not be read)."""
         monkeypatch.setattr(mfc, "gh_merge_commit_sha", lambda pr, repo=None: api_sha)
+        listed = None if commits is None else [self._git(repo, "rev-parse", c) for c in commits]
+        monkeypatch.setattr(mfc, "gh_pr_commits", lambda pr, repo=None: listed, raising=False)
         return mfc.main(
             [
                 "--dir",
@@ -647,7 +651,7 @@ class TestARefusalStopsTheRun:
         self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         assert merge != adding
 
-        rc = self._main(repo, monkeypatch, merge)
+        rc = self._main(repo, monkeypatch, merge, commits=[adding])
 
         assert rc == 0
         assert yaml.safe_load(path.read_text())["commit"] == merge
@@ -657,11 +661,11 @@ class TestARefusalStopsTheRun:
         repo = self._repo(tmp_path, monkeypatch)
         self._git(repo, "branch", "-M", "main")
         self._git(repo, "checkout", "-q", "-b", "feature")
-        path, _adding = self._add_entry(repo, fork_pr=910)
+        path, adding = self._add_entry(repo, fork_pr=910)
         self._git(repo, "update-ref", "refs/remotes/origin/main", "main")
         merge = self._merge(repo, "feature", "perf: the change (#910)")
 
-        rc = self._main(repo, monkeypatch, merge)
+        rc = self._main(repo, monkeypatch, merge, commits=[adding])
 
         assert rc != 0
         assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
@@ -679,11 +683,13 @@ class TestARefusalStopsTheRun:
         self._git(repo, "commit", "-q", "-m", "feat: another change")
         other_merge = self._merge(repo, "other", "feat: another change (#905)")
         self._git(repo, "checkout", "-q", "-b", "feature")
-        path, _adding = self._add_entry(repo, fork_pr=906)
+        path, adding = self._add_entry(repo, fork_pr=906)
         self._merge(repo, "feature", "feat: the change (#906)")
         self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 
-        rc = self._main(repo, monkeypatch, other_merge)
+        rc = self._main(
+            repo, monkeypatch, other_merge, commits=[adding]
+        )  # even if its list held the commit
 
         assert rc != 0
         assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
@@ -697,7 +703,7 @@ class TestARefusalStopsTheRun:
         repo = self._repo(tmp_path, monkeypatch)
         self._git(repo, "branch", "-M", "main")
         self._git(repo, "checkout", "-q", "-b", "feature")
-        path, _adding = self._add_entry(repo, fork_pr=908)
+        path, adding = self._add_entry(repo, fork_pr=908)
         self._merge(repo, "feature", "feat: the change (#908)")
         self._git(repo, "checkout", "-q", "-b", "later")
         (repo / "later-change.txt").write_text("w\n")
@@ -706,7 +712,7 @@ class TestARefusalStopsTheRun:
         later_merge = self._merge(repo, "later", "feat: a later change (#909)")
         self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 
-        rc = self._main(repo, monkeypatch, later_merge)
+        rc = self._main(repo, monkeypatch, later_merge, commits=[adding])
 
         assert rc != 0
         assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
@@ -720,14 +726,14 @@ class TestARefusalStopsTheRun:
         # the API's sha holds the adding commit and is on main, but it is no merge commit: nothing says it is
         # this PR's merge, so the two answers disagree
         repo = self._repo(tmp_path, monkeypatch)
-        path, _adding = self._add_entry(repo, fork_pr=907)
+        path, adding = self._add_entry(repo, fork_pr=907)
         (repo / "later.txt").write_text("z\n")
         self._git(repo, "add", "later.txt")
         self._git(repo, "commit", "-q", "-m", "chore: a later commit")
         later = self._git(repo, "rev-parse", "--short=7", "HEAD")
         self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 
-        rc = self._main(repo, monkeypatch, later)
+        rc = self._main(repo, monkeypatch, later, commits=[adding])
 
         assert rc != 0
         assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
@@ -754,3 +760,148 @@ class TestARefusalStopsTheRun:
 
         assert rc == 0
         assert yaml.safe_load(path.read_text())["commit"] == "fedcba9"
+
+    def test_a_merge_pr_whose_own_commits_hold_the_adding_commit_writes_the_merge(
+        self, tmp_path, monkeypatch
+    ):
+        repo = self._repo(tmp_path, monkeypatch)
+        self._git(repo, "branch", "-M", "main")
+        self._git(repo, "checkout", "-q", "-b", "feature")
+        (repo / "first.txt").write_text("a first step\n")
+        self._git(repo, "add", "first.txt")
+        self._git(repo, "commit", "-q", "-m", "feat: a first step")
+        first = self._git(repo, "rev-parse", "--short=7", "HEAD")
+        path, adding = self._add_entry(repo, fork_pr=911)
+        merge = self._merge(repo, "feature", "feat: the change (#911)")
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, merge, commits=[first, adding])
+
+        assert rc == 0
+        assert yaml.safe_load(path.read_text())["commit"] == merge
+
+    def test_a_merge_of_main_into_another_branch_fast_forwarded_is_refused(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # main holds A (it adds the entry). A branch forked before A merges main into itself (M: its first parent
+        # the branch tip, its second main with A); main fast-forwards to M. A wrong fork_pr names that branch's
+        # PR, whose merge sha is M. A is on main through M and not through M^1, but it is none of that PR's own
+        # commits: the PR did not bring it in.
+        repo = self._repo(tmp_path, monkeypatch)
+        self._git(repo, "branch", "-M", "main")
+        self._git(repo, "checkout", "-q", "-b", "other")
+        (repo / "other.txt").write_text("b\n")
+        self._git(repo, "add", "other.txt")
+        self._git(repo, "commit", "-q", "-m", "feat: another change")
+        other = self._git(repo, "rev-parse", "--short=7", "HEAD")
+        self._git(repo, "checkout", "-q", "main")
+        path, _adding = self._add_entry(repo, fork_pr=912)
+        self._git(repo, "checkout", "-q", "other")
+        self._git(repo, "merge", "-q", "--no-ff", "main", "-m", "Merge main into other")
+        m = self._git(repo, "rev-parse", "--short=7", "HEAD")
+        self._git(repo, "checkout", "-q", "main")
+        self._git(repo, "merge", "-q", "--ff-only", "other")
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, m, commits=[other, m])
+
+        assert rc != 0
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "a merge that did not bring the entry in was written"
+        )
+        assert "refusing to choose" in capsys.readouterr().err
+
+    def test_a_merge_pr_whose_commits_cannot_be_read_is_refused(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = self._repo(tmp_path, monkeypatch)
+        self._git(repo, "branch", "-M", "main")
+        self._git(repo, "checkout", "-q", "-b", "feature")
+        path, _adding = self._add_entry(repo, fork_pr=913)
+        merge = self._merge(repo, "feature", "feat: the change (#913)")
+        self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        rc = self._main(repo, monkeypatch, merge, commits=None)
+
+        assert rc != 0
+        assert yaml.safe_load(path.read_text())["commit"] == "HEAD", (
+            "written without the PR's own commits"
+        )
+        assert "refusing to choose" in capsys.readouterr().err
+
+    def test_git_is_ancestor_fails_loudly_on_a_bad_rev(self, tmp_path, monkeypatch):
+        # only exit 1 means "not an ancestor"; a rev git cannot read (exit 128) is no answer at all
+        repo = self._repo(tmp_path, monkeypatch)
+        head = self._git(repo, "rev-parse", "HEAD")
+        assert mfc.git_is_ancestor(head, "HEAD") is True
+        with pytest.raises(RuntimeError, match="is-ancestor"):
+            mfc.git_is_ancestor(head, "0000000deadbeef^1")
+
+    def test_a_git_error_in_the_merge_check_stops_the_entry(self):
+        # a "no" from a git that could not answer would lean toward writing (the ^1 check): it must stop instead
+        e = _entry(fork_pr=914)
+        e["_path"] = "entries/x.yaml"
+        git_error = getattr(mfc, "GitError", RuntimeError)
+
+        def is_ancestor(a, b):
+            if b.endswith("^1"):
+                raise git_error("git merge-base --is-ancestor exited 128")
+            return True
+
+        changes, unresolved, _notes = mfc.resolve_head_by_file_add(
+            [e],
+            "HEAD",
+            adding_commit=lambda path, branch: "abc1234",
+            fetch=lambda pr: "def5678",
+            is_ancestor=is_ancestor,
+            pr_commits=lambda pr: ["abc1234" + "0" * 33],
+        )
+
+        assert changes == []
+        assert len(unresolved) == 1 and "exited 128" in unresolved[0][1]
+
+    def test_an_entry_with_no_file_path_stops_and_is_never_handed_to_fork_pr(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = self._repo(tmp_path, monkeypatch)
+        e = _entry(fork_pr=915)  # loaded without a path: nothing to write it back to
+        monkeypatch.setattr(mfc.fork_changes, "load_entries", lambda d: [e])
+
+        rc = self._main(repo, monkeypatch, "fedcba9")
+
+        assert rc != 0
+        assert "no file path" in capsys.readouterr().err
+
+    def test_a_git_error_in_the_ancestry_gate_stops_the_entry(self):
+        e = _entry(fork_pr=916)
+        e["_path"] = "entries/x.yaml"
+        git_error = getattr(mfc, "GitError", RuntimeError)
+
+        def is_ancestor(a, b):
+            raise git_error("git merge-base --is-ancestor exited 128")
+
+        changes, unresolved, _notes = mfc.resolve_head_by_file_add(
+            [e], "HEAD", adding_commit=lambda path, branch: "abc1234", is_ancestor=is_ancestor
+        )
+
+        assert changes == []
+        assert len(unresolved) == 1 and "exited 128" in unresolved[0][1]
+
+    def test_a_git_error_in_the_repair_pass_is_not_read_as_dangling(self):
+        # a subject that matches one squash would otherwise re-point the entry on a "no" git never gave
+        git_error = getattr(mfc, "GitError", RuntimeError)
+
+        def is_ancestor(a, b):
+            raise git_error("git merge-base --is-ancestor exited 128")
+
+        e = _entry(commit="abc1234")
+        changes, unresolved = mfc.repair_dangling(
+            [e],
+            "origin/main",
+            is_ancestor=is_ancestor,
+            subject_of=lambda sha: "feat: the change",
+            branch_subjects=[("def5678" + "0" * 33, "feat: the change (#917)")],
+        )
+
+        assert changes == []
+        assert len(unresolved) == 1 and "exited 128" in unresolved[0][1]
