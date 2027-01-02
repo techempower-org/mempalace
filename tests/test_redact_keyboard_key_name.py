@@ -28,6 +28,7 @@ VALUE = "BrassLantern4719_HarborQuill"
         "usb_keyboard={}.pdf",
         "keyboard_layout={}.pdf",
         "keyboards={}.pdf",
+        "_".join(["keyboard"] * 9) + "={}.pdf",  # all are left out, not one a round
         "--keyboard%3D{}.pdf",
         "keyboard is set, see --config={}.pdf",
     ],
