@@ -276,6 +276,27 @@ def test_apply_waits_for_a_writer_that_ends(kg, db):
 # ── The write side: no new duplicate while the index is missing ──────────
 
 
+class _Writer(threading.Thread):
+    """A second writer. ``done`` waits for its end and raises what stopped it: a join alone hides that."""
+
+    def __init__(self, call, *args, **kwargs):
+        super().__init__(daemon=True)
+        self._call, self._error = lambda: call(*args, **kwargs), None
+        self.start()
+
+    def run(self):
+        try:
+            self._call()
+        except BaseException as e:
+            self._error = e
+
+    def done(self):
+        self.join(10)
+        assert not self.is_alive()
+        if self._error is not None:
+            raise self._error
+
+
 @pgmark
 @pytest.mark.parametrize("write", ["replace_mentions", "add_mention", "merge_drawer"])
 def test_two_writers_of_one_id_make_one_vertex_without_the_index(kg, db, write):
@@ -297,12 +318,10 @@ def test_two_writers_of_one_id_make_one_vertex_without_the_index(kg, db, write):
     other._drawer_index_ready = False
     try:
         run(kg, False)
-        t = threading.Thread(target=run, args=(other, True))
-        t.start()
+        t = _Writer(run, other, True)
         t.join(1.0)
         kg.commit()
-        t.join(10)
-        assert not t.is_alive()
+        t.done()
         assert [i for _, i in _vertices(db)] == ["d1"]
     finally:
         other.close()
@@ -318,13 +337,13 @@ def test_writers_of_different_ids_do_not_wait_for_each_other(kg, db):
     other._drawer_index_ready = False
     try:
         kg.merge_drawer("d1", commit=False)
-        t = threading.Thread(target=other.merge_drawer, args=("d2",))
-        t.start()
+        t = _Writer(other.merge_drawer, "d2")
         t.join(5)
         waited = t.is_alive()
         kg.commit()
-        t.join(10)
+        t.done()
         assert not waited
+        assert sorted(i for _, i in _vertices(db)) == ["d1", "d2", "seed"]
     finally:
         other.close()
 
