@@ -21,7 +21,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [2027-01-01]
 
 
+### Added
+
+
+- **a timer reports when the rendered docs on main are behind, and can open the pull request** ([`fb4c700`](https://github.com/techempower-org/mempalace/commit/fb4c700))
+  The rendered docs are refreshed on main after a merge. With Actions off
+  that was done by hand, and nothing said when it was due.
+  `scripts/render-drift-pr.sh` runs hourly from a systemd user timer on the
+  host that runs the palace daemon: it fetches main, resolves the entries'
+  commits, renders, and writes one CHECK line that says whether main has
+  drifted. It needs no login. With `RENDER_DRIFT_MODE=pr` and a token file of
+  its own it also runs `check-docs.sh` strictly and opens one
+  `docs(generated)` pull request, or updates the open one; without that file
+  it refuses, and it never uses the account's own `gh` login. It never
+  merges. `scripts/install-render-drift-timer.sh` installs the reporting
+  timer, and its `--dry-run` writes nothing. The render script's `--dry-run`
+  works in its own clone, but pushes nothing, opens no pull request and
+  writes no CHECK line.
+
+  *Tests:* tests/test_render_drift_pr.py
+  *Files:* `scripts/render-drift-pr.sh`, `scripts/render_drift_gh.py`, `scripts/install-render-drift-timer.sh`, `deploy/systemd/mempalace-render-drift.service`, `deploy/systemd/mempalace-render-drift.timer`
+
+
 ### Fixed
+
+
+- **A fork-change resolver refusal stops the run instead of falling through to fork_pr** ([`7144ca1`](https://github.com/techempower-org/mempalace/commit/7144ca1))
+  scripts/maintain-fork-changes.py resolves an entry's `commit: HEAD` from the
+  commit that added its file, and refuses when the PR's merge sha disagrees
+  ("refusing to choose") or when that sha is not on main. main() then handed
+  every entry it had left unresolved to the fork_pr fallback, refusals
+  included, so the API's sha was written anyway: past the cross-check in the
+  first case, and in the second the branch commit itself, which the ancestry
+  gate exists to stop. Only an entry that no commit added now goes on to
+  fork_pr; a refusal stays unresolved and the run exits 1. One disagreement
+  is no refusal: a PR merged with a merge commit, where file-add finds the
+  branch commit and the API names the merge commit that brought it onto main
+  (the merge holds it, its first parent does not). That merge commit is
+  written, as the fallback wrote it before. Tests drive main() against a
+  temporary repository with the API stubbed.
 
 
 - **A listed value that a later rule cuts free of its token is redacted in the same call** ([`7c1073f`](https://github.com/techempower-org/mempalace/commit/7c1073f))
@@ -59,6 +97,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
 ### Fixed
+
+
+- **file names are kept after an ordinary key; a secret key's value is taken whatever follows it** ([`6cf6d65`](https://github.com/techempower-org/mempalace/commit/6cf6d65))
+  A run such as `LeaseRenewal2026_SignedCopy-v3` is kept in clear only as part
+  of a file name or a path (#873). Two cases lost a real file name, and one
+  kept a value it should have taken.
+
+  - `--config=Name.pdf` lost its name: the pass for encoded keys looked at the
+    run without the extension after it. It now judges the run in the whole
+    text, by the same rule as the shape pass.
+  - `artifact=Name/notes` lost its name: a key that names no file ended the
+    question before the slash was looked at. The slash now counts.
+  - A joined credential value followed by a file extension stayed readable
+    when its key held the credential word glued to other letters. Such a value
+    is now taken, whatever follows it.
+  - Key detection ignores a quote, an encoded character or another pair before
+    the value. The key is read whole, whatever its length, and decoded when it
+    or its equals sign is encoded, in several layers too.
+  - The value of a secret's key is followed to its end, however long, also in
+    quotes and with blanks in it.
+  - Whether a name may stay is judged on the text as it came in, before any
+    other rule replaced a part of it.
+  - A name that was taken before this change is kept only when the text names
+    no secret, with a value or without one. What such a word refers to is not
+    guessed, so `PGPASSWORD=x run --config=Name.pdf` is taken, as before.
+    With `Name.pdf`, `config=Name.pdf` or `out=Name` there it keeps the name,
+    also as before.
+  - A placeholder that an earlier call wrote names no secret, so a second call
+    changes nothing.
+  - A version glued to a value (`.v2`, `.v1.2`) is no longer read as a file
+    extension. `Name.v2.pdf` still is a file name.
+  - With random text instead of a name before the `=`, or a second `=` in the
+    run, the whole run is taken, as before; this now holds after a slash too.
+  The cost: a file name after a key that only happens to hold such a word
+  (`keyboard=LeaseRenewal2026_SignedCopy-v3.pdf`) is taken.
+
+  *Tests:* new cases in test_redact_joined_cue.py
+  *Files:* `mempalace/redact.py`, `tests/test_redact_joined_cue.py`
 
 
 - **A wing-filtered AGE backfill builds only that wing's palace structure** ([`5f3a7f7`](https://github.com/techempower-org/mempalace/commit/5f3a7f7))

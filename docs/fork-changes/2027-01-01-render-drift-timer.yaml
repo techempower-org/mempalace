@@ -2,7 +2,7 @@ seq: 281
 id: render-drift-timer
 date: '2027-01-01'
 bucket: Added
-commit: HEAD
+commit: fb4c700
 area: Docs
 summary: a timer reports when the rendered docs on main are behind, and can open the pull request
 body: |
