@@ -45,6 +45,14 @@ Args:
         homelab already has the .so files baked in; bare-metal
         Postgres requires source-build of AGE first.
 
+#### `forget_index_skips`
+
+```python
+def forget_index_skips(cls, cur, graph: str) -> None
+```
+
+The index is built: the next busy spell starts counting at one again.
+
 #### `close`
 
 ```python
@@ -248,6 +256,14 @@ drawer, whatever its entity count. The UNWIND is ``backfill_age``'s production f
 The entity list is rendered as an explicit Cypher list of maps. ``_cypher_literal`` would turn a Python list
 into a JSON *string*.
 
+#### `merge_drawer`
+
+```python
+def merge_drawer(self, drawer_id: str, *, commit: bool = True) -> None
+```
+
+Make sure the Drawer vertex exists, once, whoever else is writing the same id.
+
 #### `commit`
 
 ```python
@@ -317,6 +333,14 @@ MENTIONS and RELATION are searched through their ``start_id``/``end_id`` indexes
 SHARED_VIA tables by a scan. A graph with no Drawer label table has nothing to delete. With ``commit``
 (the default) the transaction is committed whatever was found, including after a bare probe, so the
 connection is never left idle in one; an empty ``drawer_ids`` touches nothing.
+
+#### `create_tombstones`
+
+```python
+def create_tombstones(cls, cur, graph: str) -> None
+```
+
+The tombstone table lives in the graph's schema, so ``clear()`` (drop_graph) takes it with the graph.
 
 #### `collect_dangling_edges`
 

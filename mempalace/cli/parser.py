@@ -3195,6 +3195,28 @@ def _main(on_parsed=None):  # noqa: C901 — merged fork daemon-routing + upstre
     p_kg_norm.add_argument("--llm-api-key", default=None)
     p_kg_norm.add_argument("--llm-timeout", type=int, default=600)
     p_kg_norm.add_argument("--accept-external-llm", action="store_true")
+    p_kg_dedup = kg_sub.add_parser(
+        "dedup",
+        help="Postgres graph: merge Drawer vertices that share an id and build the unique index "
+        "(dry run; --yes applies)",
+    )
+    p_kg_dedup.add_argument("--yes", action="store_true", help="Apply it, in one transaction")
+    p_kg_dedup.add_argument(
+        "--wait",
+        type=float,
+        default=60.0,
+        metavar="SECONDS",
+        help="How long to keep trying while writers use the graph (default 60)",
+    )
+    p_kg_dedup.add_argument(
+        "--format",
+        choices=("table", "json"),
+        default=None,
+        help="Output format (default table; --json is shorthand for --format json)",
+    )
+    p_kg_dedup.add_argument(
+        "--json", "-j", dest="json", action="store_true", default=False, help=argparse.SUPPRESS
+    )
     tunnels_sub = p_tunnels.add_subparsers(dest="tunnels_action")
     p_tunnels_propose = tunnels_sub.add_parser(
         "propose",

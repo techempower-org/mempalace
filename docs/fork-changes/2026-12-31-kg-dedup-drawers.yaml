@@ -1,0 +1,43 @@
+seq: 279
+id: kg-dedup-drawers
+date: '2026-12-31'
+bucket: Added
+commit: HEAD
+area: Knowledge graph
+summary: mempalace kg dedup merges duplicated Drawer vertices and puts the unique index back
+body: |
+  On the Postgres graph, one duplicated Drawer vertex kept the
+  `drawer_id_unique` index off at every later setup, and without the index
+  any two overlapping writes of one drawer could add another (#657). Nothing
+  could repair it.
+
+  - `mempalace kg dedup` counts the duplicates and changes nothing.
+    With `--yes` it keeps the earliest vertex of each id, moves the edges of
+    the later copies to it, drops the ones it already has, and builds the
+    index, all in one transaction. Copies with different properties are named
+    and left alone; the index then stays off and the exit code is 1.
+  - The transaction holds the graph's edge and Drawer tables against writers
+    while it scans the Drawer table and builds the index. Readers go on. When
+    writers keep the tables busy for `--wait` seconds (60) it changes nothing
+    and exits 3.
+  - While the index is missing, every writer of a Drawer vertex takes an
+    advisory lock on that drawer id until it commits, so two writers of one
+    id make one vertex. Once the index is there this costs nothing.
+  - A setup that finds the Drawer table busy still skips the index build and
+    logs at info. From the third such setup in a row it logs a warning. The
+    count is kept in the graph's schema, so short-lived processes add up.
+  - Vertices without an id no longer count as duplicates.
+tests: test_kg_dedup.py runs against a real graph (TEST_POSTGRES_DSN); test_knowledge_graph_age_drawer_index.py
+files:
+- mempalace/kg_dedup.py
+- mempalace/knowledge_graph_age.py
+- mempalace/kg_writethrough.py
+- mempalace/backfill_age.py
+- mempalace/palace_graph_age.py
+- mempalace/cli/cmd_kg.py
+- mempalace/cli/cmd_coord.py
+- mempalace/cli/parser.py
+- tests/test_kg_dedup.py
+- tests/test_knowledge_graph_age_drawer_index.py
+- tests/test_kg_writethrough_replace.py
+- tests/test_cli_json_every_verb.py

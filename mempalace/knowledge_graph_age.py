@@ -94,6 +94,8 @@ _NO_WALK_REASON = "a full graph walk is not run here; stats(allow_slow=True) run
 _LOCK_NOT_AVAILABLE = "55P03"
 # How long KG setup waits for the Drawer table before it skips the index build.
 _INDEX_LOCK_TIMEOUT = "2s"
+# After this many setups in a row that found the table busy, the skip is a WARNING.
+_INDEX_SKIPS_BEFORE_WARNING = 3
 
 
 # Unique dollar-quote tag for the cypher() outer SQL boundary. Picked so
@@ -228,6 +230,8 @@ class KnowledgeGraphAGE:
     TOMBSTONES = "mempalace_vertex_tombstones"
     # One row per collection mark: the vxids of the transactions open when its tombstones were marked.
     TOMBSTONE_MARKS = "mempalace_vertex_tombstone_marks"
+    # One row: how many setups in a row found the Drawer table busy and left its unique index out.
+    INDEX_SKIPS = "mempalace_drawer_index_skips"
 
     def __init__(self, dsn: str):
         """Open a Postgres connection and ensure `mempalace_kg` exists.
@@ -386,7 +390,11 @@ class KnowledgeGraphAGE:
         catch UniqueViolation and retry as a MATCH. Postgres allows a
         ``CREATE UNIQUE INDEX IF NOT EXISTS`` on an existing populated
         table only if no duplicates exist, so the migration sequence is:
-        dedup first, then run setup.
+        dedup first (``mempalace kg dedup``), then run setup. While the
+        index is missing, :meth:`_lock_drawer_id` closes the gap.
+
+        A setup that finds the Drawer table busy leaves the index out and counts that in a one-row table it
+        creates in the graph's schema (:meth:`_count_index_skip`).
         """
         with self._conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS age")
@@ -407,18 +415,18 @@ class KnowledgeGraphAGE:
         Skips silently if (a) the Drawer label hasn't been created yet
         (no writethrough or backfill has fired). Skips with a warning if
         (b) the table still has duplicate ids (cleanup hasn't run): no
-        later setup builds the index until an operator dedups the graph,
-        each one counts every Drawer row again, and without the index any
-        two overlapping MERGEs on one id add a duplicate. No tool dedups
-        the graph yet (Flow f5f6c631). This lists the duplicated ids, for
-        the default graph::
+        later setup builds the index until an operator runs ``mempalace kg
+        dedup``, and each one counts every Drawer row again. This lists
+        the duplicated ids, for the default graph::
 
             SELECT (properties::text)::jsonb->>'id' AS id, COUNT(*) AS copies
             FROM "mempalace_kg"."Drawer"
             GROUP BY 1 HAVING COUNT(*) > 1 ORDER BY copies DESC, id;
 
         Also skips (c) when a writer holds the Drawer table past the lock
-        timeout, logged at info; the next setup retries (#556).
+        timeout; the next setup retries (#556). Logged at info, and as a
+        warning from the third such setup in a row on: a table that is busy
+        at every setup never gets its index.
         """
         try:
             with self._conn.cursor() as cur:
@@ -429,19 +437,53 @@ class KnowledgeGraphAGE:
             # A writer holds the Drawer table (#556). The rollback leaves the
             # connection clean; the next KG setup tries again.
             self._conn.rollback()
-            logger.info(
-                "Drawer unique index not installed: the Drawer table is busy (%s); "
-                "the next KG setup retries",
-                exc,
-            )
+            skips = self._count_index_skip()
+            if skips >= _INDEX_SKIPS_BEFORE_WARNING:
+                logger.warning(
+                    "Drawer unique index still missing on graph %s: the Drawer table was busy at %d KG setups "
+                    "in a row (%s); run `mempalace kg dedup --yes`, which waits for the table and builds it",
+                    self.GRAPH_NAME,
+                    skips,
+                    exc,
+                )
+            else:
+                logger.info(
+                    "Drawer unique index not installed: the Drawer table is busy (%s); "
+                    "the next KG setup retries",
+                    exc,
+                )
             return
         # Every path commits, the early returns included. Without it the setup
         # connection sat "idle in transaction" holding a snapshot, which blocks
         # CREATE INDEX CONCURRENTLY and holds back vacuum (familiar, 2026-10-20).
         self._conn.commit()
 
-    @staticmethod
-    def _drawer_unique_index_step(cur, graph: str) -> None:
+    def _count_index_skip(self) -> int:
+        """Count one more setup that left the index out, and return how many in a row that makes.
+
+        Kept in the graph's schema, not in this process: a command or a hook runs setup once and exits.
+        0 when it cannot be counted; the count must never fail a setup.
+        """
+        table = f'"{self.GRAPH_NAME}".{self.INDEX_SKIPS}'
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    f"CREATE TABLE IF NOT EXISTS {table} (one bool PRIMARY KEY, skips int NOT NULL)"
+                )
+                cur.execute(
+                    f"INSERT INTO {table} AS t VALUES (true, 1)"
+                    " ON CONFLICT (one) DO UPDATE SET skips = t.skips + 1 RETURNING skips"
+                )
+                skips = int(cur.fetchone()[0])
+            self._conn.commit()
+            return skips
+        except Exception as exc:  # noqa: BLE001
+            self._conn.rollback()
+            logger.info("could not count a skipped Drawer index build: %s", exc)
+            return 0
+
+    @classmethod
+    def _drawer_unique_index_step(cls, cur, graph: str) -> None:
         cur.execute(
             "SELECT 1 FROM information_schema.tables "
             "WHERE table_schema = %s AND table_name = 'Drawer'",
@@ -459,14 +501,16 @@ class KnowledgeGraphAGE:
         if cur.fetchone() is not None:
             return
         cur.execute(
-            f"SELECT COUNT(*) - COUNT(DISTINCT (properties::text)::jsonb->>'id') "
+            # a vertex without an id is no duplicate: a unique index lets any number of NULLs in
+            "SELECT COUNT((properties::text)::jsonb->>'id')"
+            " - COUNT(DISTINCT (properties::text)::jsonb->>'id') "
             f'FROM "{graph}"."Drawer"'
         )
         dup_excess = cur.fetchone()[0]
         if dup_excess and dup_excess > 0:
             logger.warning(
                 "Drawer unique index not installed on graph %s: %d duplicate Drawer rows exist; "
-                "dedup the graph (no tool yet: Flow f5f6c631), then rerun KG setup",
+                "run `mempalace kg dedup` to see them, and again with --yes to merge them and build the index",
                 graph,
                 dup_excess,
             )
@@ -483,6 +527,16 @@ class KnowledgeGraphAGE:
             f"CREATE UNIQUE INDEX IF NOT EXISTS drawer_id_unique "
             f'ON "{graph}"."Drawer" (((properties::text)::jsonb->>\'id\'))'
         )
+        cls.forget_index_skips(cur, graph)
+
+    @classmethod
+    def forget_index_skips(cls, cur, graph: str) -> None:
+        """The index is built: the next busy spell starts counting at one again."""
+        skips = f'"{graph}".{cls.INDEX_SKIPS}'
+        cur.execute("SELECT to_regclass(%s)", (skips,))
+        row = cur.fetchone()
+        if row is not None and row[0] is not None:
+            cur.execute(f"DELETE FROM {skips}")
 
     # Edge-endpoint indexes the graph-walk retrieval paths join on. AGE only
     # btree-indexes each label table's own ``id`` (``_ag_label_edge_pkey``),
@@ -570,6 +624,7 @@ class KnowledgeGraphAGE:
                     cur.execute("SELECT drop_graph(%s, true)", (self.GRAPH_NAME,))
                 cur.execute("SELECT create_graph(%s)", (self.GRAPH_NAME,))
             self._conn.commit()
+            self._drawer_index_ready = False
 
     def add_triple(
         self,
@@ -1090,6 +1145,7 @@ class KnowledgeGraphAGE:
                 "etype": entity_type,
             },
             commit=commit,
+            lock_drawer=drawer_id,
         )
 
     def replace_mentions(
@@ -1140,7 +1196,7 @@ class KnowledgeGraphAGE:
         )
         # The drawer node first, on its own: MERGE followed by WITH/UNWIND in one statement planned at
         # 4.8 s for 13 entities on the production-size graph, against 0.07 s for MATCH + UNWIND (2026-10-24).
-        self._run_cypher("MERGE (d:Drawer {id: $did})", {"did": drawer_id}, commit=False)
+        self.merge_drawer(drawer_id, commit=False)
         self._run_cypher(
             f"""
             MATCH (d:Drawer {{id: $did}})
@@ -1153,6 +1209,39 @@ class KnowledgeGraphAGE:
             commit=commit,
         )
         return len(merged)
+
+    def merge_drawer(self, drawer_id: str, *, commit: bool = True) -> None:
+        """Make sure the Drawer vertex exists, once, whoever else is writing the same id."""
+        self._run_cypher(
+            "MERGE (d:Drawer {id: $did})", {"did": drawer_id}, commit=commit, lock_drawer=drawer_id
+        )
+
+    def _lock_drawer_id(self, cur, drawer_id: str) -> None:
+        """While the unique index is missing, hold this drawer id until the transaction ends.
+
+        ``MERGE`` reads and then creates, so without the index two transactions writing one id each create a
+        vertex. An advisory lock per id makes the second wait for the first to commit; its MERGE, a later
+        statement, then sees the vertex. Other ids are not held up. Every writer of a Drawer vertex must come
+        through here, by passing ``lock_drawer`` to :meth:`_run_cypher`: the lock dies with its connection, so it is
+        taken in the same retried unit as the MERGE and a reconnect takes it again.
+
+        Once the index is there the lock is not needed, and after the first look that finds it this connection's
+        writes cost no extra statement. Two transactions that take the same ids in opposite orders can deadlock
+        (Postgres aborts one), as they can on the index itself; the batch write-through sorts its ids.
+        """
+        if getattr(self, "_drawer_index_ready", False):
+            return
+        graph = self.GRAPH_NAME
+
+        cur.execute(
+            "SELECT i.ready, CASE WHEN NOT i.ready THEN"
+            " pg_advisory_xact_lock(hashtextextended(%s, 0))::text END"
+            " FROM (SELECT EXISTS (SELECT 1 FROM pg_index"
+            " WHERE indexrelid = to_regclass(%s) AND indisvalid) AS ready) i",
+            (f"{graph}.Drawer:{drawer_id}", f'"{graph}".drawer_id_unique'),
+        )
+        row = cur.fetchone()
+        self._drawer_index_ready = bool(row and row[0])
 
     def _age_session(self, cur) -> None:
         """``LOAD 'age'`` and AGE's ``search_path`` once per connection, as :meth:`_run_cypher` does. Plain SQL on
@@ -1291,9 +1380,13 @@ class KnowledgeGraphAGE:
             return self._with_conn_retry(_execute)
 
     def _ensure_tombstones(self, cur) -> None:
+        self.create_tombstones(cur, self.GRAPH_NAME)
+
+    @classmethod
+    def create_tombstones(cls, cur, graph: str) -> None:
         """The tombstone table lives in the graph's schema, so ``clear()`` (drop_graph) takes it with the graph."""
         cur.execute(
-            f'CREATE TABLE IF NOT EXISTS "{self.GRAPH_NAME}".{self.TOMBSTONES}'
+            f'CREATE TABLE IF NOT EXISTS "{graph}".{cls.TOMBSTONES}'
             " (id graphid PRIMARY KEY, deleted_at timestamptz NOT NULL DEFAULT clock_timestamp(), mark bigint)"
         )
 
@@ -1739,6 +1832,7 @@ class KnowledgeGraphAGE:
         params: dict,
         fetch: bool = False,
         commit: bool = True,
+        lock_drawer: Optional[str] = None,
     ) -> list:
         """Run a Cypher statement via AGE.
 
@@ -1767,6 +1861,8 @@ class KnowledgeGraphAGE:
         ``backfill_age._BulkWriter``) so the caller can batch many
         statements into one transaction; otherwise the method commits on
         success matching the original single-statement semantics.
+
+        A statement that MERGEs a Drawer vertex passes its id as ``lock_drawer``: see :meth:`_lock_drawer_id`.
         """
         aliases = self._extract_return_aliases(cypher) if fetch else []
         cols_decl = ", ".join(f"{c} agtype" for c in aliases) if aliases else "ok agtype"
@@ -1784,6 +1880,8 @@ class KnowledgeGraphAGE:
                     cur.execute("LOAD 'age'")
                     cur.execute('SET search_path = ag_catalog, "$user", public')
                     self._age_loaded = True
+                if lock_drawer is not None:
+                    self._lock_drawer_id(cur, lock_drawer)
                 cur.execute(_compose_cypher_sql(self.GRAPH_NAME, cypher_inlined, cols_decl))
                 if fetch:
                     rows = cur.fetchall()

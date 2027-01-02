@@ -129,8 +129,9 @@ def test_a_failing_replace_costs_its_drawer_not_the_loop():
 def _capturing_kg():
     kg = KnowledgeGraphAGE.__new__(KnowledgeGraphAGE)
     kg.sent = []
+    kg._drawer_index_ready = True  # the unique index is there: no per-id lock statement
 
-    def _run_cypher(cypher, params, *, commit=True, fetch=False):
+    def _run_cypher(cypher, params, *, commit=True, fetch=False, lock_drawer=None):
         kg.sent.append((" ".join(cypher.split()), dict(params), commit))
         return []
 

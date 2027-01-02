@@ -95,6 +95,10 @@ class _Graph:
             return [(1,)]
         return []
 
+    def merge_drawer(self, drawer_id, *, commit=True):
+        """The drawer's MERGE, in the same list as the other statements."""
+        self._run_cypher("MERGE (d:Drawer {id: $id})", {"id": drawer_id})
+
 
 class _FullGraph(_Graph):
     """A graph where every pair already has its tunnel: the guarded CREATE writes nothing."""

@@ -324,11 +324,7 @@ def backfill(
 
                     # Ensure the Drawer node exists + CONTAINS edge from Room.
                     try:
-                        kg._run_cypher(
-                            "MERGE (d:Drawer {id: $id})",
-                            {"id": drawer_id},
-                            commit=False,
-                        )
+                        kg.merge_drawer(drawer_id, commit=False)
                         if room and room.strip():
                             kg._run_cypher(
                                 """

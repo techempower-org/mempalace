@@ -90,9 +90,8 @@ def test_duplicates_blocking_the_index_are_logged_as_a_warning(caplog):
     msg = rec.getMessage()
     assert kg.GRAPH_NAME in msg
     assert "3 duplicate" in msg
-    # No dedup tool exists yet: the warning names the row that tracks one.
-    assert "no tool yet: Flow f5f6c631" in msg
-    assert "dedup" in msg and "rerun" in msg
+    assert "mempalace kg dedup" in msg
+    assert "no tool yet" not in msg
 
 
 def test_a_missing_drawer_table_logs_no_warning(caplog):
@@ -153,7 +152,7 @@ class _BusyConn(_Conn):
 
 def _busy_kg(exc):
     kg = KnowledgeGraphAGE.__new__(KnowledgeGraphAGE)
-    kg._conn = _BusyConn({TABLE: (1,), INDEX: None, COUNT: (0,)}, exc)
+    kg._conn = _BusyConn({TABLE: (1,), INDEX: None, COUNT: (0,), "RETURNING skips": (1,)}, exc)
     return kg
 
 
@@ -189,6 +188,15 @@ def test_a_busy_drawer_table_skips_the_index_and_rolls_back():
     kg = _busy_kg(_LockTimeout("canceling statement due to lock timeout"))
     kg._ensure_drawer_unique_index()
     assert kg._conn.rollbacks == 1
+    assert kg._conn.commits == 1  # the count of skipped builds, after the rollback
+    assert "RETURNING skips" in kg._conn.cur.executed[-1]
+
+
+def test_a_skip_that_cannot_be_counted_does_not_fail_setup():
+    kg = _busy_kg(_LockTimeout("canceling statement due to lock timeout"))
+    del kg._conn.cur.answers["RETURNING skips"]
+    kg._ensure_drawer_unique_index()
+    assert kg._conn.rollbacks == 2
     assert kg._conn.commits == 0
 
 
