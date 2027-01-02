@@ -817,7 +817,7 @@ _KEY_AND_EQ = re.compile(
     r"(?P<key>(?:(?!%(?:25)*3[Dd])[A-Za-z0-9_.%-]|(?<!\\)\\+(?:u00|x)[0-9A-Fa-f]{2})+)"
     r"(?P<eq>=|%(?:25)*3[Dd])?"
 )
-_KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|\\+(?:u00|x)([0-9A-Fa-f]{2})")
+_KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|(?<!\\)\\+(?:u00|x)([0-9A-Fa-f]{2})")
 _KEY_LAYERS = 8
 _BLANK = re.compile(r"\s|\Z")
 # an opening quote, as it is, escaped in JSON, or with a prefix (b"...", $'...')
