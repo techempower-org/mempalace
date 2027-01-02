@@ -409,9 +409,16 @@ def test_the_accounts_git_settings_do_not_reach_the_remote(fx):
     assert fx.ref(f"{BRANCH}^") == main
 
 
-def test_an_unknown_mode_is_refused(fx):
-    assert fx.run(RENDER_DRIFT_MODE="push") == 2
-    assert not fx.clone.exists() and fx.line is None
+@pytest.mark.parametrize("mode", ["PR", "push", "report "])
+def test_an_unknown_mode_is_a_fail_line(fx, mode):
+    """A typo in the unit's drop-in: no run looks at main any more, and the last ok line must not say otherwise."""
+    fx.write_token()
+    assert fx.run() == 0 and " ok " in fx.line
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    assert fx.run(RENDER_DRIFT_MODE=mode) == 1
+    assert fx.line.startswith("CHECK mempalace-render-drift fail · "), fx.out
+    assert "RENDER_DRIFT_MODE" in fx.line
+    assert fx.gh_calls == [] and fx.pushes == []
 
 
 # --- pr mode: only with a token file of its own ---
@@ -673,6 +680,8 @@ def test_mains_own_code_runs_without_the_accounts_home(fx, run):
     """A gh or git called by its full path finds no login there, and nothing says where the token file is."""
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     _exe(fx.bin / "uv", FAKE_UV)
+    # the system's python may have no yaml
+    _exe(fx.bin / "python3", f'#!/bin/bash\nexec {sys.executable} "$@"\n')
     del fx.env["RENDER_DRIFT_BIN"]
     fx.env.update(XDG_CONFIG_HOME=str(fx.home / ".config"), RENDER_DRIFT_TOKEN_FILE=str(fx.token))
     assert (fx.pr() if run == "pr" else fx.run()) == 0, fx.out
