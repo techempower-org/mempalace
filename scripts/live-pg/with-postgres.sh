@@ -32,7 +32,7 @@ py=${PYTHON:-python3}
 name="mempalace-livepg-$(date +%Y%m%d%H%M%S)-$$"
 vols=""
 
-# shellcheck disable=SC2317  # run by the EXIT trap, which shellcheck does not follow
+# shellcheck disable=SC2317,SC2329  # run by the EXIT trap, which shellcheck does not follow (SC2329 is 0.11+'s code for it)
 cleanup() {
     # -v: the image declares a data volume, and without it every run would leave one behind
     if [ -z "$vols" ]; then
