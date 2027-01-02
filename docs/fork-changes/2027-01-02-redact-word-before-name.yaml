@@ -1,4 +1,4 @@
-seq: 281
+seq: 282
 id: redact-word-before-name
 date: '2027-01-02'
 bucket: Fixed
@@ -14,10 +14,14 @@ body: |
   - So does a sentence with one of the plain words in it: `KEY is value`,
     `set KEY to value`. There a word such as `session` or `author` says
     nothing about what follows it. The value ends with the sentence.
-  - `pin` counts as a word of its own, not inside another word.
-  The cost: a file name after a key that only happens to hold such a word
-  (`keyboard: LeaseRenewal2026_SignedCopy-v3.pdf`) is taken, as it was after
-  `keyboard=`.
+  - `pin` and `pins` count as words of their own, not inside another word.
+  The cost: more ordinary file names are taken.
+  - After a key that only happens to hold such a word, or uses it in another
+    sense (`keyboard: LeaseRenewal2026_SignedCopy-v3.pdf`, also `author:`,
+    `session:`, `code:`, `passed:`), as it was after `keyboard=`.
+  - In an ordinary sentence, up to two words after one of the plain words:
+    `please pin LeaseRenewal2026_SignedCopy-v3.pdf`, or `pin the file` before
+    the name.
 tests: test_redact_word_before_name.py
 files:
 - mempalace/redact.py
