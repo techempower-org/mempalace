@@ -329,6 +329,14 @@ def test_an_ordinary_key_in_layers_keeps_the_name_as_long_as_it_can_be_read(n, k
     assert (PW in redact(f"run --{key}={PW}.pdf")) is kept
 
 
+@pytest.mark.parametrize("first", ["token=abc", "token='a b'", "PGPASSWORD=", "cookie=abc&b=c"])
+@pytest.mark.parametrize("second", ["PGPASSWORD={}", "--client-secret={}", 'auth="x {}"'])
+def test_the_value_of_a_later_secret_is_held_to_its_own_end(first, second):
+    """The path before the run is long, so that no word close to it gives the secret away."""
+    value = f"src/{'abc/' * 12}{PW}"
+    assert PW not in redact(f"{first} and {second.format(value)}")
+
+
 @pytest.mark.parametrize("escape", ["\\u{:04x}", "\\x{:02x}"])
 def test_an_ordinary_key_with_every_letter_encoded_keeps_the_name(escape):
     """One layer, however many escapes: they are all read in one round. Percent escapes fall to another rule."""
