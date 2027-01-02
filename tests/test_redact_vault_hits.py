@@ -109,6 +109,15 @@ def test_vault_hits_matches_what_redact_replaces(_config):
         assert bool(R.vault_hits(text)) == (added > 0), text.replace(PLAIN, "<v>")
 
 
+@pytest.mark.parametrize("lead", ["PIN: 4821", "PIN is 4821", "PIN code 4821"])
+def test_a_value_that_a_later_rule_cuts_free_is_a_hit_too(_config, lead):
+    # one token to the hash pass until the PIN rule takes the digits; redact() then runs the hash pass again
+    _write(_config)
+    text = f"{lead}{PLAIN}"
+    assert "[redacted vault listed]" in R.redact(text)
+    assert R.vault_hits(text) == ["listed"]
+
+
 def test_a_value_the_webhook_pass_takes_first_is_no_vault_hit(_config):
     # redact() runs the webhook-JSON pass before the vault pass, so a listed value under a webhook key is gone (as a
     # webhook id) before the vault pass looks; vault_hits must read that same text, or it reports a hit redact() never
