@@ -214,10 +214,11 @@ Only generated files change. \`scripts/check-docs.sh\` passed on this commit wit
 EOF
 
 # ── push, unless the branch already has this content ─────────────────────
+# A merged branch that was kept has it too, but nothing more to merge: main may have taken the render back.
 if [ -n "$old" ] && ! grep -qxF -- "$old" "$CLONE.pushed" 2> /dev/null; then
     die "$BRANCH holds a commit this script did not make; leaving it alone" "$old"
 fi
-if [ -n "$old" ] && git diff --cached --quiet "$old" -- "${RENDERED[@]}"; then
+if [ -n "$old" ] && ! git merge-base --is-ancestor "$old" "$main" && git diff --cached --quiet "$old" -- "${RENDERED[@]}"; then
     say "the branch $BRANCH already has this render"
 else
     why="the render could not be committed"
