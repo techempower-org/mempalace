@@ -282,6 +282,14 @@ ENCODED_KEYS = [
     "foo%253DPGPASSWORD=",
     "foo%25253dPGPASSWORD=",
     "foo%253DPGPASSWORD%253D",
+    # encoded again, its digits too
+    "%25%37%30assword=",
+    "client%25%37%33ecret=",
+    "client%2525%2537%2533ecret%3D",
+    "client%25%32%35%25%33%37%25%33%33ecret=",
+    "client%5Cu0073ecret=",
+    "client%5Cx73ecret=",
+    "client\\u002573ecret=",
 ]
 
 
@@ -290,6 +298,59 @@ ENCODED_KEYS = [
 @pytest.mark.parametrize("key", ENCODED_KEYS)
 def test_a_key_is_read_in_its_encoded_form(key, lead, mark):
     assert PW not in redact(f"{lead}{key}{mark.format(PW)}")
+
+
+def _in_layers(before, char, after, n):
+    """``char`` percent-encoded, and then ``n - 1`` times the last digit of that: each layer shows only the next."""
+    out = f"%{ord(char):02X}"
+    for _ in range(n - 1):
+        out = f"{out[:-1]}%{ord(out[-1]):02X}"
+    return before + out + after
+
+
+@pytest.mark.parametrize("mark", ["{}.pdf", "{}/notes", "src/{}"])
+@pytest.mark.parametrize("n", [1, 2, 3, 7, 8, 9, 10, 40])
+def test_a_secret_key_is_read_through_every_layer_of_encoding(n, mark):
+    key = _in_layers("client", "s", "ecret", n)
+    assert PW not in redact(f"run --{key}={mark.format(PW)}")
+
+
+@pytest.mark.parametrize("n, kept", [(1, True), (2, True), (3, True), (40, False)])
+def test_an_ordinary_key_in_layers_keeps_the_name_as_long_as_it_can_be_read(n, kept):
+    key = _in_layers("con", "f", "ig", n)
+    assert (PW in redact(f"run --{key}={PW}.pdf")) is kept
+
+
+WRITTEN = [
+    "[redacted token sha256:74881d43]",
+    "[redacted jwt sha256:74881d43]",
+    "[redacted code]",
+    "[redacted custom]",
+    "[redacted vault client-secret]",
+]
+
+
+@pytest.mark.parametrize("name", ["--config={}.pdf", "artifact={}/notes", "--config%3D{}.pdf"])
+@pytest.mark.parametrize("gap", ["\n", " ", " and "])
+@pytest.mark.parametrize("other", ["A7bC9dE2fG4hJ6kL8mN0pQ", *WRITTEN])
+def test_a_placeholder_does_not_name_a_secret(other, gap, name):
+    """Else a second call, over text that one call has been through, takes a name that the first one kept."""
+    for text in (f"{name.format(PW)}{gap}{other}", f"{other}{gap}{name.format(PW)}"):
+        once = redact(text)
+        assert PW in once
+        assert redact(once) == once
+
+
+@pytest.mark.parametrize("text", ["[redacted token]", "[redacted token sha256:", "redacted token"])
+def test_what_only_looks_like_a_placeholder_still_names_one(text):
+    assert PW not in redact(f"{text} --config={PW}.pdf")
+
+
+@pytest.mark.parametrize("other", WRITTEN)
+def test_a_secret_beside_a_placeholder_still_counts(other):
+    for secret in ("PGPASSWORD is set", "clientsecret=3"):
+        assert PW not in redact(f"{other} {secret} --config={PW}.pdf")
+        assert PW not in redact(f"{secret} {other} --config={PW}.pdf")
 
 
 @pytest.mark.parametrize(
