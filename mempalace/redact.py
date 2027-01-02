@@ -811,13 +811,15 @@ def _credential_in_clause(text: str, start: int, end: int) -> bool:
 
 # A key and its "=". Either may be percent-encoded, more than once, and the key may hold a JSON escape; it is judged
 # decoded. The words that make a key a secret's count anywhere in it ("PGPASSWORD", "clientsecret"); the short ones only
-# where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("keyboard=") costs a file name,
-# the safer failure.
+# where no letter follows ("dbpw", "x_sig", not "design" or "hotpath"). An unlucky key ("monkey=") costs a file name,
+# the safer failure; only "keyboard" is left out (``_KEYBOARD``).
 _KEY_AND_EQ = re.compile(
     r"(?P<key>(?:(?!%(?:25)*3[Dd])[A-Za-z0-9_.%-]|(?<!\\)\\+(?:u00|x)[0-9A-Fa-f]{2})+)"
     r"(?P<eq>=|%(?:25)*3[Dd])?"
 )
 _KEY_ESCAPE = re.compile(r"%(?:25)*([0-9A-Fa-f]{2})|(?<!\\)\\+(?:u00|x)([0-9A-Fa-f]{2})")
+# It names no secret, though it holds "key". Read as "_", so that the letters on its two sides are not joined.
+_KEYBOARD = re.compile(r"(?i:keyboard)")
 _KEY_LAYERS = 8
 _BLANK = re.compile(r"\s|\Z")
 # an opening quote, as it is, escaped in JSON, or with a prefix (b"...", $'...')
@@ -833,6 +835,7 @@ def _is_secret_key(key: str) -> bool:
     encoded after ``_KEY_LAYERS`` cannot be read, and counts as a secret's."""
     for _ in range(_KEY_LAYERS + 1):  # the last round only sees whether any encoding is left
         plain = _KEY_ESCAPE.sub(lambda e: chr(int(e.group(1) or e.group(2), 16)), key)
+        plain = _KEYBOARD.sub("_", plain)
         if plain == key:
             return _VALUE_KEY_SECRET.search(key) is not None
         key = plain
