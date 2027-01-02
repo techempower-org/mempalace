@@ -12,10 +12,12 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,7 @@ import pathlib
 page = pathlib.Path("website/reference/python-api/mod.md")
 page.parent.mkdir(parents=True, exist_ok=True)
 page.write_text(pathlib.Path("mod.txt").read_text())
+pathlib.Path("website/.vitepress/api-sidebar.json").write_text(pathlib.Path("modules.txt").read_text())
 """
 CHECK = """#!/bin/bash
 echo "strict=$STRICT_RESOLVED" >> "$FIX/check.log"
@@ -151,6 +154,7 @@ class Fixture:
         )
         (w / "scripts/render-api-docs.py").write_text(API)
         (w / "website/reference/python-api").mkdir(parents=True)
+        (w / "website/.vitepress").mkdir()
         _exe(w / "scripts/check-docs.sh", CHECK)
         for f in (
             "README.md",
@@ -158,7 +162,9 @@ class Fixture:
             "docs/fork-changes/.gitkeep",
             "website/public/llms-full.txt",
             "website/reference/python-api/mod.md",
+            "website/.vitepress/api-sidebar.json",
             "mod.txt",
+            "modules.txt",
             "pyproject.toml",
         ):
             (w / f).write_text("")
@@ -304,6 +310,17 @@ def test_stale_api_pages_are_drift_too(fx):
     assert shown == "a new docstring" and len(fx.prs) == 1
 
 
+def test_a_module_that_came_or_went_is_drift_in_the_sidebar_too(fx):
+    (fx.work / "modules.txt").write_text("[1]")
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    assert fx.run() == 0 and " drifted: 4 files " in fx.line, fx.out
+    assert fx.pr() == 0, fx.out
+    shown = _sh(
+        "git", "-C", str(fx.origin), "show", f"{BRANCH}:website/.vitepress/api-sidebar.json"
+    )
+    assert shown == "[1]" and len(fx.prs) == 1
+
+
 def test_report_does_not_touch_a_token_file(fx):
     fx.main("merge a", a="id: a\ncommit: HEAD\n")
     fx.write_token()
@@ -346,6 +363,26 @@ def test_a_report_that_cannot_be_made_is_a_fail_line(fx, how):
     assert fx.run() == 1
     assert fx.line.startswith("CHECK mempalace-render-drift fail · ") and fx.line.count("\n") == 1
     assert str(fx.tmp) not in fx.line
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_run_that_is_stopped_is_a_fail_line(fx, sig):
+    """systemd stops a run that takes too long: the ok line of the hour before must not stand."""
+    assert fx.run() == 0 and " ok " in fx.line
+    (fx.work / "scripts/render-docs.py").write_text(
+        "import os, time\nopen(os.environ['FIX'] + '/started', 'w').close()\ntime.sleep(2)\n"
+    )
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    run = subprocess.Popen(
+        ["bash", str(SCRIPT)], env=fx.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
+    until = time.monotonic() + 30
+    while not (fx.tmp / "started").exists() and time.monotonic() < until:
+        time.sleep(0.02)
+    run.send_signal(getattr(signal, sig))
+    out = run.communicate(timeout=30)[0].decode()
+    assert run.returncode == 1, out
+    assert fx.line.startswith("CHECK mempalace-render-drift fail · it was stopped · "), out
 
 
 def test_report_builds_no_environment(fx):
@@ -926,6 +963,34 @@ def test_a_branch_someone_else_committed_to_is_not_overwritten(fx):
     assert fx.ref(BRANCH) == theirs and fx.pushes == []
 
 
+@pytest.mark.parametrize("render", ["the same render", "another render"])
+def test_a_title_does_not_make_it_our_commit(fx, render):
+    """Their commit on the open branch, with the title this script uses: neither replaced nor offered as a render."""
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    assert fx.pr() == 0, fx.out
+    fx.git("fetch", "-q", "origin", BRANCH)
+    fx.git("checkout", "-q", "-b", "mine", "FETCH_HEAD")
+    (fx.work / "more.txt").write_text("by hand")
+    fx.git("add", "more.txt")
+    fx.git("commit", "-q", "-m", "docs(generated): and a file by hand")
+    fx.git("push", "-q", "origin", f"mine:{BRANCH}")
+    theirs = fx.ref(BRANCH)
+    fx.git("checkout", "-q", "main")
+    if render == "another render":
+        fx.main("merge b", b="id: b\ncommit: HEAD\n")
+    fx.set_prs([])
+    assert fx.pr() == 1, fx.out
+    assert "did not make" in fx.line
+    assert fx.ref(BRANCH) == theirs and len(fx.pushes) == 1 and fx.prs == []
+
+
+def test_a_dry_run_does_not_make_a_commit_ours(fx):
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    assert fx.pr("--dry-run") == 0, fx.out
+    made = [p.name for p in fx.clone.parent.iterdir()]
+    assert f"{fx.clone.name}.pushed" not in made and fx.clone.name in made
+
+
 def _no_identity(fx):
     """git then makes one up from the account and the host name, and the commit is public."""
     for who in ("AUTHOR", "COMMITTER"):
@@ -949,13 +1014,38 @@ def test_dry_run_says_what_it_would_do_and_does_none_of_it(fx):
 
 
 def test_a_checkout_it_did_not_make_is_refused_untouched(fx):
-    """It resets its clone hard: that must never be someone's work tree."""
+    """It resets its clone hard: that must never be someone's work tree. Its directory is private, so only the mark is left to tell."""
+    fx.clone.parent.mkdir(parents=True)
+    fx.work = Path(shutil.move(fx.work, fx.clone))
     (fx.work / "notes.txt").write_text("mine")
     (fx.work / "README.md").write_text("edited")
-    assert fx.run(RENDER_DRIFT_CLONE=str(fx.work)) == 1
+    assert fx.run() == 1
+    assert "not one this script made" in fx.out
     assert (fx.work / "notes.txt").read_text() == "mine" and (
         fx.work / "README.md"
     ).read_text() == "edited"
+
+
+@pytest.mark.parametrize("run", ["run", "pr"])
+def test_git_variables_cannot_lead_it_to_another_checkout(fx, run):
+    assert fx.run() == 0, fx.out  # its clone is there, and marked
+    fx.main("merge a", a="id: a\ncommit: HEAD\n")
+    (fx.work / "README.md").write_text("edited")
+    (fx.work / "notes.txt").write_text("mine")
+    staged = (fx.work / ".git/index").read_bytes()
+    there = {
+        "GIT_DIR": f"{fx.work}/.git",
+        "GIT_WORK_TREE": str(fx.work),
+        "GIT_INDEX_FILE": f"{fx.work}/.git/index",
+        "GIT_COMMON_DIR": f"{fx.work}/.git",
+        "GIT_OBJECT_DIRECTORY": f"{fx.work}/.git/objects",
+    }
+    for names in [["GIT_DIR", "GIT_WORK_TREE"], *([k] for k in there)]:
+        assert getattr(fx, run)(**{k: there[k] for k in names}) == 0, (names, fx.out)
+        assert (fx.work / "README.md").read_text() == "edited", names
+        assert (fx.work / "notes.txt").read_text() == "mine", names
+        assert (fx.work / ".git/index").read_bytes() == staged, names
+    assert fx.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
 
 
 def test_two_runs_at_once_are_one(fx):
@@ -986,6 +1076,10 @@ def _palace_host(fx):
 def _install(fx, *args, palace=True, **env):
     if palace:
         _palace_host(fx)
+    python = fx.home / ".local/bin/python3"  # first on the unit's PATH
+    if not python.exists():
+        python.parent.mkdir(parents=True, exist_ok=True)
+        _exe(python, f'#!/bin/sh\nexec {sys.executable} "$@"\n')
     _exe(fx.bin / "systemctl", '#!/bin/bash\nprintf "%s\\n" "$*" >> "$FIX/systemctl.log"\n')
     return subprocess.run(
         ["bash", str(INSTALL), *args],
@@ -998,7 +1092,8 @@ def _install(fx, *args, palace=True, **env):
 
 def _tree(path):
     found = sorted(str(p.relative_to(path)) for p in path.rglob("*") if p.is_file())
-    return [p for p in found if not p.startswith(".local/share/palace-daemon/")]
+    given = (".local/share/palace-daemon/", ".local/bin/python3")
+    return [p for p in found if not p.startswith(given)]
 
 
 def test_install_dry_run_writes_nothing(fx):
@@ -1088,6 +1183,27 @@ def test_install_needs_no_list_of_hosts(fx):
     (fx.home / ".config/mempalace-render").mkdir(parents=True)
     assert _install(fx).returncode == 0
     assert (fx.tmp / "systemctl.log").exists()
+
+
+@pytest.mark.parametrize("has", ["no yaml", "a yaml in the account's home"])
+def test_install_refuses_a_python_that_cannot_render(fx, has):
+    """Every report would fail: the unit has its own PATH, and the render an empty home."""
+    python = fx.home / ".local/bin/python3"
+    python.parent.mkdir(parents=True)
+    ok = f'[ "$HOME" = "{fx.home}" ]' if has != "no yaml" else "false"
+    _exe(
+        python,
+        f'#!/bin/sh\ncase "$*" in *yaml*) {ok} || exit 1; exit 0 ;; esac\nexec {sys.executable} "$@"\n',
+    )
+    r = _install(fx)
+    assert r.returncode == 1 and "yaml" in r.stderr
+    assert _tree(fx.home) == [] and not (fx.tmp / "systemctl.log").exists()
+
+
+def test_the_installer_looks_for_python_where_the_unit_does():
+    unit = (UNITS / "mempalace-render-drift.service").read_text()
+    path = unit.split("Environment=PATH=")[1].split("\n")[0].replace("%h", "$HOME")
+    assert f'PATH="{path}" python3 -c ' in INSTALL.read_text()
 
 
 def test_install_refuses_an_unknown_argument(fx):
