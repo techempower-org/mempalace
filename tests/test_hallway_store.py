@@ -288,6 +288,30 @@ def test_replace_wing_with_no_records_still_clears_the_wing(monkeypatch):
     assert not any("INSERT INTO" in s for s, _ in conn.executed)
 
 
+def test_replace_wing_spares_a_gone_row_another_wing_took_before_its_delete(monkeypatch):
+    """A recompute deletes the ids it read in its wing only while they are still in that wing.
+
+    ``upsert_many`` and the JSON migration take no wing lock, and their upsert moves a row's wing on
+    conflict. One committed between the recompute's read and its DELETE makes the row another wing's;
+    an id-only DELETE would then remove it from that wing until the wing is recomputed.
+    """
+    conn = _RowStoreConn([("old_a", "kiyo"), ("old_b", "kiyo"), ("keep", "other")])
+
+    def move_old_b(c):
+        c.pending = [("old_b", "other") if r[0] == "old_b" else r for r in c.pending]
+        c.committed = list(c.pending)
+
+    conn.before_delete = move_old_b
+    store = hs.PostgresHallwayStore(dsn="postgresql://fake/db")
+    monkeypatch.setattr(store, "_connect", lambda: conn)
+
+    store.replace_wing("kiyo", [dict(FULL_RECORD, id="new_1", wing="kiyo")])
+
+    assert ("old_b", "other") in conn.committed, "the row the other wing now holds stays"
+    assert ("old_a", "kiyo") not in conn.committed, "a row still in the wing is deleted as before"
+    assert ("new_1", "kiyo") in conn.committed
+
+
 def test_delete_reports_whether_a_row_went(pg_store):
     store, conn = pg_store(rows=[(1,)])
     assert store.delete("hallway_w_a_b_deadbeef") is True
@@ -481,6 +505,8 @@ class _RowStoreConn(_FakeConn):
         self.fail_on = fail_on
         self.rollbacks = 0
         self.autocommit = True
+        self.pending_at_failure = None  # what the transaction held when the injected failure hit
+        self.before_delete = None  # run once before the first DELETE (a commit from elsewhere)
 
     def cursor(self, name=None):
         return _RowStoreCursor(self)
@@ -502,16 +528,24 @@ class _RowStoreCursor:
     def execute(self, sql, params=None):
         self.conn.executed.append((" ".join(str(sql).split()), params))
         if self.conn.fail_on is not None and len(self.conn.executed) >= self.conn.fail_on:
+            self.conn.pending_at_failure = list(self.conn.pending)
             raise RuntimeError("connection died mid-batch")
         text = " ".join(str(sql).split())
         self.result = []
+        if text.startswith("DELETE") and self.conn.before_delete is not None:
+            hook, self.conn.before_delete = self.conn.before_delete, None
+            hook(self.conn)
         if text.startswith("SELECT id,") and "WHERE wing = %s" in text:
             # Only (id, wing) is modelled; the rest reads back as NULL, so every kept pair differs.
             self.result = [
                 (r[0], r[1], *([None] * 9)) for r in self.conn.pending if r[1] == params[0]
             ]
         elif text.startswith("DELETE") and "ANY(" in text:
-            self.conn.pending = [r for r in self.conn.pending if r[0] not in params[0]]
+            # a "wing = %s" in the statement is honoured, as the server would: its value follows the ids
+            wing = params[1] if "wing = %s" in text else None
+            self.conn.pending = [
+                r for r in self.conn.pending if not (r[0] in params[0] and wing in (None, r[1]))
+            ]
         elif text.startswith("INSERT"):  # one or more VALUES rows of 11 parameters
             for at in range(0, len(params), 11):
                 self.conn.pending = [r for r in self.conn.pending if r[0] != params[at]]
@@ -560,6 +594,9 @@ def test_a_failing_insert_leaves_the_wings_previous_rows_intact(monkeypatch):
             batch_size=1,
         )
 
+    assert ("new_1", "kiyo") in conn.pending_at_failure, (
+        "the failure must land after new_1's INSERT ran, or nothing is rolled back but the deletes"
+    )
     assert sorted(conn.committed) == sorted(initial), (
         "the wing's previous rows must survive a failed swap"
     )
