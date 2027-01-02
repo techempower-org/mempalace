@@ -398,6 +398,20 @@ def test_a_secret_beside_a_placeholder_still_counts(other):
 @pytest.mark.parametrize(
     "text",
     [
+        "[redacted PGPASSWORD is set]\n--config={}.pdf",
+        "--config={}.pdf\n[redacted PGPASSWORD is set]",
+        "[redacted clientsecret=3\n--config={}.pdf",
+        "[redacted clientsecret=src/" + "abc/" * 12 + "{}.pdf]",
+    ],
+)
+def test_what_only_opens_like_a_placeholder_is_read(text):
+    """Only the forms a call writes are blanks: anyone can type the bracket and the first word."""
+    assert PW not in redact(text.format(PW))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "--config%3D{}.pdf",
         "--con%66ig={}.pdf",
         "--con\\u0066ig={}.pdf",
