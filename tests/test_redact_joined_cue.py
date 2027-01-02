@@ -445,6 +445,15 @@ def test_a_quoted_value_is_a_secrets_to_its_end_however_long(quote, n, name):
     assert (PW in redact(after)) is ("=" not in name)
 
 
+@pytest.mark.parametrize("name", ["src/{}", "{}.pdf", "--config=src/{}", "--config={}.pdf"])
+@pytest.mark.parametrize("quote", ['"""', "'''"])
+def test_a_value_in_triple_quotes_goes_on_past_the_line(quote, name):
+    """The lines before the run are long, so that no word close to it gives the secret away."""
+    value = "a line of the value\n" * 4 + name.format(PW)
+    assert PW not in redact(f"clientsecret={quote}{value}{quote}")
+    assert PW not in redact(f"clientsecret={quote}{value}\nand no end")
+
+
 @pytest.mark.parametrize("name", ["--config={}.pdf", "&config={}/notes", "/{}", "/{}.pdf"])
 @pytest.mark.parametrize("n", [1, 30, 39, 40, 41, 300, 20000])
 def test_an_unquoted_value_is_a_secrets_to_the_next_blank_however_long(n, name):
