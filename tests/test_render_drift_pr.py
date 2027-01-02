@@ -979,18 +979,42 @@ def test_a_lock_a_killed_git_left_does_not_stop_the_next(fx, lock):
     assert f"main {main[:12]} drifted" in fx.line and not left.exists()
 
 
-def test_a_run_killed_while_it_makes_the_clone_does_not_stop_the_next(fx):
-    """Killed right after git init: what is there must not read as someone else's checkout for ever."""
+@pytest.mark.parametrize("at", ["after git init", "before the mark", "inside git init"])
+def test_a_run_killed_while_it_makes_the_clone_does_not_stop_the_next(fx, at):
+    """What is there then must not read as someone else's checkout for ever."""
     wrapper = fx.bin / "git"
     good = wrapper.read_text()
-    _exe(
-        wrapper,
-        f'#!/bin/bash\n{shutil.which("git")} "$@"\n[ "$1" != init ] || kill -KILL "$PPID"\n',
-    )
+    if at == "before the mark":
+        _exe(fx.bin / "touch", '#!/bin/bash\nkill -KILL "$PPID"\n')
+    else:
+        _exe(
+            wrapper,
+            f'#!/bin/bash\n{shutil.which("git")} "$@"\n[ "$1" != init ] || kill -KILL "$PPID"\n',
+        )
     assert fx.run() == -signal.SIGKILL
+    if at == "inside git init":  # git writes its settings through a lock file
+        (made,) = fx.clone.parent.glob("repo*/.git")
+        (made / "config.lock").touch()
     _exe(wrapper, good)
+    (fx.bin / "touch").unlink(missing_ok=True)
     assert fx.run() == 0, fx.out
     assert " ok " in fx.line
+
+
+@pytest.mark.parametrize(
+    "tool, word, why",
+    [
+        ("find", "", "the locks of a killed run could not be removed"),
+        ("git", "checkout", "main could not be checked out"),
+    ],
+)
+def test_a_step_that_fails_is_named_in_the_line(fx, tool, word, why):
+    _exe(
+        fx.bin / tool,
+        f'#!/bin/bash\ncase " $* " in *" {word}"*) exit 1 ;; esac\nexec {shutil.which(tool)} "$@"\n',
+    )
+    assert fx.run() == 1
+    assert f" fail · {why} · " in fx.line, fx.out
 
 
 def test_a_branch_that_moved_meanwhile_is_not_overwritten(fx):
