@@ -2,8 +2,7 @@ seq: 274
 id: hallway-batch-write
 date: '2026-12-28'
 bucket: Performance
-commit: HEAD
-fork_pr: 848
+commit: dd9f414
 area: Performance
 summary: replace_wing writes the changed pairs a batch at a time, new pairs with no primary-key lookup
 body: |
@@ -33,3 +32,4 @@ body: |
   wing's id on both kinds of connection (the caller's earlier work survives),
   and a failure in a later batch leaving the wing as it was. The file joins the
   test-postgres job's list in ci.yml.
+fork_pr: 848

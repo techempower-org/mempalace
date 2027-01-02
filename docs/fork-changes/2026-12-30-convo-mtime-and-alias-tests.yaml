@@ -2,7 +2,7 @@ seq: 276
 id: convo-mtime-and-alias-tests
 date: '2026-12-30'
 bucket: Changed
-commit: HEAD
+commit: f28769a
 area: Convo mining, Postgres backend
 summary: regression tests for late appends, failed checkpoint saves and shared-table aliases
 body: |

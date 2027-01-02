@@ -2,7 +2,7 @@ seq: 276
 id: mined-limit-zero-pages
 date: '2026-12-31'
 bucket: Fixed
-commit: HEAD
+commit: f9052b0
 area: CLI
 summary: mempalace mined --limit 0 lists every source on the daemon route, in pages
 body: |

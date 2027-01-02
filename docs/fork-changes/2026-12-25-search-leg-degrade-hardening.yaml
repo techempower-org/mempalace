@@ -2,7 +2,7 @@ seq: 250
 id: search-leg-degrade-hardening
 date: '2026-12-25'
 bucket: Fixed
-commit: HEAD
+commit: 3560c61
 area: Search
 summary: optional search legs raise a MemoryError, edit hits atomically and name a closet open or rerank scorer failure
 body: |
