@@ -49,6 +49,7 @@ def test_a_short_value_after_a_glued_secret_name_is_redacted(key, value, line):
         "MAXTOKEN=4096",  # "token" glued stays a word: a max-token count
         "SECRETARY=Avery",  # the secret word must end the name
         "UNDERSECRETARY=Avery",  # glued, and still not at the end
+        "USE_SSHPASS=yes",  # a flag about the tool; only its variable's exact name counts
     ],
 )
 def test_a_name_that_only_holds_a_secret_word_still_keeps_its_value(text):
