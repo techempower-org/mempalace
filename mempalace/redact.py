@@ -2123,9 +2123,11 @@ def _redact_with(
     skip_bytes: bool = False,
     skip_vault_hash: bool = False,
     cued: bool = False,
+    seen: Optional[set] = None,
 ) -> str:
     """:func:`redact` with the given pattern passes, for a caller that must not cause ``patterns()``'s vault
-    fetches; every other rule runs the same."""
+    fetches; every other rule runs the same. With ``seen``, the kind of every match a pass replaces is added to it
+    (see ``_sub_pass``): the run's own record, which ``vault_hits`` reads."""
     if not text:
         return text
     # Before anything else: a placeholder can break the JSON (one for a byte array or a bare number has no quotes), and
@@ -2138,7 +2140,7 @@ def _redact_with(
             if skip_vault_hash:
                 continue
             hashed = clean
-        clean = _sub_pass(combined, kinds, clean, cued)
+        clean = _sub_pass(combined, kinds, clean, cued, seen)
     # The vault-hash pass looks up whole tokens, and the rules after it can cut one: the code and PIN rules take a
     # digit run with letters glued after it ("code 482113<value>" is one token to the hash pass, then
     # "[redacted code]<value>"), which leaves a listed value standing alone, raw, for a second redact() to take.
@@ -2192,7 +2194,7 @@ def _redact_with(
         if hash_passes and clean != hashed:
             hashed = clean
             for combined, kinds in hash_passes:
-                clean = _sub_pass(combined, kinds, clean, cued)
+                clean = _sub_pass(combined, kinds, clean, cued, seen)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -2200,25 +2202,6 @@ def _redact_with(
 
 _ASSIGNMENT_PASSES = 8
 _LATE_ROUNDS = 4
-
-
-def _run_passes(
-    text: str,
-    passes: List[Pass],
-    seen: Optional[set] = None,
-    skip_vault_hash: bool = False,
-    cued: bool = False,
-) -> str:
-    """The configured and vault passes of ``redact()``, in order, each on the text the one before it left
-    (``skip_vault_hash`` and ``cued`` as in ``redact``). With ``seen``, the kind of every match a pass REPLACES (never an
-    existing placeholder it keeps) is added to it: the match pass's own record, which ``vault_hits`` reads instead of
-    comparing texts or counting markers."""
-    clean = text
-    for combined, kinds in passes:
-        if skip_vault_hash and isinstance(combined, _HashPass):
-            continue
-        clean = _sub_pass(combined, kinds, clean, cued, seen)
-    return clean
 
 
 def vault_hits(text: str) -> List[str]:
@@ -2234,7 +2217,7 @@ def vault_hits(text: str) -> List[str]:
     if not text:
         return []
     seen: set = set()
-    _run_passes(_redact_webhook_json(text, text_rules=False), passes, seen)
+    _redact_with(passes, text, seen=seen)
     return sorted({k[len("vault ") :] for k in seen if k.startswith("vault ")})
 
 
